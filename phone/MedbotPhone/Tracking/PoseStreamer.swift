@@ -202,8 +202,9 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     // The camera picture goes its own way. It takes the pixel buffer, not the frame.
     video.offer(frame.capturedImage, at: ts)
 
-    // The scan takes its own share of the frames, and only poses it can trust.
-    if due.track == .normal, !due.isLooking { scan.take(frame) }
+    // The pose first; the scan must not delay it. The scan takes its own
+    // share of the frames, and only poses it can trust.
+    defer { if due.track == .normal, !due.isLooking { scan.take(frame) } }
     guard due.isDue else { return }
 
     // 2. The depth picture, outside the lock. Only for frames that go out.

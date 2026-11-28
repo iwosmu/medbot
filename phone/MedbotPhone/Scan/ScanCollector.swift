@@ -18,6 +18,8 @@ nonisolated final class ScanCollector: Sendable {
   private struct State {
     var isOn = false
     var lastTaken: TimeInterval = 0
+    /// Goes up at every clear(), so points read under an old origin are not added to a new cloud.
+    var origin = 0
     var cloud = PointCloud()
   }
 
@@ -42,19 +44,23 @@ nonisolated final class ScanCollector: Sendable {
 
   /// A new origin: the points collected so far are in another frame.
   func clear() {
-    state.withLock { $0.cloud = PointCloud() }
+    state.withLock { state in
+      state.cloud = PointCloud()
+      state.origin += 1
+      state.lastTaken = 0
+    }
   }
 
   /// Call only for frames whose pose can be trusted (tracking normal, and not
   /// while a saved place is still being looked for).
   func take(_ frame: ARFrame) {
     let timestamp = frame.timestamp
-    let wanted = state.withLock { state in
-      guard state.isOn, !state.cloud.isFull, timestamp - state.lastTaken >= Self.interval else { return false }
+    let origin: Int? = state.withLock { state in
+      guard state.isOn, !state.cloud.isFull, timestamp - state.lastTaken >= Self.interval else { return nil }
       state.lastTaken = timestamp
-      return true
+      return state.origin
     }
-    guard wanted, let scene = frame.sceneDepth, let confidence = scene.confidenceMap else { return }
+    guard let origin, let scene = frame.sceneDepth, let confidence = scene.confidenceMap else { return }
     let depth = scene.depthMap
     let width = CVPixelBufferGetWidth(depth)
     let height = CVPixelBufferGetHeight(depth)
@@ -100,7 +106,7 @@ nonisolated final class ScanCollector: Sendable {
 
     state.withLock { state in
       // Not when the origin changed while this frame was read.
-      guard state.isOn, state.lastTaken == timestamp else { return }
+      guard state.isOn, state.origin == origin else { return }
       for point in points { state.cloud.add(point) }
     }
   }

@@ -124,10 +124,15 @@ alignment by hand.
    Neither needs the internet.
 5. On the laptop (`scripts/scan-to-map.py` is on `main`):
    ```bash
-   uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply --yaw 0
+   uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply --up y --units m --yaw 0 --no-level
    ```
-   `--yaw 0` keeps the scan's own x and y, so the map's axes stay the pose's
-   axes. That script's map x is the pose's x, and its map y is the pose's -z.
+   The options keep the map in the pose's frame: `--up y --units m` say what
+   the file is (no guessing), `--yaw 0` keeps the scan's own x and y, and
+   `--no-level` leaves the floor as ARKit's gravity has it. That script's map
+   x is the pose's x, and its map y is the pose's -z. The script still finds
+   the floor's height by itself; a scan of the floor and the lower walls with
+   no ceiling is enough for it (tried with a made-up room at this app's point
+   density, not yet with a real scan from the app).
 
 The file is a binary PLY: `x y z` as 32-bit floats, little-endian, metres,
 ARKit's world frame (y up). Its header comments name the session and say

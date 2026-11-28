@@ -9,15 +9,15 @@ struct ContentView: View {
       CameraPreview(session: model.session)
         .ignoresSafeArea()
       if !model.isStreaming {
+        // No picture while stopped: the AR session, and so the camera, is off.
         Color.black.opacity(0.75).ignoresSafeArea()
-        Text("The camera picture shows here while streaming.")
-          .font(.callout)
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .trailing)
-          .padding(.trailing, 32)
       }
-      ControlPanel(model: model)
-        .padding(.vertical, 8)
+      HStack(alignment: .top, spacing: 0) {
+        ControlPanel(model: model)
+        Spacer(minLength: 8)
+        StatusPanel(model: model)
+      }
+      .padding(.vertical, 8)
     }
     .preferredColorScheme(.dark)
     .onChange(of: scenePhase) { _, phase in
@@ -58,7 +58,7 @@ private struct ControlPanel: View {
         .disabled(model.isStreaming)
 
         HStack(spacing: 8) {
-          Toggle("Send the camera picture (RTSP port)", isOn: $model.sendsVideo)
+          Toggle("Camera picture to port", isOn: $model.sendsVideo)
           TextField("Port", text: $model.videoPort)
             .keyboardType(.numbersAndPunctuation)
             .textFieldStyle(.roundedBorder)
@@ -141,8 +141,26 @@ private struct ControlPanel: View {
             .fixedSize(horizontal: false, vertical: true)
         }
 
-        Divider()
+      }
+      .font(.subheadline)
+      .padding(14)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(width: 340)
+    .background(.regularMaterial, in: .rect(cornerRadius: 18))
+    .sheet(item: $model.exportedScan) { scan in
+      ShareSheet(url: scan.url)
+    }
+  }
+}
 
+/// What the app is doing. Always in view: nothing here needs a scroll on the phone.
+private struct StatusPanel: View {
+  let model: AppModel
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 7) {
         Row("Tracking", tracking)
         Row("Place", place)
         Row("Camera picture", video)
@@ -155,15 +173,13 @@ private struct ControlPanel: View {
           Row("Session", String(session.uuidString.prefix(8)))
         }
       }
-      .font(.subheadline)
-      .padding(14)
+      .font(.footnote)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(12)
     }
     .scrollBounceBehavior(.basedOnSize)
-    .frame(width: 350)
+    .frame(width: 270)
     .background(.regularMaterial, in: .rect(cornerRadius: 18))
-    .sheet(item: $model.exportedScan) { scan in
-      ShareSheet(url: scan.url)
-    }
   }
 
   private var tracking: String {
