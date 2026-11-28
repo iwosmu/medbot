@@ -310,9 +310,96 @@ Not tried: a person's voice through real loudspeakers, Chrome, Safari, the
 real phone, the robot's wifi, the delay over a real network, the robot's
 noise. The person's sound comes back 300 ms after Talk is let go; that
 number was only run on this laptop, and a real link's echo returns later.
-Not built: the answers as text and the saved transcript (the two boxes of
-issue #6), and the door for the real phone: MediaMTX listens on this laptop
+Not built: the door for the real phone: MediaMTX listens on this laptop
 only, so the phone cannot reach the two paths yet.
+
+### The interview as text
+
+While the voice link is on, what both people say is written in the card as
+they say it, and saved when the link ends. That is the two boxes of
+issue #6 as far as the bench goes: the first still needs a person at the
+robot and the real phone, and the second says "saved with the assessment",
+where this saves a file in the format the assessment reads.
+
+```
+ MediaMTX  phone-mic ─┐                                       ┌─► the card, as it is said
+ MediaMTX  phone-speaker ─┴─RTSP─► medbot ──Ogg Opus──► Gradium ──words──► medbot ─┤
+                                                                        └─► <mission folder>/interviews/iv_….json
+```
+
+- **medbot itself reads the two sound paths** from its own MediaMTX
+  (`voice/rtsp.py`), the way the phone app will send them. Nothing passes
+  through the browser, so the text is the same whichever page or phone is
+  on the line. The paths carry Opus and Gradium takes Opus in an Ogg
+  stream, so the packets are only wrapped (`voice/ogg.py`): no decoder, no
+  ffmpeg, no new dependency.
+- **Who spoke is told by the path alone**, with the names of
+  `docs/ARCHITECTURE.md`: `scene` is the phone on the robot, `medic` is the
+  operator's page. Words are put into turns; a turn is whole after 2 s with
+  no new word. The turn being spoken is shown too, in grey.
+- **The file** is `interviews/iv_<time>.json` in the mission folder
+  (`--data-dir`), readable by this user only. Its `text` and `qa` are what
+  `assess/` reads, so it goes in as it is:
+  `uv run assess reassess reports/<name> --transcript <file>`. A question is
+  what the operator said until the person spoke; a question nobody answered
+  is in no pair, because an empty answer would say "the person did not
+  answer" and all that is known is that no answer was heard.
+- **The mission log gets no words**: `voice.interview_started` and
+  `voice.interview_saved`, with the interview's id and how many turns and
+  characters it has.
+- **The key.** `GRADIUM_API_KEY` in the environment, or in the macOS
+  keychain: `security add-generic-password -s gradium-api-key -a "$USER" -w`
+  (it asks for the key; nothing is in the shell's history). It is looked for
+  when the first interview starts, not before, and never written anywhere.
+  With no key the card says "No transcript: this laptop has no Gradium
+  key", and the voice link works as before.
+- **The language** is English. `MEDBOT_VOICE_LANGUAGE=de` (or `fr`, `es`,
+  `pt`, `any`) changes it. **Gradium has no Polish.**
+- **What it costs.** Gradium counts 2 credits for each second of each
+  stream, and two streams are open while a link is on: 4 credits a second.
+  A stream is opened at a path's first packet, and both are closed when the
+  link ends, or after a minute with nothing from the operator: no sound from
+  their page and no card asking for the text (a tab closed without End).
+
+**Gradium is a cloud service.** The sound of both people leaves this laptop,
+which needs the internet next to the robot's wifi. On the free plan Gradium
+keeps what it is sent; turning that off is a paid setting. Its terms (3.4)
+restrict emergency healthcare and emergency services: **staged role-play
+only**, as issue #19 says. `voice/stt.py` keeps Gradium behind two small
+classes, so a local model, or the hub's `voice` capability, can take its
+place.
+
+Seen on 2026-11-28, with **synthetic voices** (macOS `say`) for both
+microphones, the panel and the stand-in phone in a headless Firefox: the
+operator's voice asked "This is the rescue operator. Can you hear me? What
+is your name? Where does it hurt?" with T held, the person's voice answered,
+and both came up in the card while they were said, in the right order, word
+for word but for capitals and commas. A second question and answer after it
+did the same: four turns, and two pairs of question and answer in the saved
+file, which `assess`'s own loader read. The panel's log said "Voice
+interview started" and "Voice interview saved", and none of the words. Gradium took the
+wrapped stream for 150 s on end with no packet lost. About 1,000 of the
+account's 120,000 credits were used for all of it.
+
+Two things Gradium does that this code works around:
+- It gives the first word of a stream second 0 as its start, however long
+  the silence before it. Left alone, an answer was placed before its
+  question. A first word that seems to have lasted over a second is taken
+  to have begun a second before its end.
+- It counts only the sound it gets. A sender that goes silent and sends
+  nothing would stop its clock. So holes are filled with packets of
+  silence. Not seen live: a browser sends silence by itself, and the fill
+  is held by a test only.
+
+Not tried: a person's voice, a real microphone and its noise, the robot
+walking, two people talking at once, a long interview (Gradium ends a
+stream after 50 minutes; a new one is opened, by a test only), another
+language. **Not solved:** with a loudspeaker on the phone, its microphone
+also hears the operator, and those words come up as the person's too.
+Headphones on the bench hide this. The times of every turn are in the file,
+so it can be marked later. Not built: the assessment taking the file by
+itself; the hub's `voice` capability (this is its sound path and its first
+provider, not the plugin).
 
 ## Not known yet
 
@@ -362,8 +449,8 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
 | `onboard/medbot_reports.py` | A relay for the robot's own reports. Not installed. |
 | `assess/` | Find a person in video and assess their state. |
-| `src/medbot/voice/` | The voice link's routes: the card's WebRTC requests, passed on to MediaMTX's two sound paths and the camera. |
-| `src/medbot/static/panel/voice/` | The panel's call card (the robot's camera and the voice link) and the stand-in phone. |
+| `src/medbot/voice/` | The voice link's routes: the card's WebRTC requests, passed on to MediaMTX's two sound paths and the camera. And the interview as text: `rtsp.py` reads the paths, `ogg.py` wraps the sound, `stt.py` is Gradium, `interview.py` makes the turns and the file. |
+| `src/medbot/static/panel/voice/` | The panel's call card (the robot's camera, the voice link, the interview as text) and the stand-in phone. |
 | `src/medbot/panel/` | The operator panel's wiring: the page at `/panel`, the point cloud's routes. |
 | `src/medbot/twin/` | The simulated Cerber of the panel: where it may stand, planner, follower, battery and signal models, `/ws/twin`. |
 | `src/medbot/incidents/` | Incidents, the mission log (a JSONL file under `--data-dir`), the laptop's wifi reading. |

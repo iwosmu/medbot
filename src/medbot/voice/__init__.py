@@ -14,11 +14,16 @@ part of the app is not built. Until it is, /voice/phone is a stand-in for
 the phone in a second tab of this laptop's browser: it proves the card and
 the server, not the phone's RTSP.
 
+What is said is also written down (interview.py): while an interview is
+on, this server reads the two sound paths itself and has them turned into
+text (stt.py). The card asks for the text at /voice/operator/transcript.
+
 Nothing here imports medbot.drive or medbot.lite3: sound never moves the robot.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -28,6 +33,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from ..video import PATH as CAMERA, SESSION_ID
+from .interview import Transcripts
 
 log = logging.getLogger("medbot.voice")
 
@@ -44,10 +50,25 @@ PROTOCOL = {"listen": "whep", "talk": "whip", "watch": "whep"}
 NO_STORE = {"Cache-Control": "no-store"}
 
 
-def mount(app: FastAPI, guard: Callable[[Request], None], shutdown: list[Callable[[], Awaitable[None]]]) -> None:
-    """Add the voice pages and routes. 'guard' raises 403 for a request that is not from medbot's own page."""
+def _nowhere(kind: str, data: dict) -> None:
+    """The mission log, when mount() was given none."""
+
+
+def mount(
+    app: FastAPI,
+    guard: Callable[[Request], None],
+    shutdown: list[Callable[[], Awaitable[None]]],
+    *,
+    data_dir: Path,
+    emit: Callable[[str, dict], None] = _nowhere,
+) -> None:
+    """Add the voice pages and routes. 'guard' raises 403 for a request that is not from medbot's own page.
+    'data_dir': the mission folder; interviews go into its "interviews". 'emit' appends to the mission log."""
     http = httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     shutdown.append(http.aclose)
+    transcripts = Transcripts(Path(data_dir) / "interviews", emit)
+    shutdown.append(transcripts.stop)  # the interview in hand is saved when medbot stops
+    app.state.transcripts = transcripts
 
     def target(end: str, way: str) -> str:
         if end not in ENDS or way not in ENDS[end]:
@@ -109,6 +130,29 @@ def mount(app: FastAPI, guard: Callable[[Request], None], shutdown: list[Callabl
         except (httpx.HTTPError, ValueError):
             raise HTTPException(503, "the sound server is not answering") from None
         return {"ended": ended}
+
+    # --- the interview as text: before the route below, which would read "transcript" as a way ---
+
+    @app.get("/voice/operator/transcript")
+    async def transcript(request: Request) -> dict:
+        """The interview so far: its turns in the order they were spoken, the one being spoken too ("final": false)."""
+        guard(request)
+        transcripts.asked()
+        return transcripts.snapshot()
+
+    @app.post("/voice/operator/transcript")
+    async def transcript_on_off(request: Request) -> dict:
+        """{"on": true} starts an interview with the operator's link, {"on": false} ends and saves it."""
+        guard(request)
+        try:
+            body = json.loads(await request.body())
+            on = body["on"]
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(422, 'the body must be {"on": true} or {"on": false}') from None
+        if not isinstance(on, bool):
+            raise HTTPException(422, '"on" must be true or false')
+        await (transcripts.start() if on else transcripts.stop())
+        return transcripts.snapshot()
 
     @app.post("/voice/{end}/{way}")
     async def offer(request: Request, end: str, way: str) -> Response:

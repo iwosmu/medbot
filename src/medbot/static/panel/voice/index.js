@@ -11,6 +11,7 @@ import { on, emit } from "../state.js";
 import { h, put, typing } from "../menu/dom.js";
 import { createLink } from "./link.js";
 import { createCamera } from "./camera.js";
+import { createTranscript } from "./transcript.js";
 import { STYLE } from "./style.js";
 
 // /panel?mock=1 asks the server for nothing (api.js): the card is shown, and stays still.
@@ -62,6 +63,8 @@ export function createVoice(stage) {
     return { state, level, row: h("div", { class: "call__line" }, h("span", { text: name }), state, level) };
   };
   const person = line("The person", "in"), you = line("You", "out");
+  // What both say, as text (issue #6: "their answer appears as text on the operator's screen").
+  const transcript = createTranscript({ said: (text, kind) => emit("say", { text, kind }) });
 
   const talkLabel = h("span", { id: "talk-label", text: "Hold to talk" });
   const talk = h("button", { class: "call__talk", id: "talk", type: "button", "aria-keyshortcuts": "T" }, talkLabel, h("kbd", { text: "T" }));
@@ -75,7 +78,7 @@ export function createVoice(stage) {
   const more = h("button", { class: "link", type: "button", text: "Details", onclick: () => { facts.hidden = !facts.hidden; } });
   const end = h("button", { class: "link link--bad", id: "end", type: "button", text: "End the voice link", onclick: finish });
 
-  const live = h("div", { class: "call__live", hidden: true }, person.row, you.row, take, talk, hint, open,
+  const live = h("div", { class: "call__live", hidden: true }, person.row, you.row, transcript.node, take, talk, hint, open,
     h("div", { class: "call__foot" }, more, end), facts);
   const card = h("section", { class: "call", id: "call", "aria-label": "Cerber's camera and the voice link" },
     h("style", { text: STYLE }), head, view, h("div", { class: "call__body" }, now, start, live));
@@ -92,8 +95,13 @@ export function createVoice(stage) {
     startedAt = Date.now();
     spoken = false;
     link.start();
+    transcript.start();
   }
-  function finish() { if (Date.now() - startedAt > 800) link.end(); } // sooner is the second half of a double click on Start
+  function finish() {
+    if (Date.now() - startedAt <= 800) return; // sooner is the second half of a double click on Start
+    transcript.stop(link.heard === "on");
+    link.end();
+  }
 
   talk.addEventListener("pointerdown", (e) => { talk.setPointerCapture(e.pointerId); link.hold("button"); });
   for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) talk.addEventListener(name, () => link.release("button"));

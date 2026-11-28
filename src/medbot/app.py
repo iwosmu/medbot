@@ -465,6 +465,8 @@ def create_app(
     async def whep_delete(request: Request, session: str) -> Response:
         return await _whep(request, "DELETE", session)
 
-    mount_voice(app, guard, ctx.shutdown)  # the voice link, issue #6: /voice
+    # The voice link, issue #6: the call card's routes, and the interview as text. The log is asked for at each
+    # event, not now: incidents puts the real one into ctx when the panel is mounted, below.
+    mount_voice(app, guard, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data))
     mount_panel(app, ctx)
     return app
