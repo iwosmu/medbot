@@ -70,13 +70,18 @@ BATTERY_STANDING_W = 63.0
 BATTERY_WALKING_W_PER_MPS = 70.0
 BATTERY_LOW_PCT = 20.0  # "battery.low" goes to the log once, here. CONTRACTS.md §4
 
-# --- signal (a model; it differs from CONTRACTS.md §4's formula in three ways, see signal.py) ---
+# --- signal (a model, CONTRACTS.md §4; signal.py says what was decided after the real map) ---
 
 SIGNAL_AT_1M_DBM = -38.0  # an assumption of the contract, not a measurement
 SIGNAL_PER_WALL_DB = 5.0  # the same
 # A run of in-the-way cells is a wall only when the line is inside it for this long. Decided by the
 # coordinator 2026-11-28, after the real map: chair legs and specks of the scan are not walls.
 SIGNAL_WALL_MIN_M = 0.10
+# What walls can cost at most: 3 of them, 15 dB. Decided by the coordinator 2026-11-28, after the review
+# on the real map: the map knows what is in the way, not what is a wall, and 7 "walls" of desks and
+# chairs gave -91 dBm at 8 m and stopped a walk. Until true walls are known (the clean model of the
+# space), furniture may not cost more than three walls would.
+SIGNAL_MAX_WALLS = 3
 # The signal the page gets is smoothed over this much simulated time: behind furniture the count of
 # walls changes every few centimetres of a walk. Decided the same day.
 SIGNAL_SMOOTH_S = 1.0

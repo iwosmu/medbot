@@ -58,9 +58,19 @@ class Twin:
         now: float = 0.0,
         emit: Callable[[str, dict], None] | None = None,
         access_point: Callable[[], tuple[float, float] | None] | None = None,
+        walls: signal.WallCount | None = None,
     ):
-        """floor_map is what medbot.app.load_map returns, or None. `now` is the caller's clock, in seconds."""
+        """floor_map is what medbot.app.load_map returns, or None. `now` is the caller's clock, in seconds.
+
+        `walls` answers "how many walls between A and B" for the signal
+        model. With none it is the map's own count (signal.walls_between):
+        runs of in-the-way cells, furniture too.
+        """
         self.grid = Grid.from_map(floor_map) if floor_map else None
+        if walls is None and self.grid is not None:
+            grid = self.grid
+            walls = lambda a, b: signal.walls_between(grid, a, b)  # noqa: E731
+        self._walls_between = walls
         self._emit = emit
         self._access_point = access_point
         self.mask: Mask | None = None  # the cells allowed for the robot's radius
@@ -101,7 +111,7 @@ class Twin:
         self._signal_low_said = False
         self._link_armed = True  # a "link" stop is for a drop: after one, not again until the signal was good again
         self._ap = self.home
-        self._dbm, self._walls = signal.measure(self.grid, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
+        self._dbm, self._walls = signal.measure(self._walls_between, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
 
     # --- the log and the access point: other packages' code, so nothing of theirs may stop the twin ---
 
@@ -251,7 +261,7 @@ class Twin:
             self.walkable_rev += 1
         # Put down somewhere else: the signal of that place at once, nothing to smooth from.
         self._find_access_point()
-        self._dbm, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
+        self._dbm, self._walls = signal.measure(self._walls_between, self._ap, (self.pose.x, self.pose.y))
         self._say("twin.teleport", {"x": round(aim[0], 3), "y": round(aim[1], 3), "yaw": round(yaw, 3), "snapped": aim[2]})
         return None
 
@@ -325,7 +335,7 @@ class Twin:
             self._say("battery.low", {"pct": round(self.battery.pct, 1), "used_wh": round(self.battery.used_wh, 2)})
 
         # The signal, smoothed over simulated time: behind furniture the count of walls changes every few centimetres.
-        now, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
+        now, self._walls = signal.measure(self._walls_between, self._ap, (self.pose.x, self.pose.y))
         self._dbm += (now - self._dbm) * SMOOTHING
         rssi = round(self._dbm)
         if rssi >= params.SIGNAL_LOW_DBM:
