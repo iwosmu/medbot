@@ -379,3 +379,17 @@ def test_starting_room_search_replaces_building_exploration_and_vice_versa(tmp_p
         assert twin.search.active and twin.search.area == "room"
         # Room search has no exploration grid -> 404.
         assert client.get("/api/twin/search/grid").status_code == 404
+
+
+def test_ws_search_refused_when_control_is_false(tmp_path):
+    """Regression: Hub.hear(control=False) must refuse WS 'search' just like 'goto'/'teleport'/'scale'."""
+    app = make_app(tmp_path)
+    with TestClient(app, base_url=BASE) as client:
+        hub = app.state.twin_hub
+        from medbot.twin.api import Tab
+
+        tab = Tab(None)
+        hub.hear(tab, '{"t": "search", "area": "building"}', control=False)
+        msg = tab.waiting.get_nowait()
+        assert '"reason": "verify_robot"' in msg and '"what": "search"' in msg
+        assert hub.twin.search is None

@@ -188,8 +188,11 @@ class Hub:
             kind = msg.get("t")
             if kind == "ping":  # it keeps proxies from closing the socket; nothing counts them
                 return
-            if kind in {"goto", "stop", "teleport", "scale"} and not control:
-                self._send(tab, {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": refusal, "nearest": None})
+            if kind in {"goto", "stop", "teleport", "scale", "search"} and not control:
+                rejected = {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": refusal, "nearest": None}
+                if kind == "search":
+                    rejected["what"] = "search"
+                self._send(tab, rejected)
                 return
             if kind == "goto":
                 answer = self.goto(tab.ws, msg["x"], msg["y"], path_id(msg.get("id")))
