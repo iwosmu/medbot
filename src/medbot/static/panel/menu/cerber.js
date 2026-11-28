@@ -7,6 +7,7 @@
 // comes from the number's own "source", so a made-up one (the mock's wifi)
 // can never read as measured.
 
+import { canMove, createFleetNav, fleetHref } from "../fleet-panel.js";
 import { state, on } from "../state.js";
 import * as api from "../api.js";
 import { h, put, typing } from "./dom.js";
@@ -31,12 +32,11 @@ function mark(source = "sim") {
 export function createHeader() {
   const lamp = h("i", { class: "lamp" });
   const line = h("span");
-  // The way back to the drive page: Cerber's camera and the keys. The panel itself never drives.
-  const away = h("a", { class: "link head__away", href: "/", text: "Drive page", title: "Cerber's camera and the keys" });
+  const away = h("a", { class: "link head__away", href: fleetHref, text: "Fleet workspace", title: "Robot access, handoffs and mission activity" });
   const head = h("header", { class: "head" },
     h("h1", { text: "Cerber" }),
     away,
-    h("p", { class: "head__status" }, lamp, line));
+    h("p", { class: "head__status" }, lamp, line), createFleetNav());
 
   // The lamp is this page's socket to the simulation, and says only that. Whether the real Cerber is
   // switched on, where it is and how its link is, nothing here knows.
@@ -45,6 +45,7 @@ export function createHeader() {
 
   function show() {
     lamp.classList.toggle("is-on", state.online);
+    if (state.map?.schematicModel) { put(line, state.map.name + " · training schematic"); return; }
     put(line, (state.online ? "Simulation running" : "Simulation not connected") + " · " + (state.map ? state.map.name : "no map"));
   }
   on("online", show);
@@ -147,12 +148,12 @@ export function createControls() {
   // button would also take Space as a click; here Space means Stop only,
   // and Enter presses buttons.
   document.addEventListener("keydown", (e) => {
-    if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+    if (!canMove() || e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
     e.preventDefault();
     if (!e.repeat) stopNow();
   });
   document.addEventListener("keyup", (e) => {
-    if (e.code === "Space" && !typing(e.target)) e.preventDefault(); // a button clicks when Space comes up
+    if (canMove() && e.code === "Space" && !typing(e.target)) e.preventDefault(); // a button clicks when Space comes up
   });
 
   // How fast simulated time runs: one of four, as a row of radio buttons.

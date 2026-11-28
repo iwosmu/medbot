@@ -48,11 +48,14 @@ class Tab:
         self.ws = ws
         self.waiting: asyncio.Queue[str] = asyncio.Queue(WAITING_MESSAGES)
 
-    async def pump(self) -> None:
+    async def pump(self, session_allowed=None) -> None:
         """Send what waits, in order. It ends when the socket does."""
         try:
             while True:
-                await self.ws.send_text(await self.waiting.get())
+                message = await self.waiting.get()
+                if session_allowed and not session_allowed(self.ws):
+                    return
+                await self.ws.send_text(message)
         except Exception:  # the socket is gone; the reading side sees it too and cleans up
             return
 
@@ -135,7 +138,7 @@ class Hub:
             self.tabs.remove(tab)
             self.twin.socket_closed(self.clock())
 
-    def hear(self, tab: Tab, raw: str | None) -> None:
+    def hear(self, tab: Tab, raw: str | None, control: bool = True) -> None:
         """One frame from a tab."""
         try:
             if raw is None or len(raw.encode()) >= MAX_FRAME_BYTES:
@@ -143,6 +146,9 @@ class Hub:
             msg = json.loads(raw)
             kind = msg.get("t")
             if kind == "ping":  # it keeps proxies from closing the socket; nothing counts them
+                return
+            if kind in {"goto", "stop", "teleport", "scale"} and not control:
+                self._send(tab, {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": "verify_robot", "nearest": None})
                 return
             if kind == "goto":
                 answer = self.twin.goto(msg["x"], msg["y"], path_id(msg.get("id")))
@@ -240,17 +246,25 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     @app.websocket("/ws/twin")
     async def twin_socket(ws: WebSocket) -> None:
         await ws.accept()
-        if not ctx.trusted(ws.headers):
+        if not ctx.trusted(ws.headers) or (ctx.session_allowed and not ctx.session_allowed(ws)):
             await ws.close(code=4403)
             return
         tab = hub.join(ws)
-        pump = asyncio.create_task(tab.pump())
+        pump = asyncio.create_task(tab.pump(ctx.session_allowed))
         try:
             while True:
-                frame = await ws.receive()
+                if ctx.session_allowed and not ctx.session_allowed(ws):
+                    await ws.close(code=4403)
+                    break
+                try:
+                    frame = await asyncio.wait_for(ws.receive(), timeout=0.25)
+                except TimeoutError:
+                    continue
                 if frame["type"] == "websocket.disconnect":
                     break
-                hub.hear(tab, frame.get("text"))
+                if ctx.session_allowed and not ctx.session_allowed(ws):
+                    continue
+                hub.hear(tab, frame.get("text"), ctx.control_allowed is None or ctx.control_allowed(ws))
         except (WebSocketDisconnect, RuntimeError):  # RuntimeError: read after the socket was closed for being too slow
             pass
         finally:

@@ -16,8 +16,8 @@
     <header class="head">
       <h1>Cerber</h1>
       <!-- The operator panel: the map in 3D and a simulated Cerber. It opens in this tab, so this page lets go of the drive. -->
-      <a class="away" href="/panel">Panel</a>
-      <p class="head__row"><span id="link" class="pill">…</span></p>
+      <a class="away" href="/panel">3D panel</a>
+      <p class="head__row"><span id="link" class="pill">…</span><a href="/?site=cerber">Fleet workspace</a></p>
       <p class="head__row"><span id="session" class="pill">…</span><span id="robot" class="muted"></span></p>
     </header>
 
@@ -66,6 +66,7 @@
       <div class="rail">
         <h2>Camera</h2>
         <p class="facts" id="facts"></p>
+        <fleet-clips robot-id="cerber"></fleet-clips>
       </div>
     </section>
 
@@ -127,5 +128,6 @@
   <script src="/static/app.js"></script>
   <script src="/static/map.js"></script>
   <script src="/static/robot.js"></script>
+  <script src="/static/fleet-clips.js" defer></script>
 </body>
 </html>

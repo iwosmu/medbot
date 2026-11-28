@@ -15,13 +15,16 @@ import zlib
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 import yaml
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
+from .fleet import PRIMARY, Fleet
+from .fleet_sites import SITES
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
@@ -44,6 +47,11 @@ class BodyLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["path"] == "/api/stop":  # a stop never reads its body, and always goes out
             return await self.app(scope, receive, send)
+        path = scope["path"]
+        parts = path.strip("/").split("/")
+        if scope.get("method") == "POST" and parts[:2] == ["api", "fleet"]:
+            if (len(parts) == 4 and parts[3] in {"clips", "brief"}) or (len(parts) == 5 and parts[3:] == ["voice", "transcribe"]):
+                return await self.app(scope, receive, send)
         declared = dict(scope.get("headers") or []).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > self.limit):
             return await self._refuse(send)
@@ -258,6 +266,7 @@ def create_app(
     data_dir: Path | None = None,
     phone: PhonePose | None = None,
     robot: RobotOdom | None = None,
+    auth=None, recorder=None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -271,37 +280,55 @@ def create_app(
         origin = headers.get("origin")
         return headers.get("host") in hosts and (origin is None or origin in origins)
 
+    fleet = Fleet(trusted, driver, video, auth=auth, recorder=recorder)
+
     def guard(request: Request) -> None:
-        if not trusted(request.headers):
-            raise HTTPException(403, "wrong host or origin")
+        if request.method not in ("GET", "HEAD") and request.url.path.startswith(("/api/pose/", "/api/twin/")):
+            fleet.require_robot(request, PRIMARY)
+        else:
+            fleet.require_app(request)
 
     # The operator panel (/panel): a simulation and a viewer, see medbot.panel. With no data_dir, a scratch folder.
     ctx = PanelContext(guard=guard, trusted=trusted, floor_map=floor_map, map_file=map_file, data_dir=data_dir or scratch_data_dir())
 
+    ctx.session_allowed = fleet.auth.authenticated
+    ctx.control_allowed = lambda connection: fleet.auth.robot_allowed(connection, PRIMARY)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        driver.start()
-        if spawn_video:
-            video.start()
-        if phone:
-            await phone.start()  # listens for the phone's pose; sends only the ack back to the phone
-        if robot:
-            await robot.start()  # reads the robot's odometry lines (--robot-odom); sends nothing
         try:
+            driver.start()
+            if spawn_video:
+                video.start()
+            if phone:
+                await phone.start()
+            if robot:
+                await robot.start()
+            await fleet.start()
             for begin in ctx.startup:
                 await begin()
             yield
         finally:
-            if phone:
-                phone.close()
-            if robot:
-                robot.close()
-            await driver.close()  # a stop goes out if the robot was moving
-            await video.close()
-            for end in ctx.shutdown:  # after the robot's stop: the panel's code never delays it
-                await end()
+            # Stop the hardware before waiting on media and telemetry cleanup.
+            try:
+                await driver.close()
+            finally:
+                if phone:
+                    phone.close()
+                if robot:
+                    robot.close()
+                try:
+                    for end in ctx.shutdown:
+                        await end()
+                finally:
+                    try:
+                        await fleet.close()
+                    finally:
+                        await video.close()
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    fleet.mount(app)
+    app.state.fleet = fleet
     app.state.driver = driver
 
     @app.middleware("http")
@@ -309,20 +336,46 @@ def create_app(
         # The guard trusts a request from medbot's own page. A page framed by another site is still
         # medbot's own page, so a click there would pass it: no other page may frame medbot.
         response = await call_next(request)
+        content_policy = response.headers.get("Content-Security-Policy")
         response.headers.update(SECURITY_HEADERS)
+        if content_policy:
+            response.headers["Content-Security-Policy"] = content_policy + "; frame-ancestors 'none'"
         return response
 
     app.add_middleware(BodyLimit)  # outermost: the limit holds before anything reads a body
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    @app.get("/workspace")
+    async def planner(site: str | None = None):
+        target = f"/panel?site={site}" if site in SITES else "/panel"
+        return RedirectResponse(target, status_code=307)
+
     @app.get("/")
-    async def page() -> FileResponse:
+    async def workspace() -> FileResponse:
+        return FileResponse(STATIC / "fleet.html")
+
+    @app.get("/console")
+    async def page(request: Request) -> FileResponse:
+        fleet.require_robot(request, PRIMARY)
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/status")
     async def status(request: Request) -> dict:
-        guard(request)
+        fleet.require_robot(request, PRIMARY)
         s = link.full_stick
+        grant = fleet.auth.robot_grant(request, PRIMARY)
+        camera = await video.status()
+        if fleet.auth.robot_grant(request, PRIMARY) != grant:
+            raise HTTPException(403, "Robot verification expired")
+        if not camera["ok"]:
+            camera_event = "camera_unavailable"
+        elif camera["streaming"]:
+            camera_event = "camera_ready"
+        else:
+            camera_event = "camera_idle"
+        if getattr(app.state, "primary_camera_status", None) != camera_event:
+            app.state.primary_camera_status = camera_event
+            fleet.emit(PRIMARY, camera_event, source="mediamtx")
         return {
             "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode, "relay": link.relay},
             # ok: the last write left this laptop on the robot's network.
@@ -333,7 +386,7 @@ def create_app(
             "applied": driver.applied,
             "full_stick": {"vx": s.vx, "vy": s.vy, "yaw": s.yaw},
             "deadman_ms": round(driver.deadman_s * 1000),
-            "camera": await video.status(),
+            "camera": camera,
         }
 
     # --- the floor map ----------------------------------------------------------
@@ -368,15 +421,17 @@ def create_app(
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:
-        guard(request)
+        fleet.require_robot(request, PRIMARY)
         sent = driver.stop()
+        fleet.emit(PRIMARY, "stop_commanded")
         return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
 
     @app.post("/api/stand-sit")
     async def stand_sit(request: Request) -> JSONResponse:
-        guard(request)
+        fleet.require_robot(request, PRIMARY)
         try:
             sent = driver.stand_sit()
+            fleet.emit(PRIMARY, "posture_toggle_commanded" if sent else "drive_rejected")
         except Moving:
             raise HTTPException(409, "the robot is walking: stop it first") from None
         except TooSoon:
@@ -385,53 +440,40 @@ def create_app(
 
     @app.websocket("/ws/drive")
     async def drive(ws: WebSocket) -> None:
-        await ws.accept()
-        if not trusted(ws.headers):
-            await ws.close(code=4403)
-            return
-        if not driver.take(ws):
-            await ws.close(code=4409)  # another tab drives
-            return
-        s = link.full_stick
-        await ws.send_json({"t": "hello", "full_stick": {"vx": s.vx, "vy": s.vy, "yaw": s.yaw}, "deadman_ms": round(driver.deadman_s * 1000)})
-        try:
-            while True:
-                raw = await ws.receive_text()
-                try:
-                    msg = json.loads(raw)
-                    kind = msg.get("t")
-                    if kind == "cmd":
-                        ok = driver.command(ws, msg["vx"], msg["vy"], msg["yaw"])
-                    elif kind == "stop":
-                        ok = driver.stop()
-                    elif kind == "ping":
-                        continue
-                    else:
-                        raise ValueError(kind)
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    await ws.send_json({"t": "rejected", "reason": "invalid"})
-                    continue
-                if not ok:
-                    await ws.send_json({"t": "link", "ok": False, "error": link.last_error})
-        except WebSocketDisconnect:
-            pass
-        finally:
-            driver.leave(ws)  # stops the robot if this tab had it moving
+        await fleet.drive(ws, PRIMARY)
 
     # --- live video: WHEP, passed on to MediaMTX -----------------------------
 
     async def _whep(request: Request, method: str, session: str | None) -> Response:
-        guard(request)
+        fleet.require_robot(request, PRIMARY)
+        grant = fleet.auth.robot_grant(request, PRIMARY)
+        if session is not None and (not fleet.media.get(session) or fleet.media[session][1] != grant):
+            raise HTTPException(404, "Unknown video session")
         if session is not None and not SESSION_ID.match(session):
             raise HTTPException(404, "no such video session")
         passed = {k: v for k, v in request.headers.items() if k.lower() in ("content-type", "if-match")}
+        body = await fleet.bounded_body(request, 256_000)
+        if fleet.auth.robot_grant(request, PRIMARY) != grant:
+            raise HTTPException(403, "Robot verification expired")
         try:
-            r = await video.whep(method, session, await request.body(), passed)
-        except Exception as e:  # MediaMTX missing or not up yet
+            r = await video.whep(method, session, body, passed)
+        except (httpx.HTTPError, RuntimeError, OSError) as e:  # MediaMTX missing or not up yet
             raise HTTPException(503, f"no video server: {type(e).__name__}") from None
         headers = {k: r.headers[k] for k in ("content-type", "etag", "accept-patch") if k in r.headers}
         if "location" in r.headers:
-            headers["Location"] = "/whep/" + r.headers["location"].rstrip("/").rsplit("/", 1)[-1]
+            key = r.headers["location"].rstrip("/").rsplit("/", 1)[-1]
+            if not SESSION_ID.fullmatch(key):
+                raise HTTPException(502, "Invalid media signaling response")
+            headers["Location"] = "/whep/" + key
+            if method == "POST" and r.status_code == 201:
+                fleet.media[key] = (request, grant)
+                if fleet.auth.robot_grant(request, PRIMARY) != grant:
+                    await fleet._end_media(key)
+                    raise HTTPException(403, "Robot verification expired")
+                fleet.emit(PRIMARY, "camera_view_started")
+        if method == "DELETE" and session and r.is_success:
+            fleet.media.pop(session, None)
+            fleet.emit(PRIMARY, "camera_view_ended")
         return Response(r.content, status_code=r.status_code, headers=headers)
 
     @app.post("/whep")
@@ -447,4 +489,5 @@ def create_app(
         return await _whep(request, "DELETE", session)
 
     mount_panel(app, ctx)
+    fleet.bind_native(phone=phone, odom=robot, store=app.state.incidents)
     return app

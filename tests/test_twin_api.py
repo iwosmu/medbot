@@ -10,10 +10,10 @@ import time
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 from starlette.websockets import WebSocketDisconnect
 
-from medbot.app import create_app, load_map
+from medbot.app import load_map
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.twin import api as twin_api
 from medbot.twin.sim import Twin
@@ -29,7 +29,7 @@ STATE_KEYS = {"t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "od
 
 def app(map_file=None):
     link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
-    return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file)
+    return create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file)
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def test_the_rest_routes(house_file):
     log = Log()
     made.state.panel.emit = log  # as incidents sets it: the twin looks it up at each event
     m = house()
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         state = client.get("/api/twin/state").json()
         assert set(state) == STATE_KEYS | {"path"} and state["path"] is None and state["mode"] == "idle" and state["goal"] is None
         assert (abs(state["pose"]["x"]), abs(state["pose"]["y"])) == (0.025, 0.025) and state["scale"] == 1 and state["walkable_rev"] == 1
@@ -122,8 +122,8 @@ def test_the_rest_routes(house_file):
 def test_a_walk_over_the_socket_and_every_tab_hears_the_same(house_file):
     made = app(house_file)
     hub = made.state.twin_hub
-    with TestClient(made, base_url=BASE) as client:
-        with client.websocket_connect("/ws/twin", headers={**HOST, "Origin": "http://localhost:8000"}) as a:
+    with medic_client(made, base_url=BASE, control=True) as client:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers={**HOST, "Origin": "http://localhost:8000"}) as a:
             assert a.receive_json() == {"t": "hello", "v": 1, "robot": {"radius": 0.4, "length": 0.61, "width": 0.37, "v_max": 0.3, "w_max": 0.5}, "scale": 1}
             first = a.receive_json()
             assert set(first) == STATE_KEYS and first["t"] == "state" and first["mode"] == "idle"
@@ -134,7 +134,7 @@ def test_a_walk_over_the_socket_and_every_tab_hears_the_same(house_file):
             state, _ = until(a, "state")  # sent with the path, not at the next tick
             assert state["goal"] == {"x": 4.0, "y": 3.0} and state["path_id"] == 7 and state["mode"] in ("turning", "walking")
 
-            with client.websocket_connect("/ws/twin", headers=HOST) as b:  # a second tab, in the middle of the walk
+            with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as b:  # a second tab, in the middle of the walk
                 assert b.receive_json()["t"] == "hello" and b.receive_json() == path  # it gets the path under way
                 state_b, _ = until(b, "state")
                 assert state_b["path_id"] == 7 and hub.twin.sockets == 2
@@ -171,14 +171,14 @@ def test_a_walk_over_the_socket_and_every_tab_hears_the_same(house_file):
                     assert state["pose"]["x"] == 0.3 and state["pose"]["y"] == 0.4 and state["mode"] == "idle" and state["odometer_m"] > 0.4
             wait_for(lambda: hub.twin.sockets == 1)
         wait_for(lambda: hub.twin.sockets == 0 and not hub.tabs)
-        with client.websocket_connect("/ws/twin", headers=HOST) as c:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as c:
             assert c.receive_json()["scale"] == 8  # a new tab says hello with the scale in force
 
 
 def test_frames_the_socket_does_not_take(house_file):
     made = app(house_file)
-    with TestClient(made, base_url=BASE) as client:
-        with client.websocket_connect("/ws/twin", headers=HOST) as ws:
+    with medic_client(made, base_url=BASE, control=True) as client:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as ws:
             until(ws, "state")
             invalid = {"t": "rejected", "id": None, "reason": "invalid", "nearest": None}
             frames = [
@@ -211,7 +211,7 @@ def test_frames_the_socket_does_not_take(house_file):
 
 def test_a_number_too_large_for_a_float_is_a_bad_request_not_a_crash(house_file):
     """A whole number of 400 digits is a number to JSON. It was a 500: math.isfinite raises on it."""
-    with TestClient(app(house_file), base_url=BASE) as client:
+    with medic_client(app(house_file), base_url=BASE, control=True) as client:
         before = client.get("/api/twin/state").json()
 
         def post(path: str, **fields) -> None:
@@ -235,8 +235,8 @@ def test_a_number_too_large_for_a_float_is_a_bad_request_not_a_crash(house_file)
 
 
 def test_the_state_comes_ten_times_a_second(house_file):
-    with TestClient(app(house_file), base_url=BASE) as client:
-        with client.websocket_connect("/ws/twin", headers=HOST) as ws:
+    with medic_client(app(house_file), base_url=BASE, control=True) as client:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as ws:
             until(ws, "state")
             start = time.monotonic()
             states = [ws.receive_json() for _ in range(12)]
@@ -249,7 +249,7 @@ def test_the_state_comes_ten_times_a_second(house_file):
 def test_a_wrong_origin_or_host_changes_nothing(house_file):
     made = app(house_file)
     twin = made.state.twin_hub.twin
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         before = twin.pose
         for wrong in ({"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Origin": "http://127.0.0.1:9999"}):
             for path in CHANGES:
@@ -258,7 +258,7 @@ def test_a_wrong_origin_or_host_changes_nothing(house_file):
             for path in ("/api/twin/state", "/api/twin/walkable"):
                 assert client.get(path, headers=wrong).status_code == 403, path
         for wrong in ({**HOST, "Origin": "https://evil.example"}, {"Host": "evil.example"}, {**HOST, "Origin": "null"}):
-            with client.websocket_connect("/ws/twin", headers=wrong) as ws:
+            with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=wrong) as ws:
                 with pytest.raises(WebSocketDisconnect) as e:
                     ws.receive_json()  # not even hello
                 assert e.value.code == 4403
@@ -268,7 +268,7 @@ def test_a_wrong_origin_or_host_changes_nothing(house_file):
 
 
 def test_without_a_map(tmp_path):
-    with TestClient(app(), base_url=BASE) as client:
+    with medic_client(app(), base_url=BASE, control=True) as client:
         state = client.get("/api/twin/state").json()
         assert state["mode"] == "idle" and state["pose"] == {"x": 0.0, "y": 0.0, "yaw": 0.0} and state["path"] is None and state["goal"] is None
         assert client.post("/api/twin/goto", json={"x": 1, "y": 2}).json() == {"t": "rejected", "id": 1, "reason": "no_map", "nearest": None}
@@ -276,7 +276,7 @@ def test_without_a_map(tmp_path):
         assert client.post("/api/twin/stop").json() == {"t": "stopped", "reason": "operator"}
         r = client.get("/api/twin/walkable")
         assert r.status_code == 404 and r.json() == {"detail": "no map loaded: start medbot with --map"}
-        with client.websocket_connect("/ws/twin", headers=HOST) as ws:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as ws:
             assert ws.receive_json()["t"] == "hello"
             state = ws.receive_json()
             assert state["t"] == "state" and state["mode"] == "idle" and state["pose"] == {"x": 0.0, "y": 0.0, "yaw": 0.0}
@@ -297,14 +297,14 @@ def test_nobody_watching_through_the_server(house_file):
     made.state.panel.emit = log
     ahead = [0.0]
     hub.clock = lambda: time.monotonic() + ahead[0]  # the test's clock: the real one, moved on at will
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         # Over REST, with no socket ever open: left alone, however long.
         client.post("/api/twin/goto", json={"x": 4.0, "y": 3.0})
         ahead[0] += 60.0
         time.sleep(0.15)
         assert client.get("/api/twin/state").json()["mode"] in ("turning", "walking")
         # A tab opens, sends pings late or not at all, and closes: 3 s after that the walk ends.
-        with client.websocket_connect("/ws/twin", headers=HOST) as ws:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as ws:
             until(ws, "state")
             ahead[0] += 60.0  # a hidden tab: a minute with no ping. The socket is open, so the walk goes on
             ws.send_json({"t": "ping"})
@@ -326,7 +326,7 @@ def test_the_access_point_and_the_log_are_the_contexts(house_file):
     """incidents sets ctx.emit and ctx.access_point, maybe after the twin is there: the twin asks the context each time."""
     made = app(house_file)
     ctx = made.state.panel
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         assert client.get("/api/twin/state").json()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "walls_counted": 0, "source": "sim"}
         ctx.access_point = lambda: (3.0, 4.0)  # the Access point tag, behind the wall
         log = Log()
@@ -339,7 +339,7 @@ def test_the_access_point_and_the_log_are_the_contexts(house_file):
 
 def test_what_the_twin_writes_into_the_log_says_it_is_simulated(house_file):
     """With the real mission log behind it: every line of the twin's carries "source": "sim", and so does the export."""
-    with TestClient(app(house_file), base_url=BASE) as client:
+    with medic_client(app(house_file), base_url=BASE, control=True) as client:
         client.post("/api/twin/goto", json={"x": 4.0, "y": 3.0})
         client.post("/api/twin/goto", json={"x": 10.0, "y": 10.0})  # refused
         client.post("/api/twin/stop")
@@ -355,7 +355,7 @@ def test_the_ticker_starts_and_ends_with_the_server(house_file):
     made = app(house_file)
     hub = made.state.twin_hub
     assert isinstance(hub.twin, Twin) and hub._task is None and hub.twin.time == 0
-    with TestClient(made, base_url=BASE):
+    with medic_client(made, base_url=BASE, control=True):
         assert hub._task is not None
         wait_for(lambda: hub.ticks >= 4 and hub.twin.time >= 0.15)
     assert hub._task is None

@@ -10,10 +10,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 
 from medbot import __main__ as cli
-from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,11 +47,11 @@ def slider(page: str) -> dict[str, int]:
 
 def test_slider_part_arrives_as_speed_on_all_axes(robot):
     link = Lite3Link("127.0.0.1", robot.getsockname()[1], auto_mode=False)  # the default full stick
-    app = create_app(link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
-    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
-        s = slider(client.get("/").text)
+    app = create_enrolled_app(link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+    with medic_client(app, base_url="http://127.0.0.1:8000", control=True) as client:
+        s = slider(client.get("/console").text)
         assert s == {"min": 10, "max": 100, "step": 10, "value": 30}
-        with client.websocket_connect("/ws/drive", headers=HOST) as ws:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as ws:
             assert ws.receive_json()["full_stick"] == {"vx": 0.6, "vy": 0.3, "yaw": 1.0}
             for percent in range(s["min"], s["max"] + 1, s["step"]):
                 part = percent / 100
@@ -74,9 +73,9 @@ def test_slider_part_arrives_as_speed_on_all_axes(robot):
 )
 def test_one_axis_at_a_slider_position(robot, sticks, arrives):
     link = Lite3Link("127.0.0.1", robot.getsockname()[1], auto_mode=False)
-    app = create_app(link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
-    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
-        with client.websocket_connect("/ws/drive", headers=HOST) as ws:
+    app = create_enrolled_app(link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+    with medic_client(app, base_url="http://127.0.0.1:8000", control=True) as client:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as ws:
             ws.receive_json()
             ws.send_text(json.dumps(dict(zip(("vx", "vy", "yaw"), sticks), t="cmd")))
             assert next_velocity(robot) == pytest.approx(arrives)

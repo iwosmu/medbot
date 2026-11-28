@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 
-from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 
 HOST = {"host": "127.0.0.1:8000"}
@@ -14,9 +13,9 @@ HOST = {"host": "127.0.0.1:8000"}
 @pytest.fixture
 def client(monkeypatch):
     # Nothing may reach a real MediaMTX: port 9 refuses.
-    monkeypatch.setattr("medbot.video.WHEP", "http://127.0.0.1:9/cam/whep")
+    monkeypatch.setattr("medbot.video.SIGNALING", "http://127.0.0.1:9")
     link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False)
-    with TestClient(create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False), base_url="http://127.0.0.1:8000") as c:
+    with medic_client(create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False), base_url="http://127.0.0.1:8000", control=True) as c:
         yield c
 
 

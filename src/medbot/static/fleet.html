@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light" />
+    <title>Fleet workspace · MedBot</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/static/fleet.css" />
+    <script type="module" src="/static/fleet-scene.js"></script>
+    <script type="module" src="/static/fleet-ui.js"></script>
+  </head>
+  <body class="fleet-app">
+    <header class="topbar">
+      <div class="brand"><i aria-hidden="true"></i>MedBot</div>
+      <span class="product">Fleet console</span>
+      <div class="top-actions">
+        <a id="planning-link" href="/panel">3D planning panel ↗</a
+        ><button id="logout" type="button">Sign out</button>
+      </div>
+    </header>
+    <main>
+      <div class="page-head">
+        <div>
+          <p class="overline">Operations</p>
+          <h1>Fleet workspace</h1>
+        </div>
+        <span class="session"><i aria-hidden="true"></i><span id="user">Medic session</span></span>
+      </div>
+      <p class="notice" id="global-status" role="status"></p>
+      <div class="fleet-layout">
+        <aside aria-label="Fleet locations">
+          <div class="aside-title">
+            <h2>Locations</h2>
+            <span id="site-count" class="count"></span>
+          </div>
+          <div id="sites"></div>
+        </aside>
+        <section class="scene-card" aria-labelledby="site-title">
+          <div class="scene-header">
+            <div>
+              <p class="overline" id="scene-type">Site preview</p>
+              <h2 id="site-title">Loading fleet…</h2>
+            </div>
+            <span id="scene-name"></span>
+          </div>
+          <fleet-scene id="scene"></fleet-scene>
+          <div class="scene-footer">
+            <div>
+              <strong id="coordinates"></strong
+              ><small>Demo coordinates · illustrative geometry</small>
+            </div>
+            <div class="zoom" aria-label="Scene zoom">
+              <button type="button" id="zoom-out" aria-label="Zoom out">−</button
+              ><button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+            </div>
+          </div>
+        </section>
+      </div>
+      <section class="tools" aria-label="Selected robot workspace">
+        <div role="tablist" aria-label="Robot tools" id="tabs">
+          <button
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="control"
+            id="tab-control"
+          >
+            Control
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="venue"
+            id="tab-venue"
+            tabindex="-1"
+          >
+            Venue research
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="brief"
+            id="tab-brief"
+            tabindex="-1"
+          >
+            Handoff brief
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="voice"
+            id="tab-voice"
+            tabindex="-1"
+          >
+            Voice drill
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="events"
+            id="tab-events"
+            tabindex="-1"
+          >
+            Activity
+          </button>
+        </div>
+        <section id="control" class="panel" role="tabpanel" aria-labelledby="tab-control">
+          <div class="split">
+            <div>
+              <p class="overline" id="robot-kind">Robot access</p>
+              <h2 id="robot-name">Robot control</h2>
+              <p id="control-intro">Select a fleet location.</p>
+            </div>
+            <div class="control-tools">
+              <button class="action" type="button" id="challenge" disabled>
+                Send robot access code
+              </button>
+              <form id="verify" hidden>
+                <label for="otp">Six-digit robot code</label>
+                <div class="inline">
+                  <input
+                    id="otp"
+                    inputmode="numeric"
+                    type="text"
+                    autocomplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxlength="6"
+                    required
+                  /><button class="action">Verify robot</button>
+                </div>
+              </form>
+              <div id="granted" hidden>
+                <a class="action" href="/console" id="console-link">Open robot console ↗</a
+                ><button type="button" class="action" id="sim-connect" hidden>
+                  Connect simulator controls
+                </button>
+              </div>
+              <button type="button" id="disconnect" class="plain" hidden>
+                Release robot access
+              </button>
+              <p class="notice" id="access-status" role="status"></p>
+            </div>
+          </div>
+          <section id="station-sample" hidden aria-label="Measured station position">
+            <h3>Measured robot position</h3>
+            <p class="coordinate-readout" id="station-axes"></p>
+            <small>Gateway frame · <time id="station-time"></time></small>
+          </section>
+          <section id="native-tracking" hidden aria-label="Station tracking estimates">
+            <h3>Station tracking estimates</h3>
+            <div id="native-sources"></div>
+          </section>
+          <div id="sim-panel" hidden>
+            <h3>Simulated movement</h3>
+            <p>Hold a direction to move. Release it to stop.</p>
+            <div class="pad" id="pad" aria-label="Practice movement pad">
+              <button type="button" data-drive="1,0,0">Forward ↑</button
+              ><button type="button" data-drive="0,1,0">Left ←</button
+              ><button type="button" id="sim-stop">Stop</button>
+              <button type="button" data-drive="0,-1,0">Right →</button
+              ><button type="button" data-drive="-1,0,0">Back ↓</button>
+              <button type="button" data-drive="0,0,1">Turn left</button
+              ><button type="button" data-drive="0,0,-1">Turn right</button>
+            </div>
+          </div>
+        </section>
+        <section id="venue" class="panel" role="tabpanel" aria-labelledby="tab-venue" hidden>
+          <div class="section-head">
+            <div>
+              <p class="overline">Tavily</p>
+              <h2>Public venue references</h2>
+              <p>
+                Find published visitor maps, access information and recent notices for
+                <strong class="where">the selected site</strong>. Confirm current conditions on
+                site.
+              </p>
+            </div>
+            <button id="lookup" class="action">Search venue</button>
+          </div>
+          <p class="notice" id="research-status" role="status"></p>
+          <ol id="sources" class="sources"></ol>
+        </section>
+        <section id="brief" class="panel" role="tabpanel" aria-labelledby="tab-brief" hidden>
+          <div class="section-head">
+            <div>
+              <p class="overline">Gemini</p>
+              <h2>Logistics handoff</h2>
+              <p>Combine recent mission events and venue references with a staged observation.</p>
+            </div>
+          </div>
+          <article class="shared-handoff" aria-labelledby="approved-title">
+            <h3 id="approved-title">Approved mission handoff</h3>
+            <p id="approval-state">Loading the mission record…</p>
+            <div id="approved-result"></div>
+          </article>
+          <form id="brief-form" class="form-stack">
+            <label for="observation">Exercise observation <small>(optional)</small></label
+            ><textarea
+              id="observation"
+              rows="2"
+              maxlength="400"
+              placeholder="Which entrance or supply label did you observe?"
+            ></textarea>
+            <label for="frame"
+              >Sign or equipment photo <small>(optional JPEG, up to 1 MB)</small></label
+            ><input id="frame" type="file" accept="image/jpeg" />
+            <label class="check"
+              ><input type="checkbox" id="brief-consent" required /><span
+                >I agree to send these exercise inputs to Gemini. They contain no patient
+                information.</span
+              ></label
+            >
+            <button class="action" id="build-brief">Generate handoff</button>
+          </form>
+          <p id="brief-status" class="notice" role="status"></p>
+          <div id="brief-result"></div>
+          <button id="approve-brief" type="button" class="action" hidden>
+            Approve for this mission
+          </button>
+        </section>
+        <section id="voice" class="panel" role="tabpanel" aria-labelledby="tab-voice" hidden>
+          <p class="overline">Gradium</p>
+          <h2>Voice rehearsal</h2>
+          <p>
+            Practice a nonemergency equipment or location read-back using this device’s microphone
+            and speaker.
+          </p>
+          <button id="voice-access" type="button" class="plain">Verify robot access</button>
+          <fieldset id="voice-inputs" class="form-stack" disabled>
+            <legend class="sr-only">Exercise speech</legend>
+            <label for="role">Exercise role</label
+            ><select id="role">
+              <option>Volunteer</option>
+              <option>Patient actor</option>
+              <option>Medic</option>
+            </select>
+            <p id="role-help"></p>
+            <label class="check"
+              ><input type="checkbox" id="voice-consent" /><span
+                >I agree to send short practice audio and read-back text to Gradium. Everyone
+                speaking has agreed.</span
+              ></label
+            >
+            <button type="button" id="capture" class="action" disabled>Record exercise turn</button>
+            <label for="readback">Read-back text</label
+            ><textarea
+              id="readback"
+              rows="2"
+              maxlength="350"
+              placeholder="Use the labeled west entrance."
+            ></textarea>
+            <div class="voice-actions">
+              <button type="button" id="speak" disabled>Play AI read-back</button
+              ><button type="button" id="patient-prompt" hidden>Speak audio check prompt</button
+              ><button type="button" id="preview-intent">Preview exercise action</button>
+            </div>
+            <div id="candidate" hidden>
+              <p id="candidate-description"></p>
+              <button type="button" id="apply-intent">Apply</button>
+            </div>
+          </fieldset>
+          <p class="notice" id="voice-status" role="status"></p>
+        </section>
+        <section id="events" class="panel" role="tabpanel" aria-labelledby="tab-events" hidden>
+          <div class="section-head">
+            <div>
+              <p class="overline">Mission telemetry</p>
+              <h2>Activity timeline</h2>
+            </div>
+            <button type="button" id="refresh">Refresh</button>
+          </div>
+          <p class="mission-code">Mission ID <code id="mission-id"></code></p>
+          <p id="export-status"></p>
+          <ol id="event-list" class="event-list"></ol>
+          <h3 class="trials-title">Mission trials</h3>
+          <p class="notice" id="trials-status" role="status"></p>
+          <div id="trials-list"></div>
+        </section>
+      </section>
+      <noscript>Enable JavaScript to select a site and operate the fleet console.</noscript>
+    </main>
+  </body>
+</html>

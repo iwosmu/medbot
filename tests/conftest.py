@@ -1,20 +1,27 @@
-"""For every test: medbot's default data folder is a scratch one.
-
-`medbot` with no --data-dir writes to ~/medbot-data/missions, the
-operator's real mission log. A test that started medbot so (the kill -9
-test of the watchdog did) left a "mission.started" there at every run of
-the suite. Each test gives its own --data-dir; this is for the one that
-forgets: MEDBOT_DATA_DIR is the default then, here and in every process a
-test starts.
-"""
-
-import os
+"""Use scratch mission storage and a fresh enrolled medic for each authentication test."""
 
 import pytest
+
+from medic_gateway import MedicAccount, credentials
 
 
 @pytest.fixture(scope="session", autouse=True)
 def default_data_dir_is_a_scratch_folder(tmp_path_factory):
-    os.environ["MEDBOT_DATA_DIR"] = str(tmp_path_factory.mktemp("default-data-dir"))
-    yield
-    del os.environ["MEDBOT_DATA_DIR"]
+    # Child processes inherit these settings too, including watchdog and folder-lock tests.
+    scratch = tmp_path_factory.mktemp("default-data-dir")
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("MEDBOT_DATA_DIR", str(scratch / "missions"))
+        env.setenv("MEDBOT_EVENTS_DB", str(scratch / "fleet.sqlite"))
+        env.setenv("MEDBOT_CLIPS_DIR", "")
+        env.setenv("CLICKHOUSE_URL", "")
+        yield
+
+
+@pytest.fixture(scope="session")
+def medic_credentials():
+    return credentials()
+
+
+@pytest.fixture
+def enrolled_medic(medic_credentials):
+    return MedicAccount(*medic_credentials)

@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import secrets
+from unittest.mock import patch
 import signal
 import socket
 import subprocess
@@ -10,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-import pytest
+import httpx
 import websockets.sync.client as ws_client
 
 from medbot.lite3 import Lite3Link, command
@@ -44,6 +46,24 @@ def free_port(kind=socket.SOCK_DGRAM) -> int:
         return s.getsockname()[1]
 
 
+def _serve_test_gateway():
+    """Run the normal gateway CLI with a private, local SMS inbox for this test."""
+    from medic_gateway import MedicAccount
+    from medbot.__main__ import main
+    from medbot.fleet_auth import FleetAuth, hash_password
+
+    class FileInbox(MedicAccount):
+        async def start(self, phone):
+            request_id = await super().start(phone)
+            Path(os.environ["TEST_SMS_INBOX"]).write_text(self.latest)
+            return request_id
+
+    password = os.environ.pop("TEST_MEDIC_PASSWORD")
+    account = FileInbox(password, hash_password(password))
+    with patch.object(FleetAuth, "from_env", return_value=account.auth):
+        main()
+
+
 def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot(tmp_path):
     """medbot dies without a word: its own dead-man cannot run. The watchdog must stop the robot."""
     controller = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -53,16 +73,27 @@ def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot(tmp_path):
     dog = subprocess.Popen([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"),
                             "--listen", f"127.0.0.1:{relay_port}", "--controller", f"127.0.0.1:{controller.getsockname()[1]}",
                             "--timeout-ms", "500"])  # fmt: skip
-    # Its own data folder: this medbot starts for real, and with none it wrote "mission.started" into the operator's log at every run.
-    bot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay_port}",
-                            "--port", str(page_port), "--no-video", "--data-dir", str(tmp_path)], env={**os.environ, "PYTHONUNBUFFERED": "1"})  # fmt: skip
+    password = secrets.token_urlsafe(24)
+    inbox = tmp_path / "sms"
+    env = {**os.environ, "TEST_MEDIC_PASSWORD": password, "TEST_SMS_INBOX": str(inbox),
+           "MEDBOT_EVENTS_DB": str(tmp_path / "events.db"), "CLICKHOUSE_URL": "", "MEDBOT_CLIPS_DIR": ""}
+    bot = subprocess.Popen([sys.executable, __file__, "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay_port}",
+                            "--port", str(page_port), "--no-video", "--data-dir", str(tmp_path)], env=env)  # fmt: skip
     try:
-        for _ in range(100):
-            try:
-                ws = ws_client.connect(f"ws://127.0.0.1:{page_port}/ws/drive", legacy=True)
-                break
-            except OSError:
-                time.sleep(0.1)
+        with httpx.Client(base_url=f"http://127.0.0.1:{page_port}", trust_env=False) as client:
+            for _ in range(100):
+                try:
+                    client.get("/login").raise_for_status()
+                    break
+                except httpx.ConnectError:
+                    time.sleep(0.1)
+            client.post("/api/auth/login", json={"username": "medic", "password": password}).raise_for_status()
+            client.post("/api/auth/login/verify", json={"code": inbox.read_text()}).raise_for_status()
+            client.post("/api/auth/robots/cerber/challenge").raise_for_status()
+            client.post("/api/auth/robots/cerber/verify", json={"code": inbox.read_text()}).raise_for_status()
+            cookie = client.build_request("GET", "/").headers["cookie"]
+        ws = ws_client.connect(f"ws://127.0.0.1:{page_port}/ws/drive", legacy=True,
+                               additional_headers={"Cookie": cookie}, proxy=None)
         assert json.loads(ws.recv())["t"] == "hello"
         for _ in range(5):
             ws.send(json.dumps({"t": "cmd", "vx": 0.5, "vy": 0, "yaw": 0}))
@@ -81,9 +112,14 @@ def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot(tmp_path):
                 break
         assert stop_at is not None, "the watchdog sent no stop"
         assert stop_at - killed < 0.8  # 500 ms timeout plus scheduling
-        assert wd.VELOCITY.pack(wd.VX, 8, 1, 0.3) in got  # it walked through the watchdog first
+        assert wd.VELOCITY.pack(wd.VX, 8, 1, 0.15) in got  # it walked through the watchdog first
     finally:
         bot.kill()
+        bot.wait(3)
         dog.send_signal(signal.SIGTERM)
         dog.wait(3)
         controller.close()
+
+
+if __name__ == "__main__":
+    _serve_test_gateway()

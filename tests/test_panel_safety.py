@@ -5,7 +5,7 @@ things must hold whatever is built on it later:
 
   1. the page never opens /ws/drive: everything the page loads is read here;
   2. a whole session of twin commands sends the robot no datagram;
-  3. the drive page (/) still drives with the panel open in another tab;
+  3. the drive page (/console) still drives with the panel open in another tab;
   4. every route that changes anything refuses a wrong Origin, and a wrong Host.
 
 The robot here is a UDP socket on this laptop, as scripts/fake-robot.py is.
@@ -22,9 +22,9 @@ from pathlib import Path
 import pytest
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 from starlette.websockets import WebSocketDisconnect
 
-from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 
 from test_twin_proof import house, write_map
@@ -79,7 +79,7 @@ def made(robot, tmp_path):
     """medbot with the house map, its robot the fake one, in auto mode as on Cerber: every command would be heard."""
     link = Lite3Link("127.0.0.1", robot.port, FullStick(0.6, 0.3, 1.0), auto_mode=True)
     # A long dead-man: these tests count datagrams, and a stop by itself would be one more.
-    return create_app(link, "rtsp://127.0.0.1:1/x", 8000, deadman_s=60, spawn_video=False, map_file=write_map(tmp_path, house()), data_dir=tmp_path / "missions")
+    return create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, deadman_s=60, spawn_video=False, map_file=write_map(tmp_path, house()), data_dir=tmp_path / "missions")
 
 
 def until(ws, kind: str, limit: int = 400) -> dict:
@@ -129,7 +129,7 @@ def everything_the_page_loads(client: TestClient) -> dict[str, str]:
 
 
 def test_the_page_never_opens_the_drive_socket(made):
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE) as client:
         loaded = everything_the_page_loads(client)
     # The whole page was read: the menu, the scene, the robot and three.js are all reached from main.js.
     for part in ("main.js", "api.js", "state.js", "menu/index.js", "scene/index.js", "robot/index.js", "vendor/three/three.module.js"):
@@ -140,8 +140,18 @@ def test_the_page_never_opens_the_drive_socket(made):
         for never in DRIVE_ADDRESSES:
             assert never not in code, f"{address} names {never}"
         assert "/vendor/" in address or not re.search(r"https?://", code), f"{address} names the network"
-        # Every address of this server the page names is one of the panel's own.
-        for named in re.findall(r"""["'`](/(?:api|ws|whep)\b[^"'`?]*)""", code):
+        # Site selection can read fleet/session state and release a departing site's grant.
+        # Replace only that exact dynamic URL; any other /api/auth/robots/ use is still checked.
+        panel_code = code
+        if address == "/static/panel/fleet-panel.js":
+            panel_code = re.sub(
+                r'"/api/auth/robots/"\s*\+\s*encodeURIComponent\(id\)\s*\+\s*"/disconnect"',
+                '"disconnect"',
+                code,
+            )
+        for named in re.findall(r"""["'`](/(?:api|ws|whep)\b[^"'`?]*)""", panel_code):
+            if address == "/static/panel/fleet-panel.js" and named in {"/api/fleet", "/api/auth/status"}:
+                continue
             assert named.startswith(PANEL_ADDRESSES), f"{address} asks for {named}"
         # Other ways out of a page: none is used.
         for way in ("EventSource", "sendBeacon", "RTCPeerConnection", "XMLHttpRequest"):
@@ -156,11 +166,11 @@ def test_the_page_never_opens_the_drive_socket(made):
 
 def test_a_session_of_twin_commands_sends_the_robot_nothing(made, robot):
     link, driver = made.state.driver.link, made.state.driver
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         # What the page does when it opens.
         for read in ("/panel", "/api/map", "/api/map/cells", "/api/map/cloud", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/api/twin/state", "/api/twin/walkable"):
             assert client.get(read).status_code == 200, read
-        with client.websocket_connect("/ws/twin", headers=HOST) as tab:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as tab:
             assert until(tab, "hello")["v"] == 1
             # A walk, faster, replaced, refused, stopped; a teleport; a walk to its end.
             tab.send_json({"t": "scale", "value": 8})
@@ -210,18 +220,18 @@ def test_the_drive_page_works_with_the_panel_open(made, robot):
     driver, hub = made.state.driver, made.state.twin_hub
     walk = ["heartbeat#1", "auto-mode", "vx=+0.300", "vy=+0.000", "yaw(-)=-0.000"]
     stop = ["vx=+0.000", "vy=+0.000", "yaw(-)=-0.000"] * 3 + ["MANUAL-MODE"]
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         # The panel in two tabs, its twin walking.
-        with client.websocket_connect("/ws/twin", headers=HOST) as panel, client.websocket_connect("/ws/twin", headers=HOST) as second:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as panel, client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as second:
             until(panel, "hello"), until(second, "hello")
             panel.send_json({"t": "goto", "id": 1, "x": 4.0, "y": 3.0})
             assert until(panel, "path")["id"] == 1 and until(second, "path")["id"] == 1  # every tab hears the walk
             assert driver.owner is None  # the panel's sockets are not the driver's
 
             # The drive page opens: it is there, it gets the drive, its keys reach the robot.
-            page = client.get("/")
+            page = client.get("/console")
             assert page.status_code == 200 and "/static/app.js" in page.text and 'href="/panel"' in page.text
-            with client.websocket_connect("/ws/drive", headers=HOST) as drive:
+            with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as drive:
                 assert drive.receive_json()["t"] == "hello"  # not closed with 4409: no other tab drives
                 assert driver.owner is not None
                 drive.send_json({"t": "cmd", "vx": 0.5, "vy": 0, "yaw": 0})
@@ -254,7 +264,8 @@ def test_the_drive_page_works_with_the_panel_open(made, robot):
             while driver.owner is not None and time.monotonic() < deadline:
                 time.sleep(0.01)
             assert driver.owner is None
-            with client.websocket_connect("/ws/drive", headers=HOST) as again:
+            made.state.test_medic.connect(client, "cerber")  # a fresh drive connection needs its own SMS grant
+            with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as again:
                 assert again.receive_json()["t"] == "hello"
         assert robot.heard() == []
 
@@ -268,11 +279,11 @@ def test_every_changing_route_refuses_a_wrong_origin(made, robot):
     sockets = [r.path for r in made.routes if isinstance(r, APIWebSocketRoute)]
     panel = {("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"),
              ("POST", "/api/incidents"), ("PATCH", "/api/incidents/{id}"), ("DELETE", "/api/incidents/{id}")}  # fmt: skip
-    assert panel <= set(routes) and {"/ws/twin", "/ws/drive"} == set(sockets), (routes, sockets)
+    assert panel <= set(routes) and {"/ws/twin", "/ws/drive"} <= set(sockets), (routes, sockets)
     # A body each of them would take from its own page.
     bodies = {"/api/twin/goto": {"x": 4.0, "y": 3.0}, "/api/twin/teleport": {"x": 3.0, "y": 3.0, "yaw": 1.0}, "/api/incidents": {"type": "fire", "x": 2.0, "y": 2.0}, "/api/incidents/{id}": {"name": "taken over", "status": "false_alarm"}}
     driver, hub = made.state.driver, made.state.twin_hub
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         fire = client.post("/api/incidents", json={"type": "fire", "x": 1.0, "y": 1.0, "name": "Fire 1"}).json()
 
         def facts() -> tuple:
@@ -281,13 +292,13 @@ def test_every_changing_route_refuses_a_wrong_origin(made, robot):
 
         before = facts()
         for method, path in routes:
-            address = path.replace("{id}", fire["id"]).replace("{session}", "0" * 8)
+            address = path.replace("{robot_id}", "cerber").replace("{id}", fire["id"]).replace("{session}", "0" * 8)
             for wrong in EVIL:
                 r = client.request(method, address, json=bodies.get(path), headers=wrong)
                 assert r.status_code == 403 and r.json() == {"detail": "wrong host or origin"}, (method, path, wrong)
         for path in sockets:
             for wrong in ({**HOST, **EVIL[0]}, EVIL[1]):
-                with client.websocket_connect(path, headers=wrong) as ws:
+                with client.websocket_connect("ws://127.0.0.1:8000" + path.replace("{robot_id}", "cerber"), headers=wrong) as ws:
                     with pytest.raises(WebSocketDisconnect) as e:
                         ws.receive_json()
                     assert e.value.code == 4403, path

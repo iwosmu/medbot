@@ -8,9 +8,8 @@ import time
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 
-from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.twin import params
 from medbot.twin.grid import Grid
@@ -253,7 +252,7 @@ def test_tags_that_cannot_be_read_leave_the_known_ones_in_force():
 
 def test_through_the_server_a_blocked_path_tag_closes_the_door_until_it_is_resolved(tmp_path):
     link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
-    made = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=write_map(tmp_path, house()), data_dir=tmp_path / "data")
+    made = create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=write_map(tmp_path, house()), data_dir=tmp_path / "data")
 
     def soon(done):
         end = time.monotonic() + 5.0
@@ -261,7 +260,7 @@ def test_through_the_server_a_blocked_path_tag_closes_the_door_until_it_is_resol
             assert time.monotonic() < end, "it did not happen in time"
             time.sleep(0.02)
 
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         rev = client.get("/api/twin/state").json()["walkable_rev"]
         assert client.post("/api/twin/goto", json={"x": 4.0, "y": 3.0}).json()["t"] == "path"
         tag = client.post("/api/incidents", json={"type": "blocked", "x": 2.05, "y": 1.5}).json()

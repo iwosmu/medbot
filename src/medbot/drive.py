@@ -42,6 +42,14 @@ def _stick(v) -> float:
     return max(-1.0, min(1.0, f))
 
 
+def _notify(observer, *args, **kwargs) -> None:
+    if observer is not None:
+        try:
+            observer(*args, **kwargs)
+        except Exception:
+            log.exception("drive telemetry observer failed")
+
+
 class Driver:
     def __init__(self, link: Lite3Link, deadman_s: float = 0.3, tick_s: float = 0.05):
         self.link = link
@@ -53,6 +61,9 @@ class Driver:
         self._last_cmd = 0.0
         self._posture_at: float | None = None
         self._task: asyncio.Task | None = None
+        self.on_deadman = None
+        self.on_relay_change = None
+        self.on_auto_event = None
         self._auto: tuple[object, object] | None = None  # (token, on_cancel) of the autopilot that drives
 
     @property
@@ -71,15 +82,21 @@ class Driver:
             return None
         token = object()
         self._auto = (token, on_cancel)
+        _notify(self.on_auto_event, "navigation_engaged")
         return token
 
     def auto_command(self, token: object, vx, vy, yaw) -> bool:
         """Sticks from the autopilot. Nothing is sent for a dead token."""
         if self._auto is None or self._auto[0] is not token:
             return False
-        self.link_ok = self.link.send(_stick(vx), _stick(vy), _stick(yaw))
-        self.applied = (_stick(vx), _stick(vy), _stick(yaw)) if self.link_ok else None
+        sticks = (_stick(vx), _stick(vy), _stick(yaw))
+        self.link_ok = self.link.send(*sticks)
+        self.applied = sticks if self.link_ok else None
         self._last_cmd = time.monotonic()  # so the dead-man covers the autopilot too
+        if self.link_ok:
+            _notify(self.on_auto_event, "navigation_commanded", vx=sticks[0], vy=sticks[1], yaw=sticks[2])
+        else:
+            _notify(self.on_auto_event, "navigation_write_failed")
         return self.link_ok
 
     def release(self, token: object) -> bool:
@@ -89,6 +106,7 @@ class Driver:
         self._auto = None
         self.applied = None
         self.link_ok = self.link.stop()
+        _notify(self.on_auto_event, "navigation_released")
         return self.link_ok
 
     def _cancel_auto(self, why: str) -> bool:
@@ -101,6 +119,7 @@ class Driver:
             on_cancel(why)
         except Exception:  # the autopilot's own trouble must never keep the stop from going out
             log.exception("the autopilot's cancel callback failed (%s); the stop goes out anyway", why)
+        _notify(self.on_auto_event, "navigation_cancelled")
         return True
 
     @property
@@ -171,6 +190,7 @@ class Driver:
 
     async def _watch(self) -> None:
         next_ping = 0.0
+        relay_state = None
         while True:
             await asyncio.sleep(self.tick_s)
             try:
@@ -178,8 +198,15 @@ class Driver:
                 if self.moving and now - self._last_cmd > self.deadman_s:
                     self._cancel_auto("the dead-man: no command in time")
                     self.stop()
-                if self.link.relay and not self.moving and now >= next_ping:
+                    _notify(self.on_deadman)
+                if self.link.relay and now >= next_ping:
                     next_ping = now + 0.5
-                    self.link.ping()  # so the page shows whether the robot side answers
+                    if not self.moving:
+                        self.link.ping()  # so the page shows whether the robot side answers
+                    if self.on_relay_change is not None:
+                        heard = self.link.heard
+                        if heard != relay_state:
+                            _notify(self.on_relay_change, "relay_heard" if heard else "relay_stale")
+                            relay_state = heard
             except Exception:  # one bad tick must not end the dead-man for the rest of the run
                 log.exception("dead-man tick failed; it keeps watching")

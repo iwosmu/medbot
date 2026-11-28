@@ -16,10 +16,9 @@ import time
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 
 from medbot import phonepose as pp
-from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.nav import odom as od
 from medbot.nav.phone import PhoneMount, encode
@@ -271,13 +270,13 @@ class Clock:
 
 def app(robot=None, phone=None):
     link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
-    return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, phone=phone, robot=robot)
+    return create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, phone=phone, robot=robot)
 
 
 def test_the_api_block_and_the_operators_click():
     clock = Clock()
     robot = od.RobotOdom(clock=clock)
-    with TestClient(app(robot), base_url=BASE) as client:
+    with medic_client(app(robot), base_url=BASE, control=True) as client:
         block = client.get("/api/pose").json()["robot"]
         assert block["state"] == "none" and block["pose"] is None and block["source"] is None
         for r in ROWS[:STAND]:
@@ -307,7 +306,7 @@ def test_from_the_phone_over_the_route():
     clock = Clock(1000.0)
     phone = pp.PhonePose(pp.listen("127.0.0.1:0"), clock=clock)
     robot = od.RobotOdom(clock=clock)
-    with TestClient(app(robot, phone), base_url=BASE) as client:
+    with medic_client(app(robot, phone), base_url=BASE, control=True) as client:
         for r in ROWS:
             robot.feed(json.dumps(r), 1000.0 + t(r) - t(ROWS[-1]))
         phone.tracker = phone_tracker(Pose2D(3.0, 1.0, 1.0), 1000.0)
@@ -317,7 +316,7 @@ def test_from_the_phone_over_the_route():
 
 
 def test_without_the_option_there_is_no_robot():
-    with TestClient(app(), base_url=BASE) as client:
+    with medic_client(app(), base_url=BASE, control=True) as client:
         assert client.get("/api/pose").json()["robot"] is None
         assert client.post("/api/pose/robot/alignment", json={"x": 0, "y": 0, "heading": 0}).status_code == 404
 

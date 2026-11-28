@@ -29,9 +29,9 @@ What listens on which address:
 
 | Program | Address | Who can reach it | Why |
 |---|---|---|---|
-| medbot web server and drive WebSocket | `127.0.0.1:8000` (`--port`) | this laptop only | No login. Every route that can move the robot checks Host and Origin, so another web page in this browser cannot drive it. |
+| medbot web server and drive WebSocket | `127.0.0.1:8000` (`--port`) | this laptop only | The enrolled medic signs in using a password and a Vonage SMS code. A second challenge unlocks one robot. The gateway rechecks the grant while driving and validates Host and Origin. |
 | medbot `--phone-pose` | UDP `0.0.0.0:<port>` unless `HOST:PORT` is given | anyone on the wifi | The phone is another device on the wifi; it must reach the laptop. Since `fb45acf` it sends one small ack a second back to at most 4 senders whose poses decode. A spoofed pose buys at most one ack a second to the spoofed address for 10 minutes: a low-rate reflector, not an amplifier. **A pose never reaches the driver**: it moves the marker on the map, nothing else. The walk by itself (bench only, not wired into the app) does steer on the placed pose: once it is wired, a spoofed pose could steer a walk. |
-| MediaMTX (started by medbot) | RTSP `127.0.0.1:8554`, WebRTC `127.0.0.1:8889`, API `127.0.0.1:9997`; WebRTC media UDP `:8189` | loopback; the media port on every interface | Its users are allowed from `127.0.0.1` and `::1` only. The media port needs a session's ICE credentials. |
+| MediaMTX (started by medbot) | RTSP `127.0.0.1:8554`, WebRTC `127.0.0.1:8889`, API `127.0.0.1:9997`; WebRTC media UDP `:8189` | loopback; the media port on every interface | The gateway authenticates its camera reader and API requests with a fresh private credential on loopback. The media port needs a session's ICE credentials. |
 | Watchdog, on the robot | UDP `0.0.0.0:43990` | anyone on the wifi | medbot on the laptop sends to it. |
 | Report relay, on the robot | UDP `127.0.0.1:43897` in; subscribe on `0.0.0.0:43899` | anyone on the wifi can subscribe | The reports are not secret from the wifi. Since this pass, a subscribed laptop keeps them until it stops asking. |
 | Walking bench (`medbot.nav`) | UDP `0.0.0.0` for reports and phone poses | anyone on the wifi | Bench only; not started by medbot's page. |
@@ -39,8 +39,7 @@ What listens on which address:
 
 When the operator works from another place (#3, #12), medbot must listen
 beyond loopback. Then it needs TLS (the page already uses `wss` when it is
-served over `https`), a login, and the Host/Origin list made from the real
-address. None of that exists yet.
+served over `https`) and a Host/Origin list made from the deployed address. The medic login here runs on a single loopback gateway.
 
 ## What was scanned, with which tool
 

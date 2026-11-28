@@ -1,0 +1,329 @@
+"""The assembled HTTP and WebSocket boundaries, with no network or robot attached."""
+
+import json
+import secrets
+import sqlite3
+from datetime import UTC, datetime
+from contextlib import contextmanager
+from threading import Event
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from medbot.app import create_app
+from medbot.fleet import PRIMARY
+from medbot.fleet_events import FleetRecorder
+from medbot.fleet_sites import SITES, SimulatedLink
+from medbot import fleet_partners
+
+BASE = "http://127.0.0.1:8000"
+SOCKET = "ws://127.0.0.1:8000"
+SIM = next(site.robot_id for site in SITES.values() if site.simulated)
+WRONG = next(
+    site.robot_id for site in SITES.values() if site.simulated and site.robot_id != SIM
+)
+
+
+class TestLink(SimulatedLink):
+    __test__ = False
+
+    def __init__(self):
+        super().__init__()
+        self.command_received = Event()
+        self.stopped = Event()
+        self.commands = []
+
+    def send(self, vx, vy, yaw):
+        self.commands.append((vx, vy, yaw))
+        if (vx, vy, yaw) != (0, 0, 0):
+            self.command_received.set()
+        return super().send(vx, vy, yaw)
+
+    def stop(self):
+        self.stopped.set()
+        return super().stop()
+
+
+@contextmanager
+def assembled(account, db):
+    link = TestLink()
+    recorder = FleetRecorder(db)
+    app = create_app(
+        link,
+        "rtsp://127.0.0.1:1/test",
+        8000,
+        spawn_video=False,
+        deadman_s=10,
+        auth=account.auth,
+        recorder=recorder,
+    )
+    with TestClient(
+        app, base_url=BASE, follow_redirects=False, client=("127.0.0.1", 49001)
+    ) as client:
+        yield app, client, link
+
+
+def denied_socket(client, path):
+    with client.websocket_connect(SOCKET + path) as ws:
+        with pytest.raises(WebSocketDisconnect) as refused:
+            ws.receive_json()
+    assert refused.value.code == 4403
+
+
+def test_login_and_robot_gate_cover_native_and_fleet_entry_points(
+    enrolled_medic, tmp_path
+):
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (app, client, link):
+        for path in ("/", "/workspace", "/console", "/static/index.html"):
+            r = client.get(path, headers={"Accept": "text/html"})
+            assert r.status_code == 303 and r.headers["location"] == "/login"
+        for path in ("/api/status", "/api/fleet", "/static/app.js"):
+            assert client.get(path).status_code == 401
+        assert client.post("/whep").status_code == 401
+        assert client.get("/login").status_code == 200
+        assert client.get("/static/fleet-login.js").status_code == 200
+        assert client.get("/static/fleet-login.css").status_code == 200
+        denied_socket(client, "/ws/drive")
+        enrolled_medic.login(client)
+        assert {s["robot_id"] for s in client.get("/api/fleet").json()["sites"]} == set(
+            SITES
+        )
+        assert client.get("/console").status_code == 403
+        assert client.post("/api/stand-sit").status_code == 403
+        enrolled_medic.connect(client, SIM)
+        denied_socket(client, "/ws/drive")
+        denied_socket(client, f"/ws/fleet/{WRONG}/drive")
+        assert client.post("/whep").status_code == 403
+        assert client.post(f"/api/fleet/{WRONG}/stop").status_code == 403
+        with client.websocket_connect(f"{SOCKET}/ws/fleet/{SIM}/drive") as ws:
+            assert ws.receive_json()["t"] == "hello"
+            with client.websocket_connect(f"{SOCKET}/ws/fleet/{SIM}/drive") as second:
+                with pytest.raises(WebSocketDisconnect) as busy:
+                    second.receive_json()
+                assert busy.value.code == 4409
+            ws.send_json({"t": "cmd", "vx": 1, "vy": 0, "yaw": 0})
+            # A rejected subsequent message provides a round-trip barrier.
+            ws.send_json({"t": "unknown"})
+            assert ws.receive_json()["t"] == "rejected"
+            assert app.state.fleet.drivers[SIM].moving
+        assert link.commands == []
+        denied_socket(client, f"/ws/fleet/{SIM}/drive")
+
+
+@pytest.mark.parametrize("revoke", ["disconnect", "logout"])
+def test_revoking_control_stops_an_open_native_drive_socket(
+    enrolled_medic, tmp_path, revoke
+):
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (_app, client, link):
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, PRIMARY)
+        with client.websocket_connect(SOCKET + "/ws/drive") as ws:
+            assert ws.receive_json()["t"] == "hello"
+            ws.send_json({"t": "cmd", "vx": 0.4, "vy": 0, "yaw": 0})
+            assert link.command_received.wait(1)
+            endpoint = (
+                "/api/auth/logout"
+                if revoke == "logout"
+                else f"/api/auth/robots/{PRIMARY}/disconnect"
+            )
+            assert client.post(endpoint).status_code == 200
+            # This is well before the test's ten-second dead-man timeout.
+            assert link.stopped.wait(2)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_json()
+            assert closed.value.code == 4403
+        denied_socket(client, "/ws/drive")
+        assert link.commands == [(0.4, 0, 0), (0, 0, 0)]
+
+
+def test_research_then_brief_uses_live_events_and_keeps_typed_history(
+    enrolled_medic, tmp_path, monkeypatch
+):
+    source = {
+        "id": "S1",
+        "title": "Official park map",
+        "url": "https://example.org/park",
+        "snippet": "The visitor centre is next to the gate.",
+        "kind": "possible visitor map",
+    }
+    observation = "The test participant reports a closed gate."
+
+    async def search(venue):
+        return {"sources": [source], "venue": venue}
+
+    async def generate(venue, observations, sources, *, image_jpeg=None):
+        assert (
+            venue == SITES[SIM].location and sources == [source] and image_jpeg is None
+        )
+        assert len(observations) <= 12 and observation in observations
+        assert any("drive_commanded" in event for event in observations)
+        return {
+            "summary": "Verify the gate.",
+            "unknowns": ["Current access"],
+            "source_ids": ["S1"],
+        }
+
+    monkeypatch.setattr(fleet_partners, "search_venue", search)
+    monkeypatch.setattr(fleet_partners, "logistics_brief", generate)
+    db = tmp_path / "events.sqlite"
+    with assembled(enrolled_medic, db) as (app, client, _link):
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, SIM)
+        assert client.post(f"/api/fleet/{SIM}/research").json()["sources"] == [source]
+        with client.websocket_connect(f"{SOCKET}/ws/fleet/{SIM}/drive") as ws:
+            assert ws.receive_json()["t"] == "hello"
+            for _ in range(15):
+                ws.send_json({"t": "cmd", "vx": 0.25, "vy": 0, "yaw": -0.5})
+            ws.send_json({"t": "unknown"})
+            assert ws.receive_json()["t"] == "rejected"
+            endpoint = f"/api/fleet/{SIM}/brief"
+            assert (
+                client.post(endpoint, json={"observation": observation}).status_code
+                == 400
+            )
+            r = client.post(
+                endpoint, json={"observation": observation, "drill_consent": True}
+            )
+            assert r.status_code == 200 and r.json()["source_ids"] == ["S1"]
+            assert (
+                client.get(f"/api/fleet/{SIM}/overview").json()["approved_handoff"]
+                is None
+            )
+            accepted = client.post(
+                endpoint + "/approve", json={"draft_id": r.json()["draft_id"]}
+            )
+            assert accepted.status_code == 200
+        overview = client.get(f"/api/fleet/{SIM}/overview").json()
+        mission_id = overview["mission_id"]
+        assert overview["research"]["sources"] == [source]
+        assert overview["approved_handoff"]["sources"][0]["url"] == source["url"]
+
+    # Reopen the spool after application shutdown. Commands remain numeric, scoped and free of text.
+    with sqlite3.connect(db) as con:
+        events = [
+            json.loads(row[0])
+            for row in con.execute(
+                "SELECT body FROM events WHERE mission_id=? ORDER BY row_num",
+                (mission_id,),
+            )
+        ]
+    commands = [e for e in events if e["kind"] == "drive_commanded"]
+    assert len(commands) == 15
+    assert all(
+        e["robot_id"] == SIM and (e["vx"], e["vy"], e["yaw"]) == (0.25, 0.0, -0.5)
+        for e in commands
+    )
+    assert {
+        "reference_requested",
+        "reference_returned",
+        "handoff_ready",
+        "simulated_position",
+    } <= {e["kind"] for e in events}
+    assert observation not in json.dumps(events)
+
+
+def test_live_camera_ends_with_its_own_grant(enrolled_medic, tmp_path, monkeypatch):
+    closed = Event()
+
+    async def signal_media(method, session, body, headers):
+        if method == "POST":
+            return httpx.Response(
+                201,
+                content=b"description",
+                headers={"Location": "/cam/whep/demo-reader"},
+            )
+        assert method == "DELETE" and session == "demo-reader"
+        closed.set()
+        return httpx.Response(204)
+
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (app, client, _):
+        monkeypatch.setattr(app.state.fleet.video, "whep", signal_media)
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, PRIMARY)
+        session = client.post("/whep")
+        assert (
+            session.status_code == 201
+            and session.headers["Location"] == "/whep/demo-reader"
+        )
+        assert client.post(f"/api/auth/robots/{PRIMARY}/disconnect").is_success
+        assert client.patch("/whep/demo-reader").status_code == 403
+        assert closed.wait(timeout=2)
+        enrolled_medic.connect(client, PRIMARY)
+        assert client.patch("/whep/demo-reader").status_code == 404
+
+
+def test_station_measurement_and_trial_history_use_independent_credentials(
+    enrolled_medic, tmp_path, monkeypatch
+):
+    token = secrets.token_urlsafe(32)
+    monkeypatch.setenv("MEDBOT_STATION_POSE_TOKEN", token)
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (app, client, _):
+        mission = app.state.fleet.missions[PRIMARY]
+        headers = {"authorization": "Bearer " + token}
+        assert client.get("/api/fleet", headers=headers).status_code == 401
+        sample = {
+            "mission_id": mission,
+            "frame": "gateway",
+            "measured_at": datetime.now(UTC).isoformat(),
+            "x": 2.5,
+            "y": 3,
+            "z": 0,
+        }
+        assert (
+            client.post(
+                "/api/station/cerber/pose", headers=headers, json=sample
+            ).status_code
+            == 202
+        )
+        enrolled_medic.login(client)
+        overview = client.get("/api/fleet/cerber/overview").json()
+        assert overview["pose"] is None and overview["station_pose"]["x"] == 2.5
+        event = next(
+            row for row in overview["events"] if row["kind"] == "position_observed"
+        )
+        assert event["x"] is None and event["source"] == "station_pose"
+        trials = client.get("/api/fleet/cerber/trials").json()["trials"]
+        assert [row["mission_id"] for row in trials] == [mission] and trials[0][
+            "current"
+        ]
+        assert client.get("/static/index.html").status_code == 403
+
+
+def test_native_exercise_panel_separates_observation_from_control(enrolled_medic, tmp_path):
+    def receive_message(ws, kinds):
+        for _ in range(25):
+            frame = ws.receive_json()
+            if frame["t"] in kinds:
+                return frame
+        pytest.fail(f"Expected twin message from {kinds}")
+
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (_app, client, link):
+        for path in ("/panel", "/api/twin/state", "/api/map", "/api/pose", "/api/incidents", "/api/events"):
+            assert client.get(path).status_code == 401
+        denied_socket(client, "/ws/twin")
+        enrolled_medic.login(client)
+        for path in ("/panel", "/api/twin/state", "/api/map", "/api/pose", "/api/incidents", "/api/events"):
+            assert client.get(path).status_code == 200
+        note = client.post("/api/incidents", json={"type": "note", "x": 1, "y": 1})
+        assert note.status_code == 201
+        with client.websocket_connect(SOCKET + "/ws/twin") as observer:
+            assert observer.receive_json()["t"] == "hello"
+            assert observer.receive_json()["t"] == "state"
+            for path in ("/api/twin/goto", "/api/twin/teleport", "/api/twin/stop", "/api/pose/alignment"):
+                assert client.post(path, json={"x": 1, "y": 1}).status_code == 403
+            enrolled_medic.connect(client, SIM)
+            observer.send_json({"t": "goto", "id": 5, "x": 1, "y": 1})
+            frame = receive_message(observer, {"rejected"})
+            assert frame["t"] == "rejected" and frame["reason"] == "verify_robot"
+            enrolled_medic.connect(client, PRIMARY)
+            assert client.post("/api/twin/stop").json()["t"] == "stopped"
+            observer.send_json({"t": "goto", "id": 6, "x": 1, "y": 1})
+            frame = receive_message(observer, {"path", "rejected"})
+            assert frame["id"] == 6 and frame["reason"] == "no_map"
+            assert client.post("/api/auth/logout").is_success
+            with pytest.raises(WebSocketDisconnect) as closed:
+                receive_message(observer, set())
+            assert closed.value.code == 4403
+        assert link.commands == []

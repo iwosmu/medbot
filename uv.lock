@@ -500,13 +500,13 @@ dependencies = [
     { name = "pillow" },
     { name = "pyyaml" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
-    { name = "websockets" },
 ]
 localize = [
     { name = "numpy" },
@@ -527,13 +527,13 @@ requires-dist = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
+    { name = "websockets", specifier = ">=17.4" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24" },
-    { name = "websockets", specifier = ">=17.4" },
 ]
 localize = [
     { name = "numpy", specifier = ">=2" },

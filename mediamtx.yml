@@ -27,14 +27,10 @@ pprof: no
 playback: no
 
 authMethod: internal
-authInternalUsers:
-  - user: any
-    pass:
-    ips: ["127.0.0.1", "::1"]
-    permissions:
-      - action: publish
-      - action: read
-      - action: api
+# Standalone use denies all requests. MedBot sets one process-specific loopback
+# reader/API credential. Exclusive fake-camera mode also enables a local
+# publisher for just the synthetic test path. There is no anonymous viewer.
+authInternalUsers: []
 
 paths:
   # The robot's camera. Opened when the first viewer comes, closed after the last.

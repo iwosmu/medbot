@@ -4,9 +4,8 @@ import json
 import time
 
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 
-from medbot.app import create_app
 from medbot.lite3 import Lite3Link
 from test_drive import HOST, FakeCerber
 
@@ -20,7 +19,7 @@ def cerber():
 
 def app_for(cerber):
     link = Lite3Link("127.0.0.1", cerber.port, auto_mode=False)
-    return create_app(link, "rtsp://127.0.0.1:1/none", 8000, deadman_s=30.0, spawn_video=False)  # a long dead-man: it must not be what cancels
+    return create_enrolled_app(link, "rtsp://127.0.0.1:1/none", 8000, deadman_s=30.0, spawn_video=False)  # a long dead-man: it must not be what cancels
 
 
 def walking_goal(driver) -> list[str]:
@@ -46,7 +45,7 @@ ZEROS = [(320, 0.0), (325, 0.0), (321, -0.0)]
 
 def test_the_stop_route_a_command_a_stop_message_and_a_closed_socket_each_cancel_the_goal(cerber):
     app = app_for(cerber)
-    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+    with medic_client(app, base_url="http://127.0.0.1:8000", control=True) as client:
         driver = app.state.driver
 
         why = walking_goal(driver)
@@ -55,7 +54,7 @@ def test_the_stop_route_a_command_a_stop_message_and_a_closed_socket_each_cancel
         assert why == ["stop"] and not driver.moving and cerber.drain() == ZEROS * 3
         gone(driver, cerber)
 
-        with client.websocket_connect("/ws/drive", headers=HOST) as ws:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as ws:
             assert ws.receive_json()["t"] == "hello"
 
             why = walking_goal(driver)  # a goal runs while the tab is connected: the tab stays the owner
@@ -98,9 +97,9 @@ def test_the_stop_route_a_command_a_stop_message_and_a_closed_socket_each_cancel
 
 def test_a_goal_does_not_start_while_teleop_moves_the_robot(cerber):
     app = app_for(cerber)
-    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+    with medic_client(app, base_url="http://127.0.0.1:8000", control=True) as client:
         driver = app.state.driver
-        with client.websocket_connect("/ws/drive", headers=HOST) as ws:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as ws:
             ws.receive_json()
             ws.send_text(json.dumps({"t": "cmd", "vx": 1, "vy": 0, "yaw": 0}))
             ws.send_text(json.dumps({"t": "ping"}))

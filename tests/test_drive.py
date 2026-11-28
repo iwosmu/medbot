@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from medbot.app import create_app
+from medbot.fleet_events import FleetRecorder
 from medbot.drive import Driver, Moving, TooSoon
 from medbot.lite3 import FullStick, Lite3Link
 
@@ -95,12 +96,15 @@ async def test_bad_numbers_are_refused(cerber):
     assert cerber.drain()[0] == (320, 0.3)
 
 
-def test_socket_close_stops_and_second_tab_is_refused(cerber):
-    app = create_app(link_to(cerber), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+def test_socket_close_stops_and_second_tab_is_refused(cerber, enrolled_medic, tmp_path):
+    app = create_app(link_to(cerber), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False,
+                     auth=enrolled_medic.auth, recorder=FleetRecorder(tmp_path / "events.sqlite"))
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
-        with client.websocket_connect("/ws/drive", headers=HOST) as ws:
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, "cerber")
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as ws:
             assert ws.receive_json()["t"] == "hello"
-            with client.websocket_connect("/ws/drive", headers=HOST) as other:
+            with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as other:
                 with pytest.raises(Exception):
                     other.receive_json()  # closed with 4409
             ws.send_text(json.dumps({"t": "cmd", "vx": 0, "vy": 0, "yaw": 1}))
@@ -114,13 +118,16 @@ def test_socket_close_stops_and_second_tab_is_refused(cerber):
         assert got[-3:] == [(320, 0.0), (325, 0.0), (321, -0.0)]
 
 
-def test_foreign_origin_cannot_drive(cerber):
-    app = create_app(link_to(cerber), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+def test_foreign_origin_cannot_drive(cerber, enrolled_medic, tmp_path):
+    app = create_app(link_to(cerber), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False,
+                     auth=enrolled_medic.auth, recorder=FleetRecorder(tmp_path / "events.sqlite"))
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, "cerber")
         assert client.post("/api/stand-sit", headers={"Origin": "https://evil.example"}).status_code == 403
         r = client.post("/api/stop", headers={"Host": "rebind.example:8000"})
         assert r.status_code == 403
-        with client.websocket_connect("/ws/drive", headers={**HOST, "Origin": "https://evil.example"}) as ws:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers={**HOST, "Origin": "https://evil.example"}) as ws:
             with pytest.raises(Exception):
                 ws.receive_json()
         assert cerber.drain() == []

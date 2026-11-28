@@ -277,6 +277,13 @@ export function createScene(container) {
   async function loadModel() {
     const m = state.map, ask = ++modelAsk;
     model.clear();
+    if (m?.schematicModel) {
+      modelLoading = false;
+      model.load(m.schematicModel);
+      refit();
+      requestRender();
+      return;
+    }
     modelLoading = !!(m && typeof m.cells === "string" && m.cells.startsWith("/"));
     requestRender();
     if (!modelLoading) return;

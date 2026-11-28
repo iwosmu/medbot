@@ -1,0 +1,119 @@
+name: Aikido push security
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # The service reads the pushed commit via its GitHub integration.
+      # No checkout, package installation or execution of submitted project code.
+      - name: Scan pushed revision
+        shell: python
+        env:
+          AIKIDO_CLIENT_API_KEY: ${{ secrets.AIKIDO_CLIENT_API_KEY }}
+          GH_COMPARE_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import re
+          import sys
+          import time
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import quote
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          key = os.environ.get("AIKIDO_CLIENT_API_KEY", "")
+          if not key:
+              sys.exit("Setup required: configure the Aikido CI integration and the AIKIDO_CLIENT_API_KEY Actions secret. No scan ran.")
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None  # Do not forward either credential to a new URL.
+
+          http = build_opener(NoRedirect())
+          def api(url, headers, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = Request(url, data=data, headers=headers)
+              try:
+                  with http.open(req, timeout=20) as r:
+                      return json.load(r)
+              except HTTPError as err:
+                  sys.exit(f"Scan incomplete: {req.host} returned HTTP {err.code}. Check the integration, permissions and revision.")
+              except (URLError, TimeoutError, ValueError):
+                  sys.exit(f"Scan incomplete: no valid response from {req.host}.")
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          repo, ref = event["repository"], event["ref"]
+          if not ref.startswith("refs/heads/"):
+              sys.exit("Expected a branch push.")
+          branch = ref.removeprefix("refs/heads/")
+          head, base = event["after"], event["before"]
+          if not all(re.fullmatch(r"[a-f0-9]{40}", sha) for sha in (head, base)):
+              sys.exit("Invalid GitHub commit identifiers.")
+          release = branch == repo["default_branch"]
+          if not release and base == "0" * 40:
+              # New branch refs have an all-zero before SHA. The common ancestor
+              # includes the whole branch diff, even when its first push has many commits.
+              repo_path = quote(repo["full_name"], safe="/")
+              default = quote(repo["default_branch"], safe="")
+              compare = api(f"https://api.github.com/repos/{repo_path}/compare/{default}...{head}",
+                            {"Authorization": "Bearer " + os.environ["GH_COMPARE_TOKEN"],
+                             "Accept": "application/vnd.github+json"})
+              base = compare["merge_base_commit"]["sha"]
+              if not re.fullmatch(r"[a-f0-9]{40}", base):
+                  sys.exit("Could not resolve a base commit for this new branch.")
+              # A branch created at a revision already in default-branch history
+              # has no feature diff. Scan that shared revision as a release.
+              release = base == head
+
+          region = next((r.lower() + "." for r in ("US", "ME", "AU") if key.startswith("AIK_CI_" + r + "_")), "")
+          endpoint = f"https://app.{region}aikido.dev/api/integrations/continuous_integration/scan/repository"
+          headers = {"X-AIK-API-SECRET": key, "Content-Type": "application/json"}
+          payload = dict(version="1.0.27", repository_id=repo["node_id"], head_commit_id=head,
+                         minimum_severity="HIGH", fail_on_dependency_scan=True, fail_on_sast_scan=True,
+                         fail_on_iac_scan=True, fail_on_secrets_scan=True)
+          if release:
+              payload["is_release_gating"] = True
+          else:
+              payload.update(branch_name=branch, base_commit_id=base)
+          scan = api(endpoint, headers, payload).get("scan_id")
+          if type(scan) is not int or scan < 1:
+              sys.exit("Aikido did not return a valid scan ID.")
+          scope = "release" if release else "push diff"
+          print(f"Aikido {scope} scan {scan} for {head}", flush=True)
+          deadline = time.monotonic() + 12 * 60
+          while time.monotonic() < deadline:
+              result = api(f"{endpoint}?scan_id={scan}", headers)
+              if result.get("all_scans_completed") is True:
+                  break
+              time.sleep(8)
+          else:
+              sys.exit(f"Aikido scan {scan} timed out before completion.")
+          if type(result.get("gate_passed")) is not bool:
+              sys.exit(f"Aikido scan {scan} did not return a gate decision.")
+          gate = "Passed" if result["gate_passed"] else "Failed"
+          lines = [f"### Aikido {scope} scan {scan}", f"{gate} at HIGH severity for `{head}`."]
+          for field, label in (("open_issues_found", "Open findings"), ("new_issues_found", "New findings")):
+              if type(result.get(field)) is int:
+                  lines.append(f"- {label}: {result[field]}")
+          groups = result.get("issue_breakdown") or {}
+          for category in ("sast", "sca", "iac", "secrets", "malware", "license", "code_quality"):
+              severities = groups.get(category, {})
+              counts = [f"{sev} {severities[sev]}" for sev in ("critical", "high", "medium", "low")
+                        if type(severities.get(sev)) is int]
+              if counts:
+                  lines.append(f"- {category}: " + ", ".join(counts))
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              out.write(summary)
+          sys.exit(0 if result["gate_passed"] else 1)

@@ -9,10 +9,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 from starlette.websockets import WebSocketDisconnect
 
-from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.panel import MAX_POINTS, PanelContext, load_cloud
 
@@ -37,7 +36,7 @@ CHANGES = [
 
 def app(map_file=None, **more):
     link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
-    return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file, **more)
+    return create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file, **more)
 
 
 @pytest.fixture
@@ -66,7 +65,7 @@ def write_cloud(map_file: Path, **changed) -> tuple[dict, bytes]:
 
 
 def test_the_panel_page_and_all_it_names():
-    with TestClient(app(), base_url=BASE) as client:
+    with medic_client(app(), base_url=BASE, control=True) as client:
         r = client.get("/panel")
         assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
         page = r.text
@@ -81,19 +80,19 @@ def test_the_panel_page_and_all_it_names():
             assert client.get(address).status_code == 200, address
         assert "http://" not in page and "https://" not in page
         # The teleop page is as it was.
-        assert "/static/app.js" in client.get("/").text
+        assert "/static/app.js" in client.get("/console").text
 
 
 def test_no_cloud_without_the_files(map_file):
     for with_map in (None, map_file):
-        with TestClient(app(with_map), base_url=BASE) as client:
+        with medic_client(app(with_map), base_url=BASE) as client:
             assert client.get("/api/map/cloud").json() == {"cloud": None}
             assert client.get("/api/map/points").status_code == 404
 
 
 def test_the_cloud_beside_the_map(map_file):
     facts, points = write_cloud(map_file)
-    with TestClient(app(map_file), base_url=BASE) as client:
+    with medic_client(app(map_file), base_url=BASE) as client:
         r = client.get("/api/map/cloud")
         assert r.json() == {"cloud": facts | {"points": "/api/map/points"}}
         assert r.headers["cache-control"] == "no-store" and r.headers["cross-origin-resource-policy"] == "same-origin"
@@ -163,21 +162,21 @@ def test_medbot_refuses_to_start_with_a_wrong_cloud(map_file, tmp_path):
 
 def test_every_panel_route_is_behind_the_host_and_origin_guard(map_file):
     write_cloud(map_file)
-    with TestClient(app(map_file), base_url=BASE) as client:
+    with medic_client(app(map_file), base_url=BASE) as client:
         for method, path in [("GET", p) for p in READS] + CHANGES:
             assert client.request(method, path, headers={"Origin": "https://evil.example"}).status_code == 403, path
             assert client.request(method, path, headers={"Host": "evil.example"}).status_code == 403, path  # DNS rebinding
         for path, status in READS.items():
             assert client.get(path, headers={"Origin": "http://localhost:8000"}).status_code == status, path
         for wrong in ({**HOST, "Origin": "https://evil.example"}, {"Host": "evil.example"}):
-            with client.websocket_connect("/ws/twin", headers=wrong) as ws:
+            with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=wrong) as ws:
                 with pytest.raises(WebSocketDisconnect) as e:
                     ws.receive_json()
                 assert e.value.code == 4403
 
 
 def test_the_stubs_answer_as_the_contract_says():
-    with TestClient(app(), base_url=BASE) as client:
+    with medic_client(app(), base_url=BASE) as client:
         types = client.get("/api/incident-types").json()
         assert [t["type"] for t in types] == ["fire", "casualty", "hazard", "blocked", "access_point", "note"]
         assert [t["label"] for t in types] == ["Fire", "Injured person", "Hazard", "Blocked path", "Access point", "Note"]
@@ -185,7 +184,7 @@ def test_the_stubs_answer_as_the_contract_says():
         assert client.get("/api/incidents").json() == {"incidents": []}
         assert client.get("/api/wifi").json() == {"wifi": None}
         # Nothing answers 501 any more: the twin is in tests/test_twin_api.py, the incidents in tests/test_incidents_api.py.
-        with client.websocket_connect("/ws/twin", headers={**HOST, "Origin": "http://localhost:8000"}) as ws:
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers={**HOST, "Origin": "http://localhost:8000"}) as ws:
             hello = ws.receive_json()
             assert hello["t"] == "hello" and hello["v"] == 1 and hello["robot"]["radius"] == 0.4 and hello["scale"] == 1
 
@@ -205,7 +204,7 @@ def test_the_context_and_its_startup_and_shutdown(tmp_path, map_file):
 
     ctx.startup.append(begin)
     ctx.shutdown.append(end)
-    with TestClient(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE) as client:
         assert ran == ["begin"] and client.get("/panel").status_code == 200
     assert ran == ["begin", "end"]
     # With no data_dir (a test, a script) nothing lands in the real mission log.

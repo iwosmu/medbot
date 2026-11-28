@@ -12,9 +12,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 
-from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.panel.model import MAX_BYTES, MAX_PARTS, load_model, wall_segments
 
@@ -31,7 +30,7 @@ spec.loader.exec_module(s2model)
 
 def app(map_file=None, **more):
     link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
-    return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file, **more)
+    return create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file, **more)
 
 
 @pytest.fixture
@@ -62,7 +61,7 @@ def write_model(map_file: Path, **changed) -> dict:
 
 def test_no_model_without_the_file(map_file):
     for which in (None, map_file):
-        with TestClient(app(which), base_url=BASE) as client:
+        with medic_client(app(which), base_url=BASE) as client:
             r = client.get("/api/map/model")
             assert r.status_code == 200 and r.json() == {"model": None}
     assert load_model(map_file) is None
@@ -71,16 +70,16 @@ def test_no_model_without_the_file(map_file):
 def test_a_map_with_no_model_answers_as_before(map_file):
     """The model is one more thing beside the map: the map's, the cloud's and the mesh's routes do not know of it."""
     paths = ("/api/map", "/api/map/cells", "/api/map/cloud", "/api/map/mesh", "/api/twin/walkable")
-    with TestClient(app(map_file), base_url=BASE) as client:
+    with medic_client(app(map_file), base_url=BASE) as client:
         before = {path: client.get(path).content for path in paths}
     write_model(map_file)
-    with TestClient(app(map_file), base_url=BASE) as client:
+    with medic_client(app(map_file), base_url=BASE) as client:
         assert {path: client.get(path).content for path in paths} == before
 
 
 def test_the_model_beside_the_map(map_file):
     model = write_model(map_file)
-    with TestClient(app(map_file), base_url=BASE) as client:
+    with medic_client(app(map_file), base_url=BASE) as client:
         r = client.get("/api/map/model")
         assert r.status_code == 200 and r.json() == {"model": model}
         assert r.headers["cache-control"] == "no-store" and r.headers["cross-origin-resource-policy"] == "same-origin"
@@ -90,7 +89,7 @@ def test_the_model_beside_the_map(map_file):
 
 def test_the_models_route_is_behind_the_host_and_origin_guard(map_file):
     write_model(map_file)
-    with TestClient(app(map_file), base_url=BASE) as client:
+    with medic_client(app(map_file), base_url=BASE) as client:
         assert client.get("/api/map/model", headers={"Origin": "https://evil.example"}).status_code == 403
         assert client.get("/api/map/model", headers={"Host": "evil.example"}).status_code == 403  # DNS rebinding
         assert client.get("/api/map/model", headers={"Origin": "http://localhost:8000"}).status_code == 200

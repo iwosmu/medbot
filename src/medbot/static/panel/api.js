@@ -18,7 +18,8 @@
 
 import { state, emit } from "./state.js";
 
-const MOCK = new URLSearchParams(location.search).has("mock");
+import { canEdit, canMove, markSchematic, offlineRoom, openFleetSite, stationView } from "./fleet-panel.js";
+import { venueSchematic } from "./venue-schematic.js";
 
 function set(name, value) {
   state[name] = value;
@@ -42,7 +43,7 @@ function dropIncident(id) {
 
 // --- the server ---------------------------------------------------------------
 
-function real() {
+function real(site) {
   let ws = null;
   let gotoId = 0;
   let lastSeq = 0;
@@ -147,8 +148,13 @@ function real() {
 
   return {
     async start() {
+      const { map } = await ask("GET", "/api/map");
+      if (!map && !stationView) {
+        startSchematic(site);
+        return;
+      }
+      set("map", map && { ...map, walkable: "/api/twin/walkable" });
       await Promise.all([
-        load("map", "/api/map", (j) => j.map && { ...j.map, walkable: "/api/twin/walkable" }),
         load("cloud", "/api/map/cloud", (j) => j.cloud),
         load("types", "/api/incident-types", (j) => j),
         load("wifi", "/api/wifi", (j) => j.wifi),
@@ -462,22 +468,39 @@ function mock() {
 
 // --- what the page calls ------------------------------------------------------------
 
-const backend = MOCK ? mock() : real();
+function startSchematic(site) {
+  markSchematic();
+  const { map, pose } = venueSchematic(site.scene);
+  state.robot = ROBOT;
+  set("map", map);
+  set("twin", { t: "state", pose, v: 0, w: 0, mode: "idle", scale: 1 });
+}
 
-// Loads everything, opens /ws/twin, fills state.
-export async function start() { return backend.start(); }
+let backend;
+export async function start() {
+  const site = await openFleetSite();
+  if (site?.simulated) return startSchematic(site);
+  backend = offlineRoom ? mock() : real(site);
+  await backend.start();
+}
+
+function mayMove() {
+  if (backend && canMove()) return true;
+  say("Open the fleet workspace to verify and use this robot’s controls.");
+  return false;
+}
 
 // The twin. Answers come as events: `path`, `twin`, `rejected`, `stopped`.
-export function goto(x, y) { backend.goto(x, y); }
-export function stop() { backend.stop(); }
-export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
-export function setScale(v) { backend.setScale(v); }
+export function goto(x, y) { if (mayMove()) backend.goto(x, y); }
+export function stop() { if (mayMove()) backend.stop(); }
+export function teleport(x, y, yaw) { if (mayMove()) backend.teleport(x, y, yaw); }
+export function setScale(v) { if (mayMove()) backend.setScale(v); }
 
 // Incidents. Each resolves to the incident (deleteIncident: to true), or to
 // null or false after a `say` that tells the operator why not. They do not throw.
-export async function createIncident({ type, x, y, name }) { return backend.createIncident({ type, x, y, name }); }
-export async function updateIncident(id, patch) { return backend.updateIncident(id, patch); }
-export async function deleteIncident(id) { return backend.deleteIncident(id); }
+export async function createIncident({ type, x, y, name }) { if (!backend || !canEdit()) return null; return backend.createIncident({ type, x, y, name }); }
+export async function updateIncident(id, patch) { if (!backend || !canEdit()) return null; return backend.updateIncident(id, patch); }
+export async function deleteIncident(id) { if (!backend || !canEdit()) return false; return backend.deleteIncident(id); }
 
 // Only in the page: nothing goes to the server.
 export function setLayer(name, on) { set("layers", { ...state.layers, [name]: !!on }); }

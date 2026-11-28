@@ -8,9 +8,9 @@ import zlib
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from medic_gateway import create_enrolled_app, medic_client
 
-from medbot.app import FLOOR, IN_THE_WAY, NOT_SEEN, create_app, load_map, map_cells
+from medbot.app import FLOOR, IN_THE_WAY, NOT_SEEN, load_map, map_cells
 from medbot.lite3 import FullStick, Lite3Link
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,22 +60,22 @@ def map_file(tmp_path):
 
 def app(map_file=None):
     link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
-    return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file)
+    return create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file)
 
 
 def test_no_map_and_the_page_is_as_before():
-    with TestClient(app(), base_url="http://127.0.0.1:8000") as client:
+    with medic_client(app(), base_url="http://127.0.0.1:8000", control=True) as client:
         assert client.get("/api/map").json() == {"map": None}
         assert client.get("/api/map/image").status_code == 404
         assert client.get("/api/map/cells").status_code == 404
-        page = client.get("/").text
+        page = client.get("/console").text
         assert '<section class="map" id="map" hidden>' in page  # the map's place stays hidden until map.js has a map
         assert "/static/map.js" in page and "/static/app.js" in page
         assert client.get("/api/status").status_code == 200
 
 
 def test_map_facts_cells_and_picture(map_file):
-    with TestClient(app(map_file), base_url="http://127.0.0.1:8000") as client:
+    with medic_client(app(map_file), base_url="http://127.0.0.1:8000") as client:
         m = client.get("/api/map").json()["map"]
         assert m == {
             "name": "room", "image": "/api/map/image", "cells": "/api/map/cells", "width": 40, "height": 30, "resolution": 0.05,
@@ -129,7 +129,7 @@ def test_cells_follow_the_thresholds_negate_and_a_palette():
 
 
 def test_map_is_behind_the_host_and_origin_guard(map_file):
-    with TestClient(app(map_file), base_url="http://127.0.0.1:8000") as client:
+    with medic_client(app(map_file), base_url="http://127.0.0.1:8000") as client:
         for path in ("/api/map", "/api/map/image", "/api/map/cells"):
             assert client.get(path, headers={"Origin": "https://evil.example"}).status_code == 403
             assert client.get(path, headers={"Host": "evil.example"}).status_code == 403  # DNS rebinding
@@ -188,7 +188,7 @@ def test_scan_to_map_output_loads(tmp_path):
     spec.loader.exec_module(s2m)
     fm = s2m.build_map(R.as_phone_scan(R.make_room(density=1500)))
     _, yml = s2m.write_map(fm, tmp_path / "room")
-    with TestClient(app(yml), base_url="http://127.0.0.1:8000") as client:
+    with medic_client(app(yml), base_url="http://127.0.0.1:8000") as client:
         m = client.get("/api/map").json()["map"]
         assert (m["width"], m["height"]) == fm.grid.shape[::-1]
         assert m["resolution"] == fm.resolution and m["origin"] == pytest.approx(list(fm.origin))

@@ -24,7 +24,7 @@ def test_a_huge_stick_is_a_value_error(cerber):
 
 
 def test_the_drive_socket_rejects_a_huge_stick_and_stays_open(client):
-    with client.websocket_connect("/ws/drive", headers=HOST) as ws:
+    with client.websocket_connect("ws://127.0.0.1:8000/ws/drive", headers=HOST) as ws:
         assert ws.receive_json()["t"] == "hello"
         ws.send_text('{"t": "cmd", "vx": 1' + "0" * 400 + ', "vy": 0, "yaw": 0}')
         assert ws.receive_json() == {"t": "rejected", "reason": "invalid"}
@@ -33,15 +33,14 @@ def test_the_drive_socket_rejects_a_huge_stick_and_stays_open(client):
 
 
 def test_the_alignment_route_rejects_a_huge_number(monkeypatch):
-    from fastapi.testclient import TestClient
+    from medic_gateway import create_enrolled_app, medic_client
 
-    from medbot.app import create_app
     from medbot.lite3 import FullStick, Lite3Link
     from medbot.phonepose import PhonePose, listen
 
-    monkeypatch.setattr("medbot.video.WHEP", "http://127.0.0.1:9/cam/whep")
-    app = create_app(Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False), "rtsp://127.0.0.1:1/x", 8000, spawn_video=False,
+    monkeypatch.setattr("medbot.video.SIGNALING", "http://127.0.0.1:9")
+    app = create_enrolled_app(Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False), "rtsp://127.0.0.1:1/x", 8000, spawn_video=False,
                      phone=PhonePose(listen("127.0.0.1:0")))
-    with TestClient(app, base_url="http://127.0.0.1:8000") as c:
+    with medic_client(app, base_url="http://127.0.0.1:8000", control=True) as c:
         r = c.post("/api/pose/alignment", content='{"x": 1' + "0" * 400 + ', "y": 0, "heading": 0}', headers={**HOST, "content-type": "application/json"})
     assert r.status_code == 422  # a 500 (OverflowError) before the fix

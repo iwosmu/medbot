@@ -3,6 +3,8 @@
 Drive Cerber (a DeepRobotics Lite3) from a laptop: its camera live in the
 browser, and walking with the keyboard or the on-screen pad.
 
+Start with the [medic fleet setup](docs/FLEET_SETUP.md) for Vonage sign-in, switching sites in the 3D panel, robot-specific access, ClickHouse history and partner services. The vendor controller still operates locally.
+
 What we are building overall, and in which order: [docs/PLAN.md](docs/PLAN.md).
 
 Status: camera seen live on Cerber through medbot, 2026-11-28. Walking
@@ -40,11 +42,11 @@ Cerber on 2026-11-26.
   computer, medbot sends through it. It stops the robot when medbot goes
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
   Built and tested on the laptop; not yet on the robot.
-- **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
+- **Map (`--map`).** `uv run --env-file .env medbot --map maps/room.yaml` shows a 2D floor map beside
   the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
   See [docs/mapping.md](docs/mapping.md). Seen in Chrome and WebKit with the first real
   scan, 2026-11-28.
-- **The phone on the map (`--phone-pose`).** `uv run medbot --map maps/room.yaml --phone-pose 47800`
+- **The phone on the map (`--phone-pose`).** `uv run --env-file .env medbot --map maps/room.yaml --phone-pose 47800`
   listens for the pose that our iPhone app (`phone/`, issue #7) sends, and shows it on the
   map with a heading, a trail and the tracking state. On a map made from a scan of our own
   app the phone places itself ("placed by itself from the saved place"); on any other map
@@ -77,9 +79,7 @@ Cerber on 2026-11-26.
 - **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
   person in video and assesses their state with Gemini, or with a local model when there
   is no internet. See [assess/README.md](assess/README.md).
-- **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
-  Host or Origin is not its own page. So no other web page in your browser
-  can drive the robot.
+- **Medic access.** A password and a Vonage SMS code open the fleet and planning panel. A separate SMS code grants control of a selected robot. The gateway listens on loopback and checks the request origin.
 
 The protocol notes are in `src/medbot/lite3.py`.
 
@@ -111,9 +111,9 @@ space. The first time, put the robot on a stand with its legs free.
 2. Check the camera without medbot: open `rtsp://192.168.2.1:8554/test` in VLC.
 3. Start medbot:
    ```bash
-   uv run medbot                  # robot at 192.168.2.1
+   uv run --env-file .env medbot                  # robot at 192.168.2.1
    ```
-   Open http://127.0.0.1:8000. The picture appears in a few seconds.
+   Open http://127.0.0.1:8000, sign in, choose Cerber 01, verify robot access and open its operator console. The picture appears in a few seconds.
 4. Stand the robot up: the vendor's app, or **Stand / Sit** on the page.
 5. Hold **W** for a short step. Let go. The robot must stop.
 
@@ -140,14 +140,14 @@ above 50 %. Try the higher speeds in an open space, a step at a time.
 
 Change full stick with `--vx`, `--vy`, `--yaw`. The watchdog on the robot
 clamps at the same three numbers unless you change its options, so a larger
-full stick does nothing through it. All options: `uv run medbot --help`.
+full stick does nothing through it. All options: `uv run --env-file .env medbot --help`.
 
 To take the robot back by hand, switch the vendor's app to manual mode.
 
 ## Try it without the robot
 
 ```bash
-uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
+uv run --env-file .env medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
 uv run scripts/fake-robot.py                                         # terminal 2
 ```
 
@@ -179,7 +179,7 @@ laptop's own wifi reading says "measured". Stop and Space on this page stop
 the twin, not Cerber: the robot's STOP is on the drive page.
 
 ```bash
-uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://127.0.0.1:8000/panel
+uv run --env-file .env medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://127.0.0.1:8000/panel
 ```
 
 - **The map** is the one of `--map`. Made with `scripts/scan-to-map.py --cloud`,
