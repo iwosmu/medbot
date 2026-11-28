@@ -102,6 +102,53 @@ a crashed laptop also makes the robot walk back: its last 10 s of record.
 Driven at 0.3 m/s that is about 3 m: 20 s of walking in 3 legs, with 2
 listens of 5 s.
 
+## The phone on the robot (`--phone-link`, with `--walk-back`)
+
+Off unless the watchdog is started with `--phone-link HOST:PORT`. Without it
+the phone port is not opened, and the watchdog sends the same bytes as
+before (`PhoneOffTest` in `test_watchdog.py`). The contract, the transport
+and the setup steps are in `docs/phone-robot-link.md`.
+
+```
+phone (app, TCP 47810) ◄── USB cable, usbmuxd ──► Jetson: phone_bridge.py ──UDP 43991──► watchdog --phone-link
+```
+
+- `phone_bridge.py` runs on the Jetson. It reads the phone over the cable
+  (usbmuxd; or any TCP stream with `--phone tcp:HOST:PORT`), passes each good
+  frame on as one datagram (`MBWDphon`, port 43991, its own port: never
+  medbot's), answers the phone, connects again by itself, and logs counts.
+  `medbot-phone-bridge.service` starts it at boot; **not installed**.
+- **Hold.** The link is lost, the walk back would start, and the phone said
+  "interview running" in the last 2 s: the robot stays. The ack says `hold`
+  (state 5); the page says "stays with the person: interview", also when the
+  link is back, and offers "Drive now". The hold ends when the phone says
+  "ended" or "none", after 10 s without "running" (`--phone-silent-s`), or
+  after 600 s of holds in one lost link (`--interview-max-s`, ASSUMED). Then
+  the walk back goes on, or, with the link back, the person answers.
+- **Something ahead.** While the watchdog walks the robot by itself and the
+  next step goes forward, a fresh report of something nearer than 0.6 m
+  (`--phone-stop-m`) ends the leg (then a listen) or the look. **The phone
+  looks forward and a normal walk back goes backwards: there it protects
+  nothing.** A stale or missing report changes nothing.
+- The stop on a lost link is never delayed. Nothing from the phone starts a
+  movement or cancels a stop: it only holds or stops.
+- `--phone-from <the Jetson>` takes phone datagrams from that host only. Bind
+  `--phone-link` to the inner network's address, not to `0.0.0.0`.
+
+Try it on the laptop (own ports):
+
+```bash
+uv run scripts/fake-robot.py --port 43998 --no-camera                                   # the controller
+python3 onboard/medbot_watchdog.py --listen 127.0.0.1:43996 --controller 127.0.0.1:43998 --walk-back --phone-link 127.0.0.1:43997
+uv run scripts/fake-phone-link.py --listen 127.0.0.1:8310                               # type: running, ended, ahead 0.4, silent ...
+python3 onboard/phone_bridge.py --phone tcp:127.0.0.1:8310 --watchdog 127.0.0.1:43997
+uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43996 --port 8320 --no-video
+```
+
+Tests: `python3 -m unittest onboard/test_watchdog.py` (`HoldTest`, `BlockTest`,
+`PhoneNeverStartsTest`, `PhoneOffTest`), `uv run pytest tests/test_phone_bridge.py
+tests/test_phone_link.py` (the last one runs all five programs as processes).
+
 ## Try it on the laptop
 
 ```bash

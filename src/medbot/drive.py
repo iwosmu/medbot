@@ -14,7 +14,7 @@ import math
 import time
 
 from .events import Events
-from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, LISTEN, PROBE, WAIT, Lite3Link
+from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, HOLD, LISTEN, PROBE, WAIT, Lite3Link
 
 log = logging.getLogger("medbot.drive")
 
@@ -41,11 +41,13 @@ BUSY = {
     WAIT: "the robot waits for your answer",
     PROBE: "the robot is looking for connection",
     LISTEN: "the robot listens for the link between two legs of its walk back",
+    HOLD: "the robot stays with the person: the phone runs an interview",
 }
 # The watchdog's states, as they are written to the events and sent to the page.
-STATES = ("drive", "back", "wait", "probe", "listen")
-# The states in which the watchdog walks the robot by itself, or will again (a listen ends in a leg).
-OWN_WALK = (BACK, PROBE, LISTEN)
+STATES = ("drive", "back", "wait", "probe", "listen", "hold")
+# The states in which the watchdog walks the robot by itself, or will again (a listen ends in a leg,
+# a hold in the rest of the walk back).
+OWN_WALK = (BACK, PROBE, LISTEN, HOLD)
 # The fastest "look for connection", in m/s. In simulation a look comes back up to this speed
 # (scripts/walk-back-sweep.py); faster ones did not. The Speed slider goes to twice that.
 PROBE_MPS = 0.3
@@ -255,13 +257,14 @@ class Driver:
         self.link.heard  # reads the acks that came, so the state is the newest one
         return self.link.robot_state in OWN_WALK  # also a stale one: a stop into silence costs nothing
 
-    def _must_wait(self) -> None:
-        if not (self.link.relay and self.link.heard_within(ACK_FRESH_S) and self.link.robot_state == WAIT):
+    def _must_wait(self, states=(WAIT,)) -> None:
+        if not (self.link.relay and self.link.heard_within(ACK_FRESH_S) and self.link.robot_state in states):
             raise NotWaiting
 
     def resume(self) -> bool:
-        """The person's answer after a walk back: stay in teleop."""
-        self._must_wait()
+        """The person's answer after a walk back: stay in teleop. Also in a hold (--phone-link): the
+        person drives again, and the robot no longer waits for the phone's interview."""
+        self._must_wait((WAIT, HOLD))
         self.link_ok = self.link.resume()
         return self.link_ok
 
@@ -309,7 +312,7 @@ class Driver:
         state, leg = self.link.robot_state, self.link.robot_leg
         if heard and (state, leg) != self._was_state and state is not None and state < len(STATES):
             self._was_state = (state, leg)
-            if state in (BACK, LISTEN):
+            if state in (BACK, LISTEN, HOLD):
                 self.events.write("robot-state", state=STATES[state], leg=leg)  # leg 0: the pause before the first leg
             else:
                 self.events.write("robot-state", state=STATES[state])

@@ -174,6 +174,7 @@ async function answer(path, body, done) {
   refresh();
 }
 $("#asked-stay").addEventListener("click", () => answer("/api/recovery/resume", {}, "You drive again."));
+$("#held-drive").addEventListener("click", () => answer("/api/recovery/resume", {}, "You drive again. The phone's interview goes on."));
 for (const b of document.querySelectorAll("#asked [data-look]")) {
   b.addEventListener("click", () => {
     const [x, y] = MOVES[b.dataset.look];
@@ -207,6 +208,7 @@ async function refresh() {
     // A key held from before must not drive on when the link returns, or after the robot has walked back.
     if (s.robot.relay && (!s.link.heard || !free())) clearHeld();
     $("#asked").hidden = recovery !== "wait";
+    $("#held").hidden = recovery !== "hold";
     if (recovery !== was) { draw(); if (recovery === "wait") say(""); } // the question replaces "Command not sent"
     const weak = s.recovery.quality !== null && s.recovery.quality < 0.7; // under 70 % of what we send is answered
     if (s.link.ok === false) pill($("#link"), "not on the robot's network", "bad");
@@ -215,6 +217,7 @@ async function refresh() {
     else if (recovery === "back") pill($("#link"), `link was lost · walking back, leg ${s.recovery.leg}`, "bad");
     else if (recovery === "listen") pill($("#link"), `link was lost · listening for the link after leg ${s.recovery.leg}`, "bad");
     else if (recovery === "wait") pill($("#link"), "walked back · waits for your answer", "bad");
+    else if (recovery === "hold") pill($("#link"), "link was lost · stays with the person: interview", "bad");
     else if (recovery === "probe") pill($("#link"), "looking for connection", "bad");
     else if (s.robot.relay && weak) pill($("#link"), "weak link", "bad");
     else if (s.robot.relay) pill($("#link"), s.moving ? "walking · watchdog hears us" : "watchdog hears us", "ok");
