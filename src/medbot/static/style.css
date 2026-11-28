@@ -321,6 +321,17 @@ main:not(.has-map) .preview { width: min(100%, (100dvh - 2 * var(--gap) - 120px)
 .where .said.error { color: var(--bad-strong); }
 .where .said.error::before { border-color: var(--bad); border-radius: 2px; }
 .where .row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* --- the robot's own odometry on the map (medbot --robot-odom, robot.js) -------------------
+   A violet pentagon with its own trail; hollow and dashed when the odometry is old, as the
+   phone's marker is. */
+:root { --robot: #8A3FD1; }
+#robot-trail { stroke: var(--robot); stroke-width: 2.5; opacity: .8; }
+.marker.robot .body { fill: var(--robot); stroke: var(--robot); }
+.marker.robot.stale .body { fill: var(--surface); stroke: var(--text-2); stroke-width: 2; stroke-dasharray: 3 3; }
+.marker.robot.placing .body { fill: var(--access-point); stroke: var(--text); }
+.where .said.robot.ok::before { background: var(--robot); border-color: var(--robot); }
+.key .robot { background: var(--robot); border-color: var(--robot); }
 button.small { height: 32px; padding: 0 14px; font-size: 12px; }
 /* "The phone is here" when the phone needs it, and "Cancel" while placing: the one green button. */
 button.small.wanted { border-color: transparent; background: var(--accent-strong); color: #FFFFFF; }

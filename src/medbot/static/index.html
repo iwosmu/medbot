@@ -78,6 +78,7 @@
           <svg class="marks" id="map-marks" preserveAspectRatio="none" aria-hidden="true" hidden>
             <path id="pose-trail"/>
             <path id="pose-front"/>
+            <path id="robot-trail"/>
           </svg>
           <svg class="marker" id="pose-marker" viewBox="0 0 28 28" aria-hidden="true" hidden>
             <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
@@ -86,6 +87,15 @@
           <svg class="marker placing" id="pose-ghost" viewBox="0 0 28 28" aria-hidden="true" hidden>
             <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
             <path class="body" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+          </svg>
+          <!-- The robot's own odometry: only with --robot-odom (robot.js). A pentagon; the phone is a drop. -->
+          <svg class="marker robot" id="robot-marker" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
+            <path class="body" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
+          </svg>
+          <svg class="marker robot placing" id="robot-ghost" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
+            <path class="body" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
           </svg>
           <span class="scale" id="map-scale"></span>
         </div>
@@ -100,6 +110,14 @@
             <button id="pose-trail-clear" class="small quiet" disabled>Clear trail</button>
           </div>
         </div>
+        <div class="where" id="robot-where" hidden>
+          <p class="said robot" id="robot-said" role="status"></p>
+          <div class="row">
+            <button id="robot-here" class="small">The robot is here</button>
+            <button id="robot-from-phone" class="small quiet" hidden title="The phone is fixed on the robot and placed: take its position now">From the phone</button>
+            <button id="robot-trail-clear" class="small quiet" disabled>Clear trail</button>
+          </div>
+        </div>
         <p class="key"><span><i class="wall"></i>in the way</span><span><i class="floor"></i>floor seen</span><span><i class="unseen"></i>not seen</span><span id="pose-key" hidden><i class="phone"></i>the phone</span></p>
         <p class="facts" id="map-facts"></p>
       </div>
@@ -108,5 +126,6 @@
 
   <script src="/static/app.js"></script>
   <script src="/static/map.js"></script>
+  <script src="/static/robot.js"></script>
 </body>
 </html>

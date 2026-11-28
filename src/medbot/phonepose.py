@@ -656,11 +656,12 @@ class PhonePose:
         return {"listening": self.address, "acks": acks, "paths": self.paths(now)} | self.tracker.snapshot(now)
 
 
-def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None, map_file: Path | None = None) -> None:
+def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None, map_file: Path | None = None, robot=None) -> None:
     """/api/pose and the alignment, behind the same guard as medbot's other routes.
 
     map_file: the map medbot shows. When it was made in our app's place frame, the phone is
-    placed on it by itself (PlaceFrame)."""
+    placed on it by itself (PlaceFrame).
+    robot: the robot's own odometry (nav.odom.RobotOdom), for the "robot" block of /api/pose."""
     if phone is not None and map_file is not None:
         phone.tracker.place = read_place_frame(map_file)
 
@@ -672,9 +673,10 @@ def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None, map_file:
 
     @app.get("/api/pose")
     async def pose(request: Request) -> dict:
-        """The newest pose with its age, tracking state, "front" and the alignment. {"phone": null} without --phone-pose."""
+        """The newest pose with its age, tracking state, "front" and the alignment. {"phone": null} without --phone-pose.
+        "robot": the robot's own odometry (--robot-odom), or null."""
         guard(request)
-        return {"phone": phone.snapshot() if phone else None}
+        return {"phone": phone.snapshot() if phone else None, "robot": robot.snapshot(robot.clock()) if robot else None}
 
     @app.post("/api/pose/alignment")
     async def set_alignment(request: Request) -> dict:
