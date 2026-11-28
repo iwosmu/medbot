@@ -1,10 +1,12 @@
-// The space: the scanned room as a point cloud, the walkable floor, the
-// path, the pins, and Cerber walking. The right side of the panel.
+// The space: the scanned room as a solid model or as a point cloud, the
+// walkable floor, the path, the pins, and Cerber walking. The right side of
+// the panel.
 //
 // It reads `state` and listens to its events itself (docs/panel/CONTRACTS.md
 // §6). main.js needs only createScene(container) and, of what it returns,
 // pickFloor, setRobot and dispose.
 //
+//   mesh.js    the solid model (glb.js reads it)
 //   cloud.js   the points, one draw call        floor.js   the floor's picture, the blocks
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
@@ -18,6 +20,7 @@ import { DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from
 import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit } from "../state.js";
 import { createCloud } from "./cloud.js";
+import { createMesh } from "./mesh.js";
 import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
 import { createPins } from "./pins.js";
@@ -36,11 +39,16 @@ export function createScene(container) {
   const canvas = el("canvas", "scene-canvas");
   const labelLayer = el("div", "scene-labels");
   const note = el("p", "scene-note");
+  const corner = el("div", "scene-corner");
+  const looks = el("div", "scene-views", { hidden: true });
+  looks.setAttribute("role", "group");
+  looks.setAttribute("aria-label", "Look of the space");
   const views = el("div", "scene-views");
   views.setAttribute("role", "group");
   views.setAttribute("aria-label", "View");
-  container.append(look, canvas, labelLayer, note, views);
-  const removeDom = () => { for (const node of [look, canvas, labelLayer, note, views]) node.remove(); };
+  corner.append(looks, views);
+  container.append(look, canvas, labelLayer, note, corner);
+  const removeDom = () => { for (const node of [look, canvas, labelLayer, note, corner]) node.remove(); };
 
   let renderer;
   try {
@@ -62,6 +70,7 @@ export function createScene(container) {
   scene.add(new HemisphereLight(0xffffff, 0xd7dbe2, 1.7), sun);
 
   const cloud = createCloud();
+  const mesh = createMesh();
   const floor = createFloor(renderer.capabilities.getMaxAnisotropy());
   const marks = createMarks();
   let frame = 0, last = 0, disposed = false;
@@ -89,7 +98,7 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  scene.add(floor.object, cloud.object, marks.object, pins.object);
+  scene.add(floor.object, cloud.object, mesh.object, marks.object, pins.object);
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -106,10 +115,33 @@ export function createScene(container) {
     buttons.top.setAttribute("aria-pressed", String(top));
   }
 
-  // --- the map, the mask, the cloud ----------------------------------------------
-  let cloudLoading = false, walkableRev, walkableAsk = 0;
+  // --- the look of the space: the solid model, or the points ---------------------------
+  // A map with a solid model (mesh.js) is shown as that model. The points stay one click away: these two
+  // buttons, there only when the map has a model. A view choice, as 3D and Top are: not in `state`.
+  // Should the menu get a switch for it, it is `state.layers.solid`: when that is set, it decides and the
+  // buttons are gone.
+  let pointsWanted = false, shownLook = null;
+  for (const [name, text, title] of [["solid", "Model", "The space as solid surfaces"], ["points", "Points", "The scan's points"]]) {
+    buttons[name] = el("button", "", { type: "button", textContent: text, title, onclick: () => { pointsWanted = name === "points"; requestRender(); } });
+    looks.append(buttons[name]);
+  }
+  const solidWanted = () => (typeof state.layers.solid === "boolean" ? state.layers.solid : !pointsWanted);
+  function markLook(solid) {
+    // Two looks to choose from: a map with a model and no cloud has one.
+    const offer = mesh.loaded && cloud.loaded && state.layers.cloud && typeof state.layers.solid !== "boolean";
+    const key = offer ? (solid ? "solid" : "points") : "";
+    if (key === shownLook) return;
+    shownLook = key;
+    looks.hidden = !offer;
+    buttons.solid.setAttribute("aria-pressed", String(key === "solid"));
+    buttons.points.setAttribute("aria-pressed", String(key === "points"));
+  }
+
+  // --- the map, the mask, the cloud, the model ------------------------------------
+  let cloudLoading = false, walkableRev, walkableAsk = 0, meshAsk = 0;
 
   // What Fit shows: the seen part of the map, else the map, else the cloud; as high as what stands on it.
+  // The model stands where the cloud does, so it changes nothing here.
   function refit() {
     const m = state.map, c = cloud.loaded ? state.cloud : null;
     const b = floor.bounds()
@@ -174,6 +206,31 @@ export function createScene(container) {
     }
     cloudLoading = false;
     refit();
+    requestRender();
+  }
+
+  // The solid model beside the map, when there is one. The scene asks for it itself: it is the scene's own
+  // file, as the floor's cells are. A map made in the page (mock mode, perf.html) has none to ask for.
+  async function loadMesh() {
+    const m = state.map, ask = ++meshAsk;
+    mesh.clear();
+    requestRender();
+    if (!m || typeof m.cells !== "string" || !m.cells.startsWith("/")) return;
+    let facts = null;
+    try {
+      const r = await fetch("/api/map/mesh");
+      if (!r.ok) return; // a server from before the model: no such address
+      facts = (await r.json()).mesh;
+      if (!facts || ask !== meshAsk || disposed) return;
+      const buffer = await bytesAt(facts.mesh);
+      if (ask !== meshAsk || disposed) return;
+      mesh.load(facts, buffer, requestRender);
+    } catch (e) {
+      if (ask !== meshAsk) return;
+      console.error(e);
+      emit("say", { text: "The solid model did not load: " + e.message + ". The point cloud is shown.", kind: "warn" });
+      return;
+    }
     requestRender();
   }
 
@@ -247,10 +304,16 @@ export function createScene(container) {
   let slow = false, streak = 0, pace = 0;    // pace: the smoothed time between frames while the robot walks
 
   function draw() {
-    const cloudOn = state.layers.cloud && cloud.loaded;
+    // The solid model is the look of the space when the map has one; the points are the other look.
+    const solid = !!(state.layers.cloud && mesh.loaded && solidWanted());
+    mesh.show({ on: solid, ceiling: state.layers.ceiling, colour: state.layers.color, flatFloor: floor.ready });
+    // The model has the scan's own floor. The floor's picture is then only the green of the walkable area over it.
+    floor.setGlass(solid);
+    markLook(solid);
+    const cloudOn = state.layers.cloud && cloud.loaded && !solid;
     cloud.show({ on: cloudOn, thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
-    floor.showBlocks(!(state.layers.cloud && (cloud.loaded || cloudLoading)));
+    floor.showBlocks(!(state.layers.cloud && (solid || cloud.loaded || cloudLoading)));
     marks.update(rig.camera, height * ratio, ratio);
     markView();
     const began = performance.now();
@@ -330,6 +393,7 @@ export function createScene(container) {
   const showPath = () => { marks.setPath(state.path, state.layers.path); requestRender(); };
   const off = [
     on("map", loadMap),
+    on("map", loadMesh),
     on("cloud", loadCloud),
     on("twin", onTwin),
     on("online", requestRender),
@@ -344,6 +408,7 @@ export function createScene(container) {
   watch.observe(container);
   resize();
   if (state.map) loadMap();
+  if (state.map) loadMesh();
   if (state.cloud) loadCloud();
   if (state.twin) onTwin(state.twin);
   showPath();
@@ -378,6 +443,7 @@ export function createScene(container) {
       pins.dispose();
       rig.dispose();
       cloud.dispose();
+    mesh.dispose();
       floor.dispose();
       marks.dispose();
       renderer.dispose();
@@ -390,8 +456,10 @@ export function createScene(container) {
       camera: rig.camera,
       orbit: (angle) => rig.orbit(angle),       // turns the camera as a drag would
       view: (name) => rig.view(name),
+      look: (v) => { rig.look(v); draw(); },    // the camera at a view, at once
       draw,                                     // one picture, now
-      stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, points: cloud.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
+      setLook: (name) => { pointsWanted = name === "points"; draw(); },   // "solid" or "points", as the two buttons
+      stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, points: cloud.drawn, triangles: mesh.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },
   };
 }
