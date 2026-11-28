@@ -9,6 +9,8 @@ machines of our tailnet reach the robot; other guests on the wifi do not.
                                                                         controller UDP 43893, camera TCP 8554,
                                                                         watchdog UDP 43990
     phone on the robot: sends its pose to the laptop as before (same wifi as the laptop, or its cable)
+    phone on the robot, USB cable to the Jetson (not set up yet): onboard/phone_bridge.py -> watchdog UDP 43991
+      on the inner network only; medbot-remote-fw.sh does not forward 43991 (docs/phone-robot-link.md)
 
 What was seen (2026-11-28, 20:07): the camera (H.264, 1280 x 720) and the leg odometry (about 95
 readings a second) on medbot's pages through this path, 35 to 110 ms, relayed by Tailscale (no

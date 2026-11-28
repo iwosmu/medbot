@@ -8,8 +8,9 @@
 answering. `robot-state`: what the watchdog does changed: "back" (walking
 back), "listen" (stands between two legs of the walk back and listens for
 the link), "wait" (asks the person), "probe" (looks for connection),
-"drive". "back" and "listen" carry "leg": 1, 2, ... (0: the pause before
-the first leg).
+"hold" (the phone runs an interview and the robot stays; a watchdog with
+--phone-link only, docs/phone-robot-link.md), "drive". "back", "listen"
+and "hold" carry "leg": 1, 2, ... (0: the pause before the first leg).
 
     {"t": 1764345610.02, "event": "robot-state", "state": "listen", "leg": 1}
 

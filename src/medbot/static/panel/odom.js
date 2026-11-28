@@ -62,6 +62,9 @@ export function walkWords(walk, note) {
   const refused = note ? "Not possible: " + note + "." : "";
   if (!walk.allowed) return { title: "Real walks are off", line: sentence(String(walk.why_off || "").replace(/^real walks are off:\s*/i, "")), kind: "off", go: false, progress: null };
   const r = walk.rules || {};
+  if (walk.state === "walking" && walk.plan && typeof walk.plan.turn === "number") { // Lead to safety looks back (nav/follower.py Turner)
+    return { title: "Turning on the spot", line: "To look back for the person · " + Math.round((walk.progress && walk.progress.seconds) || 0) + " s", kind: "live", go: false, progress: null };
+  }
   if (walk.state === "walking" && walk.progress) {
     const p = walk.progress, c = walk.check;
     return {
@@ -77,6 +80,7 @@ export function walkWords(walk, note) {
   const idle = "Click the floor where the robot should go: up to " + num(r.max_plan_m) + " m, " + num(r.vx) + " m/s. Nothing moves before Walk here.";
   if (walk.state === "ended" && walk.result) {
     const x = walk.result;
+    if (x.turn) return { title: x.outcome === "arrived" ? "Turned on the spot" : ENDED[x.outcome] || "Stopped", line: refused || sentence(x.reason), kind: refused || x.outcome !== "arrived" ? "warn" : "done", go: false, progress: null };
     const far = typeof x.to_goal_m === "number" && !/from the goal/.test(x.reason || "") ? " " + num(x.to_goal_m, 2) + " m from the goal, as the phone says." : "";
     const far2 = far + (typeof x.walked_m === "number" ? " Walked " + num(x.walked_m, 2) + " m." : "");
     return { title: ENDED[x.outcome] || sentence(x.outcome).slice(0, -1), line: refused || sentence(x.reason) + far2, kind: refused || x.outcome !== "arrived" ? "warn" : "done", go: false, progress: null };

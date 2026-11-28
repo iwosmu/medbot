@@ -20,6 +20,11 @@ link, a crashed laptop or a killed medbot cannot leave the robot walking.
     came: slowly (--back-mps), in legs of about --leg-m, with a listen of
     --listen-s for the link after each one. It never walks farther back than
     the robot can have walked forward: see the record below.
+  * With --phone-link (and --walk-back), it also hears the phone on the robot,
+    through onboard/phone_bridge.py on the Jetson (docs/phone-robot-link.md).
+    The phone can only hold or stop, never start a movement: while the phone
+    runs an interview the walk back waits (HOLD), and something near ahead
+    ends a leg of the robot's own walking that goes forward.
 
 Standard library only, and Python 3.6 syntax, so it runs on the robot's
 own Python. Run it on the robot:
@@ -79,9 +84,10 @@ STILL = 1e-3  # m/s or rad/s: below this the robot stands, for the record
 #   WAIT   walked back: drops all driving until the person answers
 #   PROBE  looks for connection in a direction the person chose
 #   LISTEN between two legs of a walk back: stands and listens for the link
-# In the ack, the state's high byte is the leg of the walk back (1, 2, ...) in BACK and LISTEN,
-# and 0 in the pause before the first leg and in every other state.
-DRIVE, BACK, WAIT, PROBE, LISTEN = 0, 1, 2, 3, 4
+#   HOLD   (--phone-link only) the link is lost and the phone runs an interview: the robot stays
+# In the ack, the state's high byte is the leg of the walk back (1, 2, ...) in BACK, LISTEN and
+# HOLD, and 0 in the pause before the first leg and in every other state.
+DRIVE, BACK, WAIT, PROBE, LISTEN, HOLD = 0, 1, 2, 3, 4, 5
 
 # medbot -> watchdog: "are you there", answered but not passed on.
 PING = b"MBWDping"
@@ -93,6 +99,24 @@ PROBE_MAGIC = b"MBWDprob"
 # watchdog -> medbot: magic, version, moving flag, state, datagram counter.
 ACK = struct.Struct("<4sBBHI")
 ACK_MAGIC = b"MBWD"
+
+# --phone-link: the phone's state, from onboard/phone_bridge.py on the Jetson, on a port of its own
+# (43991), so it never counts as medbot and never holds medbot's place as the one client.
+# magic, version, interview, reason, person, ahead in m (NaN: not known, +inf: clear),
+# ahead's age in ms (65535: not known), the interview's age in ms (2**32-1: not known), the phone's seq.
+PHONE = struct.Struct("<8sBBBBfHII")
+PHONE_MAGIC = b"MBWDphon"
+# watchdog -> bridge, for each phone datagram: magic, version, state (as in ACK), phone datagrams heard.
+PHONE_ACK = struct.Struct("<8sBHI")
+PHONE_ACK_MAGIC = b"MBWDpack"
+INTERVIEW_UNKNOWN, INTERVIEW_NONE, INTERVIEW_RUNNING, INTERVIEW_ENDED = 0, 1, 2, 3
+AGE_UNKNOWN = 0xFFFF
+PHONE_PORT = 43991
+PHONE_RUNNING_S = 2.0  # a hold starts only on "interview running" heard this recently
+PHONE_FRESH_S = 0.5  # "something ahead" counts this long after it arrived, from depth this old at most
+PHONE_SILENT_S = 10.0  # a hold ends after this long without "interview running"
+INTERVIEW_MAX_S = 600.0  # ASSUMED: the longest hold for one lost link, all holds together
+PHONE_STOP_M = 0.6  # something nearer than this ahead ends a leg that goes forward
 
 
 def stop_frames():
@@ -152,7 +176,8 @@ class Watchdog:
     def __init__(self, listen, controller, timeout_s=0.5, limits=(0.6, 0.3, 1.0), client_hold_s=2.0, clock=time.monotonic,
                  sock=None, walk_back=False, record_s=10.0, pause_s=2.0, link_back=(3, 1.0), probe_max_s=10.0, rest_s=5.0,
                  back_mps=BACK_MPS, back_yaw=BACK_YAW, back_gain=BACK_GAIN, ramp_s=RAMP_S, fresh_s=FRESH_S, leg_m=LEG_M,
-                 listen_s=LISTEN_S):
+                 listen_s=LISTEN_S, phone_listen=None, phone_sock=None, phone_from=None, phone_silent_s=PHONE_SILENT_S,
+                 interview_max_s=INTERVIEW_MAX_S, phone_stop_m=PHONE_STOP_M):
         self.controller = controller
         self.timeout_s = timeout_s
         self.limits = {VX: limits[0], VY: limits[1], YAW: limits[2]}
@@ -204,6 +229,26 @@ class Watchdog:
         self.count = 0
         self.stops = 0  # stops the watchdog sent by itself
         self.dropped = 0
+        # --phone-link. Off: phone_sock is None, and none of this is ever used.
+        if phone_sock is None and phone_listen is not None:
+            phone_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            phone_sock.bind(phone_listen)
+        self.phone_sock = phone_sock
+        self.phone_from = phone_from  # only datagrams from this host count; None: any
+        self.phone_silent_s = phone_silent_s
+        self.interview_max_s = interview_max_s
+        self.phone_stop_m = phone_stop_m
+        self.phone_at = None  # the last good phone datagram arrived
+        self.phone_count = 0
+        self.phone_bad = 0
+        self.interview = INTERVIEW_UNKNOWN  # as the last phone datagram said
+        self.running_at = None  # the last "interview running" arrived
+        self.ahead = None  # m to the nearest thing ahead (inf: clear), None: not known
+        self.ahead_at = None  # when the depth behind it was taken, on this clock (about)
+        self.hold_from = None
+        self.held_s = 0.0  # holds so far in this lost link, all together
+        self.hold_link = False  # the link came back during this hold
+        self.blocks = 0  # legs and looks ended by something ahead
 
     @property
     def moving(self):
@@ -211,6 +256,8 @@ class Watchdog:
 
     def close(self):
         self.sock.close()
+        if self.phone_sock is not None:
+            self.phone_sock.close()
 
     def _send(self, frames):
         for frame in frames:
@@ -235,8 +282,8 @@ class Watchdog:
         return self._send(drive_frames(self.beat, vx, vy, yaw))
 
     def _ack_state(self):
-        """The state for the ack: the leg in the high byte while walking back or listening."""
-        if self.state in (BACK, LISTEN):
+        """The state for the ack: the leg in the high byte while walking back, listening or holding."""
+        if self.state in (BACK, LISTEN, HOLD):
             return self.state | (min(self.leg, 255) << 8)
         return self.state
 
@@ -289,6 +336,9 @@ class Watchdog:
                 where = {True: " while listening after leg %d" % self.leg, False: " in leg %d" % self.leg}[self.state == LISTEN]
                 self.stop("the link is back" + (where if self.leg else " at the end of the pause"))
                 self._to(WAIT)
+        if self.state == HOLD and not self.hold_link and self._link_is_back(now):
+            self.hold_link = True
+            log("the link is back during the hold: the robot stays until the interview ends, or the person drives")
         took_over = False
         if self.state == PROBE:
             if len(data) in (VELOCITY.size, SIMPLE.size):
@@ -310,6 +360,9 @@ class Watchdog:
                 self._send([frame])
         elif self.state == WAIT and data == RESUME:
             log("the person stays in teleop")
+            self._to(DRIVE)
+        elif self.state == HOLD and data == RESUME and self.hold_link:
+            log("the person drives again: the hold ends")
             self._to(DRIVE)
         elif self.state == WAIT and self._start_probe(data, now):
             pass
@@ -333,6 +386,94 @@ class Watchdog:
             self._walk_back(now)
         elif self.state == PROBE:
             self._look(now)
+        elif self.state == HOLD:
+            self._holding(now)
+
+    # --- the phone (--phone-link) -------------------------------------------------
+
+    def on_phone(self, data, sender):
+        """A datagram from the phone bridge. It changes no state by itself: tick() and the
+        walk back read what it said. It can only hold or stop the robot's own walking."""
+        if self.phone_from is not None and sender[0] != self.phone_from:
+            self.phone_bad += 1
+            return
+        if len(data) != PHONE.size:
+            self.phone_bad += 1
+            return
+        magic, version, interview, _reason, _person, ahead, ahead_ms, _since_ms, _seq = PHONE.unpack(data)
+        if magic != PHONE_MAGIC or version != 1:
+            self.phone_bad += 1
+            return
+        now = self.clock()
+        if self.phone_at is None or now - self.phone_at > self.phone_silent_s:
+            log("the phone is heard (%s)" % (sender,))
+        self.phone_at = now
+        self.phone_count += 1
+        if interview not in (INTERVIEW_NONE, INTERVIEW_RUNNING, INTERVIEW_ENDED):
+            interview = INTERVIEW_UNKNOWN
+        if interview != self.interview:
+            log("the phone: interview %s" % ("not known", "none", "running", "ended")[interview])
+        self.interview = interview
+        if interview == INTERVIEW_RUNNING:
+            self.running_at = now
+        if math.isnan(ahead) or ahead < 0 or ahead_ms == AGE_UNKNOWN:
+            self.ahead, self.ahead_at = None, None  # not known: changes nothing
+        else:
+            self.ahead, self.ahead_at = ahead, now - ahead_ms / 1000.0
+        try:
+            self.phone_sock.sendto(PHONE_ACK.pack(PHONE_ACK_MAGIC, 1, self._ack_state(), self.phone_count & 0xFFFFFFFF), sender)
+        except OSError:
+            pass
+
+    def _interview_running(self, now):
+        """The phone said "interview running" lately, and the holds of this lost link have time left."""
+        return (self.phone_sock is not None and self.interview == INTERVIEW_RUNNING and self.running_at is not None
+                and now - self.running_at <= PHONE_RUNNING_S and self.held_s < self.interview_max_s)
+
+    def _near_ahead(self, now):
+        """A fresh report of something nearer than phone_stop_m ahead. Stale or missing: False."""
+        return (self.phone_sock is not None and self.ahead is not None and self.ahead < self.phone_stop_m
+                and now - self.phone_at <= PHONE_FRESH_S and now - self.ahead_at <= PHONE_FRESH_S)
+
+    def _back_goes_forward(self):
+        """The next part of the walk back moves the robot forward, where the phone looks. The walk
+        back reverses the record: only a step the robot walked backwards comes back forward."""
+        step = self.step_back if self.part_left > 1e-9 else (self.record[-1] if self.record else None)
+        return step is not None and -step[0] >= STILL
+
+    def _hold(self, now, why):
+        """The link is lost and the phone runs an interview: the robot stays."""
+        if self.moving:
+            self.stop(why)
+        else:
+            log("HOLD:", why)
+        self._to(HOLD)
+        self.hold_from = now
+        self.hold_link = False
+        self.stepped_at = None
+
+    def _holding(self, now):
+        held = self.held_s + now - self.hold_from
+        if self.interview in (INTERVIEW_ENDED, INTERVIEW_NONE):
+            why = "the phone says the interview %s" % ("ended" if self.interview == INTERVIEW_ENDED else "is not running")
+        elif self.running_at is None or now - self.running_at >= self.phone_silent_s:
+            why = "no 'interview running' from the phone for %.0f s" % self.phone_silent_s
+        elif held >= self.interview_max_s:
+            why = "the longest hold is up (%.0f s)" % self.interview_max_s
+        else:
+            return
+        self.held_s = held
+        if self.hold_link and self.heard_at is not None and now - self.heard_at <= HEARD_S:
+            log("the hold ends: %s. The link is back: waiting for the person's answer" % why)
+            self._to(WAIT)
+            return
+        log("the hold ends: %s. No link: the walk back goes on" % why)
+        self._to(BACK)
+        self.stepped_at = None
+        if self.leg > 0:  # the hold ended a leg, or came in a listen: the next leg
+            self.leg += 1
+            self.leg_walked = 0.0
+            log("no link: walking back, leg %d" % self.leg)
 
     def _start_probe(self, data, now):
         """The answer "look for connection". False: not one, or a broken one."""
@@ -360,6 +501,15 @@ class Watchdog:
         if not self.probe_lost and now - self.heard_at > self.timeout_s:
             self.probe_lost = True
             self.arrivals.clear()
+        if self.probe[0] >= STILL and self._near_ahead(now):  # the phone looks forward: only a look that goes forward
+            self.blocks += 1
+            if self.probe_lost:
+                self.stop("something %.2f m ahead (the phone): the look ends; no link: walking back" % self.ahead)
+                self._lose_the_link(now)
+            else:
+                self.stop("something %.2f m ahead (the phone): the look ends" % self.ahead)
+                self._to(DRIVE)
+            return
         if now >= self.probe_until - 1e-6:
             if self.probe_lost:
                 # Back along the look and, if the link is still not there, on along the older
@@ -382,7 +532,7 @@ class Watchdog:
         self.modelled_at = None
         self.since_sample = [0.0, 0.0, 0.0, 0.0]
         self.sampled_at = None
-        if state not in (BACK, LISTEN):
+        if state not in (BACK, LISTEN, HOLD):
             self.leg = 0
 
     def _lose_the_link(self, now):
@@ -399,6 +549,7 @@ class Watchdog:
         self.part_left = 0.0
         self.leg = 0
         self.leg_walked = 0.0
+        self.held_s = 0.0
 
     def _walk_back(self, now):
         if now - self.lost_at < self.pause_s:
@@ -406,12 +557,36 @@ class Watchdog:
         if self.state == LISTEN:
             if now - self.listen_from < self.listen_s - 1e-6:
                 return
+            if self._interview_running(now):
+                self._hold(now, "the phone runs an interview: the robot stays after leg %d" % self.leg)
+                return
+            if self._near_ahead(now) and self._back_goes_forward():
+                self.listen_from = now  # still something in the way: listen once more
+                log("something %.2f m ahead (the phone): listening once more after leg %d" % (self.ahead, self.leg))
+                return
             self.state = BACK
             self.leg += 1
             self.leg_walked = 0.0
             self.stepped_at = None
             log("no link: walking back, leg %d" % self.leg)
         if self.stepped_at is not None and now - self.stepped_at < RECORD_STEP_S - 1e-6:
+            return
+        if self._interview_running(now):
+            self._hold(now, "the phone runs an interview: the robot stays" + (" (in leg %d)" % self.leg if self.leg else ""))
+            return
+        if self._near_ahead(now) and self._back_goes_forward():
+            self.blocks += 1
+            if self.leg:
+                why = "something %.2f m ahead (the phone): leg %d ends, listening for the link" % (self.ahead, self.leg)
+            else:
+                why = "something %.2f m ahead (the phone): the walk back waits, listening for the link" % self.ahead
+            if self.moving:
+                self.stop(why)
+            else:
+                log(why)
+            self.state = LISTEN
+            self.listen_from = now
+            self.stepped_at = None
             return
         if self.leg == 0:
             self.leg = 1
@@ -509,14 +684,26 @@ class Watchdog:
 
     def serve(self, should_run=lambda: True):
         log("listening on %s:%d, controller %s:%d, timeout %.0f ms" % (self.address + self.controller + (self.timeout_s * 1000,)))
+        if self.phone_sock is not None:
+            log("the phone link on %s:%d" % self.phone_sock.getsockname())
+            socks = [self.sock, self.phone_sock]
+        else:
+            socks = [self.sock]
         while should_run():
-            ready, _, _ = select.select([self.sock], [], [], 0.02)
-            if ready:
+            ready, _, _ = select.select(socks, [], [], 0.02)
+            if self.sock in ready:
                 try:
                     data, sender = self.sock.recvfrom(256)
                 except OSError:
                     continue  # e.g. an ICMP error from an earlier send
                 self.on_datagram(data, sender)
+            if self.phone_sock is not None and self.phone_sock in ready:
+                try:
+                    data, sender = self.phone_sock.recvfrom(256)
+                except OSError:
+                    data = None
+                if data is not None:
+                    self.on_phone(data, sender)
             self.tick()
 
 
@@ -539,12 +726,22 @@ def options(argv=None):
     p.add_argument("--listen-s", type=float, default=LISTEN_S, help="after each leg, stand this long and listen for the link")
     p.add_argument("--ramp-ms", type=int, default=int(RAMP_S * 1000), help="for the record: how slowly the robot's speed follows a command; 0: at once")
     p.add_argument("--fresh-ms", type=int, default=int(FRESH_S * 1000), help="for the record: a velocity counts this long after it arrived")
+    p.add_argument("--phone-link", metavar="HOST:PORT", help="hear the phone bridge here (UDP, e.g. the inner network's address:%d); off by default. Needs --walk-back" % PHONE_PORT)
+    p.add_argument("--phone-from", metavar="HOST", help="with --phone-link: only datagrams from this host (the Jetson) count")
+    p.add_argument("--phone-silent-s", type=float, default=PHONE_SILENT_S, help="with --phone-link: a hold ends after this long without 'interview running'")
+    p.add_argument("--interview-max-s", type=float, default=INTERVIEW_MAX_S, help="with --phone-link: the longest hold for one lost link, all holds together (600 s: ASSUMED)")
+    p.add_argument("--phone-stop-m", type=float, default=PHONE_STOP_M, help="with --phone-link: something nearer than this ahead ends a leg that goes forward")
     a = p.parse_args(argv)
     for name in ("back_mps", "back_yaw", "back_gain"):
         if not getattr(a, name) > 0:
             p.error("--%s must be above 0" % name.replace("_", "-"))
     if a.leg_m < 0 or a.listen_s < 0 or a.ramp_ms < 0 or a.fresh_ms < 0:
         p.error("--leg-m, --listen-s, --ramp-ms and --fresh-ms cannot be below 0")
+    if a.phone_link is not None and not a.walk_back:
+        p.error("--phone-link only holds or stops the walk back: it needs --walk-back")
+    for name in ("phone_silent_s", "interview_max_s", "phone_stop_m"):
+        if not getattr(a, name) >= 0:
+            p.error("--%s cannot be below 0" % name.replace("_", "-"))
     return a
 
 
@@ -554,7 +751,9 @@ def main(argv=None):
     dog = Watchdog(host_port(a.listen), host_port(a.controller), a.timeout_ms / 1000.0, (a.max_vx, a.max_vy, a.max_yaw),
                    walk_back=a.walk_back, record_s=a.record_s, pause_s=a.pause_ms / 1000.0, probe_max_s=min(a.probe_max_s, a.record_s),
                    back_mps=a.back_mps, back_yaw=a.back_yaw, back_gain=a.back_gain, leg_m=a.leg_m, listen_s=a.listen_s,
-                   ramp_s=a.ramp_ms / 1000.0, fresh_s=a.fresh_ms / 1000.0)
+                   ramp_s=a.ramp_ms / 1000.0, fresh_s=a.fresh_ms / 1000.0,
+                   phone_listen=host_port(a.phone_link) if a.phone_link else None, phone_from=a.phone_from,
+                   phone_silent_s=a.phone_silent_s, interview_max_s=a.interview_max_s, phone_stop_m=a.phone_stop_m)
     running = [True]
 
     def finish(signum, _frame):

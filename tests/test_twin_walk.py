@@ -677,7 +677,7 @@ def test_the_messages_are_as_the_contract_writes_them():
     twin = Twin(house())
     assert twin.hello() == {"t": "hello", "v": 1, "robot": {"radius": 0.4, "length": 0.61, "width": 0.37, "v_max": 0.3, "w_max": 0.5}, "scale": 1, "hidden_people": []}
     state = twin.state()
-    assert list(state) == ["t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "odometer_m", "scale", "walkable_rev", "battery", "signal", "search"]
+    assert list(state) == ["t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "odometer_m", "scale", "walkable_rev", "battery", "signal", "search", "lead"]
     assert state["t"] == "state" and state["seq"] == 1 and state["ts"] == 0.0 and set(state["pose"]) == {"x", "y", "yaw"}
     assert set(state["battery"]) == {"pct", "watts", "eta_min", "used_wh", "source"} and set(state["signal"]) == {"rssi", "bars", "walls", "walls_counted", "source"}
     assert twin.state()["seq"] == 2  # each one counts on

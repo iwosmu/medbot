@@ -74,6 +74,18 @@ is seen with a person at the pad.
   `scripts/staged-link-loss.py` still stages a loss with the watchdog on the
   laptop.
   The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
+- **The phone on the robot holds the walk back (the watchdog's `--phone-link`).**
+  Off by default; bench only, no phone, cable or Jetson has run it. The phone
+  is on a USB cable to the Jetson; `onboard/phone_bridge.py` passes its state
+  on to the watchdog. When the link is lost while the phone interviews a
+  person, the robot stays until the interview ends (or the phone is silent for
+  10 s, or 600 s pass), then walks back. The page says "stays with the person:
+  interview" and offers "Drive now". Something near ahead, from the phone's
+  LiDAR, ends a leg that goes forward or a look forward; a normal walk back
+  goes backwards, where the phone does not look. The phone never starts a
+  movement. Contract and setup: [docs/phone-robot-link.md](docs/phone-robot-link.md).
+  medbot from this branch works with an older watchdog (it never sends
+  `hold`); an older medbot refuses to drive while a new watchdog holds.
 - **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
   the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
   See [docs/mapping.md](docs/mapping.md). Seen in Chrome and WebKit with the first real
@@ -144,6 +156,15 @@ is seen with a person at the pad.
   at most 2 m, each a real walk with all its rules. Off by default. **No real mission was
   run**; the bench (`uv run python -m medbot.nav.bench_walk --case search search-empty`)
   is its proof. See [docs/search.md](docs/search.md).
+- **Lead to safety.** The panel's **Lead to safety** picks the nearest exit by path from
+  `<map>.places.json` (kinds exit and entry), shows it, and after **Confirm** walks the
+  simulated Cerber there in legs of at most 3 m at 0.3 m/s. After each leg it turns to
+  look back for a simulated person; when the person is not seen for 20 s the operator
+  chooses: go back to the person, go on, or end. It stops 1.5 m before the exit. The real
+  robot's lead is wired behind `--allow-lead` (needs `--allow-walk`; `--lead-leg-m`,
+  `--lead-mps`, `--lead-near-m`, `--lead-wait-s`, `--lead-camera`). Off by default.
+  **Never run on the robot**; the bench (`uv run python -m medbot.nav.bench_walk --case lead
+  lead-alone lead-stop`) is its proof. See [docs/lead.md](docs/lead.md).
 - **Explore and find a human (issue #30), simulation only.** `src/medbot/nav/explore.py`
   (no network) builds a growing 2D floor map, picks frontiers by unseen floor per second,
   keeps time to walk back to the start, and outputs a JSON report and `nav/draw.py` picture.
@@ -360,6 +381,10 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   model, and reports a find from a place with a good simulated signal as an
   Injured person with a radius ring, named "(simulated)" in the list and
   on the pin. Stop and Space end it ([docs/search.md](docs/search.md)).
+- **Lead to safety.** Needs an exit in `<map>.places.json`. Press **Lead to safety**,
+  check the exit and the path, pick the simulated person, then **Confirm**. The card
+  shows the state, the legs, the person seen or not, and one big button. Stop and
+  Space end it ([docs/lead.md](docs/lead.md)).
 - **What is kept.** Incidents and the mission log are files under
   `--data-dir` (default `~/medbot-data/missions`): they are there after a
   reload and after a restart of medbot. The twin starts again with medbot:
@@ -832,6 +857,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
+| `scripts/fake-phone-link.py` | A stand-in for the phone app's end of the phone-robot link (docs/phone-robot-link.md). |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
 | `src/medbot/sim.py` | A robot on a flat floor and the real watchdog against it, on a fake clock. |
 | `src/medbot/floor.py` | The same on real UDP and in real time, for the page; a picture of the floor. |
@@ -845,19 +871,23 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/phonepose.py` | Listens for the phone's pose and puts it in the map's frame. |
 | `scripts/fake-phone.py` | A stand-in for the iPhone app: sends poses in the same format. |
 | `docs/position.md` | How to see the phone, and the robot's own odometry, on the map. |
+| `docs/phone-robot-link.md` | The phone on a USB cable to the Jetson: the transport, the protocol the app speaks, what the watchdog does with it (the robot stays during an interview), what the phone can and cannot protect, the setup steps. |
 | `src/medbot/nav/odom.py`, `src/medbot/static/robot.js` | The robot's own odometry (`--robot-odom`): the reader of its lines, its place on the map, its marker. |
 | `onboard/jetson_odom_reader.py` | Runs on the robot's Jetson: subscribes to the odometry topics and prints JSON lines. |
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
 | `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`); `explore.py`, `explore_sim.py`, `explore_bench.py`: exploration and human search in simulation (issue #30). |
 | `scripts/explore-compare.py`, `scripts/explore-show.py` | Benchmark and animate simulated exploration (issue #30; laptop + simulated sensor, not Cerber). |
+| `src/medbot/lead/` | Lead to safety: the state machine (`machine.py`), the ways out (`exits.py`, through `medbot.places`), the real robot's lead (`real.py`, `--allow-lead`). |
 | `src/medbot/search/` | The search: viewpoints (`sweep.py`), where a person is (`locate.py`), where to report from (`ret.py`), the real robot's search (`real.py`, `--allow-search`). |
 | `src/medbot/detect/` | The offline person detector and its evaluation on `tests/fixtures/people/`. |
 | `docs/drill.md` | The animated ways out and the fire drill (simulation): behaviour, assumed numbers, cost. |
 | `docs/search.md` | The search: design, laptop vs Jetson, numbers, what is not checked. |
+| `docs/lead.md` | Lead to safety: the states, every number, every stop, what was seen where. |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
 | `onboard/medbot_reports.py` | A relay for the robot's own reports. Not installed. |
+| `onboard/phone_bridge.py`, `medbot-phone-bridge.service` | Runs on the robot's Jetson: reads the phone over the USB cable (usbmuxd) and passes its state on to the watchdog (`--phone-link`). Not installed. |
 | `assess/` | Find a person in video and assess their state. |
 | `src/medbot/voice/` | The voice link's routes: the card's WebRTC requests, passed on to MediaMTX's two sound paths and the camera. And the interview as text: `rtsp.py` reads the paths, `ogg.py` wraps the sound, `stt.py` is Gradium, `interview.py` makes the turns and the file. |
 | `src/medbot/static/panel/voice/` | The panel's call card (the robot's camera, the voice link, the interview as text) and the stand-in phone. |

@@ -40,6 +40,9 @@ from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
 from .detect.person import PersonDetector, model_path
 from .search.real import Frames, RealSearch, SearchRules, add_routes as add_search_routes
+from .lead.exits import ways_out
+from .lead.machine import LeadRules
+from .lead.real import RealLead, add_routes as add_lead_routes
 from .nav.watch import AheadWatch, PeopleWatch, add_routes as add_ahead_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
@@ -50,7 +53,7 @@ log = logging.getLogger("medbot")
 STATIC = Path(__file__).parent / "static"
 # --fleet: what a request needs. A stop (fleet.STOPS) needs nothing more than on main, Host and Origin: it never waits for a sign-in.
 # What moves the robot (or its twin) needs the robot's verification; every other route a signed-in medic.
-MOVES_THE_ROBOT = ("/api/pose/", "/api/twin/", "/api/stand-sit", "/api/recovery/", "/api/search/")
+MOVES_THE_ROBOT = ("/api/pose/", "/api/twin/", "/api/stand-sit", "/api/recovery/", "/api/search/", "/api/lead/")
 # The largest request body medbot reads: a WebRTC offer is a few kB, the alignment under 200 bytes.
 MAX_BODY = 64 * 1024
 
@@ -121,6 +124,9 @@ def create_app(
     walk_rules: WalkRules | None = None,
     search_rules: SearchRules | None = None,
     search_camera: str | None = None,
+    lead_rules: LeadRules | None = None,
+    allow_lead: bool = False,
+    lead_camera: str | None = None,
     network: Network | None = None,
     teleop_guard: bool = False,
     phone_mount: PhoneMount | None = None,
@@ -156,7 +162,7 @@ def create_app(
             fleet.emit(PRIMARY, kind, **attrs)
 
     # The operator panel (/panel): a simulation and a viewer, see medbot.panel. With no data_dir, a scratch folder.
-    ctx = PanelContext(guard=guard, trusted=trusted, floor_map=floor_map, map_file=map_file, data_dir=data_dir or scratch_data_dir())
+    ctx = PanelContext(guard=guard, trusted=trusted, floor_map=floor_map, map_file=map_file, data_dir=data_dir or scratch_data_dir(), lead_rules=lead_rules)
     if fleet is not None:
         ctx.session_allowed = fleet.auth.authenticated
         ctx.control_allowed = lambda connection: fleet.auth.robot_allowed(connection, PRIMARY)
@@ -182,6 +188,7 @@ def create_app(
             if robot:
                 robot.close()
             await search.close()  # a real search stops before its walk: it must not start another leg
+            await lead.close()  # and so does a real lead
             await walk.close()  # a real walk ends with its stop before the Driver closes
             await driver.close()  # a stop goes out if the robot was moving
             try:
@@ -258,7 +265,7 @@ def create_app(
                 emit(camera_event, source="mediamtx")
         return {
             # After a lost link: what the watchdog does, and how much of what we send is acked.
-            # leg: the leg of a walk back ("back", "listen"); 0 in the pause before the first leg, and in the other states.
+            # leg: the leg of a walk back ("back", "listen", "hold"); 0 in the pause before the first leg, and in the other states.
             "recovery": {"state": STATES[state] if state is not None and state < len(STATES) else None, "leg": link.robot_leg if state is not None else 0, "quality": link.quality},
             "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode, "relay": link.relay},
             # ok: the last write left this laptop on the robot's network.
@@ -356,6 +363,12 @@ def create_app(
                         emit=lambda kind, data: ctx.emit(kind, data), report=lambda find: ctx.report_find(find))  # fmt: skip
     walk.search = search
     add_search_routes(app, guard, search)
+    # A real lead to safety (lead/real.py): legs of real walks to the nearest exit, turns on the spot to look back, the
+    # person detector on the camera. Off unless allow_lead (--allow-lead, which needs --allow-walk).
+    lead = RealLead(walk, lambda: Frames(lead_camera or search_camera or camera_url), PersonDetector, lead_rules or LeadRules(),
+                    allowed=allow_lead, exits=lambda: ways_out(ctx.map_file), emit=lambda kind, data: ctx.emit(kind, data))  # fmt: skip
+    walk.lead = lead
+    add_lead_routes(app, guard, lead)
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:

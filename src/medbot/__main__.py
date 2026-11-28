@@ -20,6 +20,7 @@ from .nav.odom import RobotOdom
 from .nav.phone import PhoneMount
 from .nav.walk import WalkRules
 from .search.real import SearchRules
+from .lead.machine import LeadRules
 from .panel.mesh import load_mesh
 from .places import Places
 from .areas import Areas
@@ -65,7 +66,17 @@ def main() -> None:
     p.add_argument("--allow-search", action="store_true", help="let the panel's API start a search with the REAL robot: legs of real walks and the person detector on the camera (docs/search.md). Needs --allow-walk. Off by default; never run on the robot yet")
     p.add_argument("--search-leg-m", type=float, default=2.0, metavar="M", help="with --allow-search: the longest leg of a search (default 2)")
     p.add_argument("--search-camera", metavar="SOURCE", help="with --allow-search: the camera the detector reads (default: --camera); a .jpg or .png stands for a camera that shows that picture (the bench)")
+    p.add_argument("--allow-lead", action="store_true", help="let the panel lead a person to the nearest exit with the REAL robot: legs of real walks, turns on the spot, the person detector on the camera (docs/lead.md). Needs --allow-walk. Off by default; never run on the robot yet")
+    p.add_argument("--lead-leg-m", type=float, default=3.0, metavar="M", help="lead to safety: the longest leg between two looks back (default 3)")
+    p.add_argument("--lead-mps", type=float, default=0.3, metavar="M/S", help="lead to safety: the walking speed, at most 0.3 (default 0.3)")
+    p.add_argument("--lead-near-m", type=float, default=4.0, metavar="M", help="lead to safety: a person seen this near follows (default 4)")
+    p.add_argument("--lead-wait-s", type=float, default=20.0, metavar="S", help="lead to safety: how long the robot waits for the person before it asks the operator (default 20)")
+    p.add_argument("--lead-camera", metavar="SOURCE", help="with --allow-lead: the camera the detector reads (default: --search-camera, then --camera); a .jpg or .png stands for a camera that shows that picture (the bench)")
     a = p.parse_args()
+    if a.allow_lead and not a.allow_walk:
+        p.error("--allow-lead needs --allow-walk: a lead walks in legs of real walks, with every rule of a walk")
+    if not (0.5 <= a.lead_leg_m <= 5 and 0.05 <= a.lead_mps <= 0.3 and 0.5 <= a.lead_near_m <= 10 and 1 <= a.lead_wait_s <= 600):
+        p.error("--lead-leg-m must be 0.5 to 5, --lead-mps 0.05 to 0.3, --lead-near-m 0.5 to 10 and --lead-wait-s 1 to 600")
     fleet_auth = None
     if a.fleet:
         from .fleet_auth import FleetAuth
@@ -137,6 +148,8 @@ def main() -> None:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
                          walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m),
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
+                         lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
+                         allow_lead=a.allow_lead, lead_camera=a.lead_camera,
                          events=Events(a.events), auth=fleet_auth, teleop_guard=a.teleop_guard, phone_mount=mount)  # fmt: skip
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
@@ -155,6 +168,8 @@ def main() -> None:
         print(f"medbot: listening for scans from the phone on TCP {scan.address}; scans go to {scan.scans_dir}, maps to {scan.maps_dir}", flush=True)
     if a.allow_search:
         print(f"medbot: REAL searches allowed: legs of {a.search_leg_m} m, the person detector on {a.search_camera or 'the camera'}; a confirm starts each", flush=True)
+    if a.allow_lead:
+        print(f"medbot: REAL leads to safety allowed: legs of {a.lead_leg_m} m at {a.lead_mps} m/s, the person detector on {a.lead_camera or a.search_camera or 'the camera'}; a confirm starts each", flush=True)
     if a.allow_walk:
         print(f"medbot: REAL walks allowed from the panel: paths up to {a.walk_max_m} m, 0.3 m/s" + ("" if phone else " (no --phone-pose: every walk is refused)"), flush=True)
     announcer = None
