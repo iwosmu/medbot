@@ -14,6 +14,8 @@ nonisolated struct StreamSnapshot: Sendable {
   var front: Float?
   /// true: front is an obstacle; false: nothing in the corridor, front is how far it is seen.
   var frontIsObstacle = false
+  /// The saved place's id while the pose is in its frame (map relocalized).
+  var place: UUID?
   /// The floor's height in the world, from an ARKit plane classified as
   /// floor; nil: none known yet, the phone-height setting is used.
   var floorY: Float?
@@ -46,6 +48,9 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     var rate = Wire.defaultRate
     var nextDue: TimeInterval = 0
     var corridor = FrontCorridor()
+    /// The id of the saved place this session loaded or saved; it is the
+    /// place's frame only once place == .found.
+    var placeID: UUID?
     /// See StreamSnapshot.floorY.
     var floorY: Float?
     var place = Place.none
@@ -87,16 +92,16 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   }
 
   /// Call just before ARSession.run with Tracking.freshStart.
-  /// inSavedPlace: that run loads the saved map.
+  /// savedPlace: that run loads the saved map with this id.
   func start(
-    to endpoints: [NWEndpoint], peerToPeer: Bool, peerToPeerOnly: Bool, rate: Int, corridor: FrontCorridor, inSavedPlace: Bool
+    to endpoints: [NWEndpoint], peerToPeer: Bool, peerToPeerOnly: Bool, rate: Int, corridor: FrontCorridor, savedPlace: UUID?
   ) {
     let old = state.withLock { state in
       defer { state.link = UDPLink(endpoints: endpoints, peerToPeer: peerToPeer, peerToPeerOnly: peerToPeerOnly) }
       state.rate = rate
       state.corridor = corridor
       state.snapshot = StreamSnapshot()
-      newSession(&state, place: inSavedPlace ? .looking : .none)
+      newSession(&state, place: savedPlace == nil ? .none : .looking, id: savedPlace)
       return state.link
     }
     old?.close()
@@ -115,21 +120,32 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   /// A new origin: new session id, seq from 0. Call just before
   /// ARSession.run with Tracking.freshStart.
   func resetOrigin() {
-    state.withLock { newSession(&$0, place: .none) }
+    state.withLock { newSession(&$0, place: .none, id: nil) }
   }
 
   /// A new session that looks for the saved place. Call just before
   /// ARSession.run with the saved map and Tracking.freshStart.
-  func lookForSavedPlace() {
-    state.withLock { newSession(&$0, place: .looking) }
+  func lookForSavedPlace(id: UUID) {
+    state.withLock { newSession(&$0, place: .looking, id: id) }
+  }
+
+  /// The id to save the place under now: the same id when this session is
+  /// already in the saved place's frame, else a new one (a new frame).
+  func placeIDForSave() -> UUID {
+    state.withLock { state in
+      if state.place == .found, let id = state.placeID { return id }
+      return UUID()
+    }
   }
 
   /// This session's map was just saved, so its frame is now the saved
   /// place's frame. Not when the origin changed while the map was written.
-  func placeSaved(in session: UUID) {
+  func placeSaved(in session: UUID, id: UUID) {
     state.withLock { state in
       guard state.link != nil, state.session == session else { return }
       state.place = .found
+      state.placeID = id
+      state.snapshot.place = id
       state.snapshot.map = .relocalized
       state.snapshot.lookingForPlace = false
     }
@@ -146,9 +162,11 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     if let (link, data) = out { link.send(data, counted: false) }
   }
 
-  private func newSession(_ state: inout State, place: Place) {
+  private func newSession(_ state: inout State, place: Place, id: UUID?) {
     scan.clear()  // its points are in the old origin's frame
     state.place = place
+    state.placeID = id
+    state.snapshot.place = nil
     state.snapshot.map = .none
     state.snapshot.lookingForPlace = place == .looking
     state.snapshot.mapping = .nothing
@@ -201,6 +219,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.snapshot.frames += 1
       state.snapshot.track = track
       state.snapshot.map = map
+      state.snapshot.place = map == .relocalized ? state.placeID : nil
       state.snapshot.lookingForPlace = state.place == .looking
       state.snapshot.mapping = mapping
       state.snapshot.position = position
@@ -232,7 +251,8 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.snapshot.frontIsObstacle = reading?.obstacle != nil
       let message = PoseMessage(
         seq: state.seq, session: state.session, ts: ts, wall: wall, p: position,
-        q: simd_normalize(simd_quatf(transform).vector), track: due.track, map: due.map, front: front)
+        q: simd_normalize(simd_quatf(transform).vector), track: due.track, map: due.map, front: front,
+        place: due.map == .relocalized ? state.placeID : nil)
       guard let data = message.encoded() else {
         state.snapshot.notFinite += 1
         return nil
@@ -292,7 +312,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     let startAgain = state.withLock { state in
       state.snapshot.interrupted = false
       guard state.link != nil, state.place == .none else { return false }
-      newSession(&state, place: .none)
+      newSession(&state, place: .none, id: nil)
       return true
     }
     if startAgain { session.run(Tracking.makeConfiguration(), options: Tracking.freshStart) }

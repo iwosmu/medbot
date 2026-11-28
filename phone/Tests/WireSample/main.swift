@@ -193,6 +193,19 @@ print(
       step(0, 0, now: 200, opened: 100, ack: nil),
     ].joined(separator: ","))
 
+// The place id goes out only while the pose is in the saved place's frame.
+let placeID = UUID(uuidString: "6BA7B810-9DAD-11D1-80B4-00C04FD430C8")!
+emit(
+  PoseMessage(
+    seq: 9, session: session, ts: 1, wall: 2, p: [0, 0, 0], q: [0, 0, 0, 1], track: .normal,
+    map: .relocalized, place: placeID
+  ).encoded())
+emit(
+  PoseMessage(
+    seq: 10, session: session, ts: 1, wall: 2, p: [0, 0, 0], q: [0, 0, 0, 1], track: .limitedRelocalizing,
+    map: .none, place: placeID
+  ).encoded())
+
 // AckMessage: every further argument is one datagram from the laptop.
 for text in CommandLine.arguments.dropFirst(2) {
   if let ack = AckMessage(datagram: Data(text.utf8)) {

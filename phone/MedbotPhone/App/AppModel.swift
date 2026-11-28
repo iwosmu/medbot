@@ -145,7 +145,7 @@ final class AppModel {
     corridor.top = Float(corridorTopCm) / 100
     corridor.phoneHeight = Float(phoneHeightCm) / 100
 
-    var place: ARWorldMap?
+    var place: (map: ARWorldMap, id: UUID)?
     if inSavedPlace {
       do { place = try PlaceStore.load() } catch {
         notice = error.localizedDescription
@@ -170,8 +170,8 @@ final class AppModel {
       : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) }
     streamer.start(
       to: endpoints, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
-      rate: rate, corridor: corridor, inSavedPlace: place != nil)
-    session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
+      rate: rate, corridor: corridor, savedPlace: place?.id)
+    session.run(Tracking.makeConfiguration(place: place?.map), options: Tracking.freshStart)
     isStreaming = true
     sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
@@ -236,20 +236,22 @@ final class AppModel {
   func savePlace() {
     guard isStreaming, !isSavingPlace, let id = snapshot.session else { return }
     isSavingPlace = true
-    PlaceStore.save(from: session) { result in
-      Task { @MainActor in self.placeSaved(result, in: id) }
+    // The same id when this session is already in the saved place's frame.
+    let placeID = streamer.placeIDForSave()
+    PlaceStore.save(from: session, id: placeID) { result in
+      Task { @MainActor in self.placeSaved(result, in: id, as: placeID) }
     }
   }
 
-  private func placeSaved(_ result: Result<PlaceStore.Info, PlaceStore.Failure>, in id: UUID) {
+  private func placeSaved(_ result: Result<PlaceStore.Info, PlaceStore.Failure>, in id: UUID, as placeID: UUID) {
     isSavingPlace = false
     switch result {
     case .success(let info):
       savedPlace = info
-      streamer.placeSaved(in: id)
+      streamer.placeSaved(in: id, id: placeID)
       defaults.set(true, forKey: Key.usesSavedPlace)
       notice = nil
-      log("place saved bytes=\(info.bytes)")
+      log("place saved bytes=\(info.bytes) place=\(placeID.uuidString)")
     case .failure(let failure):
       notice = failure.localizedDescription
       log("place not saved: \(failure.localizedDescription)")
@@ -265,12 +267,12 @@ final class AppModel {
     }
     do {
       let place = try PlaceStore.load()
-      streamer.lookForSavedPlace()
+      streamer.lookForSavedPlace(id: place.id)
       defaults.set(true, forKey: Key.usesSavedPlace)
       scan = streamer.scan.status
-      session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
+      session.run(Tracking.makeConfiguration(place: place.map), options: Tracking.freshStart)
       notice = nil
-      log("load saved place")
+      log("load saved place place=\(place.id.uuidString)")
     } catch {
       notice = error.localizedDescription
     }
@@ -289,6 +291,7 @@ final class AppModel {
     let cloud = streamer.scan.cloud
     guard cloud.count > 0 else { return }
     let inSavedPlace = snapshot.map == .relocalized
+    let placeID = inSavedPlace ? snapshot.place : nil
     let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
     let url = URL.temporaryDirectory.appending(path: "medbot-scan-\(stamp).ply")
     let data = cloud.ply(comments: [
@@ -299,11 +302,11 @@ final class AppModel {
         ? "saved_place yes: the same frame as poses sent with map relocalized"
         : "saved_place no: the frame of this session only",
       "points: LiDAR depth, high confidence, at most one in each \(PointCloud.voxel) m cube",
-    ])
+    ] + (placeID.map { ["place \($0.uuidString)"] } ?? []))
     do {
       try data.write(to: url, options: .atomic)
       exportedScan = ExportedScan(url: url)
-      log("scan exported points=\(cloud.count) bytes=\(data.count) savedPlace=\(inSavedPlace)")
+      log("scan exported points=\(cloud.count) bytes=\(data.count) savedPlace=\(inSavedPlace) place=\(placeID?.uuidString ?? "none")")
     } catch {
       notice = "The scan could not be written: \(error.localizedDescription)"
     }

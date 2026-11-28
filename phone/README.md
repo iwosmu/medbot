@@ -148,19 +148,20 @@ alignment by hand.
    Neither needs the internet.
 5. On the laptop (`scripts/scan-to-map.py` is on `main`):
    ```bash
-   uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply --up y --units m --yaw 0 --no-level
+   uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply
    ```
-   The options keep the map in the pose's frame: `--up y --units m` say what
-   the file is (no guessing), `--yaw 0` keeps the scan's own x and y, and
-   `--no-level` leaves the floor as ARKit's gravity has it. That script's map
-   x is the pose's x, and its map y is the pose's -z. The script still finds
-   the floor's height by itself; a scan of the floor and the lower walls with
-   no ceiling is enough for it (tried with a made-up room at this app's point
-   density, not yet with a real scan from the app).
+   No options are needed: the script reads the file's header (up is +y, metres,
+   the session, the saved place and its id) and writes the place's frame into
+   the map. `--up y --units m --yaw 0 --no-level` still work and still win.
+   medbot then puts the phone on that map by itself once the app sends
+   `"map":"relocalized"` with the same place id (see docs/position.md on
+   `main`).
 
 The file is a binary PLY: `x y z` as 32-bit floats, little-endian, metres,
 ARKit's world frame (y up). Its header comments name the session and say
-`saved_place yes` or `no`. No colour.
+`saved_place yes` or `no`. A scan made in a saved place (the pose said
+`"map":"relocalized"` at the export) has one more comment, `place <uuid>`:
+the saved place's id. No colour.
 
 How the points are chosen: every 0.15 s one depth picture, every second
 pixel each way, high confidence only, nearer than 4 m, and only while
@@ -371,6 +372,28 @@ that does not know the key ignores it, so the format stays v1.
 - Before 2026-11-28 the value came from a fixed window of the picture (the
   middle third, lower two thirds). That window held the floor, so `front`
   read about 1 to 2 m in open space. The corridor replaces it.
+
+### One more key, still v1: `place`
+
+While `"map"` is `"relocalized"`, every pose also carries the saved place's
+id. With `"map":"none"` the key is not sent.
+
+```
+"place": "<uuid>"
+```
+
+- The id is made at **Save this place** and stored next to the map
+  (`saved-place.id` beside `saved-place.arworldmap`). A save in a session
+  with its own frame makes a new id. A save again in a session that is
+  already in the saved place's frame (it loaded the place and found it, or
+  saved it before) keeps the id: the frame is the same.
+- A map saved before ids existed gets an id the first time it is loaded.
+- The same id is in the scan's PLY header (`place <uuid>`). medbot places the
+  phone on a map by itself only when the two ids match (or one is missing).
+  So a place saved again in a new frame never puts the dot in the wrong spot
+  on an old map without a warning.
+- A receiver reads it leniently: a value that is not a uuid is no id, not a
+  bad pose (`receiver.py` and medbot agree on this).
 
 ### The laptop's answer, still v1: `ack`
 

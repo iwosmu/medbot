@@ -63,6 +63,7 @@ class Pose:
     track: str
     map: str
     front: float | None = None  # metres to the nearest thing ahead; None = no reading or not sent
+    place: str | None = None  # the saved place's id while map is "relocalized"; None = not sent
 
 
 @dataclass(frozen=True)
@@ -154,8 +155,15 @@ def parse(datagram: bytes) -> Pose | Hello:
             front = _number(obj, "front")
             if front < 0:
                 raise WireError('"front" must not be negative')
+        place = None
+        if isinstance(obj.get("place"), str):  # optional and lenient: a bad id is no id, not a bad pose
+            try:
+                place = str(uuid.UUID(obj["place"]))
+            except ValueError:
+                pass
         return Pose(
             front=front,
+            place=place,
             seq=seq,
             session=_session(obj),
             ts=_number(obj, "ts"),

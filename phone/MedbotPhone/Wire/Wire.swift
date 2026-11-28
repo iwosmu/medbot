@@ -93,7 +93,7 @@ nonisolated enum TrackState: String, Sendable, CaseIterable {
   case notAvailable = "not_available"
 }
 
-/// v1 always sends .none. .relocalized is for the saved ARWorldMap (later).
+/// .relocalized: the pose is in the saved place's frame (PlaceStore).
 nonisolated enum MapState: String, Sendable {
   case none
   case relocalized
@@ -121,6 +121,9 @@ nonisolated struct PoseMessage: Sendable {
   /// Added after the first v1 (receivers ignore unknown keys): metres to the
   /// nearest thing ahead, or nil (sent as null) when there is no reading.
   var front: Float?
+  /// Added after the first v1: the saved place's id. Sent only while "map"
+  /// is "relocalized", so a receiver can tell one saved place from another.
+  var place: UUID? = nil
 
   /// nil when a number is not finite: JSON cannot carry it, and a receiver
   /// must never get an invented pose in its place.
@@ -132,7 +135,8 @@ nonisolated struct PoseMessage: Sendable {
       #"{"v":\#(Wire.version),"t":"pose","seq":\#(seq),"session":"\#(session.uuidString)","#
       + #""ts":\#(ts),"wall":\#(wall),"p":[\#(p.x),\#(p.y),\#(p.z)],"#
       + #""q":[\#(q.x),\#(q.y),\#(q.z),\#(q.w)],"track":"\#(track.rawValue)","map":"\#(map.rawValue)","#
-      + #""front":\#(ahead)}"#
+      + #""front":\#(ahead)"#
+      + (map == .relocalized ? place.map { #","place":"\#($0.uuidString)""# } ?? "" : "") + "}"
     return Data(text.utf8)
   }
 }
