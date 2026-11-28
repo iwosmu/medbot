@@ -159,7 +159,24 @@ spotter's default:
 | `yolo26m.pt` | 88.7 % | 99.2 % | 95.1 % | 7.3 |
 | `yolo26x.pt` | 91.3 % | 99.8 % | 95.9 % | 6.2 |
 
-The smallest model misses about 4 of 10 fallen people; from the small one
+**Our validation set is PST900**: 885 pictures from a robot in a coal mine
+and dark rooms, with 360 "survivors" (a person or a warm dummy, lying or
+sitting) in 345 of them. Measured on 2026-11-28 with
+`scripts/eval-spotter.py --set pst900`, at confidence 0.35:
+
+| Model | Survivors boxed (IoU 0.5) | Survivors boxed loosely (IoU 0.3) | Pictures with a survivor that got any box | Boxes in pictures with no survivor, per 100 |
+|---|---|---|---|---|
+| `yolo26n.pt` | 22.5 % | 23.9 % | 27.5 % | 4.8 |
+| `yolo26s.pt` | 30.8 % | 35.0 % | 39.7 % | 2.4 |
+| `yolo26m.pt` | 35.8 % | 40.8 % | 45.8 % | 2.0 |
+| `yolo26l.pt` | 40.6 % | 44.7 % | 49.3 % | 2.4 |
+| `yolo26x.pt` | 47.5 % | 51.9 % | 56.5 % | 2.0 |
+
+In the mine every model misses most survivors: the largest finds about
+half, the smallest about a quarter. These detectors, as they come, are not
+enough for a dark, cluttered place.
+
+On E-FPDS the smallest model misses about 4 of 10 fallen people; from the small one
 up, the models are close. These numbers are kinder than a rescue: no rubble,
 smoke or dark, and the camera is higher than Cerber's. The dataset's test
 set is for reporting only, not for tuning.
