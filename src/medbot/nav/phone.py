@@ -131,7 +131,7 @@ class PlacedPhone:
         ok = pose.track == "normal" and level
         quality = pose.track if level else pose.track + ", camera not level"
         frame = f"map, placed by {source} ({alignment.theta:.6f}, {alignment.tx:.4f}, {alignment.ty:.4f})"
-        return PoseSample(Pose2D(x, y, yaw), tracker.at, ok=ok, quality=quality, frame=frame, front_m=pose.front)
+        return PoseSample(Pose2D(x, y, yaw), tracker.at, ok=ok, quality=quality, frame=frame, front_m=pose.front, ahead=pose.ahead)
 
     def anchor(self) -> MapAnchor | None:
         """The identity anchor for the frame in use now, or None when the phone is not placed (why_not says why)."""
