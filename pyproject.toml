@@ -52,3 +52,4 @@ packages = ["src/medbot"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = ["slow: takes 1 s or more (tests/slow.txt); leave out with -m \"not slow\""]
