@@ -1,5 +1,8 @@
 """The medic fleet (--fleet, PR #38) never holds back a stop, and without --fleet there is no sign-in.
 
+The stop routes include the fleet's own stop of the real robot and a path with a trailing slash. A
+"stop" on the walk socket needs no verification. A real search checks it before each leg.
+
 With --fleet every route needs a signed-in medic, and what moves the robot needs its verification.
 A stop needs neither: /api/stop, /api/walk/stop and /api/search/stop send the stop with no session
 and after the verification expired; the drive socket stops the robot when the verification ends
@@ -28,7 +31,8 @@ from test_drive import HOST, FakeCerber, link_to
 BASE = "http://127.0.0.1:8000"
 SOCKET = "ws://127.0.0.1:8000"
 STOP = [(320, 0.0), (325, 0.0), (321, -0.0)]  # vx, vy, yaw all zero: test_drive.py's reading of a stop
-STOP_ROUTES = ["/api/stop", "/api/walk/stop", "/api/search/stop"]
+STOP_ROUTES = ["/api/stop", "/api/walk/stop", "/api/search/stop", "/api/fleet/cerber/stop"]  # the last: the fleet's own, of the real robot
+DRIVE_SOCKETS = ["/ws/drive", "/ws/fleet/cerber/drive"]  # the console's, and the fleet's name for the same drive
 
 
 class Clock:
@@ -95,10 +99,65 @@ def test_a_stop_from_another_page_is_still_refused_as_without_fleet(cerber, tmp_
         assert cerber.drain() == []
 
 
+@pytest.mark.parametrize("route", STOP_ROUTES)
+def test_a_stop_route_with_a_trailing_slash_still_stops(cerber, tmp_path, route):
+    app, _, _ = fleet(cerber, tmp_path)
+    with TestClient(app, base_url=BASE) as client:
+        cerber.drain()
+        r = client.post(route + "/", follow_redirects=True)  # the router sends it on to the route
+        assert r.status_code == 200, r.text
+        assert a_stop_arrived(cerber)
+
+
+def test_a_trailing_slash_stops_without_fleet_too(cerber):
+    app = create_app(link_to(cerber), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+    with TestClient(app, base_url=BASE) as client:
+        cerber.drain()
+        assert client.post("/api/stop/", follow_redirects=True).status_code == 200
+        assert a_stop_arrived(cerber)
+
+
+def test_the_fleet_stop_of_a_simulated_robot_still_needs_its_verification(cerber, tmp_path):
+    app, medic, _ = fleet(cerber, tmp_path)
+    with TestClient(app, base_url=BASE) as client:
+        assert client.post("/api/fleet/cerber-02/stop").status_code == 401
+        medic.login(client)
+        assert client.post("/api/fleet/cerber-02/stop").status_code == 403
+        assert cerber.drain() == []  # and the real robot hears nothing of it
+
+
+def test_the_walk_state_needs_the_sign_in_only(cerber, tmp_path):
+    """The panel reads /api/walk once when it opens: before the verification it must still learn of real walks."""
+    app, medic, _ = fleet(cerber, tmp_path)
+    with TestClient(app, base_url=BASE) as client:
+        assert client.get("/api/walk").status_code == 401
+        medic.login(client)  # signed in, Cerber 01 not verified
+        r = client.get("/api/walk")
+        assert r.status_code == 200 and "walk" in r.json()
+        assert client.delete("/api/walk/plan").status_code == 403  # what changes the walk still needs it
+
+
+def test_a_stop_on_the_walk_socket_needs_no_verification(cerber, tmp_path):
+    app, medic, clock = fleet(cerber, tmp_path)
+    with TestClient(app, base_url=BASE) as client:
+        medic.login(client)
+        medic.connect(client, "cerber")
+        with client.websocket_connect(SOCKET + "/ws/walk", headers=HOST) as ws:
+            assert ws.receive_json()["t"] == "walk"  # the teller has just looked: the next look is 0.2 s away
+            cerber.drain()
+            clock.now += GRANT_SECONDS + 1  # the verification ended: this page may not walk, but it may stop
+            ws.send_text(json.dumps({"t": "stop"}))
+            with pytest.raises(WebSocketDisconnect) as closed:
+                for _ in range(20):
+                    ws.receive_json()
+            assert closed.value.code == 4403
+        assert a_stop_arrived(cerber)
+
+
 @contextmanager
-def drive_moving(client, cerber):
+def drive_moving(client, cerber, path="/ws/drive"):
     """The drive page's socket, with the robot walking on its command."""
-    with client.websocket_connect(SOCKET + "/ws/drive", headers=HOST) as ws:
+    with client.websocket_connect(SOCKET + path, headers=HOST) as ws:
         assert ws.receive_json()["t"] == "hello"
         ws.send_text(json.dumps({"t": "cmd", "vx": 1, "vy": 0, "yaw": 0}))
         deadline = time.monotonic() + 2
@@ -107,13 +166,14 @@ def drive_moving(client, cerber):
         yield ws
 
 
+@pytest.mark.parametrize("path", DRIVE_SOCKETS)
 @pytest.mark.parametrize("then", ["nothing", "a stop message", "a command"])
-def test_the_drive_socket_stops_the_robot_when_the_verification_ends(cerber, tmp_path, then):
+def test_the_drive_socket_stops_the_robot_when_the_verification_ends(cerber, tmp_path, then, path):
     app, medic, clock = fleet(cerber, tmp_path)
     with TestClient(app, base_url=BASE) as client:
         medic.login(client)
         medic.connect(client, "cerber")
-        with drive_moving(client, cerber) as ws:
+        with drive_moving(client, cerber, path) as ws:
             assert app.state.driver.moving
             clock.now += GRANT_SECONDS + 1
             if then == "a stop message":
@@ -124,7 +184,7 @@ def test_the_drive_socket_stops_the_robot_when_the_verification_ends(cerber, tmp
                 for _ in range(20):
                     ws.receive_json()
             assert closed.value.code == 4403
-        assert not app.state.driver.moving
+            assert not app.state.driver.moving  # the stop went out before the close, not after it
         got = cerber.drain()
         assert got[-3:] == STOP and (320, 0.3) not in got  # it ends standing, with no step after the expiry
 
@@ -178,3 +238,68 @@ def test_the_cli_refuses_fleet_without_the_enrolled_medic(tmp_path):
     r = subprocess.run([sys.executable, "-m", "medbot", "--fleet", "--host", "127.0.0.1", "--no-video", "--port", str(port),
                         "--data-dir", str(tmp_path)], env=env, capture_output=True, text=True, timeout=30)  # fmt: skip
     assert r.returncode == 2 and "--fleet needs the enrolled medic" in r.stderr
+
+
+# --- a real search, and the order of the autopilot's events ----------------------------------
+
+
+def test_a_real_search_checks_the_verification_before_each_leg():
+    import asyncio
+
+    from test_search_real import Walk, a_search, finish
+
+    given = []
+
+    class CheckedWalk(Walk):
+        """Takes the verification as RealWalk does, which checks it on each tick of the leg."""
+
+        def start(self, plan_id, owner, *, verified=None):
+            given.append(verified)
+            super().start(plan_id, owner)
+
+    async def go(ok):
+        s, walk, *_ = a_search(walk=CheckedWalk())
+        plan = await s.make_plan()
+        s.start(plan["id"], "page", verified=ok)
+        await finish(s)
+        return s, walk
+
+    s, walk = asyncio.run(go(lambda: False))
+    assert s.state == "stopped" and s.halted == "Robot verification expired" and walk.legs == []
+
+    looks = []
+
+    def ends_after_the_first_leg():
+        looks.append(1)
+        return len(looks) <= 2  # the check before the leg's plan, and the one before its start
+
+    s, walk = asyncio.run(go(ends_after_the_first_leg))
+    assert s.halted == "Robot verification expired" and len(walk.legs) == 1
+    assert given == [ends_after_the_first_leg]  # the leg's walk got it too
+
+
+def test_a_cancelled_autopilot_is_told_after_the_stop_went_out():
+    from medbot.drive import Driver
+
+    order = []
+
+    class Link:
+        relay = False
+        last_error = None
+
+        def send(self, vx, vy, yaw):
+            return True
+
+        def stop(self):
+            order.append("stop sent")
+            return True
+
+        def close(self):
+            pass
+
+    driver = Driver(Link())
+    driver.on_auto_event = lambda kind, **_: order.append(kind)
+    token = driver.engage(lambda why: None)
+    assert driver.auto_command(token, 1, 0, 0)
+    driver.stop()
+    assert order == ["navigation_engaged", "navigation_commanded", "stop sent", "navigation_cancelled"]

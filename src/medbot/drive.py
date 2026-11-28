@@ -101,6 +101,7 @@ class Driver:
         self.on_relay_change = None
         self.on_auto_event = None
         self._auto: tuple[object, object] | None = None  # (token, on_cancel) of the autopilot that drives
+        self._cancelled = False  # an autopilot was cancelled and on_auto_event has not heard yet
         self.stops = 0  # how many stops went out: a real search (search/real.py) sees one that came between two legs
 
     @property
@@ -134,6 +135,7 @@ class Driver:
                 self.applied = None
                 self.link_ok = self.link.stop()  # it may still reach the robot
             self.link.last_error = refused
+            self._tell_cancelled()
             return False
         sticks = (_stick(vx), _stick(vy), _stick(yaw))
         self.link_ok = self.link.send(*sticks)
@@ -165,8 +167,13 @@ class Driver:
             on_cancel(why)
         except Exception:  # the autopilot's own trouble must never keep the stop from going out
             log.exception("the autopilot's cancel callback failed (%s); the stop goes out anyway", why)
-        _notify(self.on_auto_event, "navigation_cancelled")
+        self._cancelled = True  # told by _tell_cancelled, after the stop or the command that ended it went out
         return True
+
+    def _tell_cancelled(self) -> None:
+        if self._cancelled:
+            self._cancelled = False
+            _notify(self.on_auto_event, "navigation_cancelled")
 
     @property
     def moving(self) -> bool:
@@ -181,6 +188,7 @@ class Driver:
         self._cancel_auto("medbot shuts down")
         if self.moving or self._robot_walks_by_itself():
             self.stop()
+        self._tell_cancelled()
         self.link.close()
 
     def take(self, who: object) -> bool:
@@ -195,11 +203,18 @@ class Driver:
             self._cancel_auto("the driving tab closed")
             if self.moving or self._robot_walks_by_itself():
                 self.stop()
+            self._tell_cancelled()
 
     def command(self, who: object, vx, vy, yaw) -> bool:
         """Sticks from the tab that drives. All zero is a stop."""
         if who is not self.owner:
             return False
+        try:
+            return self._command(vx, vy, yaw)
+        finally:
+            self._tell_cancelled()  # teleop took over: told after its command or stop went out
+
+    def _command(self, vx, vy, yaw) -> bool:
         try:
             sticks = (_stick(vx), _stick(vy), _stick(yaw))
         except ValueError:
@@ -269,6 +284,7 @@ class Driver:
         self._cancel_auto("stop")
         self.applied = None
         self.link_ok = self.link.stop()
+        self._tell_cancelled()
         return self.link_ok
 
     def stand_sit(self) -> bool:

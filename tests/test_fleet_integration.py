@@ -78,7 +78,6 @@ def denied_socket(client, path):
 
 def test_station_walk_and_alignment_require_the_station_grant(enrolled_medic, tmp_path):
     routes = [
-        ("GET", "/api/walk"),
         ("POST", "/api/walk/plan"),
         ("DELETE", "/api/walk/plan"),
         ("POST", "/api/pose/robot/alignment"),
@@ -93,12 +92,16 @@ def test_station_walk_and_alignment_require_the_station_grant(enrolled_medic, tm
             assert not link.commands and not link.stopped.is_set()
 
         refused(401)
+        assert client.get("/api/walk").status_code == 401
         # A stop is the exception: it never waits for a sign-in (medbot.app STOPS, tests/test_fleet_stops.py).
         assert client.post("/api/walk/stop").status_code == 200 and link.stopped.is_set()
         link.stopped.clear()
         link.commands.clear()
         enrolled_medic.login(client)
         refused(403)
+        # Reading the walk state needs the sign-in only: the panel must learn of a real walk before the
+        # verification, or its Stop would go to the twin alone (tests/test_fleet_stops.py).
+        assert client.get("/api/walk").status_code == 200
         enrolled_medic.connect(client, SIM)
         refused(403)
         enrolled_medic.connect(client, PRIMARY)

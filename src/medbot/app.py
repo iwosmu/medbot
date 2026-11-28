@@ -6,8 +6,10 @@ check, any web page open in this browser could drive it.
 
 With --fleet (an `auth` here, PR #38) the medic fleet is on: a medic signs
 in to see it and verifies each robot before commanding it (fleet_auth.py).
-A stop never waits for that: every stop route sends the stop first and only
-then answers 401 or 403 (docs/FLEET_SETUP.md).
+A stop never waits for that: a stop route (fleet.STOPS, also with a trailing
+slash) needs only the Host and Origin check, as without --fleet, and sends the
+stop with no session and after the verification ended (docs/FLEET_SETUP.md,
+tests/test_fleet_stops.py).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, STATES, Busy, Driver, Moving, NotWaiting, TooSoon
 from .events import Events
-from .fleet import PRIMARY, STOPS, Fleet
+from .fleet import PRIMARY, Fleet, is_stop
 from .fleet_drill_reports import mount_drill_reports
 from .fleet_scans import mount_scans
 from .fleet_sites import SITES
@@ -311,7 +313,7 @@ def create_app(
     def guard(request: Request) -> None:
         if not trusted(request.headers):
             raise HTTPException(403, "wrong host or origin")
-        if fleet is not None and not (request.method == "POST" and request.url.path in STOPS):
+        if fleet is not None and not is_stop(request.method, request.url.path):
             # What can move the robot needs its verification; the rest a signed-in medic. A stop: neither.
             if request.method not in ("GET", "HEAD") and request.url.path.startswith(MOVES_THE_ROBOT):
                 fleet.require_robot(request, PRIMARY)
