@@ -40,6 +40,23 @@ Cerber on 2026-11-26.
   computer, medbot sends through it. It stops the robot when medbot goes
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
   Built and tested on the laptop; not yet on the robot.
+- **Walking back after a lost link (the watchdog's `--walk-back`, issue #11).**
+  The robot stops after 500 ms of silence. After 2 s more of silence it walks
+  back the way it came, from a record of its last 10 s of movement, and stops
+  as soon as the link is back. Then the page asks the person: stay in teleop,
+  or let the robot look for connection for 3 s in a direction they choose (it
+  comes back if it finds none). Until the answer, nothing drives the robot: a
+  key that is still held does nothing, and Stand / Sit is refused. A rest of
+  5 s with the link up starts a new record: the robot never walks back past
+  a place where it stood and heard us. With the watchdog, medbot also stops
+  sending when the watchdog has not answered for 0.5 s, and `--events FILE`
+  writes each loss and what the robot did, one JSON object a line.
+  **Seen in simulation only** (below), in Chrome: not on Cerber. The
+  watchdog is not installed on the robot's own computer yet (we have its
+  login since 2026-11-28; the steps are Part B of the plan). Until then,
+  `scripts/staged-link-loss.py` runs it on the laptop with the real robot
+  and stages the loss; a real wifi loss is not handled that way.
+  The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
 - **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
   the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
   See [docs/mapping.md](docs/mapping.md). Seen in Chrome and WebKit with the first real
@@ -96,7 +113,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 897 tests, about 3 minutes, no robot needed
+uv run pytest                 # 1027 tests, about 4 minutes, no robot needed
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -164,6 +181,35 @@ Stop; Stand / Sit; Ctrl-C on medbot while walking; the dead-man (stop 308 ms
 after the last command, socket left open). Each stop sent 3 zeros and manual
 mode. Stand / Sit then Space, and a double click on Stand / Sit, sent one
 toggle only, in Chrome and WebKit. A second toggle within 8 s is refused.
+
+### A lost link, without the robot
+
+```bash
+uv run scripts/fake-robot.py --floor                                                          # terminal 1
+uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
+```
+
+Open http://127.0.0.1:8000 and, next to it, http://127.0.0.1:8001: a picture
+of the floor. The link ends 2 m ahead (`--edge`). Hold W. The real watchdog
+runs in the first terminal with a simulated robot behind it. `--strip 1`
+makes the dead zone a strip 1 m wide, so "look for connection" can find the
+link on its far side.
+
+Seen on 2026-11-28 in headless Chrome, with `--edge 0.5`: W held across the
+edge, the robot stopped 7 cm past it, walked back 15 cm and stood inside; the
+question appeared; W, still held, did nothing; "Stay in teleop" gave the pad
+back; "Look for connection, Forward" walked to 0.45 m past the edge, came
+back and asked again; Space during a look inside the coverage ended it at
+once. **STOP cannot end a look once the robot is outside the coverage**: no
+stop reaches it there. The look ends by time, or when the link is found.
+
+`uv run scripts/walk-back-sweep.py` runs the same thing thousands of times
+with an imperfect robot. What it shows, at 0.3 m/s: the walk back after a
+loss works for every robot tried. "Look for connection" comes back only when
+the robot keeps its heading: with a turn of 0.05 rad/s by itself a 3 s look
+still comes back, a 5 s look does not. At 0.6 m/s (`--speed 0.6`) both get
+worse. That is why the page's look is 3 s and never faster than 0.3 m/s.
+The numbers of the real Lite3 are not measured yet.
 
 ## The operator panel (`/panel`)
 
@@ -407,6 +453,11 @@ From robot-bridge's first run, still open:
 
 - What the robot does when commands stop with no zero (medbot crashed, wifi
   lost). Find out with `scripts/silence-test.py`, the robot on the stand.
+- Whether the real Lite3 comes back the same way when its commands are replayed
+  backwards, and how much it turns by itself while it walks. Until that is
+  measured, the walk back is a result from simulation.
+- Whether the robot minds the heartbeat numbers the watchdog sends by itself
+  during a walk back, and whether the vendor's pad wins against a walk back.
 - Whether the camera's address is the same over the Ethernet cable.
 - Hold-to-move switches the robot to auto mode at every key press and back
   to manual at every release. robot-bridge's walk did this once per leg, not
@@ -434,6 +485,12 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
+| `src/medbot/sim.py` | A robot on a flat floor and the real watchdog against it, on a fake clock. |
+| `src/medbot/floor.py` | The same on real UDP and in real time, for the page; a picture of the floor. |
+| `scripts/walk-back-sweep.py` | How often an imperfect robot gets back into coverage. |
+| `scripts/staged-link-loss.py` | The watchdog on the laptop with the real robot; the link loss is staged. |
+| `src/medbot/events.py` | Link events as JSON lines (`--events`), for the mission database. |
+| `docs/plans/` | Plans of single pieces of work. |
 | `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
 | `src/medbot/static/map.js` | The floor map on the page. |
 | `docs/mapping.md` | How to scan, make the map and show it. |

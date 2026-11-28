@@ -21,7 +21,8 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
+from .drive import POSTURE_PAUSE_S, STATES, Busy, Driver, Moving, NotWaiting, TooSoon
+from .events import Events
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
@@ -261,9 +262,10 @@ def create_app(
     data_dir: Path | None = None,
     phone: PhonePose | None = None,
     robot: RobotOdom | None = None,
+    events: Events | None = None,
     walk_rules: WalkRules | None = None,
 ) -> FastAPI:
-    driver = Driver(link, deadman_s=deadman_s)
+    driver = Driver(link, deadman_s=deadman_s, events=events)
     floor_map = load_map(map_file) if map_file else None
     cells_gz = gzip.compress(floor_map["cells"], 6) if floor_map else b""
     private = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}  # no other page may embed the map
@@ -328,7 +330,10 @@ def create_app(
     async def status(request: Request) -> dict:
         guard(request)
         s = link.full_stick
+        state = link.robot_state if link.heard else None  # a state from before the link went says nothing
         return {
+            # After a lost link: what the watchdog does, and how much of what we send is acked.
+            "recovery": {"state": STATES[state] if state is not None and state < len(STATES) else None, "quality": link.quality},
             "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode, "relay": link.relay},
             # ok: the last write left this laptop on the robot's network.
             # heard: relay only, the watchdog on the robot acked lately.
@@ -398,8 +403,31 @@ def create_app(
             sent = driver.stand_sit()
         except Moving:
             raise HTTPException(409, "the robot is walking: stop it first") from None
+        except Busy as e:
+            raise HTTPException(409, f"not now: {e}") from None
         except TooSoon:
             raise HTTPException(409, f"sent less than {POSTURE_PAUSE_S:.0f} s ago: wait for the robot") from None
+        return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
+
+    @app.post("/api/recovery/resume")
+    async def recovery_resume(request: Request) -> JSONResponse:
+        guard(request)
+        try:
+            sent = driver.resume()
+        except NotWaiting:
+            raise HTTPException(409, "the robot did not ask") from None
+        return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
+
+    @app.post("/api/recovery/probe")
+    async def recovery_probe(request: Request) -> JSONResponse:
+        guard(request)
+        try:
+            body = await request.json()
+            sent = driver.probe(body["vx"], body["vy"], body["seconds"])
+        except NotWaiting:
+            raise HTTPException(409, "the robot did not ask") from None
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(400, "vx and vy from -1 to 1, seconds from 1 to 10") from None
         return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
 
     @app.websocket("/ws/drive")
