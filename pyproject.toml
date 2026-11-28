@@ -16,6 +16,18 @@ dependencies = [
 
 [project.scripts]
 medbot = "medbot.__main__:main"
+medbot-mcp = "medbot.hub.cli:mcp_main"
+
+# The hub's plugins (docs/ARCHITECTURE.md §5). medbot's own register here like any side project.
+[project.entry-points."medbot.capabilities"]
+hub = "medbot.hub.builtin.hub:plugin"
+position = "medbot.hub.builtin.position:plugin"
+map = "medbot.hub.builtin.map:plugin"
+record = "medbot.hub.builtin.record:plugin"
+incidents = "medbot.hub.builtin.incidents:plugin"
+assess = "medbot.hub.builtin.declared:assess"
+camera = "medbot.hub.builtin.declared:camera"
+drive = "medbot.hub.builtin.declared:drive"
 
 [dependency-groups]
 dev = [
