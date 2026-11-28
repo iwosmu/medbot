@@ -158,6 +158,7 @@ def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
     twin.mount(app, ctx)
     from .. import places; places.mount(app, ctx)  # noqa: E702  exits, ways in, AEDs and the rest beside the map (medbot/places.py)
     from . import planfloor; planfloor.mount(app, ctx)  # noqa: E702  the floor from the building plan, not scanned: a layer, information only
+    from .. import areas; areas.mount(app, ctx)  # noqa: E702  the rooms and zones of the floor, as data: names where a point is
     from . import mesh; mesh.mount(app, ctx)  # noqa: E702  the solid model beside the map (panel/mesh.py)
     from . import model; model.mount(app, ctx)  # noqa: E702  the clean model beside the map (panel/model.py)
     held = {"cloud": load_cloud(ctx.map_file) if ctx.map_file else None}

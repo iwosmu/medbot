@@ -73,6 +73,8 @@ class Store:
         self._used_ids: set[str] = set()  # also of deleted incidents: the log still names them
         self._numbers: dict[str, int] = {}  # for each type, the highest number a name of it has had
         self._cut_off = False  # the file ends in the middle of a line
+        # The name of the area a point is in (medbot.areas sets it), for the events of a tag made or moved: "area".
+        self.area_of: Callable[[float, float], str | None] | None = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._load()
 
@@ -138,6 +140,7 @@ class Store:
         if kind == "incident.created":
             if isinstance(data.get("id"), str):
                 incident = dict(data)  # a copy: later changes must not reach back into the event
+                incident.pop("area", None)  # the event's word on where it was (medbot.areas), not a field of the tag
                 self._incidents[incident["id"]] = incident
                 self._used_ids.add(incident["id"])
                 self._count_name(incident)
@@ -208,7 +211,7 @@ class Store:
                 "id": self._new_id(), "type": type, "name": name or self._next_name(type), "note": note,
                 "x": x, "y": y, "z": 0.0 if z is None else z, "status": "open", "outcome": "", "created_at": ts, "updated_at": ts,
             } | ({} if radius is None else {"radius": round(float(radius), 2)})  # fmt: skip
-            self._write("incident.created", incident, ts)
+            self._write("incident.created", incident | self._area(x, y), ts)
             return dict(self._incidents[incident["id"]])
 
     def update(self, id: str, patch: dict) -> dict | None:
@@ -232,8 +235,17 @@ class Store:
             was = {k: incident.get(k) for k in changed}
             now = incident | changed
             # The name and type as they are after the change: a line of the log reads without looking the incident up.
-            self._write("incident.updated", {"id": id, "type": now["type"], "name": now["name"], "changed": changed, "was": was})
+            moved = self._area(now.get("x"), now.get("y")) if "x" in changed or "y" in changed else {}
+            self._write("incident.updated", {"id": id, "type": now["type"], "name": now["name"], "changed": changed, "was": was} | moved)
             return dict(incident)
+
+    def _area(self, x, y) -> dict:
+        """{"area": the name of the area the point is in} for an event, or {}. self.area_of is set by medbot.areas."""
+        try:
+            name = self.area_of(float(x), float(y)) if self.area_of is not None else None
+        except (TypeError, ValueError):
+            return {}
+        return {"area": name} if name else {}
 
     def delete(self, id: str) -> bool:
         """Remove an incident; False when there is no such incident. The event keeps what it was."""
