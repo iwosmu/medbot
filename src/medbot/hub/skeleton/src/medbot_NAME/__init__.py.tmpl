@@ -1,0 +1,55 @@
+"""The __name__ capability for medbot's hub. docs/ARCHITECTURE.md §5 and §11 say what to fill in."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from medbot.hub.api import Call, Plugin, Status, Tool
+
+
+class HelloIn(BaseModel):
+    who: str = Field(max_length=80, description="whom to greet")
+
+
+class HelloOut(BaseModel):
+    source: Literal["live", "stand_in", "fixture"]
+    text: str
+
+
+class StandIn:
+    """The local provider: no internet, no key. Every answer says stand_in."""
+
+    source = "stand_in"
+
+    def hello(self, who: str) -> str:
+        return f"hello, {who}"
+
+
+def start(ctx) -> StandIn:
+    # Pick the partner provider here when its secret is set (declare it in secrets, read it with ctx.secret).
+    return StandIn()
+
+
+def check(ctx, provider) -> Status:
+    return Status("stand_in", "no partner service yet: answers come from the stand-in")
+
+
+def hello(call: Call, q: HelloIn) -> HelloOut:
+    """Greet someone (replace this with the capability's first real tool)."""
+    call.emit("__name__.greeted", {"chars": len(q.who)})
+    return HelloOut(source=call.state.source, text=call.state.hello(q.who))
+
+
+plugin = Plugin(
+    name="__name__",
+    version="0.1.0",
+    summary="(one line: what this capability does)",
+    scopes={"__name__:read": "(one line: what this scope allows)"},
+    events=["__name__.greeted"],
+    secrets=[],
+    tools=[Tool("__name__.hello", hello, scope="__name__:read", summary="Greet someone")],
+    start=start,
+    check=check,
+)
