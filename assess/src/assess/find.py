@@ -13,8 +13,15 @@ from dataclasses import asdict, dataclass
 import torch
 from PIL import Image
 
-# Pinned, so every machine runs the same weights.
+# Pinned by name and commit, so every machine runs the same weights.
 DEFAULT_MODEL = "PekingU/rtdetr_v2_r50vd"
+# Read from each model's Hugging Face page (revision main) on 2026-11-28. Another detector needs --detector NAME@COMMIT.
+REVISIONS = {
+    "PekingU/rtdetr_v2_r50vd": "282494075698cab9faa1096ae26856890030c817",
+    "PekingU/rtdetr_v2_r18vd": "5650961749fa93567c0d46fc7f43ea4f9e914107",
+    "ustc-community/dfine-small-coco": "f79e65b5fbb33ceb9d3ebba042955d7410c608f8",
+    "ustc-community/dfine-large-coco": "aa8f8211545e4cff5adf52ea512f9ac74a9824ec",
+}
 DEFAULT_THRESHOLD = 0.5
 
 
@@ -46,18 +53,6 @@ def pick_device(name: str | None = None) -> str:
     return "cpu"
 
 
-def _cached_revision(model: str) -> str | None:
-    """The commit of the weights in the local cache, for the report."""
-    try:
-        from huggingface_hub import try_to_load_from_cache
-
-        path = try_to_load_from_cache(model, "config.json")
-        parts = str(path).split("/snapshots/")
-        return parts[1].split("/")[0] if isinstance(path, str) and len(parts) == 2 else None
-    except Exception:
-        return None
-
-
 class PersonDetector:
     def __init__(
         self,
@@ -69,6 +64,10 @@ class PersonDetector:
     ):
         from transformers import AutoImageProcessor, AutoModelForObjectDetection
 
+        model, _, given = model.partition("@")
+        revision = revision or given or REVISIONS.get(model)
+        if not revision:
+            raise ValueError(f"{model} has no pinned revision: give it as {model}@<commit> (see the model's page on Hugging Face)")
         self.model_id = model
         self.threshold = threshold
         self.device = pick_device(device)
@@ -82,7 +81,7 @@ class PersonDetector:
 
         self.processor = load(AutoImageProcessor)
         self.model = load(AutoModelForObjectDetection).to(self.device).eval()
-        self.revision = revision or _cached_revision(model)
+        self.revision = revision
         ids = [i for i, label in self.model.config.id2label.items() if label.lower() == "person"]
         if not ids:
             raise ValueError(f"{model} has no 'person' class")
