@@ -6,7 +6,7 @@ export PYTHONPATH="$PWD/src"
 
 for python in .tools/preview-runtime/bin/python .venv/bin/python; do
   if [[ -x "$python" ]] && "$python" -c 'import medbot.app, uvicorn' >/dev/null 2>&1; then
-    exec "$python" scripts/preview_fleet.py
+    exec "$python" scripts/preview_fleet.py "$@"
   fi
 done
 
@@ -18,4 +18,4 @@ if ! command -v uv >/dev/null; then
   exit 1
 fi
 print 'Preparing the MedBot runtime…'
-exec uv run --locked --no-default-groups python scripts/preview_fleet.py
+exec uv run --locked --no-default-groups python scripts/preview_fleet.py "$@"

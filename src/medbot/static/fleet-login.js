@@ -81,6 +81,9 @@
         message(verifying
           ? (stage === "code" ? "Code incorrect. Check the SMS and try again." : "Verification ended. Sign in again.")
           : "Unable to sign in. Check your username and password.", true);
+      } else if (res.status === 503) {
+        const problem = await res.json().catch(() => ({}));
+        message(typeof problem.detail === "string" ? problem.detail : "Verification service unavailable.", true);
       } else {
         message("Verification is unavailable. Try again in a moment.", true);
       }

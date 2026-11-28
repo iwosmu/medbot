@@ -121,6 +121,16 @@ class VonageVerify:
                 trust_env=False,
             ) as client:
                 response = await client.post(path, json=body)
+                if response.status_code == 401:
+                    raise HTTPException(
+                        503,
+                        "Vonage rejected the API credentials. Check the dashboard API key and its matching API secret.",
+                    )
+                if response.status_code == 403:
+                    raise HTTPException(
+                        503,
+                        "Verify access was denied by Vonage. Check account permissions and the approved destination on trial accounts.",
+                    )
                 data = response.json()
                 if not isinstance(data, dict):
                     raise TypeError("invalid provider response")

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import errno
+import getpass
 import hmac
 import os
 import secrets
 import socket
+import sys
 import tempfile
 import threading
 import webbrowser
@@ -16,19 +19,22 @@ from uuid import uuid4
 import uvicorn
 from fastapi import Request
 from fastapi.responses import HTMLResponse
+from starlette.config import Config
 
 from medbot.app import create_app
-from medbot.fleet_auth import FleetAuth, hash_password
+from medbot.fleet_auth import FleetAuth, VonageVerify, hash_password
 from medbot.fleet_events import FleetRecorder
 from medbot.fleet_sites import SimulatedLink
 
 HOST = "127.0.0.1"
 PREFERRED_PORT = 8766
+SMS_PORT = 8767
+LOCAL_ENV = Path(__file__).resolve().parents[1] / ".env"
 BANNER = (
     '<aside aria-label="Preview status" style="position:fixed;bottom:4px;right:4px;'
     "z-index:1000;pointer-events:none;padding:3px 7px;background:#123d33;color:white;"
     'border-radius:4px;font:12px/1.4 system-ui">Local preview · simulated robots · '
-    "verification codes in Terminal</aside>"
+    "{delivery}</aside>"
 )
 
 
@@ -54,7 +60,53 @@ class TerminalInbox:
         return True
 
 
-def preview_app(state_dir, password, port):
+def sms_account(env_path: Path):
+    config = Config(env_path if env_path.is_file() else None, environ=os.environ)
+    phone = config("MEDBOT_MEDIC_PHONE", default="")
+    if not phone:
+        raise SystemExit(
+            "Set MEDBOT_MEDIC_PHONE in .env to the enrolled international number."
+        )
+
+    key = config("VONAGE_API_KEY", default="")
+    secret = config("VONAGE_API_SECRET", default="")
+    if not key or not secret:
+        if not sys.stdin.isatty():
+            raise SystemExit(
+                "Set VONAGE_API_KEY and VONAGE_API_SECRET in .env or start --sms in Terminal."
+            )
+        prompt = (
+            "Vonage API key (Return to use the saved key, or enter the dashboard key; hidden): "
+            if key
+            else "Vonage API key (hidden): "
+        )
+        key = getpass.getpass(prompt).strip() or key
+        if not secret:
+            secret = getpass.getpass("Vonage API secret (hidden): ").strip()
+        if not key or not secret:
+            raise SystemExit("Both the API key and API secret are required.")
+
+    username = config("MEDBOT_MEDIC_USERNAME", default="medic")
+    password_hash = config("MEDBOT_MEDIC_PASSWORD_HASH", default="")
+    password = None
+    if not password_hash:
+        password = secrets.token_urlsafe(12)
+        password_hash = hash_password(password)
+    auth = FleetAuth(
+        username,
+        password_hash,
+        phone,
+        VonageVerify(key, secret),
+        cookie_name="medbot_sms_demo_session",
+    )
+    if not auth.configured:
+        raise SystemExit(
+            "Check the enrolled username, international phone number and password hash in .env."
+        )
+    return auth, password
+
+
+def preview_app(state_dir, password, port, *, sms_auth=None):
     # The launcher is a separate process. Never use a user's live service credentials,
     # upload directory or station pose feed, even if their shell has exported them.
     for name in tuple(os.environ):
@@ -62,7 +114,7 @@ def preview_app(state_dir, password, port):
             ("MEDBOT_", "CLICKHOUSE_", "TAVILY_", "GEMINI_", "GRADIUM_", "VONAGE_")
         ):
             os.environ.pop(name)
-    auth = FleetAuth(
+    auth = sms_auth or FleetAuth(
         "medic",
         hash_password(password),
         "12025550143",
@@ -78,6 +130,13 @@ def preview_app(state_dir, password, port):
         data_dir=state_dir / "missions",
         recorder=FleetRecorder(state_dir / "events.sqlite"),
     )
+
+    delivery = (
+        "real verification codes by SMS"
+        if sms_auth
+        else "verification codes in Terminal"
+    )
+    banner = BANNER.format(delivery=delivery).encode()
 
     @app.middleware("http")
     async def label_preview(request: Request, call_next):
@@ -96,16 +155,16 @@ def preview_app(state_dir, password, port):
             if k not in {"content-length", "etag", "last-modified", "accept-ranges"}
         }
         return HTMLResponse(
-            body.replace(b"</body>", BANNER.encode() + b"</body>", 1), headers=headers
+            body.replace(b"</body>", banner + b"</body>", 1), headers=headers
         )
 
     return app
 
 
-def open_listener():
+def open_listener(preferred_port=PREFERRED_PORT):
     # Bind first and keep this socket: the browser will open only our own listener.
     try:
-        return socket.create_server((HOST, PREFERRED_PORT))
+        return socket.create_server((HOST, preferred_port))
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
@@ -113,13 +172,36 @@ def open_listener():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--sms",
+        action="store_true",
+        help="Send real verification codes using Vonage Verify.",
+    )
+    args = parser.parse_args()
+
+    if args.sms:
+        sms_auth, password = sms_account(LOCAL_ENV)
+        username = sms_auth.username
+        instructions = (
+            "Signing in and requesting robot access each trigger a real Vonage SMS."
+        )
+    else:
+        sms_auth, password = None, secrets.token_urlsafe(9)
+        username = "medic"
+        instructions = "Each new six-digit code will appear in this Terminal."
+    password_message = (
+        f"Preview password: {password}"
+        if password
+        else "Use your enrolled medic password."
+    )
+
     try:
-        listener = open_listener()
+        listener = open_listener(SMS_PORT if args.sms else PREFERRED_PORT)
     except OSError as exc:
         raise SystemExit(f"Cannot listen on {HOST}: {exc.strerror}") from None
     port = listener.getsockname()[1]
     url = f"http://{HOST}:{port}/"
-    password = secrets.token_urlsafe(9)
 
     class PreviewServer(uvicorn.Server):
         async def startup(self, sockets=None):
@@ -127,9 +209,8 @@ def main():
             if self.started:
                 print(
                     f"MedBot local preview is ready at {url}\n"
-                    f"Username: medic\nPreview password: {password}\n"
-                    "Enter the password in the browser. Each new six-digit code will appear here.\n"
-                    "All three robots are simulated. The cloud services are offline.\n"
+                    f"Username: {username}\n{password_message}\n"
+                    f"{instructions}\nAll three robots are simulated.\n"
                     "Keep Terminal open. Press Control-C here to stop the preview.\n",
                     flush=True,
                 )
@@ -138,7 +219,7 @@ def main():
                 ).start()
 
     with listener, tempfile.TemporaryDirectory(prefix="medbot-preview-") as directory:
-        app = preview_app(Path(directory), password, port)
+        app = preview_app(Path(directory), password, port, sms_auth=sms_auth)
         config = uvicorn.Config(
             app,
             host=HOST,
