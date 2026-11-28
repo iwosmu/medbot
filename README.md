@@ -3,9 +3,12 @@
 Drive Cerber (a DeepRobotics Lite3) from a laptop: its camera live in the
 browser, and walking with the keyboard or the on-screen pad.
 
-Status: **not yet tried on the robot.** Tried against a stand-in robot on
-this laptop (see "Try it without the robot"). The command bytes are the same
-as robot-bridge's, which walked Cerber on 2026-11-26.
+What we are building overall, and in which order: [docs/PLAN.md](docs/PLAN.md).
+
+Status: camera seen live on Cerber through medbot, 2026-11-28. Walking
+tried against a stand-in robot on this laptop (see "Try it without the
+robot"). The command bytes are the same as robot-bridge's, which walked
+Cerber on 2026-11-26.
 
 ## How it works
 
@@ -30,6 +33,13 @@ as robot-bridge's, which walked Cerber on 2026-11-26.
   only while medbot drives. `--no-auto-mode` turns this off.
 - **Stand / Sit** is one toggle frame. medbot cannot see the posture. Look at
   the robot before you press it. It is refused while the robot walks.
+- **Wrong network.** medbot refuses to send when this laptop is not on
+  the robot's network (default: `--host`'s /24). Off the robot's wifi,
+  `192.168.2.1` routes to the internet, and UDP would "succeed".
+- **Watchdog (`--relay`).** With the watchdog running on the robot's own
+  computer, medbot sends through it. It stops the robot when medbot goes
+  silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
+  Built and tested on the laptop; not yet on the robot.
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
@@ -43,7 +53,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 10 tests, no robot needed
+uv run pytest                 # 16 tests, no robot needed
 ```
 
 ## Run with Cerber
@@ -98,7 +108,7 @@ toggle only, in Chrome and WebKit. A second toggle within 8 s is refused.
 From robot-bridge's first run, still open:
 
 - What the robot does when commands stop with no zero (medbot crashed, wifi
-  lost). Find out with the robot on the stand.
+  lost). Find out with `scripts/silence-test.py`, the robot on the stand.
 - Whether the camera's address is the same over the Ethernet cable.
 - Hold-to-move switches the robot to auto mode at every key press and back
   to manual at every release. robot-bridge's walk did this once per leg, not
@@ -122,6 +132,9 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
+| `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
+| `onboard/` | The watchdog for the robot's own computer. |
+| `docs/PLAN.md` | The master plan. |
 
 Built from parts of `robot-bridge` (Cerber's command format, the MediaMTX
 setup, the page's video code), rewritten smaller for one robot and one laptop.

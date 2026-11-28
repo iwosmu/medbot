@@ -62,8 +62,10 @@ def create_app(link: Lite3Link, camera_url: str, port: int, *, deadman_s: float 
         guard(request)
         s = link.full_stick
         return {
-            "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode},
-            "link": {"ok": driver.link_ok, "error": link.last_error},
+            "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode, "relay": link.relay},
+            # ok: the last write left this laptop on the robot's network.
+            # heard: relay only, the watchdog on the robot acked lately.
+            "link": {"ok": driver.link_ok, "error": link.last_error, "heard": link.heard},
             "driving": driver.owner is not None,
             "moving": driver.moving,
             "applied": driver.applied,

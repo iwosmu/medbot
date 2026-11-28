@@ -21,8 +21,10 @@ first tried on our robot in the robot-bridge repository, 2026-11-26.
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 import struct
+import time
 from dataclasses import dataclass
 
 VX, VY, YAW = 320, 325, 321
@@ -34,6 +36,13 @@ HEARTBEAT = 0x21040001
 
 # A datagram can be lost. A stop must not be.
 ZERO_REPEATS = 3
+
+# The watchdog relay on the robot (onboard/medbot_watchdog.py).
+RELAY_PING = b"MBWDping"
+ACK = struct.Struct("<4sBBHI")
+ACK_MAGIC = b"MBWD"
+# The relay counts as heard when its last ack is this recent.
+ACK_FRESH_S = 1.5
 
 
 def velocity(code: int, value: float) -> bytes:
@@ -58,16 +67,58 @@ class FullStick:
     yaw: float = 0.5
 
 
-class Lite3Link:
-    """Sends commands to the robot. Every method returns True when the datagrams left this host."""
+def source_for(host: str, port: int) -> str:
+    """The address this host would send from to reach `host`: the OS's route, no packet sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((host, port))
+        return s.getsockname()[0]
 
-    def __init__(self, host: str, port: int = 43893, full_stick: FullStick = FullStick(), auto_mode: bool = True):
+
+class Lite3Link:
+    """Sends commands to the robot.
+
+    Direct: to the motion controller. Every method returns True when the
+    datagrams left this host on the robot's network. UDP cannot tell more.
+
+    Relay (`relay=True`): to medbot's watchdog on the robot, which passes
+    them on and acks each one. Then `heard` says whether the robot side
+    really answers.
+    """
+
+    def __init__(
+        self,
+        host: str,
+        port: int = 43893,
+        full_stick: FullStick = FullStick(),
+        auto_mode: bool = True,
+        *,
+        relay: bool = False,
+        robot_net: str | None = None,
+    ):
         self.address = (host, port)
         self.full_stick = full_stick
         self.auto_mode = auto_mode
+        self.relay = relay
+        # The laptop must send from this network, or the datagrams go elsewhere
+        # (seen: off the robot's wifi, 192.168.2.1 routes to the internet).
+        self.robot_net = ipaddress.ip_network(robot_net or f"{host}/24", strict=False)
         self._beats = 0
         self._sock: socket.socket | None = None
         self.last_error: str | None = None
+        self.acked_at: float | None = None
+        self.robot_moving: bool | None = None  # as the relay last said
+
+    @property
+    def heard(self) -> bool | None:
+        """Relay only: an ack came lately. None when not using the relay."""
+        if not self.relay:
+            return None
+        self._read_acks()
+        return self.acked_at is not None and time.monotonic() - self.acked_at < ACK_FRESH_S
+
+    def ping(self) -> bool:
+        """Relay only: ask for an ack without commanding anything."""
+        return self._write([RELAY_PING]) if self.relay else True
 
     def send(self, vx: float, vy: float, yaw: float) -> bool:
         """Sticks from -1 to 1, turned into speeds."""
@@ -92,16 +143,37 @@ class Lite3Link:
             self._sock.close()
             self._sock = None
 
+    def _read_acks(self) -> None:
+        while self._sock is not None:
+            try:
+                data, sender = self._sock.recvfrom(64)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                return  # e.g. ICMP port unreachable from an earlier send
+            if sender[0] == self.address[0] and len(data) == ACK.size:
+                magic, _, moving, _, _ = ACK.unpack(data)
+                if magic == ACK_MAGIC:
+                    self.acked_at = time.monotonic()
+                    self.robot_moving = bool(moving)
+
     def _write(self, datagrams: list[bytes]) -> bool:
         try:
+            source = source_for(*self.address)
+            if ipaddress.ip_address(source) not in self.robot_net:
+                self.last_error = f"this laptop is not on the robot's network {self.robot_net} (it would send from {source})"
+                return False
             if self._sock is None:
                 self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                self._sock.setblocking(False)
             for d in datagrams:
                 self._sock.sendto(d, self.address)
         except OSError as e:
-            # No route yet: the laptop is not on the robot's wifi.
+            # No route at all: the laptop has no network.
             self.last_error = str(e)
             self.close()
             return False
         self.last_error = None
+        if self.relay:
+            self._read_acks()
         return True

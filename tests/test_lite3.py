@@ -37,6 +37,17 @@ def test_send_scales_sticks_and_wraps_in_auto_mode():
     assert link.sent[5] == simple(HEARTBEAT, 2)  # the counter rises
 
 
+def test_refuses_to_send_off_the_robots_network():
+    # 192.0.2.0/24 is TEST-NET-1: this laptop never sends from it.
+    link = Lite3Link("192.0.2.1", 43893)
+    assert link.send(1, 0, 0) is False
+    assert "not on the robot's network" in link.last_error
+
+
+def test_loopback_robot_is_on_its_network():
+    assert Lite3Link("127.0.0.1", 9).stop() is True
+
+
 def test_stop_is_three_zeros_then_manual():
     link = Recorder(auto_mode=True)
     link.stop()

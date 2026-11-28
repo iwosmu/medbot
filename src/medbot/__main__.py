@@ -15,6 +15,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Stream Cerber's camera and walk it from this laptop.")
     p.add_argument("--host", default="192.168.2.1", help="the robot: 192.168.2.1 on its wifi, 192.168.1.120 on its Ethernet port")
     p.add_argument("--cmd-port", type=int, default=43893, help="the motion controller's UDP port")
+    p.add_argument("--relay", metavar="HOST:PORT", help="send commands through the watchdog on the robot (onboard/medbot_watchdog.py), e.g. 192.168.2.1:43990")
+    p.add_argument("--robot-net", help="the robot's network; medbot refuses to send from elsewhere (default: --host's /24)")
     p.add_argument("--camera", default="rtsp://{host}:8554/test", help="the camera's RTSP address")
     p.add_argument("--port", type=int, default=8000, help="this page, on 127.0.0.1")
     p.add_argument("--vx", type=float, default=0.3, help="m/s forward at full stick")
@@ -22,13 +24,20 @@ def main() -> None:
     p.add_argument("--yaw", type=float, default=0.5, help="rad/s turning at full stick")
     p.add_argument("--no-auto-mode", action="store_true", help="do not switch the robot to auto mode; do it in the vendor's app")
     p.add_argument("--deadman-ms", type=int, default=300, help="no command for this long and the robot gets a stop")
+    p.add_argument("--no-video", action="store_true", help="do not start MediaMTX")
     a = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # the status poll, once a second
-    link = Lite3Link(a.host, a.cmd_port, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode)
-    app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000)
-    print(f"medbot: robot {a.host}, page http://127.0.0.1:{a.port}", flush=True)
+    if a.relay:
+        relay_host, _, relay_port = a.relay.rpartition(":")
+        target = (relay_host, int(relay_port))
+    else:
+        target = (a.host, a.cmd_port)
+    link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
+    app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video)
+    via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
+    print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)
 
 

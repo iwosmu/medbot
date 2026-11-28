@@ -103,7 +103,12 @@ class Driver:
         return self.link_ok
 
     async def _watch(self) -> None:
+        next_ping = 0.0
         while True:
             await asyncio.sleep(self.tick_s)
-            if self.moving and time.monotonic() - self._last_cmd > self.deadman_s:
+            now = time.monotonic()
+            if self.moving and now - self._last_cmd > self.deadman_s:
                 self.stop()
+            if self.link.relay and not self.moving and now >= next_ping:
+                next_ping = now + 0.5
+                self.link.ping()  # so the page shows whether the robot side answers

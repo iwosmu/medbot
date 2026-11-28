@@ -136,9 +136,11 @@ async function refresh() {
   try {
     const s = await (await fetch("/api/status")).json();
     $("#robot").textContent = `${s.robot.host}:${s.robot.port}`;
-    if (s.link.ok === false) pill($("#link"), "no route to robot", "bad");
+    if (s.link.ok === false) pill($("#link"), "not on the robot's network", "bad");
+    else if (s.robot.relay) pill($("#link"), s.link.heard ? (s.moving ? "walking · watchdog hears us" : "watchdog hears us") : "watchdog silent", s.link.heard ? "ok" : "bad");
     else if (s.link.ok) pill($("#link"), s.moving ? "walking" : "commands sent", "ok");
     else pill($("#link"), "nothing sent yet");
+    $("#link").title = s.link.error || "";
     const cam = s.camera;
     const a = s.applied;
     $("#facts").textContent = [

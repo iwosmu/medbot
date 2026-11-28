@@ -1,0 +1,55 @@
+# On the robot: medbot's watchdog
+
+`medbot_watchdog.py` runs on the computer on top of Cerber. It stops the robot
+when medbot goes silent while the robot walks (issue #2). Standard library
+only, Python 3.6 or newer.
+
+Status: **built and tested on the laptop, not yet installed on the robot.**
+
+```
+laptop: medbot ──UDP 43990──► robot computer: watchdog ──UDP 43893──► motion controller
+              ◄──── ack ─────┘   (stop after 500 ms of silence while walking)
+```
+
+## What it does
+
+- Passes on only known commands: the three velocities, heartbeat, auto and
+  manual mode, stand/sit. Drops the rest.
+- Clamps speed: 0.6 m/s forward, 0.3 m/s sideways, 1.0 rad/s turning (options).
+- Acks every datagram, so the medbot page shows "watchdog hears us" or
+  "watchdog silent". Without it, medbot cannot tell whether UDP arrives.
+- Stops the robot (3 zeros, then manual mode) when the robot walks and
+  nothing comes from medbot for 500 ms. One stop, not a stream.
+- Never sends stand/sit by itself.
+- One client at a time.
+
+## Try it on the laptop
+
+```bash
+uv run scripts/fake-robot.py                                              # the controller
+python3 onboard/medbot_watchdog.py --listen 127.0.0.1:43990 --controller 127.0.0.1:43893
+uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake
+```
+
+Tests: `python3 -m unittest onboard/test_watchdog.py` (also on the robot), and
+`uv run pytest tests/test_watchdog.py`. The second one kills medbot with
+`kill -9` while walking and checks that the watchdog's stop arrives.
+
+## Put it on the robot (not done yet)
+
+Not known yet, find out first (read only):
+
+1. Which machine `192.168.2.1` is, and the login (ask the robot's owner; do not guess).
+2. How port 43893 on `192.168.2.1` reaches the controller. Run there:
+   `ip addr`, `ip route`, `ss -ulnp`, `sudo iptables -t nat -L -n`.
+   The controller is `192.168.1.120` on the robot's internal network
+   (the vendor's documents); check that the robot computer reaches it.
+3. `python3 --version`, and whether systemd runs.
+
+Then:
+
+1. Copy the file: `scp onboard/medbot_watchdog.py <user>@192.168.2.1:~/`
+2. Run it by hand first: `python3 ~/medbot_watchdog.py --controller 192.168.1.120:43893`
+3. On the laptop: `uv run medbot --relay 192.168.2.1:43990`. The page must show "watchdog hears us".
+4. Robot on a stand: `uv run scripts/silence-test.py --relay 192.168.2.1:43990`. The legs must stop about 0.5 s after "SILENT NOW".
+5. Only then start it at boot (a systemd unit). Leave the vendor's services alone.
