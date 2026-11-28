@@ -29,6 +29,11 @@ dev = [
     "pytest>=8",
 ]
 
+[tool.uv]
+# A package version is used only after it has been public for 7 days: a hijacked release is usually found and pulled sooner.
+# A security fix that cannot wait: exclude-newer-package = { name = false } for that one package.
+exclude-newer = "7 days"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
