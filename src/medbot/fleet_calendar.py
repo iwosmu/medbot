@@ -110,8 +110,8 @@ def date_rows(markdown: str, day: date) -> list[str]:
 
 
 _FUTURIUM_DAY = re.compile(
-    r"^[#>* 	]*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),[ \t]+"
-    r"([A-Za-z]+)[ \t]+(\d{1,2})(?:,?[ \t]+(\d{4}))?[#* \t]*$",
+    r"^[#>* \t]*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+"
+    r"([A-Za-z]+)\s+(\d{1,2})(?:,?[ \t]+(\d{4}))?[#* \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _TIME_RANGE = re.compile(
@@ -136,9 +136,19 @@ def futurium_event_links(markdown: str, day: date) -> dict:
         section = text[
             head.end() : headings[i + 1].start() if i + 1 < len(headings) else len(text)
         ][:16_000]
+        last = 0
         for card in re.finditer(r"\[([^\]]{1,500})\]\(([^\s()]{1,500})\)", section):
             label, href = card.groups()
-            label = " ".join(label.replace("*", "").split())
+            if label.strip().casefold() == "more details":
+                preceding = section[last : card.start()][-420:]
+                # Some cards end in a separate link after their time and title.
+                label = (
+                    preceding[preceding.rfind("\n\n\n") + 3 :]
+                    if "\n\n\n" in preceding
+                    else preceding
+                )
+            last = card.end()
+            label = " ".join(label.replace("*", "").replace("#", "").split())
             hours = _TIME_RANGE.search(label)
             title = label[hours.end() :].strip(" |·–—-") if hours else ""
             try:
@@ -165,7 +175,7 @@ def futurium_event_links(markdown: str, day: date) -> dict:
 
 
 def futurium_dated_event(
-    markdown: str, day: date, hours: str, title: str
+    markdown: str, day: date, hours: str | None = None, title: str | None = None
 ) -> str | None:
     """Confirm a card on the event's own page using the printed year, date, and time range."""
     text = unescape(markdown[:160_000]).replace("\xa0", " ")
@@ -183,20 +193,36 @@ def futurium_dated_event(
     def normal(value):
         return re.sub(r"[^\w]+", " ", value).strip().casefold()
 
+    if title is None:
+        # Search hits are hints only. Take the title from the detail page's own main heading.
+        headings = re.findall(r"^# (?!#)([^\n]{3,200})$", text, re.MULTILINE)
+        if len(headings) != 1 or normal(headings[0]) in {
+            "events",
+            "all events",
+            "programme",
+            "calendar",
+        }:
+            return None
+        title = headings[0].strip()
     if not any(normal(title) == normal(line) for line in lines):
         return None
-    listed = _TIME_RANGE.fullmatch(hours)
-    date_pattern = rf"{day.day}\s+(?:{day:%b}|{day:%B})\.?\s+{day.year}"
+    listed = _TIME_RANGE.fullmatch(hours) if hours else None
+    month = rf"(?:{day:%b}|{day:%B})\.?"
+    date_pattern = (
+        rf"(?:{day.day}\.?\s+{month}\s+{day.year}|{month}\s+{day.day},?\s+{day.year})"
+    )
     for i, line in enumerate(lines):
         printed = re.match(date_pattern + r"(?=$|[ |·])", line, re.IGNORECASE)
-        if not printed:
+        if not printed or i and lines[i - 1].rstrip().endswith(("–", "—", "-")):
             continue
         suffix = line[printed.end() :].strip(" |·")
         time_lines = [suffix] if suffix else lines[i + 1 : i + 3]
         for following in time_lines:
             event_time = _TIME_RANGE.fullmatch(following)
-            if event_time and listed and event_time.groups() == listed.groups():
-                return f"{day:%d %b %Y} · {hours} · {title}"
+            if event_time and (
+                listed is None or event_time.groups() == listed.groups()
+            ):
+                return f"{day:%d %b %Y} · {event_time.group()} · {title}"
             if OTHER_DATE.search(following):
                 break
     return None

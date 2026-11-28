@@ -274,18 +274,73 @@ async def _futurium_schedule(schedule, raw, day, headers, domains):
     # Tavily sometimes returns only the visitor guide. Read the organizer's own calendar for
     # this same day and verify the year directly on at most two of its individual event pages.
     index = await fleet_publisher.read_official_pages([index_url], domains)
-    if not index.get(index_url):
+    if index.get(index_url):
+        cards = futurium_event_links(index[index_url], day)
+        schedule.update(
+            status="no_match", verification_method="publisher_direct_after_tavily"
+        )
+        if cards:
+            pages = await fleet_publisher.read_official_pages(list(cards), domains)
+            if confirm(cards, pages):
+                return
+            if not pages:
+                schedule["status"] = "unavailable"
+
+    # The rolling calendar can already be showing tomorrow, especially late in the evening.
+    # Look for this specific date, then verify its occurrence on the publisher's detail page.
+    try:
+        result = await _post_json(
+            "Tavily",
+            "https://api.tavily.com/search",
+            headers,
+            {
+                "query": f'site:futurium.de/en Futurium Berlin event "{day.day} {day:%b %Y}" OR "{day:%B} {day.day}, {day.year}" programme start time',
+                "include_domains": ["futurium.de"],
+                "search_depth": "basic",
+                "max_results": 5,
+                "include_answer": False,
+                "include_raw_content": False,
+            },
+        )
+    except PartnerError:
         return
-    cards = futurium_event_links(index[index_url], day)
-    schedule.update(
-        status="no_match", verification_method="publisher_direct_after_tavily"
-    )
-    if cards:
-        pages = await fleet_publisher.read_official_pages(list(cards), domains)
-        if not pages:
-            schedule["status"] = "unavailable"
+    candidates = []
+    for hit in (result.get("results") or [])[:5]:
+        url = hit.get("url") if isinstance(hit, dict) else None
+        if not _public_link(url):
+            continue
+        parts = urlsplit(url)
+        # The English programme uses individual occurrence links with a numbered final segment.
+        if (
+            parts.scheme == "https"
+            and parts.netloc in {"futurium.de", "www.futurium.de"}
+            and not parts.query
+            and not parts.fragment
+            and re.fullmatch(
+                r"/en/(?:[a-z0-9-]+/){1,5}[0-9]+(?:-[0-9]+)*/?", parts.path
+            )
+        ):
+            url = url.rstrip("/")
+            if url not in candidates:
+                candidates.append(url)
+        if len(candidates) == 2:
+            break
+    if not candidates:
+        return
+    pages = await fleet_publisher.read_official_pages(candidates, domains)
+    for url, page in pages.items():
+        if url not in candidates:
+            continue
+        excerpt = futurium_dated_event(page, day)
+        if excerpt:
+            schedule.update(
+                status="matched",
+                scope="Futurium event listing",
+                url=url,
+                verification_method="publisher_direct_after_tavily",
+                excerpts=[excerpt],
+            )
             return
-        confirm(cards, pages)
 
 
 async def search_venue(

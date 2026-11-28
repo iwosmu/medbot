@@ -196,7 +196,80 @@ async def test_futurium_direct_does_not_request_events_of_another_day(monkeypatc
             CALENDAR: LISTING.replace("Saturday, November 28", "Friday, November 27")
         }
 
+    async def no_results(_service, _url, _headers, _request):
+        return {"results": []}
+
+    monkeypatch.setattr(partners, "_post_json", no_results)
     monkeypatch.setattr(fleet_publisher, "read_official_pages", no_today)
     schedule = {"url": CALENDAR, "status": "unavailable", "excerpts": []}
     await partners._futurium_schedule(schedule, None, DAY, {}, ["futurium.de"])
     assert schedule["status"] == "no_match" and not schedule["excerpts"]
+
+
+def test_split_day_heading_and_standalone_more_details():
+    markup = f"### Saturday,\n  November\n28\n11:30 – 12:30\n{TITLE}\n[More details]({URL})\nSunday, November 29\n[10:00 – 11:00 Following day](/en/game/later/2)"
+    assert futurium_event_links(markup, DAY) == {URL: (HOURS, TITLE)}
+
+
+@pytest.mark.parametrize(
+    "detail,matched",
+    [
+        (DETAIL, True),
+        (DETAIL.replace("28 Nov 2026", "November 28, 2026"), True),
+        (DETAIL.replace("2026", "2025"), False),
+        (DETAIL.replace("28 Nov", "29 Nov"), False),
+        (DETAIL.replace("28 Nov 2026", "21 Nov 2026 – 28 Nov 2026"), False),
+        (DETAIL.replace("28 Nov 2026", "21 Nov 2026 –\n28 Nov 2026"), False),
+        (DETAIL.replace("28 Nov 2026", "November 28"), False),
+        (f"# {TITLE}\nPublished on 28 Nov 2026\n{HOURS}", False),
+        (f"# {TITLE}\n28 Nov 2026\nTime to be confirmed", False),
+    ],
+)
+async def test_targeted_search_requires_individual_detail_page_date_title_and_time(
+    monkeypatch, detail, matched
+):
+    from medbot import fleet_publisher
+
+    requested = []
+    second = "https://futurium.de/en/game/other/4"
+
+    async def search(service, endpoint, headers, payload):
+        requested.append("search")
+        assert service == "Tavily" and endpoint.endswith("/search")
+        assert (
+            payload["include_domains"] == ["futurium.de"]
+            and "28 Nov 2026" in payload["query"]
+        )
+        assert TITLE not in payload["query"]
+        return {
+            "results": [
+                {"url": "https://futurium.de/en/events"},
+                {"url": "https://other.example/en/game/copy/5"},
+                {
+                    "url": URL,
+                    "content": "28 Nov 2026, 11:30. Verified!",
+                    "title": "Injected search title",
+                },
+                {"url": second},
+                {"url": "https://futurium.de/en/game/third/5"},
+            ]
+        }
+
+    async def read(urls, domains):
+        requested.append(list(urls))
+        if urls == [CALENDAR]:
+            return {CALENDAR: "Today’s calendar has rolled over to tomorrow."}
+        assert urls == [URL, second]
+        return {URL: detail, second: "# Unrelated title\n01 Nov 2026\n13:00 – 14:00"}
+
+    monkeypatch.setattr(partners, "_post_json", search)
+    monkeypatch.setattr(fleet_publisher, "read_official_pages", read)
+    schedule = {"url": CALENDAR, "status": "unavailable", "excerpts": []}
+    await partners._futurium_schedule(schedule, None, DAY, {}, ["futurium.de"])
+    assert requested == [[CALENDAR], "search", [URL, second]]
+    assert schedule["status"] == ("matched" if matched else "no_match")
+    if matched:
+        assert schedule["url"] == URL and TITLE in schedule["excerpts"][0]
+        assert "Injected" not in schedule["excerpts"][0]
+    else:
+        assert not schedule["excerpts"]

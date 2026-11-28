@@ -109,7 +109,11 @@ async def check_tavily(latitude, longitude):
         print("  Unavailable searches:", ", ".join(missing))
     if schedule.get("verification_method") == "publisher_direct_after_tavily":
         print(
-            "  Schedule date verified directly on the organizer’s website:",
+            (
+                "  Schedule date verified directly on the organizer’s website:"
+                if schedule.get("status") == "matched"
+                else "  Organizer page checked directly; no dated listing was verified:"
+            ),
             public_url(schedule.get("url")),
         )
     print("  Summary:", public_text(summary["text"]), flush=True)
