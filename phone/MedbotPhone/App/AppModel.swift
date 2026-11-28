@@ -54,6 +54,12 @@ final class AppModel {
   var exportedScan: ExportedScan?
   /// "Send scan to laptop": nil before the first press.
   private(set) var scanSend: ScanSend?
+  /// The scans on this phone's disk, the newest first; the scan in hand too, once it has points.
+  private(set) var savedScans: [ScanInfo] = []
+  private let disk = ScanDisk(folder: ScanDisk.appFolder)
+  /// The writes to the disk, one after the other: each waits for the one before.
+  private var writing: Task<Void, Never>?
+  private var secondsSinceWrite = 0
   /// The pose port in use, for the scan port (ScanWire.port).
   private var posePort: UInt16 = Wire.defaultPort
 
@@ -61,6 +67,8 @@ final class AppModel {
     enum Kind { case working, done, problem }
     var kind: Kind
     var words: String
+    /// The scan it is about.
+    var scan: UUID
     var busy: Bool { kind == .working }
   }
 
@@ -104,6 +112,7 @@ final class AppModel {
   /// closed, it streams again, to the same address and with the same switches.
   func opened() {
     log("opened version=\(Self.appVersion) streamsWhenOpened=\(defaults.bool(forKey: Key.streamsWhenOpened)) phone=\(phoneAddress ?? "no-wifi")")
+    reloadScans()
     guard defaults.bool(forKey: Key.streamsWhenOpened), !isStreaming else { return }
     if startByItself() { notice = "Started by itself: the app was streaming when it last closed." }
   }
@@ -183,6 +192,7 @@ final class AppModel {
     streamer.start(
       to: endpoints, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
       rate: rate, corridor: corridor, savedPlace: place?.id)
+    writeScan()  // a scan in another frame ended: to the disk
     session.run(Tracking.makeConfiguration(place: place?.map), options: Tracking.freshStart)
     isStreaming = true
     sessionBegan = ProcessInfo.processInfo.systemUptime
@@ -229,6 +239,7 @@ final class AppModel {
     snapshot = streamer.snapshot
     streamer.scan.setOn(false)
     scan = streamer.scan.status
+    writeScan()
     sentPerSecond = 0
     notice = reason
     log("stop reason=\(reason ?? "button")")
@@ -238,6 +249,7 @@ final class AppModel {
     guard isStreaming else { return }
     streamer.resetOrigin()
     defaults.set(false, forKey: Key.usesSavedPlace)
+    writeScan()
     scan = streamer.scan.status
     session.run(Tracking.makeConfiguration(), options: Tracking.freshStart)
     log("reset origin")
@@ -281,6 +293,7 @@ final class AppModel {
       let place = try PlaceStore.load()
       streamer.lookForSavedPlace(id: place.id)
       defaults.set(true, forKey: Key.usesSavedPlace)
+      writeScan()
       scan = streamer.scan.status
       session.run(Tracking.makeConfiguration(place: place.map), options: Tracking.freshStart)
       notice = nil
@@ -294,63 +307,137 @@ final class AppModel {
     guard isStreaming else { return }
     streamer.scan.setOn(!scan.isOn)
     scan = streamer.scan.status
+    if !scan.isOn { writeScan() }
     log("scan on=\(scan.isOn) points=\(scan.points)")
   }
 
-  /// The points collected so far as a binary PLY file, with the header
-  /// comments scripts/scan-to-map.py reads. nil when there are no points.
-  private func scanFile() -> (data: Data, points: Int, inSavedPlace: Bool, place: UUID?)? {
-    let cloud = streamer.scan.cloud
-    guard cloud.count > 0 else { return nil }
-    let inSavedPlace = snapshot.map == .relocalized
-    let placeID = inSavedPlace ? snapshot.place : nil
-    let data = cloud.ply(comments: [
-      "medbot phone scan, app \(Self.appVersion), \(Self.deviceModel)",
-      "frame: ARKit world, right-handed, y up along gravity, metres",
-      "session \(snapshot.session?.uuidString ?? "none")",
-      inSavedPlace
-        ? "saved_place yes: the same frame as poses sent with map relocalized"
-        : "saved_place no: the frame of this session only",
-      "points: LiDAR depth, high confidence, at most one in each \(PointCloud.voxel) m cube",
-    ] + (placeID.map { ["place \($0.uuidString)"] } ?? []))
-    return (data, cloud.count, inSavedPlace, placeID)
+  /// Writes the scan's new points, and the points of a scan that ended, to
+  /// the disk (ScanDisk), after the writes before. Every few seconds while
+  /// streaming, and at every stop, so a scan is never lost.
+  @discardableResult
+  private func writeScan() -> Task<Void, Never> {
+    secondsSinceWrite = 0
+    let pieces = streamer.scan.drain(floorY: snapshot.floorY)
+    let before = writing
+    let disk = disk
+    let task = Task { [weak self] in
+      await before?.value
+      guard !pieces.isEmpty else { return }
+      var problem: String?
+      for piece in pieces {
+        do { try await disk.write(piece) } catch { problem = error.localizedDescription }
+      }
+      let list = await disk.list()
+      guard let self else { return }
+      self.savedScans = list
+      if let problem {
+        self.notice = "The scan could not be saved on this phone: \(problem)"
+        self.log("scan write failed: \(problem)")
+      }
+    }
+    writing = task
+    return task
   }
 
-  /// Writes the points collected so far as a binary PLY file and offers it
-  /// through the share sheet (AirDrop, Files, a cable: no internet needed).
-  func exportScan() {
-    guard let file = scanFile() else { return }
+  private func reloadScans() {
+    let disk = disk
+    let before = writing
+    Task { [weak self] in
+      await before?.value
+      let list = await disk.list()
+      self?.savedScans = list
+    }
+  }
+
+  /// "Clear scan": the scan in hand ends and a new, empty one begins. The
+  /// scan that ended stays in Saved scans unless deleteToo.
+  func clearScan(deleteToo: Bool) {
+    let id = scan.id
+    streamer.scan.startNew()
+    scan = streamer.scan.status
+    let written = writeScan()
+    log("scan cleared deleted=\(deleteToo)")
+    guard deleteToo else { return }
+    deleteSaved(id, after: written)
+  }
+
+  /// Deletes a saved scan. Not the scan in hand: Clear scan is for that.
+  func deleteScan(_ id: UUID) {
+    guard id != scan.id || scan.points == 0, scanSend?.busy != true || scanSend?.scan != id else { return }
+    deleteSaved(id, after: writing)
+  }
+
+  private func deleteSaved(_ id: UUID, after before: Task<Void, Never>?) {
+    let disk = disk
+    writing = Task { [weak self] in
+      await before?.value
+      do { try await disk.delete(id) } catch { self?.notice = "The scan could not be deleted: \(error.localizedDescription)" }
+      let list = await disk.list()
+      self?.savedScans = list
+      self?.log("scan deleted")
+    }
+  }
+
+  /// The scan as a PLY file, offered through the share sheet (AirDrop, Files,
+  /// a cable: no internet needed). nil: the scan in hand.
+  func exportScan(_ id: UUID? = nil) {
+    let id = id ?? scan.id
+    let written = writeScan()
+    let disk = disk
     let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
     let url = URL.temporaryDirectory.appending(path: "medbot-scan-\(stamp).ply")
-    do {
-      try file.data.write(to: url, options: .atomic)
-      exportedScan = ExportedScan(url: url)
-      log("scan exported points=\(file.points) bytes=\(file.data.count) savedPlace=\(file.inSavedPlace) place=\(file.place?.uuidString ?? "none")")
-    } catch {
-      notice = "The scan could not be written: \(error.localizedDescription)"
+    Task { [weak self] in
+      await written.value
+      do {
+        try await disk.export(id, to: url)
+        self?.exportedScan = ExportedScan(url: url)
+        self?.log("scan exported bytes=\((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)")
+      } catch {
+        self?.notice = "The scan could not be written: \(error.localizedDescription)"
+      }
     }
   }
 
   /// The laptop takes a scan only from the phone whose poses it hears now
   /// (medbot --phone-scan): so only while streaming, and not over peer-to-peer.
-  var canSendScan: Bool {
-    isStreaming && !usesPeerToPeer && !scan.isOn && scan.points > 0 && !(scanSend?.busy ?? false)
+  var canSendScans: Bool {
+    isStreaming && !usesPeerToPeer && !(scanSend?.busy ?? false)
   }
 
-  /// "Send scan to laptop": the same file as Export, over TCP to medbot's scan
-  /// port. The laptop makes the map and says its size. The scan stays here.
-  func sendScan() {
-    guard canSendScan, let session = snapshot.session, let file = scanFile() else { return }
+  /// Why a saved scan cannot be sent now, in words; nil when it can.
+  var whyNoSend: String? {
+    if scanSend?.busy == true { return nil }
+    if !isStreaming { return "To send: type the laptop's address, press Start, then Send. The laptop takes a scan only from a phone whose poses it hears." }
+    if usesPeerToPeer { return "To send: switch off \"Find the laptop by itself\" and type its address. A scan goes over the wifi." }
+    return nil
+  }
+
+  /// "Send": the scan, as Export writes it, over TCP to medbot's scan port.
+  /// The laptop makes the map and says its size. The scan stays here, and
+  /// can be sent again, as often as needed. nil: the scan in hand.
+  func sendScan(_ id: UUID? = nil) {
+    let id = id ?? scan.id
+    guard canSendScans, let session = snapshot.session else { return }
+    if id == scan.id, scan.isOn { streamer.scan.setOn(false); scan = streamer.scan.status }
     let links = snapshot.links
     let heard = links.filter { $0.isHeard(session: session) }.map(\.address)
     let hosts = heard + links.map(\.address).filter { !heard.contains($0) }
     let saved = defaults.integer(forKey: Key.scanPort)
     let port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
     let started = ProcessInfo.processInfo.systemUptime
-    scanSend = ScanSend(kind: .working, words: "Connecting to the laptop…")
-    log("scan send points=\(file.points) bytes=\(file.data.count) addresses=\(hosts.count) heard=\(heard.count) port=\(port)")
+    scanSend = ScanSend(kind: .working, words: "Saving the scan on this phone…", scan: id)
+    let written = writeScan()
+    let disk = disk
     Task { [weak self] in
-      let outcome = await ScanUpload.send(file.data, session: session, to: hosts, port: port) { event in
+      await written.value
+      let upload: ScanDisk.Upload
+      do { upload = try await disk.upload(id) } catch {
+        self?.scanSent(.unreadable(error.localizedDescription), started: started)
+        return
+      }
+      self?.scanSend?.words = "Connecting to the laptop…"
+      self?.log("scan send points=\(upload.points) bytes=\(upload.bytes) addresses=\(hosts.count) heard=\(heard.count) port=\(port)")
+      let outcome = await ScanUpload.send(upload, session: session, to: hosts, port: port) { event in
         Task { @MainActor in self?.scanProgress(event, started: started) }
       }
       self?.scanSent(outcome, started: started)
@@ -373,21 +460,30 @@ final class AppModel {
 
   private func scanSent(_ outcome: ScanUpload.Outcome, started: TimeInterval) {
     let secs = String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started)
+    let id = scanSend?.scan ?? scan.id
+    let kept = " The scan is kept on this phone: send it again from Saved scans."
     switch outcome {
     case .done(let map):
       var words = "Map made: \(ScanWire.size(map)) (\(map.name)). The laptop's page shows it."
       if let note = map.note { words += " Note: \(note)" }
-      scanSend = ScanSend(kind: .done, words: words)
+      scanSend = ScanSend(kind: .done, words: words, scan: id)
       log("scan send done map=\(map.name) size=\(ScanWire.size(map)) version=\(map.version) secs=\(secs)")
     case .failed(let why):
-      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why)")
+      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why).", scan: id)
       log("scan send failed secs=\(secs) why=\(why)")
     case .refused(let why):
-      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)")
+      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)." + kept, scan: id)
       log("scan send refused secs=\(secs) why=\(why)")
     case .unreachable(let why):
-      scanSend = ScanSend(kind: .problem, words: "Not sent: \(why). Does medbot run with --phone-scan?")
+      scanSend = ScanSend(
+        kind: .problem,
+        words: "Not sent: \(why)." + kept
+          + " Is the laptop's address still right (it changes when the laptop changes networks)? Does medbot run with --phone-scan? Stop, type the address, Start, and send again.",
+        scan: id)
       log("scan send unreachable secs=\(secs) why=\(why)")
+    case .unreadable(let why):
+      scanSend = ScanSend(kind: .problem, words: "Not sent: this phone could not read the scan's file: \(why).", scan: id)
+      log("scan send unreadable why=\(why)")
     }
   }
 
@@ -511,6 +607,8 @@ final class AppModel {
       }
     }
     guard everySecond else { return }
+    secondsSinceWrite += 1
+    if secondsSinceWrite >= Self.writeEvery { writeScan() }
     phoneAddress = wifiAddress()
     streamer.sendHello()
     let links = new.links.map { link in
@@ -534,6 +632,8 @@ final class AppModel {
     StateLog.shared.add(line)
   }
 
+  /// Seconds between writes of the scan to the disk while streaming: at most this much is lost if the app dies.
+  static let writeEvery = 5
   static let corridorWidthRange = 30...150
   static let corridorTopRange = 30...200
   static let phoneHeightRange = 10...200

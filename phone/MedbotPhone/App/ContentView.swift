@@ -30,6 +30,7 @@ struct ContentView: View {
 private struct ControlPanel: View {
   @Bindable var model: AppModel
   @FocusState private var typing: Bool
+  @State private var confirmClear = false
 
   var body: some View {
     ScrollView {
@@ -133,14 +134,20 @@ private struct ControlPanel: View {
           .tint(model.scan.isOn ? .red : nil)
           .disabled(!model.isStreaming)
 
-          Button {
-            model.exportScan()
+          Button(role: .destructive) {
+            confirmClear = true
           } label: {
-            Text("Export scan (PLY)").frame(maxWidth: .infinity)
+            Text("Clear scan…").frame(maxWidth: .infinity)
           }
           .disabled(model.scan.points == 0)
         }
         .buttonStyle(.bordered)
+        .confirmationDialog("Clear the scan?", isPresented: $confirmClear, titleVisibility: .visible) {
+          Button("New empty scan, keep this one in Saved scans") { model.clearScan(deleteToo: false) }
+          Button("New empty scan, delete this one", role: .destructive) { model.clearScan(deleteToo: true) }
+        } message: {
+          Text("Start and Stop never clear the scan. It is saved on this phone every few seconds.")
+        }
 
         // After Stop scan: the scan to medbot in one press (medbot --phone-scan makes the map).
         if model.scan.points > 0 && !model.scan.isOn {
@@ -150,7 +157,7 @@ private struct ControlPanel: View {
             Text(model.scanSend?.busy == true ? "Sending…" : "Send scan to laptop").frame(maxWidth: .infinity)
           }
           .buttonStyle(.borderedProminent)
-          .disabled(!model.canSendScan)
+          .disabled(!model.canSendScans)
         }
 
         if let send = model.scanSend {
@@ -168,6 +175,8 @@ private struct ControlPanel: View {
             .foregroundStyle(.yellow)
             .fixedSize(horizontal: false, vertical: true)
         }
+
+        SavedScans(model: model)
 
       }
       .font(.subheadline)
@@ -251,9 +260,9 @@ private struct StatusPanel: View {
     let scan = model.scan
     if scan.points == 0 { return scan.isOn ? "On. No points yet: it needs good tracking." : "Off" }
     var words = "\(scan.points.formatted()) points" + (scan.isOn ? ", collecting" : "")
-    if scan.isFull { words += ". Full: export it." }
-    if model.isStreaming, model.snapshot.map != .relocalized {
-      words += ". Save this place before you export, or the map and the pose will not share a frame."
+    if scan.isFull { words += ". Full: Stop scan, send it, then Clear scan for the next part." }
+    if scan.place == nil {
+      words += ". Press Save this place, or the map and the robot's pose will not share a frame."
     }
     return words
   }
@@ -292,6 +301,60 @@ private struct StatusPanel: View {
     return model.paths.joined(separator: "\n")
   }
 
+}
+
+/// Every scan on this phone. Each can be sent (again), shared or deleted.
+private struct SavedScans: View {
+  let model: AppModel
+  @State private var deleting: ScanInfo?
+
+  var body: some View {
+    DisclosureGroup("Saved scans on this phone (\(model.savedScans.count))") {
+      if let why = model.whyNoSend, !model.savedScans.isEmpty {
+        Text(why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      if model.savedScans.isEmpty {
+        Text("None yet. A scan is saved here while you scan.").font(.caption).foregroundStyle(.secondary)
+      }
+      ForEach(model.savedScans) { scan in
+        VStack(alignment: .leading, spacing: 4) {
+          Text(Self.title(scan, inHand: scan.id == model.scan.id)).font(.subheadline.bold())
+          Text(Self.facts(scan)).font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 6) {
+            Button("Send") { model.sendScan(scan.id) }
+              .disabled(!model.canSendScans)
+            Button("Share") { model.exportScan(scan.id) }
+            Button("Delete", role: .destructive) { deleting = scan }
+              .disabled(scan.id == model.scan.id && model.scan.points > 0)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        .padding(.vertical, 4)
+      }
+    }
+    .confirmationDialog(
+      "Delete this scan from the phone?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+      titleVisibility: .visible, presenting: deleting
+    ) { scan in
+      Button("Delete", role: .destructive) { model.deleteScan(scan.id) }
+    } message: { scan in
+      Text("\(Self.title(scan, inHand: false)). A map the laptop made from it stays on the laptop.")
+    }
+  }
+
+  static func title(_ scan: ScanInfo, inHand: Bool) -> String {
+    scan.started.formatted(date: .abbreviated, time: .shortened) + (inHand ? " (this scan)" : "")
+  }
+
+  static func facts(_ scan: ScanInfo) -> String {
+    let minutes = Int((scan.seconds / 60).rounded())
+    let mb = Double(scan.points * ScanDisk.pointBytes) / 1_000_000
+    return "\(Int(scan.areaM2.rounded())) m² of floor, \(minutes) min, \(scan.points.formatted()) points, "
+      + String(format: "%.0f MB", mb) + ". "
+      + (scan.place != nil ? "In the saved place." : "Not in a saved place: the robot's pose will not match it.")
+  }
 }
 
 private struct Row: View {

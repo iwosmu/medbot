@@ -77,7 +77,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   let delegateQueue = DispatchQueue(label: "medbot.phone.arkit", qos: .userInteractive)
   private let state = Mutex(State())
   /// The point cloud for the floor map. Fed from here, with trusted frames only.
-  let scan = ScanCollector()
+  let scan: ScanCollector
   /// The camera picture to the laptop. Off until AppModel starts it.
   let video = VideoStreamer()
   private let device: String
@@ -88,6 +88,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   init(device: String, app: String) {
     self.device = device
     self.app = app
+    scan = ScanCollector(app: app, device: device)
   }
 
   var snapshot: StreamSnapshot {
@@ -154,6 +155,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       guard !state.links.isEmpty, state.session == session else { return }
       state.place = .found
       state.placeID = id
+      scan.placeSaved(in: session, id: id)
       state.snapshot.place = id
       state.snapshot.map = .relocalized
       state.snapshot.lookingForPlace = false
@@ -172,14 +174,15 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   }
 
   private func newSession(_ state: inout State, place: Place, id: UUID?) {
-    scan.clear()  // its points are in the old origin's frame
+    state.session = UUID()
+    // Its points are in the old origin's frame: the scan goes on only in the same saved place.
+    scan.newSession(state.session, place: id)
     state.place = place
     state.placeID = id
     state.snapshot.place = nil
     state.snapshot.map = .none
     state.snapshot.lookingForPlace = place == .looking
     state.snapshot.mapping = .nothing
-    state.session = UUID()
     state.seq = 0
     state.nextDue = 0
     // ARFrame.timestamp and systemUptime are the same clock. A frame taken

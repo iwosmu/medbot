@@ -8,19 +8,37 @@ import Synchronization
 ///
 /// PoseStreamer offers it frames on the AR session's queue. It reads the
 /// depth picture and keeps nothing of the frame.
+///
+/// A scan is never thrown away here. When the frame changes (a new origin, a
+/// new start) the scan in hand is retired: drain() hands its last points to
+/// the app, which writes them to the disk (ScanDisk). A scan in a saved
+/// place's frame goes on when a new session finds that same place.
 nonisolated final class ScanCollector: Sendable {
   struct Status: Sendable, Equatable {
     var isOn = false
     var points = 0
     var isFull = false
+    /// The scan in hand.
+    var id = UUID()
+    var seconds = 0.0
+    /// The saved place the scan's points are in, if any.
+    var place: UUID?
   }
 
   private struct State {
     var isOn = false
     var lastTaken: TimeInterval = 0
-    /// Goes up at every clear(), so points read under an old origin are not added to a new cloud.
+    /// Goes up at every new scan, so points read under an old origin are not added to a new cloud.
     var origin = 0
     var cloud = PointCloud()
+    var coverage = Coverage()
+    var info: ScanInfo
+    /// The AR session the points come from now. A scan in a saved place may span several.
+    var session: UUID?
+    /// Points already handed out by drain().
+    var drained = 0
+    /// Scans that ended, with the points drain() has not handed out yet.
+    var retired: [ScanPiece] = []
   }
 
   /// Seconds between frames that are used. Depth frames 1/60 s apart show the same thing.
@@ -30,24 +48,96 @@ nonisolated final class ScanCollector: Sendable {
   /// Beyond this the LiDAR's depth is too rough for a map.
   private static let maxDepth: Float = 4.0
 
-  private let state = Mutex(State())
+  private let state: Mutex<State>
+  private let app: String
+  private let device: String
 
-  var status: Status {
-    state.withLock { Status(isOn: $0.isOn, points: $0.cloud.count, isFull: $0.cloud.isFull) }
+  init(app: String, device: String) {
+    self.app = app
+    self.device = device
+    state = Mutex(State(info: Self.newInfo(app: app, device: device, session: nil, place: nil)))
   }
 
-  var cloud: PointCloud { state.withLock { $0.cloud } }
+  private static func newInfo(app: String, device: String, session: UUID?, place: UUID?) -> ScanInfo {
+    ScanInfo(
+      id: UUID(), started: .now, savedAt: .now, points: 0, seconds: 0, areaM2: 0, session: session, place: place,
+      app: app, device: device)
+  }
+
+  var status: Status {
+    state.withLock {
+      Status(
+        isOn: $0.isOn, points: $0.cloud.count, isFull: $0.cloud.isFull, id: $0.info.id, seconds: $0.info.seconds,
+        place: $0.info.place)
+    }
+  }
+
+  /// A copy of what the scan in hand has seen from above. Cheap: the cells, not the points.
+  var coverage: Coverage { state.withLock { $0.coverage } }
 
   func setOn(_ isOn: Bool) {
     state.withLock { $0.isOn = isOn }
   }
 
-  /// A new origin: the points collected so far are in another frame.
-  func clear() {
+  /// A new AR session begins (PoseStreamer.newSession). place: the saved
+  /// place it looks for, nil for a new origin. The scan in hand goes on when
+  /// its points are in that same place; otherwise it is retired and a new,
+  /// empty scan begins.
+  func newSession(_ session: UUID, place: UUID?) {
     state.withLock { state in
-      state.cloud = PointCloud()
       state.origin += 1
       state.lastTaken = 0
+      state.session = session
+      if state.cloud.count > 0, let kept = state.info.place, kept == place { return }
+      retire(&state, session: session, place: place)
+    }
+  }
+
+  /// The session's world was just saved as a place: its frame is that place's from now on.
+  func placeSaved(in session: UUID, id: UUID) {
+    state.withLock { state in
+      guard state.session == session else { return }
+      state.info.place = id
+    }
+  }
+
+  /// "Clear scan": the scan in hand is retired (and so kept on the disk) and a new, empty one begins.
+  func startNew() {
+    state.withLock { state in
+      state.origin += 1
+      state.lastTaken = 0
+      retire(&state, session: state.session, place: state.info.place)
+    }
+  }
+
+  private func retire(_ state: inout State, session: UUID?, place: UUID?) {
+    if state.cloud.count > 0 { state.retired.append(tail(&state)) }
+    state.cloud = PointCloud()
+    state.coverage = Coverage()
+    state.drained = 0
+    state.info = Self.newInfo(app: app, device: device, session: session, place: place)
+  }
+
+  /// The points not handed out yet, and the scan's facts.
+  private func tail(_ state: inout State) -> ScanPiece {
+    let xyz = Array(state.cloud.xyz[(state.drained * 3)...])
+    let piece = ScanPiece(info: state.info, from: state.drained, xyz: xyz)
+    state.drained = state.cloud.count
+    return piece
+  }
+
+  /// For the disk: the ended scans' last points, then the scan in hand's new
+  /// points (with its facts, even when no point is new). floorY: for the area.
+  func drain(floorY: Float?) -> [ScanPiece] {
+    state.withLock { state in
+      var pieces = state.retired
+      state.retired = []
+      if state.cloud.count > 0 {
+        state.info.areaM2 = state.coverage.area(floorY: floorY)
+        state.info.savedAt = .now
+        pieces.append(tail(&state))
+      }
+      return pieces
     }
   }
 
@@ -57,6 +147,8 @@ nonisolated final class ScanCollector: Sendable {
     let timestamp = frame.timestamp
     let origin: Int? = state.withLock { state in
       guard state.isOn, !state.cloud.isFull, timestamp - state.lastTaken >= Self.interval else { return nil }
+      // Time spent scanning: the gaps between frames used, a pause not counted.
+      if state.lastTaken > 0, timestamp - state.lastTaken < 1 { state.info.seconds += timestamp - state.lastTaken }
       state.lastTaken = timestamp
       return state.origin
     }
@@ -107,7 +199,7 @@ nonisolated final class ScanCollector: Sendable {
     state.withLock { state in
       // Not when the origin changed while this frame was read.
       guard state.isOn, state.origin == origin else { return }
-      for point in points { state.cloud.add(point) }
+      for point in points where state.cloud.add(point) { state.coverage.add(point) }
     }
   }
 }
