@@ -130,5 +130,7 @@ sudo systemctl daemon-reload
 It changes nothing else on the robot and leaves the vendor's files alone.
 
 Status: the same loop was run by hand three times on 2026-11-28 and brought
-the picture back each time. The install as a service was started and the
-robot's battery died during it: **the service is not confirmed installed.**
+the picture back each time. **The service is installed and enabled on the
+robot** (2026-11-28, second try; the first one ended when the battery died):
+`systemctl is-enabled` and `is-active` say yes, and the stream was read
+after it (H.264, 1280 x 720). It was also there after the robot's next start.

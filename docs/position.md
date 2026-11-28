@@ -346,9 +346,11 @@ a walk and stands up again, and `--robot-odom` against the live robot.
 
 ## Limits
 
-- **Placing by itself was tried on the bench only** (2026-11-28): with
-  fake-phone.py's scan and poses, in Chrome. No real scan from the app and
-  no real `"map":"relocalized"` pose has gone through it.
+- **Placing by itself was seen once with the real phone** (2026-11-28, the
+  scan in docs/mapping.md, "With the real phone": the marker was placed from
+  the saved place at once). Before that only on the bench, with
+  fake-phone.py's scan and poses, in Chrome. Not tried: after an app restart
+  on another day, and in a second saved place.
 - **A place saved again after the map was made breaks it, unseen.** "Save
   this place" in a new session makes a new frame. The old map then puts the
   dot in the wrong place, and medbot cannot tell: the app sends no place id
