@@ -1,0 +1,290 @@
+"""Walks a planned path by sending sticks through drive.Driver.
+
+One Follower is one goal. It ends with one of four outcomes and never starts
+again by itself:
+
+    arrived     within `tolerance_m` of the goal; the normal stop was sent
+    cancelled   teleop took over (any command or stop from the driving tab,
+                the stop route, a closed socket, medbot shutting down, the
+                dead-man), or the link to the robot failed
+    blocked     the robot does not get closer although it is told to, it is
+                too far off the path, or the pose source sees something
+                ahead (`front_m`) closer than `front_stop_m` for longer
+                than `front_wait_s`
+    lost pose   the pose source went stale, jumped, changed its frame, said
+                it cannot be trusted, or was a guess for too long
+
+Safety, in the order it is checked every tick:
+  * Teleop wins. The follower is never the Driver's owner; it holds a token
+    the Driver kills on anything teleop does. After that nothing more is
+    sent, not even a stop: teleop's own command or stop is already out.
+  * The pose must be fresh (`max_age_s`, default 0.5 s) and must not jump.
+  * Speeds are capped here in m/s and rad/s (`Limits`). "Full stick" is
+    only used to turn a speed into a stick value, so raising full stick does
+    not make the follower faster. A lower full stick makes it slower.
+  * Every command passes the Driver, so the 300 ms dead-man covers it.
+  * It never sends stand/sit.
+
+When the pose source gives a distance ahead (the phone's LiDAR), the
+follower slows down below `front_slow_m` and stands still below
+`front_stop_m`. With no such reading it cannot see an obstacle that is not
+on the map. It can never see its pose source drift. See docs/autonomy.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+
+from ..drive import Driver
+from .pose import MapAnchor, Pose2D, PoseSource, wrap
+
+
+class Outcome(str, Enum):
+    ARRIVED = "arrived"
+    CANCELLED = "cancelled"
+    BLOCKED = "blocked"
+    LOST_POSE = "lost pose"
+
+
+@dataclass(frozen=True)
+class Limits:
+    """The follower's own speed cap, in real units."""
+
+    vx: float = 0.3  # m/s forward and back
+    vy: float = 0.15  # m/s sideways
+    yaw: float = 0.5  # rad/s
+
+
+@dataclass
+class Result:
+    outcome: Outcome
+    reason: str
+    pose: Pose2D | None  # the last map pose the follower believed
+    seconds: float
+    believed_m: float  # the length of the track it believed it walked
+    track: list[tuple[float, float, float, float]] = field(default_factory=list)  # (t, x, y, yaw) on the map, as believed
+
+
+def _clamp(v: float, limit: float) -> float:
+    return max(-limit, min(limit, v))
+
+
+class Follower:
+    def __init__(
+        self,
+        driver: Driver,
+        source: PoseSource,
+        anchor: MapAnchor,
+        path: list[tuple[float, float]],
+        *,
+        limits: Limits = Limits(),
+        max_age_s: float = 0.5,
+        jump_m: float = 0.30,
+        jump_rad: float = 0.60,
+        tolerance_m: float = 0.15,
+        lookahead_m: float = 0.50,
+        off_path_m: float = 0.60,
+        stall_s: float = 5.0,
+        guess_limit_m: float = 2.0,
+        front_slow_m: float = 1.0,
+        front_stop_m: float = 0.5,
+        front_wait_s: float = 3.0,
+        tick_s: float = 0.05,
+        clock=time.monotonic,
+    ):
+        if len(path) < 1:
+            raise ValueError("an empty path")
+        self.driver, self.source, self.anchor, self.path = driver, source, anchor, [tuple(p) for p in path]
+        self.limits = limits
+        self.max_age_s, self.jump_m, self.jump_rad = max_age_s, jump_m, jump_rad
+        self.tolerance_m, self.lookahead_m, self.off_path_m = tolerance_m, lookahead_m, off_path_m
+        self.stall_s, self.guess_limit_m, self.tick_s = stall_s, guess_limit_m, tick_s
+        self.front_slow_m, self.front_stop_m, self.front_wait_s = front_slow_m, front_stop_m, front_wait_s
+        self._front_since: float | None = None  # since when something is too close ahead
+        self._clock = clock
+        # distance along the path at each point
+        self._s = [0.0]
+        for a, b in zip(self.path, self.path[1:]):
+            self._s.append(self._s[-1] + math.dist(a, b))
+        self._token: object | None = None
+        self._cancelled: str | None = None
+        self._result: Result | None = None
+        self._last = None  # the last good sample
+        self._progress = 0.0  # how far along the path the robot has come
+        self._progress_at = 0.0
+        self._guess_from: float | None = None
+        self._track_at: float | None = None
+        self._t0 = 0.0
+        self._believed = 0.0
+        self.track: list[tuple[float, float, float, float]] = []
+        self.pose: Pose2D | None = None
+        self.sent: tuple[float, float, float] = (0.0, 0.0, 0.0)  # the last speeds asked for, m/s and rad/s
+
+    # --- life cycle -----------------------------------------------------
+
+    @property
+    def result(self) -> Result | None:
+        return self._result
+
+    def start(self) -> Result | None:
+        """Take the token. Returns a Result at once when the Driver refuses."""
+        self._t0 = self._progress_at = self._clock()
+        self._token = self.driver.engage(self._on_cancel)
+        if self._token is None:
+            return self._end(Outcome.CANCELLED, "refused: teleop is moving the robot, or another goal is under way", stop=False)
+        return None
+
+    def _on_cancel(self, why: str) -> None:
+        self._cancelled = why  # called by the Driver, in the middle of teleop's own call
+
+    async def run(self) -> Result:
+        """Walk until one of the four outcomes."""
+        result = self.start()
+        try:
+            while result is None:
+                result = self.step()
+                if result is None:
+                    await asyncio.sleep(self.tick_s)
+        finally:
+            if self._result is None:  # the task was cancelled from outside: stop the robot, give the token back
+                result = self._end(Outcome.CANCELLED, "the goal's task was cancelled", stop=True)
+        return result
+
+    def _end(self, outcome: Outcome, reason: str, *, stop: bool) -> Result:
+        if stop and self._token is not None:
+            self.driver.release(self._token)  # the normal stop; nothing is sent when teleop already took over
+        self._token = None
+        self.sent = (0.0, 0.0, 0.0)
+        self._result = Result(outcome, reason, self.pose, self._clock() - self._t0, self._believed, self.track)
+        return self._result
+
+    # --- one tick -------------------------------------------------------
+
+    def step(self) -> Result | None:
+        """One control tick: check, then send one command. A Result when the goal is over."""
+        if self._result is not None:
+            return self._result
+        if self._cancelled is not None:
+            return self._end(Outcome.CANCELLED, self._cancelled, stop=False)
+        now = self._clock()
+
+        sample = self.source.latest()
+        if sample is not None and sample.frame != self.anchor.frame:
+            return self._end(Outcome.LOST_POSE, f"the pose source started a new frame ({sample.frame!r}): the start pose no longer applies", stop=True)
+        if sample is not None and sample.ok:
+            if self._last is not None and sample.at != self._last.at:
+                moved = sample.pose.distance(self._last.pose)
+                turned = abs(wrap(sample.pose.yaw - self._last.pose.yaw))
+                if moved > self.jump_m or turned > self.jump_rad:
+                    return self._end(Outcome.LOST_POSE, f"the pose jumped {moved:.2f} m and {math.degrees(turned):.0f} deg between two samples", stop=True)
+                self._believed += moved
+            self._last = sample
+        good = self._last
+        if good is None or now - good.at > self.max_age_s:
+            why = "no pose yet" if good is None else f"the newest good pose is {now - good.at:.2f} s old (limit {self.max_age_s:.2f} s)"
+            if sample is not None and not sample.ok:
+                why += f"; the source says: {sample.quality}"
+            return self._end(Outcome.LOST_POSE, why, stop=True)
+        if good.guess_m is not None:
+            if self._guess_from is None:
+                self._guess_from = good.guess_m
+            if good.guess_m - self._guess_from > self.guess_limit_m:
+                return self._end(Outcome.LOST_POSE, f"walked {self.guess_limit_m:.1f} m on a guess with no measured pose", stop=True)
+
+        pose = self.pose = self.anchor.to_map(good.pose)
+        if not self.track or good.at != self._track_at:
+            self._track_at = good.at
+            self.track.append((now - self._t0, pose.x, pose.y, pose.yaw))
+
+        goal = self.path[-1]
+        to_goal = math.hypot(goal[0] - pose.x, goal[1] - pose.y)
+        if to_goal <= self.tolerance_m:
+            return self._end(Outcome.ARRIVED, f"{to_goal:.2f} m from the goal, as believed", stop=True)
+
+        along, off = self._nearest(pose)
+        if off > self.off_path_m:
+            return self._end(Outcome.BLOCKED, f"{off:.2f} m off the path (limit {self.off_path_m:.2f} m)", stop=True)
+        # Something ahead? Only a fresh sample's reading counts: an old one says nothing about now.
+        front = sample.front_m if sample is not None and sample.ok and now - sample.at <= self.max_age_s else None
+        slow = 1.0
+        if front is not None and front < self.front_stop_m:
+            if self._front_since is None:
+                self._front_since = now
+            if now - self._front_since > self.front_wait_s:
+                return self._end(Outcome.BLOCKED, f"something is {front:.2f} m ahead and stayed there for {self.front_wait_s:.0f} s", stop=True)
+            slow = 0.0
+            self._progress_at = now  # waiting for it to go is not a stall
+        else:
+            self._front_since = None
+            if front is not None and front < self.front_slow_m:
+                slow = max(0.25, (front - self.front_stop_m) / (self.front_slow_m - self.front_stop_m))
+
+        if along > self._progress + 0.05:
+            self._progress, self._progress_at = along, now
+        elif now - self._progress_at > self.stall_s:
+            return self._end(Outcome.BLOCKED, f"no progress along the path for {self.stall_s:.0f} s", stop=True)
+
+        vx, vy, w = (v * slow for v in self._control(pose, along, to_goal))
+        self.sent = (vx, vy, w)
+        full = self.driver.link.full_stick
+        ok = self.driver.auto_command(self._token, vx / full.vx, vy / full.vy, w / full.yaw)
+        if self._cancelled is not None:
+            return self._end(Outcome.CANCELLED, self._cancelled, stop=False)
+        if not ok:
+            return self._end(Outcome.CANCELLED, f"the link to the robot failed: {self.driver.link.last_error}", stop=True)
+        return None
+
+    # --- geometry -------------------------------------------------------
+
+    def _nearest(self, pose: Pose2D) -> tuple[float, float]:
+        """(distance along the path of the nearest point, distance to it). Only looks ahead of where it has been."""
+        best_s, best_d = self._progress, math.inf
+        for i in range(len(self.path) - 1):
+            if self._s[i + 1] < self._progress - 0.5:
+                continue
+            if self._s[i] > self._progress + 2.0:
+                break
+            (ax, ay), (bx, by) = self.path[i], self.path[i + 1]
+            dx, dy = bx - ax, by - ay
+            seg = dx * dx + dy * dy
+            t = 0.0 if seg == 0 else max(0.0, min(1.0, ((pose.x - ax) * dx + (pose.y - ay) * dy) / seg))
+            d = math.hypot(pose.x - (ax + t * dx), pose.y - (ay + t * dy))
+            if d < best_d:
+                best_s, best_d = self._s[i] + t * math.sqrt(seg), d
+        if len(self.path) == 1:
+            best_d = math.hypot(pose.x - self.path[0][0], pose.y - self.path[0][1])
+        return best_s, best_d
+
+    def _point_at(self, s: float) -> tuple[float, float]:
+        if s >= self._s[-1]:
+            return self.path[-1]
+        for i in range(len(self.path) - 1):
+            if self._s[i + 1] >= s:
+                seg = self._s[i + 1] - self._s[i]
+                t = 0.0 if seg == 0 else (s - self._s[i]) / seg
+                (ax, ay), (bx, by) = self.path[i], self.path[i + 1]
+                return ax + t * (bx - ax), ay + t * (by - ay)
+        return self.path[-1]
+
+    def _control(self, pose: Pose2D, along: float, to_goal: float) -> tuple[float, float, float]:
+        """Speeds toward a point a little ahead on the path, inside the cap."""
+        lim = self.limits
+        tx, ty = self._point_at(along + self.lookahead_m)
+        dx, dy = tx - pose.x, ty - pose.y
+        c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+        ex, ey = c * dx + s * dy, -s * dx + c * dy  # the target in the robot's frame
+        error = math.atan2(ey, ex)
+        remaining = self._s[-1] - along
+        if remaining < 0.35 and to_goal < 0.5:
+            # The last steps: go straight at the goal, sideways too, without turning first.
+            gx, gy = self.path[-1][0] - pose.x, self.path[-1][1] - pose.y
+            return _clamp(1.2 * (c * gx + s * gy), lim.vx), _clamp(1.2 * (-s * gx + c * gy), lim.vy), 0.0
+        w = _clamp(1.8 * error, lim.yaw)
+        if abs(error) > 0.7:
+            return 0.0, 0.0, w  # turn on the spot first
+        speed = min(lim.vx, max(0.10, 0.8 * remaining)) * max(0.0, math.cos(error)) ** 2
+        return _clamp(speed, lim.vx), _clamp(0.6 * ey, lim.vy) if abs(error) < 0.3 else 0.0, w
