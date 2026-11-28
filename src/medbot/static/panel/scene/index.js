@@ -42,6 +42,9 @@ export function createScene(container) {
   const canvas = el("canvas", "scene-canvas");
   const labelLayer = el("div", "scene-labels");
   const note = el("p", "scene-note");
+  // One plain sentence under the clean model when it is a fallback: a low scan, or no walls (the file's "note").
+  const caption = el("p", "scene-caption", { hidden: true });
+  caption.setAttribute("role", "status");
   const corner = el("div", "scene-corner");
   const looks = el("div", "scene-views", { hidden: true });
   looks.setAttribute("role", "group");
@@ -50,8 +53,8 @@ export function createScene(container) {
   views.setAttribute("role", "group");
   views.setAttribute("aria-label", "View");
   corner.append(looks, views);
-  container.append(look, canvas, labelLayer, note, corner);
-  const removeDom = () => { for (const node of [look, canvas, labelLayer, note, corner]) node.remove(); };
+  container.append(look, canvas, labelLayer, note, caption, corner);
+  const removeDom = () => { for (const node of [look, canvas, labelLayer, note, caption, corner]) node.remove(); };
 
   let renderer;
   try {
@@ -163,6 +166,7 @@ export function createScene(container) {
   // --- the map, the mask, the cloud, the model ------------------------------------
   let cloudLoading = false, modelLoading = false, walkableRev, walkableAsk = 0, meshAsk = 0, modelAsk = 0;
   let meshFacts = null, meshBytes = null; // the scan's surface: what /api/map/mesh said, and the fetch of its file once begun
+  let modelNote = "";                     // the clean model's "note": why it is a fallback, or "" for a model read as asked
 
   // What Fit shows: the seen part of the map, else the map, else the cloud; as high as what stands on it.
   // The models stand where the cloud does, so they change nothing here but the height.
@@ -278,6 +282,7 @@ export function createScene(container) {
   async function loadModel() {
     const m = state.map, ask = ++modelAsk;
     model.clear();
+    modelNote = "";
     modelLoading = !!(m && typeof m.cells === "string" && m.cells.startsWith("/"));
     requestRender();
     if (!modelLoading) return;
@@ -286,6 +291,7 @@ export function createScene(container) {
       const facts = r.ok ? (await r.json()).model : null; // not ok: a server from before the clean model
       if (ask !== modelAsk || disposed) return;
       if (facts) model.load(facts);
+      if (facts && typeof facts.note === "string") modelNote = facts.note;
     } catch (e) {
       if (ask !== modelAsk) return;
       console.error(e);
@@ -459,6 +465,9 @@ export function createScene(container) {
     // Both models have a floor of their own. The floor's picture is then only the green of the walkable area over it.
     floor.setGlass(solid || clean);
     markLook(look);
+    const said = clean ? modelNote : "";
+    if (caption.textContent !== said) caption.textContent = said;
+    caption.hidden = !said;
     cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
@@ -551,6 +560,7 @@ export function createScene(container) {
     on("map", loadMap),
     on("map", loadMesh),
     on("map", loadModel),
+    on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
     on("cloud", loadCloud),
     on("twin", onTwin),
     on("odom", onOdom),
@@ -624,6 +634,7 @@ export function createScene(container) {
       draw,                                     // one picture, now
       setLook: (name) => { lookWanted = name; wantMesh(); draw(); },      // "clean", "solid" or "points", as the buttons
       looks: () => ({ ...has(), now: lookNow() }),
+      caption: () => (caption.hidden ? "" : caption.textContent),  // the sentence under a fallback model, or ""
       stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, points: cloud.drawn, triangles: mesh.drawn, clean: model.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },
   };

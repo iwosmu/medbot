@@ -93,6 +93,14 @@ Cerber on 2026-11-26.
   phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
   older than 0.5 s, the tracking is not normal, or the place ids differ. See [docs/autonomy.md](docs/autonomy.md) and
   [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
+- **Explore and find a human (issue #30), simulation only.** `src/medbot/nav/explore.py`
+  (no network) builds a growing 2D floor map, picks frontiers by unseen floor per second,
+  keeps time to walk back to the start, and outputs a JSON report and `nav/draw.py` picture.
+  Run it on the laptop with `uv run scripts/explore-show.py`,
+  `uv run scripts/explore-compare.py` (or `--map <yaml> --start X,Y`), or against the
+  stand-in robot over loopback UDP with `uv run python -m medbot.nav.explore_bench`.
+  The planner ran on the laptop; simulated sensor (and stand-in robot in the bench), not
+  Cerber. See [docs/autonomy.md](docs/autonomy.md).
 - **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
   person in video and assesses their state with Gemini, or with a local model when there
   is no internet. See [assess/README.md](assess/README.md).
@@ -114,7 +122,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 1065 tests, about 4 minutes, no robot needed
+uv run pytest                 # 1201 tests, about 4 minutes, no robot needed
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -240,7 +248,17 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
 
 - **The map** is the one of `--map`. Made with `scripts/scan-to-map.py --cloud`,
   the scan is also drawn as a point cloud ([docs/mapping.md](docs/mapping.md),
-  section 5); without the cloud the walls are low blocks.
+  section 5); without the cloud the walls are low blocks. With a clean model
+  beside it (`scripts/scan-to-model.py`, section 7) the space is drawn as an
+  architect's white model.
+- **A scan from the phone** (`--phone-pose 47800 --phone-scan 47801`) becomes
+  the panel's space by itself: no reload, no restart. First the map and its
+  points, a few seconds later the clean model. A scan made with the phone held
+  low gets a model all the same, with one line over the view that says so.
+  Incidents stay; a real walk still needs a restart with `--map`
+  ([docs/mapping.md](docs/mapping.md), section 4). To remake a model by
+  hand, and to scan so that the walls come out as walls (hold the phone high),
+  see section 7 there.
 - **A click on the floor** walks the twin there, around what is in the way,
   at 0.3 m/s. 1× to 8× makes simulated time faster. A click where it cannot
   stand is moved to the nearest free place within 0.75 m, or refused; the
@@ -266,6 +284,48 @@ a restart of medbot. What the packages are built against:
 [docs/panel/CONTRACTS.md](docs/panel/CONTRACTS.md). More pictures:
 [mid-walk](docs/panel/img/panel-walk.jpg), [a tag open for editing](docs/panel/img/panel-tags.jpg),
 [from the top](docs/panel/img/panel-top.jpg).
+
+### Connections (a card on the panel, a list on the drive page)
+
+The card answers one question: what is connected now. The laptop is on the
+left. A wire goes to each link, and each link has a word, not a colour
+only. A number stands beside it where medbot measures one. Under the
+picture is one sentence: what to do about the first link that is not up.
+The same facts are a short list on the drive page. A line under the panel's
+header names the first problem, and a click on it goes to the card.
+
+| Link | Up when | Measured number |
+|---|---|---|
+| Controller | never: medbot only sends to it. It reads "sent, no answer expected" | the address it sends to |
+| Watchdog (`--relay`) | the relay answered in the last 1.5 s | the age of the last answer |
+| Camera | MediaMTX streams to at least one page | viewers, and packets lost when MediaMTX reports it |
+| Odometry (`--robot-odom`) | a line came in the last 1 s | lines per second, age |
+| Phone pose (`--phone-pose`) | a pose came in the last 0.5 s and tracking is normal | poses per second, age |
+| Phone scan (`--phone-scan`) | the port listens | the last scan, or the bytes of the one that arrives |
+| Internet | the laptop has a route and 1.1.1.1:443 answers | the interface |
+
+The states are `up` ("connected"), `stale` ("late", up to 10 s), `down`
+("not connected"), `off` ("not set up": the option is not given) and
+`unknown` (no answer can come). Without the watchdog the controller is
+never green: a datagram that goes out tells medbot nothing.
+
+- **Source.** `GET /api/links` reads the states medbot already keeps. It
+  measures nothing a second time. The only new check is the internet: one
+  TCP connect to 1.1.1.1:443, at most every 15 s, and only while a page
+  asks. `MEDBOT_NO_NETWORK_CHECK=1` turns it off (the tests do this).
+- **Never an old green.** The page asks every second. When the last answer
+  is older than 2 s, every link reads "no answer from medbot". The page
+  never shows the last state it had.
+- **"since"** counts from the first request that saw the state, not from
+  the moment the link changed.
+
+Seen on 2026-11-28 in headless Chromium at 1440 × 900 and 390 × 844, with
+medbot on 127.0.0.1, `scripts/fake-robot.py` behind the real watchdog,
+`scripts/fake-phone.py` and a replayed odometry file: up, tracking
+limited, phone silent, and medbot gone. Not checked live: the camera's
+states (the tests cover them with a stand-in for MediaMTX), a real phone,
+the real robot, Safari and Firefox.
+
 
 ## The voice link (a card on the panel)
 
@@ -482,6 +542,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/drive.py` | One driver at a time, the dead-man, stops. |
 | `src/medbot/video.py` | Starts MediaMTX; passes the page's WebRTC request on. |
 | `src/medbot/app.py` | The web server. |
+| `src/medbot/links.py`, `src/medbot/static/panel/menu/links.js` | What is connected now: `GET /api/links`, the Connections card and the drive page's list. |
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
@@ -501,7 +562,8 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/nav/odom.py`, `src/medbot/static/robot.js` | The robot's own odometry (`--robot-odom`): the reader of its lines, its place on the map, its marker. |
 | `onboard/jetson_odom_reader.py` | Runs on the robot's Jetson: subscribes to the odometry topics and prints JSON lines. |
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
-| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`). |
+| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`); `explore.py`, `explore_sim.py`, `explore_bench.py`: exploration and human search in simulation (issue #30). |
+| `scripts/explore-compare.py`, `scripts/explore-show.py` | Benchmark and animate simulated exploration (issue #30; laptop + simulated sensor, not Cerber). |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |

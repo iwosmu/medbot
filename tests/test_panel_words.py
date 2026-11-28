@@ -105,3 +105,13 @@ def test_the_log_says_a_real_walk_in_its_own_words_and_marks_what_went_wrong():
         ("Real Cerber: walk refused: goal off the map", True, False),
         ("Real Cerber started walking, 1.0 m, no odometry to check against", False, False),
     ]  # fmt: skip
+
+
+def test_a_new_map_from_the_phone_has_its_own_line():
+    lines = tell([
+        {"kind": "map.changed", "data": {"map": "scan-20261128-210147", "version": 1, "from": "phone scan"}},
+        {"kind": "twin.stopped", "data": {"reason": "map", "source": "sim"}},
+    ])  # fmt: skip
+    assert [(line["text"], line["sim"]) for line in lines] == [
+        ("New map from the phone: scan-20261128-210147", False), ("Simulated Cerber stopped: a new map came", True),
+    ]  # fmt: skip
