@@ -107,6 +107,7 @@ class Twin:
         self.sockets = 0  # open /ws/twin sockets
         self._alone_since: float | None = None  # when the last one closed
         self._watched = False  # did a socket see this walk?
+        self._used = False  # has anybody opened the panel or commanded the twin? The battery counts from then
         self._battery_low_said = False
         self._signal_low_said = False
         self._link_armed = True  # a "link" stop is for a drop: after one, not again until the signal was good again
@@ -192,6 +193,7 @@ class Twin:
     def goto(self, x, y, id: int | None = None) -> dict:
         """Walk to (x, y). Answers the "path" message, or "rejected": then a walk under way goes on."""
         x, y = round(_number(x, "x"), 3), round(_number(y, "y"), 3)  # the millimetre the messages carry
+        self._used = True
         if id is None:
             self._own_ids += 1
             id = self._own_ids
@@ -227,6 +229,7 @@ class Twin:
 
     def stop(self, reason: str = "operator") -> dict:
         """Speed zero now, the path gone. Every tab hears it when a walk ended, or when the operator asked."""
+        self._used = True
         walking = self.follower is not None
         self.follower = self.goal = self.path_id = self.path = None
         self.v = self.w = 0.0
@@ -246,6 +249,7 @@ class Twin:
     def teleport(self, x, y, yaw=0.0) -> dict | None:
         """Put the robot at (x, y), or on the nearest allowed cell within the snap distance. None, or "rejected"."""
         x, y, yaw = _number(x, "x"), _number(y, "y"), wrap(_number(yaw, "yaw"))
+        self._used = True
         if self.grid is None:
             return self._rejected("teleport", None, x, y, "no_map", None)
         aim = self._aim(x, y, None)
@@ -271,6 +275,7 @@ class Twin:
         """Simulated time runs this many times faster. False when it is not one of 1, 2, 4, 8."""
         if isinstance(value, bool) or value not in params.SCALES:
             return False
+        self._used = True
         self.scale = int(value)
         return True
 
@@ -278,6 +283,7 @@ class Twin:
 
     def socket_opened(self) -> None:
         self.sockets += 1
+        self._used = True
         self._alone_since = None
         if self.follower is not None:
             self._watched = True
@@ -330,7 +336,10 @@ class Twin:
                 self.mode = "walking" if v > 0 else "turning"
                 if self.follower.done(to):
                     self.stop("arrived")
-        self.battery.use(self.v, dt)
+        # The battery counts from the first page or command: a medbot left running with nobody at the
+        # panel must not show a half-empty pack to the first one who opens it.
+        if self._used:
+            self.battery.use(self.v, dt)
         self.steps += 1
         if not self._battery_low_said and self.battery.pct <= params.BATTERY_LOW_PCT:
             self._battery_low_said = True

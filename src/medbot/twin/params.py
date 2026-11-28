@@ -69,6 +69,10 @@ BATTERY_CAPACITY_WH = 28.8 * 4.4
 BATTERY_STANDING_W = 63.0
 BATTERY_WALKING_W_PER_MPS = 70.0
 BATTERY_LOW_PCT = 20.0  # "battery.low" goes to the log once, here. CONTRACTS.md §4
+# "about N min left" is from the watts averaged over this much simulated time, not from the watts of
+# now: a walk is turns and straight pieces, and 63 W against 84 W made the minutes jump by a quarter
+# (86 and 114) at every corner. With a minute behind it, a turn of 6 s moves them by 3 %.
+BATTERY_ETA_AVERAGE_S = 60.0
 
 # --- signal (a model, CONTRACTS.md §4; signal.py says what was decided after the real map) ---
 

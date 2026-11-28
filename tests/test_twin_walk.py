@@ -329,7 +329,9 @@ def test_the_battery_falls_faster_walking_than_standing():
     assert standing.report(0.0) == {"pct": 91.7, "watts": 63, "eta_min": 111, "used_wh": 10.5, "source": "sim"}
     assert walking.report(0.3) == {"pct": 89.0, "watts": 84, "eta_min": 81, "used_wh": 14.0, "source": "sim"}
     # The vendor says 1.5 to 2 h with no load: standing is the 2 h, walking at full speed the 1.5 h.
-    assert Battery().report(0.0)["eta_min"] == 121 and Battery().report(0.3)["eta_min"] == 91
+    full_and_walking = Battery()
+    full_and_walking.average_w = full_and_walking.watts(0.3)  # it has walked for a while: the minutes left are from the last minute's watts
+    assert Battery().report(0.0)["eta_min"] == 121 and full_and_walking.report(0.3)["eta_min"] == 91
     # In the twin: ten minutes standing, then the same with a walk in it.
     still, moving = Twin(house()), Twin(house())
     for twin in (still, moving):
@@ -340,6 +342,52 @@ def test_the_battery_falls_faster_walking_than_standing():
     assert still.time == pytest.approx(600) and still.battery.used_wh == pytest.approx(10.5, rel=1e-6) and moving.odometer > 4
     assert moving.battery.used_wh == pytest.approx(10.5 + 70 * moving.odometer / 3600, rel=1e-3)  # 70 W for each m/s is 70 Ws for each metre
     assert moving.state()["battery"]["pct"] < still.state()["battery"]["pct"] and still.state()["battery"]["source"] == "sim"
+
+
+def test_the_minutes_left_do_not_jump_between_a_turn_and_a_straight_piece():
+    """They were counted from the watts of now: 63 W turning, 84 W walking, so 86 and 114 minutes by turns at every corner."""
+    assert params.BATTERY_ETA_AVERAGE_S == 60.0
+    twin = Twin(house())
+    twin.battery.used_wh = 6.0  # some way into a mission
+    twin.goto(4.0, 3.0)  # out of the left room by the door: turns and straight pieces
+    seen, now = [], 0.0
+    while twin.follower is not None:
+        now = run(twin, 0.1, now)
+        seen.append((twin.mode, twin.state()["battery"]))
+    modes = [mode for mode, _ in seen]
+    assert modes.count("turning") > 20 and modes.count("walking") > 100 and "".join(m[0] for m in modes).count("tw") >= 2  # it turned more than once
+    minutes = [battery["eta_min"] for _, battery in seen]
+    assert max(abs(b - a) for a, b in zip(minutes, minutes[1:])) <= 1  # from one report to the next: a minute at most
+    assert max(minutes) - min(minutes) <= 12 and {battery["watts"] for _, battery in seen} >= {63, 84}  # the watts of now still jump: they are of now
+    # What the watts of now would have said, from the same reports: a quarter apart at each corner.
+    jumpy = [60 * (126.72 - battery["used_wh"]) / battery["watts"] for _, battery in seen]
+    assert max(abs(b - a) for a, b in zip(jumpy, jumpy[1:])) > 25
+    # Standing for some minutes after it, the minutes left come back to those of standing.
+    twin.set_scale(8)
+    run(twin, 60.0, now)
+    battery = twin.state()["battery"]
+    assert battery["eta_min"] == round(60 * (126.72 - battery["used_wh"]) / 63)
+
+
+def test_the_battery_counts_from_the_first_page_or_command():
+    """A medbot left running with nobody at the panel showed 67 % to the first one who opened it."""
+    twin = Twin(house())
+    now = run(twin, 300.0, tick=0.5)  # five minutes, nobody there
+    assert twin.time == pytest.approx(300) and twin.battery.used_wh == 0 and twin.state()["battery"] == {"pct": 100.0, "watts": 63, "eta_min": 121, "used_wh": 0.0, "source": "sim"}
+    twin.socket_opened()  # the panel is opened
+    now = run(twin, 60.0, now, tick=0.5)
+    assert twin.battery.used_wh == pytest.approx(63 * 60 / 3600)
+    twin.socket_closed(now)  # and closed again: Cerber is switched on now, it goes on
+    run(twin, 60.0, now, tick=0.5)
+    assert twin.battery.used_wh == pytest.approx(63 * 120 / 3600)
+    # A command with no page ever open (a script over REST) starts it too: a walk is not free.
+    for command in (lambda t: t.goto(1.2, 2.5), lambda t: t.teleport(1.0, 1.0, 0.0), lambda t: t.stop(), lambda t: t.set_scale(2)):
+        other = Twin(house())
+        run(other, 10.0, tick=0.5)
+        assert other.battery.used_wh == 0
+        command(other)
+        run(other, 1.0, 10.0)
+        assert other.battery.used_wh > 0
 
 
 def test_battery_low_is_said_once_at_20_percent():
@@ -599,6 +647,19 @@ def test_the_link_stop_waits_until_the_signal_was_above_minus_75_again():
     twin.outbox.clear()
     run(twin, 2.0, now)
     assert (twin.pose.x, twin.pose.y) == pytest.approx((6.0, 0.0), abs=1e-9) and twin.outbox == [{"t": "stopped", "reason": "arrived"}] and stops() == 2
+
+
+def test_every_line_the_twin_writes_says_it_is_of_the_simulation():
+    """"Cerber stopped: signal too weak" in a log taken away must not read as a measurement."""
+    twin, _, log, now = a_drop_to_minus_88()  # goto, signal.low, a "link" stop, arrivals
+    twin.goto(99.0, 99.0)  # rejected
+    twin.teleport(1.0, 0.0, 0.0)
+    twin.goto(2.0, 0.0)
+    twin.stop()
+    twin.battery.used_wh = twin.battery.capacity_wh * 0.81
+    run(twin, 0.2, now)
+    assert {"twin.goto", "twin.arrived", "twin.stopped", "twin.rejected", "twin.teleport", "signal.low", "battery.low"} <= set(log.kinds())
+    assert log.unmarked == []
 
 
 def test_a_mission_log_that_fails_does_not_stop_the_twin():
