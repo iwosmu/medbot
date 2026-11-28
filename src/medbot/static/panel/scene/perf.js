@@ -18,7 +18,10 @@
 //
 // With ?real=1 nothing is made: the page asks the server for its own map and
 // cloud, as the panel does, and measures those. There the time to the first
-// picture is also counted from the moment the page was opened.
+// picture is also counted from the moment the page was opened. When the map
+// has a solid model (scene/mesh.js), the orbit is measured with the model,
+// and the time until it is drawn is printed too; ?look=points measures the
+// points instead.
 //
 // This page writes to `state` in the place of api.js. Nothing else does.
 
@@ -29,7 +32,7 @@ import { generateCloud } from "./gen.js";
 const query = new URLSearchParams(location.search);
 const SECONDS = +(query.get("seconds") || 10);
 const SIZES = query.get("points") ? [+query.get("points")] : [1_200_000, 2_000_000];
-const HOLD = query.has("hold"), REAL = query.has("real");
+const HOLD = query.has("hold"), REAL = query.has("real"), POINTS = query.get("look") === "points";
 const out = document.getElementById("out");
 const lines = [];
 const say = (text) => { lines.push(text); out.textContent = lines.join("\n"); console.log(text); };
@@ -90,19 +93,31 @@ async function measure(count) {
   began = performance.now();
   state.cloud = facts;
   emit("cloud", state.cloud);
-  while (!probe.stats().points) await frame();
+  // The points, or the solid model when it came before them (a small model does).
+  while (!probe.stats().points && !probe.stats().triangles) await frame();
   settle();
   const first = performance.now() - began, sinceOpen = performance.now();
   say("  first picture      " + Math.round(first) + " ms" + (first < 3000 ? "" : "   OVER 3 s")
     + (count ? "" : "; " + Math.round(sinceOpen) + " ms after the page was opened" + (sinceOpen < 3000 ? "" : "   OVER 3 s")));
   const result = { points: facts.count, firstPictureMs: Math.round(first), ranges: facts.ranges };
   if (!count) result.firstPictureSinceOpenMs = Math.round(sinceOpen);
+  // The solid model, when the map has one: the scene asked for it itself when the map came. The points are
+  // the first picture; the model takes their place when it is on the graphics card.
+  const model = count ? null : (await (await fetch("/api/map/mesh")).json().catch(() => ({}))).mesh;
+  if (model && POINTS) probe.setLook("points");
+  if (model && !POINTS) {
+    while (!probe.stats().triangles) await frame();
+    settle();
+    const here = performance.now();
+    say("  the solid model    " + model.triangles + " triangles, " + (model.bytes / 1e6).toFixed(1) + " MB: drawn " + Math.round(here) + " ms after the page was opened" + (here < 3000 ? "" : "   OVER 3 s"));
+    Object.assign(result, { triangles: model.triangles, modelBytes: model.bytes, modelSinceOpenMs: Math.round(here) });
+  }
   if (HOLD) return result;
 
   // At rest: all the points under the ceiling (or all, with the ceiling on). One picture, timed to the end.
   await new Promise((done) => setTimeout(done, 400));
   await frame();
-  const resting = probe.stats().points, rests = [];
+  const resting = probe.stats().points, restingTriangles = probe.stats().triangles, rests = [];
   for (let i = 0; i < 9; i++) {
     began = performance.now();
     probe.draw();
@@ -132,7 +147,9 @@ async function measure(count) {
     medianMs: +at(gaps, 0.5).toFixed(2), p95Ms: +at(gaps, 0.95).toFixed(2), p99Ms: +at(gaps, 0.99).toFixed(2), worstMs: +at(gaps, 1).toFixed(2),
     sceneMedianMs: +at(draws, 0.5).toFixed(2), sceneP95Ms: +at(draws, 0.95).toFixed(2),
   });
-  say("  points drawn       " + resting + " at rest, " + moving + " while the camera moves");
+  if (restingTriangles) say("  triangles drawn    " + restingTriangles + ", at rest and while the camera moves (the points are not drawn under the model)");
+  else say("  points drawn       " + resting + " at rest, " + moving + " while the camera moves");
+  result.trianglesDrawn = restingTriangles;
   say("  one picture at rest " + ms(result.restPictureMs) + " (all its points, to the end of the graphics card's work; median of 9)");
   say("  orbit, " + SECONDS + " s        " + gaps.length + " frames, " + result.fps + " a second");
   say("  frames < 16.7 ms   " + result.under16_7 + " %" + (result.under16_7 >= 95 ? "" : "   UNDER 95 %") + "      (< 17.7 ms: " + result.under17_7 + " %)");

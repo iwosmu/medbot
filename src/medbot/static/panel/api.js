@@ -27,8 +27,13 @@ function set(name, value) {
 const say = (text, kind = "info") => emit("say", { text, kind });
 const byCreated = (a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0);
 
+// A changed incident keeps its place: `created_at` counts whole seconds, and two tags made in the
+// same second must not change places in the list each time one of them is edited.
 function putIncident(incident) {
-  set("incidents", state.incidents.filter((i) => i.id !== incident.id).concat(incident).sort(byCreated));
+  const next = state.incidents.slice(), at = next.findIndex((i) => i.id === incident.id);
+  if (at < 0) next.push(incident);
+  else next[at] = incident;
+  set("incidents", next.sort(byCreated)); // the sort keeps the order of equals
 }
 function dropIncident(id) {
   set("incidents", state.incidents.filter((i) => i.id !== id));
@@ -60,10 +65,18 @@ function real() {
       say("Could not load " + name + ": " + e.message, "warn");
     }
   }
-  const loadIncidents = () => load("incidents", "/api/incidents", (j) => j.incidents.slice().sort(byCreated));
+  async function loadIncidents() {
+    await load("incidents", "/api/incidents", (j) => j.incidents.slice().sort(byCreated));
+    // Another tab may have deleted the one that is open here.
+    if (state.selected !== null && !state.incidents.some((i) => i.id === state.selected)) set("selected", null);
+  }
 
   // The mission log, from where we are to its end. When another tab changed an incident, its event tells us to look.
+  // One pull at a time: two that ask from the same place would write the same lines twice.
+  let pulling = false, again = false, soonTimer = 0;
   async function pullEvents() {
+    if (pulling) { again = true; return; }
+    pulling = true;
     try {
       let fresh = [];
       for (let page = 0; page < 50; page++) {
@@ -73,33 +86,46 @@ function real() {
         lastSeq = events[events.length - 1].seq;
         if (events.length < 200) break;
       }
-      if (!fresh.length) return;
-      set("events", state.events.concat(fresh));
-      if (fresh.some((e) => String(e.kind).startsWith("incident."))) await loadIncidents();
+      if (fresh.length) {
+        set("events", state.events.concat(fresh));
+        if (fresh.some((e) => String(e.kind).startsWith("incident."))) await loadIncidents();
+      }
     } catch { /* the next pull tries again */ }
+    pulling = false;
+    if (again) { again = false; pullEvents(); }
+  }
+  // Something just happened that the log has a line for: read it now, not at the next round.
+  function pullSoon() {
+    clearTimeout(soonTimer);
+    soonTimer = setTimeout(pullEvents, 120);
   }
 
   function connect() {
-    // wss when the page itself came over TLS, as in ../app.js.
-    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/twin`);
+    // wss when the page itself came over TLS, as the drive page does; today medbot serves http on 127.0.0.1 only.
+    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` + "/ws/twin");
     ws.onopen = () => set("online", true);
     ws.onmessage = (e) => {
       let m;
       try { m = JSON.parse(e.data); } catch { return; }
-      if (m.t === "hello") state.robot = m.robot;
-      else if (m.t === "state") set("twin", m);
-      else if (m.t === "path") set("path", m);
-      else if (m.t === "rejected") emit("rejected", m);
+      if (m.t === "hello") {
+        state.robot = m.robot;
+        // A new socket, perhaps to a medbot that was started again: its twin stands still until it says
+        // otherwise. A walk under way comes next, as a "path" of its own.
+        if (state.path) set("path", null);
+        pullSoon();
+      } else if (m.t === "state") set("twin", m);
+      else if (m.t === "path") { set("path", m); pullSoon(); }
+      else if (m.t === "rejected") { emit("rejected", m); pullSoon(); }
       else if (m.t === "stopped") {
         if (m.reason !== "replaced") set("path", null); // replaced: the new path is the one to show
         emit("stopped", m);
+        pullSoon();
       }
     };
     ws.onclose = (e) => {
       if (state.online) set("online", false);
-      if (e.code === 4501) say("The twin is not built yet. /panel?mock=1 shows the panel against a built-in room.", "warn");
-      else if (e.code === 4403) say("The server refused this page: open it at 127.0.0.1 and medbot's port.", "warn");
-      else setTimeout(connect, 2000);
+      if (e.code === 4403) say("The server refused this page: open it at 127.0.0.1 and medbot's port.", "warn");
+      else setTimeout(connect, 2000); // medbot stopped, or this tab read too slowly: try again
     };
   }
 
@@ -110,7 +136,9 @@ function real() {
 
   async function change(what, method, path, body) {
     try {
-      return await ask(method, path, body);
+      const answer = await ask(method, path, body);
+      pullSoon(); // the change's line in the mission log
+      return answer;
     } catch (e) {
       say("Could not " + what + ": " + e.message, "warn");
       return null;
@@ -150,6 +178,7 @@ function real() {
       // null is also a good answer here (204), so ask() is called directly.
       try { await ask("DELETE", "/api/incidents/" + encodeURIComponent(id)); } catch (e) { return say("Could not remove the tag: " + e.message, "warn"), false; }
       dropIncident(id);
+      pullSoon();
       return true;
     },
   };

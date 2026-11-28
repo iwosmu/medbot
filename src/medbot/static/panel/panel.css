@@ -77,9 +77,13 @@ button { cursor: pointer; }
 
 /* --- the header -------------------------------------------------------------------- */
 
-.head { padding: var(--space-5) var(--pad) var(--space-3); }
+.head { position: relative; padding: var(--space-5) var(--pad) var(--space-3); }
 
 .head h1 { font-size: 22px; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; }
+
+/* The link to the drive page: beside the name, quiet. */
+.head .head__away { position: absolute; top: var(--space-5); right: var(--pad); line-height: 26px; color: var(--text-2); }
+.head .head__away:hover { color: var(--text); }
 
 .head__status {
   display: flex;

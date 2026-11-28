@@ -82,7 +82,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 650 tests, about 3 minutes, no robot needed
+uv run pytest                 # 686 tests, about 3 minutes, no robot needed
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -146,6 +146,58 @@ after the last command, socket left open). Each stop sent 3 zeros and manual
 mode. Stand / Sit then Space, and a double click on Stand / Sit, sent one
 toggle only, in Chrome and WebKit. A second toggle within 8 s is refused.
 
+## The operator panel (`/panel`)
+
+![The panel on the first real scan: the space in 3D, four tags, the menu](docs/panel/img/panel-real-map.jpg)
+
+A second page of medbot (issue #1): a menu on the left, the scanned space in
+3D on the right. The operator sees the LiDAR map, drags incident tags onto
+it (fire, injured person, hazard, blocked path, access point, note), names
+and edits them, and walks a Cerber through the space by clicking on the
+floor. The page shows battery use and signal strength and keeps a mission
+log.
+
+**It is a simulation.** The Cerber on this page is a twin inside medbot.
+Nothing here knows where the real robot is (#7) and nothing here can move
+it: the page never opens the drive socket, and a whole session of twin
+commands sends the robot no datagram (`tests/test_panel_safety.py`). The
+battery and the signal are models, each marked "simulated"; only the
+laptop's own wifi reading says "measured". Stop and Space on this page stop
+the twin, not Cerber: the robot's STOP is on the drive page.
+
+```bash
+uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://127.0.0.1:8000/panel
+```
+
+- **The map** is the one of `--map`. Made with `scripts/scan-to-map.py --cloud`,
+  the scan is also drawn as a point cloud ([docs/mapping.md](docs/mapping.md),
+  section 5); without the cloud the walls are low blocks.
+- **A click on the floor** walks the twin there, around what is in the way,
+  at 0.3 m/s. 1× to 8× makes simulated time faster. A click where it cannot
+  stand is moved to the nearest free place within 0.75 m, or refused; the
+  line at the foot of the menu says which.
+- **Tags.** Drag one from the menu onto the map and name it. A click on its
+  pin opens it in the list: name, type, status, outcome, note. Drag the pin
+  to move it. The Access point tag is where the signal comes from. A tag
+  does not change where the twin may walk.
+- **What is kept.** Incidents and the mission log are files under
+  `--data-dir` (default `~/medbot-data/missions`): they are there after a
+  reload and after a restart of medbot. The twin starts again with medbot:
+  its place, battery and odometer are not kept.
+- **Mock mode.** `/panel?mock=1` asks the server for nothing: a small
+  built-in room, a twin that walks a straight line to each click, incidents
+  kept in the page. For work on the page with no map.
+- **Next to the drive page.** The drive page has a link to the panel and the
+  panel one back. One tab drives the real robot at a time; the panel is
+  never that tab, so both can be open.
+
+Seen on 2026-11-28 in headless Chromium on the first real scan (25 × 23 m,
+1.1 M points), with real pointer events: the whole flow above, a reload, and
+a restart of medbot. What the packages are built against:
+[docs/panel/CONTRACTS.md](docs/panel/CONTRACTS.md). More pictures:
+[mid-walk](docs/panel/img/panel-walk.jpg), [a tag open for editing](docs/panel/img/panel-tags.jpg),
+[from the top](docs/panel/img/panel-top.jpg).
+
 ## Not known yet
 
 From robot-bridge's first run, still open:
@@ -191,6 +243,14 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
 | `onboard/medbot_reports.py` | A relay for the robot's own reports. Not installed. |
 | `assess/` | Find a person in video and assess their state. |
+| `src/medbot/panel/` | The operator panel's wiring: the page at `/panel`, the point cloud's routes. |
+| `src/medbot/twin/` | The simulated Cerber of the panel: where it may stand, planner, follower, battery and signal models, `/ws/twin`. |
+| `src/medbot/incidents/` | Incidents, the mission log (a JSONL file under `--data-dir`), the laptop's wifi reading. |
+| `src/medbot/static/panel/` | The panel's page: `main.js`, `api.js`, `state.js`, the menu, the 3D scene, the Cerber model. |
+| `src/medbot/static/vendor/three/` | three.js, kept in the repo: the robot's wifi has no internet. |
+| `docs/panel/CONTRACTS.md` | What the panel's packages are built against. |
+| `docs/panel/img/` | Pictures of the panel. |
+| `tests/test_panel_safety.py` | The panel sends the robot nothing and leaves the drive page alone. |
 | `tests/room.py` | A generated room as a point cloud, for the map tests. |
 | `onboard/` | The watchdog for the robot's own computer. |
 | `docs/PLAN.md` | The master plan. |

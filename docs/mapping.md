@@ -300,6 +300,158 @@ Things to know about the cloud:
   with another cut are not point for point the same: the map's turn
   differs a little (−21.10° and −20.95° on the first scan).
 
+## 6. The solid model for the 3D panel
+
+A cloud of points reads as a place only to someone who knows point clouds.
+`scripts/scan-to-mesh.py` closes the scan's points into surfaces, and the
+panel then shows the space as a solid, lit model: walls, tables and the
+real floor. The point cloud stays one click away (Model / Points, at the
+top right of the 3D view).
+
+```bash
+uv run scripts/scan-to-map.py scans/room.ply --cloud               # first the map (and the cloud)
+uv run scripts/scan-to-mesh.py scans/room.ply --map maps/room.yaml # then maps/room.mesh.glb and maps/room.mesh.json
+uv run medbot --map maps/room.yaml                                 # medbot finds the two files beside room.yaml
+```
+
+The script's tools (`open3d`, `scipy`, `trimesh`) are named at its own top,
+so `uv run` fetches them for the script alone. medbot does not need them
+and `pyproject.toml` does not name them. The first run downloads about
+150 MB; that one needs the internet, medbot does not.
+
+A map with no `.mesh.json` beside it works as before: the panel draws the
+point cloud, or the blocks.
+
+What the script does:
+
+1. **Reads the points with their normals and colours.** The normals
+   (`nx ny nz`) must be in the file: 3d Scanner App's PLY has them. A file
+   without them is refused, with that reason.
+2. **Puts everything through the map's matrix**, read from the comments of
+   `room.yaml`. So the model stands exactly where the map, the cloud, the
+   path and the robot are: metres, z up, the floor at z = 0. Points outside
+   the map's picture are left out.
+3. **Thins the scan** to one point for each 1.5 cm cube (`--voxel`): the
+   mean place, normal and colour.
+4. **Makes one surface** that fits the points and their normals (Poisson
+   reconstruction, `--depth 10`: cells of 2.5 cm in a 25 m space).
+5. **Cuts away what the solver made up.** Poisson closes every hole with a
+   smooth guess. A vertex with no scan point within 2.5 voxels (`--trim`)
+   is such a guess, and so are pieces of fewer than 200 triangles.
+6. **Darkens the corners** (ambient occlusion): for each vertex, 24 rays
+   into the half-space in front of it, 0.6 m long; the share that hits
+   something near is stored with the vertex. The viewer uses it to give
+   the surfaces a shape. `--no-occlusion` leaves it out.
+7. **Puts the triangles under the ceiling first** (`--ceiling`, by default
+   the cloud's `ceiling_z`), so the viewer leaves the ceiling out by
+   drawing the start of the file, as it does for the cloud.
+
+The two files:
+
+`room.mesh.json`
+
+```json
+{"schema": "medbot.mesh/1", "mesh": "room.mesh.glb", "bytes": 67740204,
+ "vertices": 1570926, "triangles": 3026680,
+ "min": [-7.724, -11.818, -0.237], "max": [16.434, 11.032, 3.571],
+ "ceiling_z": 2.05, "colours": "vertex", "source": "Untitled_Scan_13_19_42.ply",
+ "ranges": {"below_ceiling": 5780142}}
+```
+
+`mesh` is the name of the other file, beside this one, and `bytes` its
+size: medbot refuses two files that are not from the same run. `min` and
+`max` are the model's bounds in the map's frame, metres. `ranges.below_ceiling`
+is how many indices (three for each triangle) lie under `ceiling_z`; it is
+left out when the model has several parts. `colours` is `vertex` or
+`picture`.
+
+`room.mesh.glb` is binary glTF 2.0, so any glTF viewer opens it (Blender,
+Quick Look). What is in it:
+
+- **The frame is glTF's:** y up, metres. Map (x, y, z) is written as
+  (x, z, −y). That is three.js's frame too, so the panel draws the file as
+  it is.
+- **Places** as whole numbers 0 to 65535 over the model's largest side,
+  with the node's `scale` and `translation` (`KHR_mesh_quantization`):
+  0.4 mm steps over 25 m. One scale for the three axes.
+- **Normals** as bytes, **colours** (`COLOR_0`) as 16-bit linear light, as
+  glTF wants them, and beside each colour the corner shade as `_AO`, 0
+  closed to 1 open.
+- With `--textured`: the texture coordinates and the picture, inside the file.
+
+medbot serves the two files behind the same guard as the map:
+`GET /api/map/mesh` gives the JSON (`{"mesh": null}` when there is none),
+`GET /api/map/mesh.glb` the bytes. A wrong file stops medbot at the start
+and says what is wrong. The panel's own reader (`static/panel/scene/glb.js`)
+reads what this script writes; it does not read compressed glTF (Draco,
+meshopt) or files with their parts outside.
+
+On the first scan (the paths made short):
+
+```
+file       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points (7.2 s)
+points     21,660,986 of 21,662,406 with a normal, inside the map; one for each 0.015 m cube: 3,989,199 (5.2 s)
+surface    Poisson at depth 10: 3,798,414 triangles; 728,285 cut away farther than 0.0375 m from every point, 43,449 in pieces under 200 triangles; 3,026,680 left (31.2 s)
+corners    ambient occlusion for each vertex: 24 rays, 0.6 m; the mean is 0.90 of open (2.8 s)
+model      1,570,926 vertices, 3,026,680 triangles: 1,926,714 under 2.05 m, then 1,099,966 at or above it
+wrote      maps/space.mesh.json and maps/space.mesh.glb (67.7 MB), 47 s in all
+```
+
+In the panel, on the laptop (Apple M4 Pro, headless Chromium, 2560 × 1600
+pixels): the point cloud is shown first, 0.1 s after the page is opened,
+and the model takes its place at 0.3 to 0.9 s. All 1201 frames of a 10 s
+orbit come in under 16.7 ms (median 8.3 ms: the screen's own 120 a
+second); one picture of the model takes the graphics card 1.9 ms.
+`static/panel/scene/perf.html?real=1` measures it.
+
+How the panel draws it:
+
+- **The scan's own colours**, with the corners darkened and a soft light
+  from above. The scan's floor is pressed flat, and the walkable area lies
+  over it as a light green.
+- **Colour off** (the menu's layer) gives the same surfaces in one pale
+  tone: a clay model of the place.
+- **A surface seen from behind** (a wall from outside the room) is drawn
+  paler: the scan saw one side only.
+- **Ceiling off** cuts the model at `ceiling_z`, cleanly.
+- Clicks and tag drops are still plane math on z = 0. Nothing is tested
+  against the model.
+
+### A textured mesh from the scanner app
+
+```bash
+uv run scripts/scan-to-mesh.py --textured export.glb --map maps/room.yaml   # or export.obj, with its .mtl and pictures beside it
+```
+
+The scanner app can also export its own mesh with photo textures, which is
+sharper than colours on vertices. `--textured` takes such a file, puts it
+through the same matrix and writes the same two files, pictures kept. The
+file must be in the scan's own frame: exported from the same scan as the
+PLY the map was made from, and not moved or scaled on the way.
+
+**This path is not tried on a real export: we do not have one yet.** It was
+run on a made-up textured piece (as GLB and as OBJ), which came out at the
+right place, the right way round, with its picture. A real export may be
+split into many parts or have large pictures; the panel takes 256 MB at
+the most.
+
+Things to know about the model:
+
+- **It is as sharp as the scan.** The colours sit on the vertices, about
+  2.5 cm apart: a poster is a blur, a face is a smudge. `--depth 11` halves
+  that, takes about four times as long (two minutes for the surface) and gives 12.6 M triangles (279 MB,
+  over the panel's limit): add `--triangles 4000000`. On the first scan it
+  looked only a little sharper.
+- **People and things that moved are in it**, as the phone saw them. The
+  first scan has people at desks. It shows a real place: keep the files out
+  of git, as the scan.
+- **Holes are honest.** Where the phone saw nothing (under desks, behind
+  things) the model has a hole and the stage shows through.
+- **Glass and mirrors** give wrong surfaces, as they give wrong points.
+- **One thread.** With more, open3d's Poisson (0.20) stopped on the first
+  scan with "Failed to close loop". So the surface takes half a minute.
+- **Memory:** 8.2 GB at the most on the first scan (12 GB with `--depth 11`).
+
 ## Limits
 
 - **Which end is up is not detected.** A floor and a ceiling look the same
