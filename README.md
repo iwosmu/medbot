@@ -201,7 +201,9 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   points, a few seconds later the clean model. A scan made with the phone held
   low gets a model all the same, with one line over the view that says so.
   Incidents stay; a real walk still needs a restart with `--map`
-  ([docs/mapping.md](docs/mapping.md), section 4).
+  ([docs/mapping.md](docs/mapping.md), section 4). To remake a model by
+  hand, and to scan so that the walls come out as walls (hold the phone high),
+  see section 7 there.
 - **A click on the floor** walks the twin there, around what is in the way,
   at 0.3 m/s. 1× to 8× makes simulated time faster. A click where it cannot
   stand is moved to the nearest free place within 0.75 m, or refused; the
