@@ -39,6 +39,9 @@ TRACK_STATES = frozenset(
 MAP_STATES = frozenset({"none", "relocalized"})
 MOUNTS = frozenset({"landscape_left", "landscape_right", "portrait"})
 QUAT_NORM_TOLERANCE = 1e-3  # q comes from 32-bit floats: its length is 1 only to about 1e-6
+# A pose is about 300 bytes. Anything far larger is not ours, and is refused before it is parsed.
+MAX_DATAGRAM = 4096
+MAX_SEQ = 2**53  # 30 a second for 9 million years; a larger one would freeze the marker ("late" for ever)
 STALE_S = 0.5  # no pose for this long (15 missed at 30 a second) and the position is old
 # Steeper than this the camera's forward says little about the heading: the phone looks at the floor or the ceiling.
 STEEP = 0.34  # cos 70 deg
@@ -117,10 +120,12 @@ def _refuse_constant(name: str):
 
 def parse(datagram: bytes) -> Pose | Hello:
     """One datagram -> Pose or Hello. Raises Foreign (drop quietly) or WireError."""
+    if len(datagram) > MAX_DATAGRAM:
+        raise WireError(f"{len(datagram)} bytes, more than {MAX_DATAGRAM}")
     try:
         obj = json.loads(datagram.decode("utf-8"), parse_constant=_refuse_constant)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise WireError(f"not UTF-8 JSON: {error}") from None
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:  # also deep nesting and numbers of thousands of digits
+        raise WireError(f"not UTF-8 JSON: {str(error)[:120]}") from None
     if not isinstance(obj, dict):
         raise WireError("not a JSON object")
     v = obj.get("v")
@@ -133,6 +138,8 @@ def parse(datagram: bytes) -> Pose | Hello:
             raise WireError('"seq" must be an integer')
         if seq < 0:
             raise WireError('"seq" must not be negative')
+        if seq > MAX_SEQ:
+            raise WireError(f'"seq" is larger than {MAX_SEQ}')
         q = _vector(obj, "q", 4)
         norm = math.sqrt(sum(c * c for c in q))
         if abs(norm - 1.0) > QUAT_NORM_TOLERANCE:
