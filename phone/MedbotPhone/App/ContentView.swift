@@ -37,7 +37,7 @@ private struct ControlPanel: View {
         Text("Medbot Phone").font(.headline)
 
         HStack(spacing: 8) {
-          TextField("Laptop address", text: $model.host)
+          TextField("Laptop address (several: most wanted first, commas between)", text: $model.host)
             .keyboardType(.numbersAndPunctuation)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -256,7 +256,7 @@ private struct StatusPanel: View {
 
   private var network: String {
     guard model.isStreaming, let link = model.snapshot.link else { return "Not connected" }
-    if link.ready { return "Ready (\(link.interface ?? "?")\(link.interface == "awdl0" ? ", peer-to-peer" : ""))" }
+    if link.ready { return "Ready: \(model.path) (\(link.interface ?? "?")\(link.interface == "awdl0" ? ", peer-to-peer" : ""))" }
     return "\(link.state). Check the wifi, and Local Network in Settings > Privacy & Security."
   }
 }

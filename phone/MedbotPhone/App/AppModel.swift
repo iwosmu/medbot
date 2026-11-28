@@ -30,6 +30,10 @@ final class AppModel {
   private(set) var phoneAddress = wifiAddress()
   /// Where the poses go, for the screen.
   private(set) var target = ""
+  /// The address the camera picture goes to now, and its port. The picture
+  /// follows the laptop address that answers (see refresh()).
+  private var videoHost: String?
+  private var videoPortNumber: UInt16?
   private var usesPeerToPeer = false
   /// The app went to the background while it streamed: start again when it is back.
   private var startsAgainWhenActive = false
@@ -101,7 +105,10 @@ final class AppModel {
   func start(inSavedPlace: Bool = false) -> Bool {
     guard !isStreaming else { return true }
     guard canTrack else { return false }
-    let address = host.trimmingCharacters(in: .whitespaces)
+    // One address, or several in order of preference: the phone moves on to
+    // the next when the laptop does not answer on one (see PathChoice).
+    let addresses = Wire.addresses(host)
+    let address = addresses.first ?? ""
     guard !address.isEmpty || (findsLaptop && !sendsVideo) else {
       notice = findsLaptop ? "The camera picture needs the laptop's address." : "Type the laptop's address first."
       return false
@@ -122,7 +129,7 @@ final class AppModel {
       defaults.set(Int(number), forKey: Key.videoPort)
     }
     defaults.set(sendsVideo, forKey: Key.sendsVideo)
-    defaults.set(address, forKey: Key.host)
+    defaults.set(addresses.joined(separator: ", "), forKey: Key.host)
     defaults.set(Int(number), forKey: Key.port)
     defaults.set(rate, forKey: Key.rate)
     defaults.set(frontWidthPercent, forKey: Key.frontWidth)
@@ -143,22 +150,27 @@ final class AppModel {
     history = []
     videoHistory = []
     videoPerSecond = 0
-    if let videoTarget, !address.isEmpty { streamer.video.start(host: address, port: videoTarget) }
+    videoHost = nil
+    videoPortNumber = videoTarget
+    if let videoTarget, !address.isEmpty {
+      streamer.video.start(host: address, port: videoTarget)
+      videoHost = address
+    }
     defaults.set(findsLaptop, forKey: Key.findsLaptop)
-    let endpoint: NWEndpoint =
+    let endpoints: [NWEndpoint] =
       findsLaptop
-      ? .service(name: Wire.bonjourName, type: Wire.bonjourType, domain: "local.", interface: nil)
-      : .hostPort(host: NWEndpoint.Host(address), port: endpointPort)
+      ? [.service(name: Wire.bonjourName, type: Wire.bonjourType, domain: "local.", interface: nil)]
+      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) }
     streamer.start(
-      to: endpoint, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
+      to: endpoints, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
       rate: rate, window: window, inSavedPlace: place != nil)
     session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
     isStreaming = true
     sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
-    log("start target=\(findsLaptop ? "bonjour\(defaults.bool(forKey: Key.peerToPeerOnly) ? "-awdl-only" : "")" : "\(address):\(number)") rate=\(rate) savedPlace=\(place != nil)")
-    target = findsLaptop ? "the laptop it found" : address
+    log("start target=\(findsLaptop ? "bonjour\(defaults.bool(forKey: Key.peerToPeerOnly) ? "-awdl-only" : "")" : "\(addresses.joined(separator: ",")):\(number)") rate=\(rate) savedPlace=\(place != nil)")
+    target = findsLaptop ? "the laptop it found" : addresses.joined(separator: " or ")
     usesPeerToPeer = findsLaptop
     // Remembered so the app can start by itself next time (see opened()).
     defaults.set(true, forKey: Key.streamsWhenOpened)
@@ -345,9 +357,20 @@ final class AppModel {
       return (.heard, "The laptop hears me: \(ack.heard)/s")
     }
     // A new session's first acks need a moment.
-    if now - sessionBegan <= Self.ackTimeout { return (.noAnswer, "Sending to \(target): waiting for the laptop's answer") }
-    if link.acks > 0 { return (.notHeard, "Sending, but the laptop does NOT hear me") }
-    return (.noAnswer, "Sending \(Int(sentPerSecond.rounded()))/s to \(target), but no answer from the laptop (old medbot, or the network blocks it)")
+    if now - sessionBegan <= Self.ackTimeout { return (.noAnswer, "Sending to \(path): waiting for the laptop's answer") }
+    if link.acks > 0 {
+      if link.addressCount > 1 { return (.notHeard, "The laptop does NOT hear me. Trying \(path)") }
+      return (.notHeard, "Sending, but the laptop does NOT hear me")
+    }
+    return (.noAnswer, "Sending \(Int(sentPerSecond.rounded()))/s to \(path), but no answer from the laptop (old medbot, or the network blocks it)")
+  }
+
+  /// The laptop address in use, e.g. "100.101.2.3 (Tailscale), 1 of 2".
+  var path: String {
+    guard let link = snapshot.link, let address = link.address else { return target }
+    if usesPeerToPeer { return "the laptop it found" }
+    return address + (Wire.isTailnet(address) ? " (Tailscale)" : "")
+      + (link.addressCount > 1 ? ", \(link.addressIndex + 1) of \(link.addressCount)" : "")
   }
 
   private func refresh(everySecond: Bool) {
@@ -376,6 +399,15 @@ final class AppModel {
       stop(because: failure)
       return
     }
+    // The camera picture follows the laptop address that answers.
+    if video.isOn, !usesPeerToPeer, let port = videoPortNumber, let address = new.link?.address,
+      address != videoHost, headline.hearing == .heard
+    {
+      streamer.video.start(host: address, port: port)
+      videoHost = address
+      videoHistory = []
+      log("camera follows to \(address)")
+    }
     guard everySecond else { return }
     phoneAddress = wifiAddress()
     streamer.sendHello()
@@ -383,7 +415,7 @@ final class AppModel {
     log(
       "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
-        + " link=\(link?.state ?? "-") if=\(link?.interface ?? "-") hearing=\(headline.hearing) reopens=\(link?.reopens ?? 0) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
+        + " link=\(link?.state ?? "-") addr=\(link?.address ?? "-")#\((link?.addressIndex ?? 0) + 1)/\(link?.addressCount ?? 0) moves=\(link?.moves ?? 0) if=\(link?.interface ?? "-") hearing=\(headline.hearing) reopens=\(link?.reopens ?? 0) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
         + " interrupted=\(new.interrupted)"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")

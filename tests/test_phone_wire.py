@@ -319,9 +319,14 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
         "junk",
     ]
     lines = subprocess.run([str(binary), str(scan), *acks], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 27 + len(acks)
-    lines, window, cloud, rtp, tailnet, heard = (
-        lines[:10], lines[10:18], lines[18:20], lines[20:26], lines[26], lines[27:])
+    assert len(lines) == 29 + len(acks)
+    lines, window, cloud, rtp, tailnet, addresses, path, heard = (
+        lines[:10], lines[10:18], lines[18:20], lines[20:26], lines[26], lines[27], lines[28], lines[29:])
+    # The typed list of laptop addresses: in order, each once.
+    assert addresses == "addresses 100.101.2.3|192.168.1.10|laptop.local"
+    # When the phone leaves one address for the next (see PathChoice in Wire.swift).
+    assert path == "path " + ",".join([
+        "stay", "move1", "move0", "stay", "move1", "move2", "stay", "stay", "reopen", "stay", "stay"])
     # Which targets the app sends through the Tailscale tunnel, not pinned to the wifi:
     # 7 tailnet addresses and names, then 10 that are not.
     assert tailnet == "tailnet " + "1" * 7 + "0" * 10

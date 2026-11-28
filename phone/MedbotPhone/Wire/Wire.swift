@@ -35,6 +35,53 @@ nonisolated enum Wire {
     guard numbers.count == 4 else { return false }
     return numbers[0] == 100 && (64...127).contains(numbers[1])
   }
+
+  /// The laptop addresses the person typed, in order of preference:
+  /// separated by commas, spaces or semicolons, each once.
+  static func addresses(_ typed: String) -> [String] {
+    var seen = Set<String>()
+    return typed.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isWhitespace })
+      .map(String.init)
+      .filter { seen.insert($0.lowercased()).inserted }
+  }
+}
+
+/// When the phone stops trying one laptop address and goes on to the next.
+/// Example: the Tailscale address first, the plain wifi address second. On
+/// the robot's own wifi there is no internet, so Tailscale is dead there and
+/// the plain address must take over with nobody typing.
+///
+/// "Heard" means an ack from the laptop (see AckMessage). One address only:
+/// the old rule, open a new connection to it when its acks stopped.
+nonisolated enum PathChoice {
+  /// Acks came and stopped this long ago: the path is dead.
+  static let silence: TimeInterval = 3
+  /// The least time on one path before the phone leaves it: a new path gets
+  /// this long for its first ack.
+  static let dwell: TimeInterval = 5
+
+  enum Step: Equatable, Sendable {
+    case stay
+    /// One address: a new connection to the same address.
+    case reopen
+    /// The index of the next address to try.
+    case move(to: Int)
+  }
+
+  /// count: the number of addresses. openedAt: when the connection to the
+  /// current one opened. lastAck: when the last ack came, on any path, nil
+  /// if none ever came. Times in seconds on one clock.
+  static func step(count: Int, current: Int, now: TimeInterval, openedAt: TimeInterval, lastAck: TimeInterval?) -> Step {
+    guard count > 0, now - openedAt > dwell else { return .stay }
+    if count == 1 {
+      // No ack ever: an old receiver that sends none. Keep sending.
+      guard let lastAck, now - lastAck > silence else { return .stay }
+      return .reopen
+    }
+    // An ack from an earlier path is older than openedAt, so it counts as silence here.
+    if let lastAck, now - lastAck <= silence, lastAck >= openedAt { return .stay }
+    return .move(to: (current + 1) % count)
+  }
 }
 
 nonisolated enum TrackState: String, Sendable, CaseIterable {
