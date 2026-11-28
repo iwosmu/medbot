@@ -344,10 +344,10 @@ def listen(spec: str) -> socket.socket:
         raise ValueError(f"--phone-pose {spec}: give [HOST:]PORT, for example {DEFAULT_PORT}") from None
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        sock.bind((host or "0.0.0.0", number))
+        sock.bind((host or "0.0.0.0", number))  # nosec B104 - the phone is another device on the wifi (docs/security.md)
     except OSError as e:
         sock.close()
-        raise ValueError(f"--phone-pose {spec}: cannot listen on UDP {host or '0.0.0.0'}:{number}: {e.strerror or e}") from None
+        raise ValueError(f"--phone-pose {spec}: cannot listen on UDP {host or '0.0.0.0'}:{number}: {e.strerror or e}") from None  # nosec B104 - an error message
     sock.setblocking(False)
     return sock
 
