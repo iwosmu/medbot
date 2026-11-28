@@ -261,6 +261,7 @@ class Tracker:
         self.poses += 1
         self.pose, self.at, self.sender = message, now, sender
         self.arrivals.append(now)
+        self.rate(now)  # keeps the list to one second, also when no page asks
 
     def rate(self, now: float) -> float:
         """Poses in the last second."""

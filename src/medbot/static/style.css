@@ -70,7 +70,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; pa
 .where .row { display: flex; flex-wrap: wrap; gap: 8px; }
 button.small { padding: 8px 12px; font-size: 13px; }
 button.small.wanted { background: var(--held); border-color: var(--held); }
-button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.where button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 .controls { display: flex; flex-direction: column; gap: 12px; }
 button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; cursor: pointer;

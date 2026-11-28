@@ -199,7 +199,8 @@ async function showPhone(map, section) {
     if (said.className !== cls) said.className = cls;
     said.title = [phone.device, phone.rate + " poses/s", "lost " + phone.lost, phone.session ? "session " + phone.session.slice(0, 8) : ""].filter(Boolean).join(" · ");
     here.classList.toggle("wanted", needs && !placing && state === "ok");
-    here.textContent = placing ? "Cancel" : "The phone is here";
+    const label = placing ? "Cancel" : "The phone is here";
+    if (here.textContent !== label) here.textContent = label;
     return state;
   }
   const offMap = (p) => { const [c, r] = map.toPixel(p.x, p.y); return c < 0 || r < 0 || c > map.width || r > map.height; };
