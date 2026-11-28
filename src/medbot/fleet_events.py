@@ -1,0 +1,693 @@
+"""Nonblocking MedBot telemetry. The edge stores observations, never executable commands."""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import logging
+import math
+import os
+import re
+import sqlite3
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+
+log = logging.getLogger(__name__)
+KINDS = frozenset(
+    [
+        "mission_started",
+        "mission_ended",
+        "robot_selected",
+        "drive_commanded",
+        "stop_commanded",
+        "posture_toggle_commanded",
+        "relay_heard",
+        "relay_stale",
+        "medic_requested",
+        "medic_verified",
+        "medic_denied",
+        "medic_joined",
+        "voice_input",
+        "voice_output",
+        "reference_requested",
+        "reference_returned",
+        "handoff_ready",
+        "handoff_reviewed",
+        "camera_drill_captured",
+        "drill_encounter_reported",
+        "drill_crew_requested",
+        "drill_observation_continued",
+        "drill_finished",
+        "drill_debrief_ready",
+        "camera_clip_saved",
+        "camera_stream_sample",
+        "camera_idle",
+        "camera_ready",
+        "camera_unavailable",
+        "camera_view_started",
+        "camera_view_ended",
+        "position_observed",
+        "position_estimated",
+        "tracking_available",
+        "tracking_limited",
+        "tracking_waiting",
+        "tracking_stale",
+        "tracking_lying",
+        "tracking_unplaced",
+        "incident_created",
+        "incident_updated",
+        "incident_deleted",
+        "navigation_engaged",
+        "navigation_commanded",
+        "navigation_released",
+        "navigation_cancelled",
+        "navigation_write_failed",
+        "simulated_position",
+        "simulated_goal",
+        "simulated_goal_rejected",
+        "simulated_stopped",
+        "simulated_arrived",
+        "exercise_dialogue",
+        "drive_rejected",
+        "driver_connected",
+        "driver_disconnected",
+        "drive_timeout",
+        "app_verified",
+        "robot_verified",
+        "provider_error",
+    ]
+)
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,95}\Z")
+TABLE = "medbot_fleet_events"
+BATCH = 256
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {TABLE} (
+    event_id UUID, mission_id String, robot_id LowCardinality(String),
+    source LowCardinality(String), source_session UUID, source_seq UInt64,
+    captured_at DateTime64(3, 'UTC'), ingested_at DateTime64(3, 'UTC') DEFAULT now64(3),
+    kind LowCardinality(String), correlation_id Nullable(String),
+    duration_ms Nullable(Float64), vx Nullable(Float64), vy Nullable(Float64),
+    yaw Nullable(Float64), x Nullable(Float64), y Nullable(Float64), z Nullable(Float64),
+    width Nullable(UInt32), height Nullable(UInt32), frame_count Nullable(UInt64)
+) ENGINE = ReplacingMergeTree
+ORDER BY (mission_id, robot_id, captured_at, event_id)
+"""
+LOCAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    row_num INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE,
+    mission_id TEXT NOT NULL, captured_at TEXT NOT NULL, body TEXT NOT NULL,
+    exported INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS by_mission ON events(mission_id, captured_at, row_num);
+CREATE INDEX IF NOT EXISTS pending ON events(row_num) WHERE exported = 0;
+CREATE TABLE IF NOT EXISTS mission_venue_research (
+    mission_id TEXT NOT NULL, robot_id TEXT NOT NULL, evidence TEXT NOT NULL,
+    PRIMARY KEY(mission_id, robot_id)
+);
+CREATE INDEX IF NOT EXISTS by_robot_mission ON events(json_extract(body, '$.robot_id'), mission_id);
+"""
+
+
+def _label(s: object) -> bool:
+    return isinstance(s, str) and LABEL.fullmatch(s) is not None
+
+
+def _number(n: object) -> bool:
+    return type(n) in (int, float) and -1e20 <= n <= 1e20 and math.isfinite(n)
+
+
+class FleetRecorder:
+    def __init__(
+        self,
+        db: Path | str,
+        *,
+        clickhouse_url: str = "",
+        user: str = "default",
+        password: str = "",
+        database: str = "default",
+        record_position: bool = False,
+        create_table: bool = True,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.db = Path(db).expanduser()
+        self._url = clickhouse_url
+        self._database = database
+        self._auth = (user, password)
+        self._create_table = create_table
+        self._transport = transport
+        self._record_position = record_position
+        self._queue = asyncio.Queue(maxsize=8192)
+        self._wake = asyncio.Event()
+        self._session = str(uuid4())
+        self._seq = itertools.count(1)
+        self._live = False
+        self._writer = self._uploader = None
+        self._http = None
+        self._initialized = False
+        self._dropped = self._exported = 0
+        self._storage_error = self._upload_error = None
+
+    @classmethod
+    def from_env(cls) -> FleetRecorder:
+        state = Path(os.getenv("XDG_STATE_HOME") or (Path.home() / ".local/state"))
+        return cls(
+            os.getenv("MEDBOT_EVENTS_DB") or state / "medbot/fleet.sqlite3",
+            clickhouse_url=os.getenv("CLICKHOUSE_URL", ""),
+            user=os.getenv("CLICKHOUSE_USER", "default"),
+            password=os.getenv("CLICKHOUSE_PASSWORD", ""),
+            database=os.getenv("CLICKHOUSE_DATABASE", "default"),
+            record_position=os.getenv("MEDBOT_RECORD_POSITION") == "1",
+            create_table=os.getenv("CLICKHOUSE_CREATE_TABLE", "1") != "0",
+        )
+
+    @contextmanager
+    def _open(self):
+        conn = sqlite3.connect(self.db, timeout=3)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def _init_db(self):
+        self.db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            fd = os.open(self.db, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
+        with self._open() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(LOCAL_SCHEMA)
+
+    async def start(self):
+        if self._live:
+            return
+        try:
+            await asyncio.to_thread(self._init_db)
+        except (OSError, sqlite3.Error):
+            self._storage_error = "local storage unavailable"
+            log.warning("Fleet telemetry storage unavailable")
+            return
+        self._storage_error = None
+        self._initialized = True
+        self._live = True
+        self._writer = asyncio.create_task(self._write_loop())
+        if self._url:
+            self._http = httpx.AsyncClient(
+                auth=self._auth,
+                transport=self._transport,
+                timeout=10,
+                follow_redirects=False,
+                trust_env=False,
+            )
+            self._uploader = asyncio.create_task(self._upload_loop())
+
+    def record(
+        self,
+        mission_id: str,
+        robot_id: str,
+        kind: str,
+        *,
+        source: str = "gateway",
+        correlation_id: str | None = None,
+        duration_ms: float | None = None,
+        vx: float | None = None,
+        vy: float | None = None,
+        yaw: float | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        z: float | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        frame_count: int | None = None,
+    ) -> bool:
+        """Queue one observation on the FastAPI event loop. True means queued in RAM."""
+        valid = (
+            self._live
+            and kind in KINDS
+            and all(_label(s) for s in (mission_id, robot_id, source))
+            and (correlation_id is None or _label(correlation_id))
+            and (duration_ms is None or (_number(duration_ms) and duration_ms >= 0))
+        )
+        for v in (vx, vy, yaw):
+            if v is not None and (
+                kind not in {"drive_commanded", "navigation_commanded", "simulated_position"}
+                or not _number(v)
+                or (kind != "simulated_position" and abs(v) > 1)
+            ):
+                valid = False
+        for pos in (x, y, z):
+            if pos is not None and (
+                kind
+                not in {"position_observed", "position_estimated", "simulated_position", "simulated_goal"}
+                or not _number(pos)
+            ):
+                valid = False
+        for metric in (width, height, frame_count):
+            if metric is not None and (
+                not kind.startswith("camera_")
+                or type(metric) is not int
+                or not 0 <= metric <= 2**32 - 1
+            ):
+                valid = False
+        if not valid or self._queue.full():
+            self._dropped += 1
+            return False
+        if (
+            kind in {"position_observed", "position_estimated"}
+            and not self._record_position
+        ):
+            x = y = z = None
+        row = {
+            "event_id": str(uuid4()),
+            "mission_id": mission_id,
+            "robot_id": robot_id,
+            "source": source,
+            "source_session": self._session,
+            "source_seq": next(self._seq),
+            "kind": kind,
+            "captured_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            "correlation_id": correlation_id,
+            "duration_ms": duration_ms,
+            "vx": vx,
+            "vy": vy,
+            "yaw": yaw,
+            "x": x,
+            "y": y,
+            "z": z,
+            "width": width,
+            "height": height,
+            "frame_count": frame_count,
+        }
+        self._queue.put_nowait(row)
+        return True
+
+    def status(self):
+        return {
+            "recording": self._live,
+            "clickhouse_configured": bool(self._url),
+            "queued_in_memory": self._queue.qsize(),
+            "dropped": self._dropped,
+            "exported_this_process": self._exported,
+            "storage_error": self._storage_error,
+            "upload_error": self._upload_error,
+        }
+
+    def _store(self, rows):
+        with self._open() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO events(event_id, mission_id, captured_at, body)"
+                " VALUES (?, ?, ?, ?)",
+                [
+                    (
+                        r["event_id"],
+                        r["mission_id"],
+                        r["captured_at"],
+                        json.dumps(r, separators=(",", ":")),
+                    )
+                    for r in rows
+                ],
+            )
+
+    async def _write_loop(self):
+        while True:
+            rows = [await self._queue.get()]
+            while len(rows) < BATCH and not self._queue.empty():
+                rows.append(self._queue.get_nowait())
+            while True:
+                try:
+                    await asyncio.to_thread(self._store, rows)
+                    break
+                except sqlite3.Error:
+                    self._storage_error = "local write failed"
+                    await asyncio.sleep(0.5)
+            self._storage_error = None
+            for _ in rows:
+                self._queue.task_done()
+            self._wake.set()
+
+    def _pending(self):
+        with self._open() as conn:
+            return conn.execute(
+                "SELECT row_num, body FROM events WHERE exported = 0 "
+                "ORDER BY row_num LIMIT ?",
+                (BATCH,),
+            ).fetchall()
+
+    def _mark_sent(self, rows):
+        with self._open() as conn:
+            conn.executemany(
+                "UPDATE events SET exported = 1 WHERE row_num = ?",
+                [(n,) for n, _ in rows],
+            )
+
+    async def _query(self, sql, data=b""):
+        res = await self._http.post(
+            self._url,
+            params={
+                "database": self._database,
+                "query": sql,
+                "wait_end_of_query": 1,
+                "wait_for_async_insert": 1,
+            },
+            content=data,
+        )
+        res.raise_for_status()
+        # Both CREATE and INSERT return HTTP 200 with no result rows. A proxy
+        # page or a late ClickHouse exception in the body is not an insert ack.
+        if (
+            res.status_code != 200
+            or res.content.strip()
+            or res.headers.get("X-ClickHouse-Exception-Code", "0") != "0"
+        ):
+            raise httpx.RemoteProtocolError("Invalid ClickHouse acknowledgement")
+
+    async def _upload_loop(self):
+        table_ready = not self._create_table
+        pause = 1
+        while True:
+            self._wake.clear()
+            try:
+                if not table_ready:
+                    await self._query(SCHEMA)
+                    table_ready = True
+                rows = await asyncio.to_thread(self._pending)
+                if rows:
+                    data = ("\n".join(body for _, body in rows) + "\n").encode()
+                    await self._query(f"INSERT INTO {TABLE} FORMAT JSONEachRow", data)
+                    await asyncio.to_thread(self._mark_sent, rows)
+                    self._exported += len(rows)
+                self._upload_error = None
+                pause = 1
+                if not rows:
+                    await self._wake.wait()
+                elif len(rows) < BATCH:
+                    await asyncio.sleep(
+                        0.5
+                    )  # batch small bursts without slowing the control path
+            except (httpx.HTTPError, httpx.InvalidURL, sqlite3.Error) as exc:
+                self._upload_error = (
+                    f"ClickHouse HTTP {exc.response.status_code}"
+                    if isinstance(exc, httpx.HTTPStatusError)
+                    else type(exc).__name__
+                )
+                await asyncio.sleep(pause)
+                pause = min(30, pause * 2)
+
+    def _read(self, mission_id, limit):
+        with self._open() as conn:
+            rows = conn.execute(
+                "SELECT body FROM events WHERE mission_id = ? "
+                "ORDER BY captured_at DESC, row_num DESC LIMIT ?",
+                (mission_id, limit),
+            ).fetchall()
+        return [json.loads(body) for (body,) in reversed(rows)]
+
+    async def timeline(self, mission_id: str, limit: int = 100) -> list[dict]:
+        """Last N local events for one mission, chronological, including offline observations."""
+        if not _label(mission_id) or not self._initialized:
+            return []
+        if self._live:
+            try:
+                await asyncio.wait_for(self._queue.join(), 0.4)
+            except TimeoutError:
+                pass
+        return await asyncio.to_thread(
+            self._read, mission_id, min(1000, max(1, int(limit)))
+        )
+
+    def _milestones(self, mission_id):
+        # One recent observation of each kind keeps a held stick from burying the handoff.
+        with self._open() as conn:
+            rows = conn.execute(
+                """
+                SELECT body FROM events WHERE row_num IN (
+                    SELECT max(row_num) FROM events WHERE mission_id = ?
+                    GROUP BY json_extract(body, '$.kind')
+                ) ORDER BY row_num DESC LIMIT 11
+            """,
+                (mission_id,),
+            ).fetchall()
+        return [json.loads(body) for (body,) in rows]
+
+    async def milestones(self, mission_id):
+        if not self._initialized:
+            return []
+        if self._live:
+            try:
+                await asyncio.wait_for(self._queue.join(), 0.4)
+            except TimeoutError:
+                pass
+        return await asyncio.to_thread(self._milestones, mission_id)
+
+    async def save_venue_research(self, mission, robot, evidence):
+        """The latest successful public lookup belongs to this mission and this robot."""
+        if not self._initialized:
+            raise OSError("Local venue research storage unavailable")
+
+        def write():
+            with self._open() as db:
+                db.execute(
+                    "INSERT INTO mission_venue_research VALUES(?,?,?) "
+                    "ON CONFLICT(mission_id,robot_id) DO UPDATE SET evidence=excluded.evidence",
+                    (mission, robot, json.dumps(evidence)),
+                )
+
+        await asyncio.to_thread(write)
+
+    @staticmethod
+    def venue_research_at_finish(db, mission, robot):
+        # Read from the same transaction which freezes the mission evidence.
+        row = db.execute(
+            "SELECT evidence FROM mission_venue_research WHERE mission_id=? AND robot_id=?",
+            (mission, robot),
+        ).fetchone()
+        return json.loads(row[0]) if row else {"R0": {"status": "no_saved_lookup"}}
+
+    def _drill_counts(self, mission_id, robot_id):
+        with self._open() as conn:
+            rows = conn.execute(
+                """SELECT json_extract(body, '$.kind'), COUNT(*), MIN(captured_at), MAX(captured_at),
+                   SUM(exported) FROM events WHERE mission_id=? AND json_extract(body, '$.robot_id')=?
+                   GROUP BY json_extract(body, '$.kind') ORDER BY 1""",
+                (mission_id, robot_id),
+            ).fetchall()
+        return {
+            "database": "local SQLite",
+            "captured_times": "UTC",
+            "counts": {kind: n for kind, n, *_ in rows},
+            "first_seen": {kind: first for kind, _, first, _, _ in rows},
+            "last_seen": {kind: last for kind, _, _, last, _ in rows},
+            "exported_rows": sum(sent for *_, sent in rows),
+        }
+
+    async def drill_metrics(self, mission_id, robot_id):
+        """A time-bounded, persisted per-kind snapshot with optional independent ClickHouse counts."""
+        if not self._initialized or not self._live:
+            raise OSError("Mission storage unavailable")
+        # Freeze requires committed events. Never present a partial local flush as complete.
+        await asyncio.wait_for(self._queue.join(), timeout=3)
+        ledger = await asyncio.to_thread(self._drill_counts, mission_id, robot_id)
+        if not self._http:
+            return ledger, {"database": "ClickHouse", "status": "not configured"}
+        try:
+            async with asyncio.timeout(1.5):
+                res = await self._http.post(
+                    self._url,
+                    params={
+                        "database": self._database,
+                        "param_mission": mission_id,
+                        "param_robot": robot_id,
+                        "wait_end_of_query": 1,
+                    },
+                    content=(
+                        f"SELECT kind, count() AS n FROM {TABLE} FINAL WHERE "
+                        "mission_id={mission:String} AND robot_id={robot:String} GROUP BY kind FORMAT JSON"
+                    ).encode(),
+                )
+                res.raise_for_status()
+                rows = res.json()["data"]
+                if not isinstance(rows, list) or len(rows) > 256:
+                    raise ValueError()
+                counts = {
+                    row["kind"]: int(row["n"]) for row in rows if _label(row["kind"])
+                }
+                return ledger, {
+                    "database": "ClickHouse",
+                    "status": "queried",
+                    "counts": counts,
+                }
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+            return ledger, {"database": "ClickHouse", "status": "query unavailable"}
+
+    def _local_trials(self, robot_id, limit, archived_ids=()):
+        # Also look up any archived candidates outside the local top N. A late remote
+        # insert must not overwrite the gateway's complete record of its own mission.
+        restrict = ""
+        params = [robot_id]
+        if archived_ids:
+            restrict = (
+                " AND mission_id IN (" + ",".join("?" for _ in archived_ids) + ")"
+            )
+            params.extend(archived_ids)
+        with self._open() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                f"""
+                WITH selected AS (
+                    SELECT mission_id, captured_at, json_extract(body, '$.kind') AS kind,
+                           json_extract(body, '$.source_session') AS source_session
+                    FROM events WHERE json_extract(body, '$.robot_id') = ? {restrict}
+                )
+                SELECT mission_id, min(CASE WHEN kind = 'mission_started' THEN captured_at END) AS started_at,
+                    max(captured_at) AS last_event_at, count(*) AS event_count,
+                    sum(kind = 'simulated_goal') AS map_goals, sum(kind = 'simulated_arrived') AS map_arrivals,
+                    sum(kind = 'simulated_stopped') AS map_stops, sum(kind = 'simulated_goal_rejected') AS map_rejections,
+                    sum(kind = 'drive_commanded') AS joystick_requests,
+                    sum(kind = 'stop_commanded') AS stops, sum(kind = 'camera_clip_saved') AS clips,
+                    sum(kind = 'drive_rejected') AS rejections, sum(kind = 'drive_timeout') AS drive_timeouts,
+                    sum(kind = 'driver_disconnected') AS disconnects, sum(kind = 'relay_stale') AS relay_gaps,
+                    CASE WHEN max(kind = 'mission_ended') THEN 'ended'
+                         WHEN max(kind = 'mission_started' AND source_session = ?) AND ? THEN 'active'
+                         WHEN max(kind = 'mission_started') THEN 'interrupted'
+                         ELSE 'unknown' END AS status
+                FROM selected GROUP BY mission_id ORDER BY last_event_at DESC, mission_id LIMIT ?
+            """,
+                [*params, self._session, self._live, limit],
+            ).fetchall()
+        return [self._trial_row(row, robot_id, "local") for row in rows]
+
+    @staticmethod
+    def _trial_row(row, robot_id, source):
+        result = {
+            key: int(row[key])
+            for key in (
+                "event_count",
+                "map_goals",
+                "map_arrivals",
+                "map_stops",
+                "map_rejections",
+                "joystick_requests",
+                "stops",
+                "clips",
+                "rejections",
+                "drive_timeouts",
+                "disconnects",
+                "relay_gaps",
+            )
+        }
+        result.update(
+            mission_id=row["mission_id"],
+            robot_id=robot_id,
+            source=source,
+            status=row["status"],
+        )
+        for key in ("started_at", "last_event_at"):
+            result[key] = (
+                datetime.fromisoformat(row[key])
+                .replace(tzinfo=UTC)
+                .isoformat(timespec="milliseconds")
+                .replace("+00:00", "Z")
+                if row[key]
+                else None
+            )
+        return result
+
+    async def _cloud_trials(self, robot_id, limit):
+        if not self._http:
+            return []
+        sql = f"""
+            SELECT mission_id,
+                if(countIf(kind = 'mission_started') > 0, minIf(captured_at, kind = 'mission_started'), NULL) AS started_at,
+                max(captured_at) AS last_event_at, count() AS event_count,
+                countIf(kind = 'simulated_goal') AS map_goals, countIf(kind = 'simulated_arrived') AS map_arrivals,
+                countIf(kind = 'simulated_stopped') AS map_stops, countIf(kind = 'simulated_goal_rejected') AS map_rejections,
+                countIf(kind = 'drive_commanded') AS joystick_requests,
+                countIf(kind = 'stop_commanded') AS stops, countIf(kind = 'camera_clip_saved') AS clips,
+                countIf(kind = 'drive_rejected') AS rejections, countIf(kind = 'drive_timeout') AS drive_timeouts,
+                countIf(kind = 'driver_disconnected') AS disconnects, countIf(kind = 'relay_stale') AS relay_gaps,
+                if(countIf(kind = 'mission_ended') > 0, 'ended', 'unknown') AS status
+            FROM {TABLE} FINAL WHERE robot_id = {{robot:String}}
+            GROUP BY mission_id ORDER BY last_event_at DESC, mission_id LIMIT {{limit:UInt32}} FORMAT JSON
+        """
+        try:
+            async with asyncio.timeout(1.2):
+                response = await self._http.post(
+                    self._url,
+                    params={
+                        "database": self._database,
+                        "param_robot": robot_id,
+                        "param_limit": limit,
+                        "wait_end_of_query": 1,
+                    },
+                    content=sql.encode(),
+                )
+                response.raise_for_status()
+                archive = response.json()["data"]
+                if not isinstance(archive, list):
+                    return []
+                return [
+                    self._trial_row(row, robot_id, "clickhouse")
+                    for row in archive[:limit]
+                    if _label(row["mission_id"])
+                ]
+        except (
+            TimeoutError,
+            httpx.HTTPError,
+            httpx.InvalidURL,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            return []  # A private or unreachable archive must leave offline missions usable.
+
+    async def trials(self, robot_id: str, limit: int = 10) -> list[dict]:
+        """Authoritative local missions plus additional archived missions from ClickHouse."""
+        if not _label(robot_id) or not self._initialized:
+            return []
+        limit = max(1, min(50, int(limit)))
+        if self._live:
+            try:
+                await asyncio.wait_for(self._queue.join(), 0.4)
+            except TimeoutError:
+                pass
+        local, archive = await asyncio.gather(
+            asyncio.to_thread(self._local_trials, robot_id, limit),
+            self._cloud_trials(robot_id, limit),
+        )
+        current = {r["mission_id"]: r for r in local}
+        merged = {r["mission_id"]: r for r in archive}
+        missing = tuple(merged.keys() - current.keys())
+        if missing:
+            local_matches = await asyncio.to_thread(
+                self._local_trials, robot_id, limit, missing
+            )
+            current.update((row["mission_id"], row) for row in local_matches)
+        merged.update(current)
+        ordered = sorted(merged.values(), key=lambda row: row["mission_id"])
+        ordered.sort(key=lambda row: row["last_event_at"], reverse=True)
+        return ordered[:limit]
+
+    async def stop(self):
+        if not self._live:
+            return
+        self._live = False
+        try:
+            await asyncio.wait_for(self._queue.join(), 4)
+        except TimeoutError:
+            log.warning("Fleet recorder shut down before its memory queue was durable")
+        for task in (self._writer, self._uploader):
+            if task is not None:
+                task.cancel()
+        await asyncio.gather(
+            *(t for t in (self._writer, self._uploader) if t), return_exceptions=True
+        )
+        if self._http:
+            await self._http.aclose()
