@@ -23,9 +23,9 @@
     byId("step-password").removeAttribute("aria-current");
     byId("step-code").removeAttribute("aria-current");
     byId(verifying ? "step-code" : "step-password").setAttribute("aria-current", "step");
-    byId("login-title").textContent = verifying ? "Check your phone" : "Medic sign in";
+    byId("login-title").textContent = verifying ? "Enter your verification code" : "Medic sign in";
     byId("login-hint").textContent = verifying
-      ? "Enter the SMS code sent to your enrolled phone."
+      ? "Use the six-digit code for this sign-in."
       : "Sign in with your enrolled medic account.";
   }
 
@@ -75,11 +75,11 @@
         message("Too many attempts. Wait before trying again.", true);
       } else if (res.status === 409 && !verifying) {
         await status();
-        message("An SMS verification is already in progress. Use the browser that requested the code or wait for it to expire.", true);
+        message("A verification is already in progress. Use the browser that requested the code or wait for it to expire.", true);
       } else if ([400, 401, 403, 422].includes(res.status)) {
         if (verifying) await status();
         message(verifying
-          ? (stage === "code" ? "Code incorrect. Check the SMS and try again." : "Verification ended. Sign in again.")
+          ? (stage === "code" ? "Code incorrect. Check the code and try again." : "Verification ended. Sign in again.")
           : "Unable to sign in. Check your username and password.", true);
       } else if (res.status === 503) {
         const problem = await res.json().catch(() => ({}));

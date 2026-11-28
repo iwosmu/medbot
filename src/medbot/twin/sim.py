@@ -68,6 +68,7 @@ class Twin:
         floor_map: dict | None = None,
         *,
         now: float = 0.0,
+        preferred_start: Point | None = None,
         emit: Callable[[str, dict], None] | None = None,
         access_point: Callable[[], tuple[float, float] | None] | None = None,
         walls: signal.WallCount | None = None,
@@ -96,11 +97,14 @@ class Twin:
         if self.grid is not None:
             self.mask = self.grid.mask(params.ROBOT_RADIUS_M)
             self.grid.mask(params.COMFORT_CLEARANCE_M)  # made now, not at the first click
-            # The start: the allowed cell nearest to map (0, 0) in the largest area.
             self.area = self.mask.largest()
-            near = self._nearest(0.0, 0.0, self.area)
-            if near is not None:
-                self.pose = Pose(near[0], near[1], params.START_YAW_RAD)
+            # A suggested training start must be inside the same navigable area as the default.
+            if self.area and preferred_start and self.mask.area_at(*self.grid.cell(*preferred_start)) == self.area:
+                self.pose = Pose(*preferred_start, params.START_YAW_RAD)
+            else:
+                near = self._nearest(0.0, 0.0, self.area)
+                if near is not None:
+                    self.pose = Pose(near[0], near[1], params.START_YAW_RAD)
         self.home = (self.pose.x, self.pose.y)  # the access point's place until a tag says another
 
         self.battery = Battery()

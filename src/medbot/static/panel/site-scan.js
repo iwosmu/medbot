@@ -25,7 +25,8 @@ export function displaySiteScan(scene, bundle, signal) {
   } : null;
   state.scanMessage = bundle ? "No scan is installed for this location." : "Loading scan…";
   state.map = map;
-  state.cloud = bundle?.cloud ? { ...bundle.cloud, signal } : null;
+  // Fleet planning uses the processed floor, walls and objects. The point file can be many MB.
+  state.cloud = null;
   emit("map", map);
   emit("cloud", state.cloud);
   let caption = map ? "Site-specific map" : state.scanMessage;

@@ -39,7 +39,7 @@ def mount_scans(
     guard: Callable[[Request], None],
     map_file: Path | None = None,
     maps_dir: Path | None = None,
-) -> None:
+) -> Callable[[str], tuple[dict | None, bool]]:
     from .app import load_map
 
     @cache
@@ -102,3 +102,10 @@ def mount_scans(
                     scan.mesh["file"], media_type="model/gltf-binary", headers=PRIVATE
                 )
         raise HTTPException(404, "Scan asset unavailable")
+
+    def simulation_floor(robot_id: str) -> tuple[dict | None, bool]:
+        scan, reference = scans[robot_id]
+        floor = scan.floor | {"cells": gzip.decompress(scan.cells_gz)} if scan else None
+        return floor, reference
+
+    return simulation_floor

@@ -6,9 +6,11 @@ import argparse
 import errno
 import getpass
 import hmac
+import importlib.util
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -32,6 +34,19 @@ HOST = "127.0.0.1"
 PREFERRED_PORT = 8766
 SMS_PORT = 8767
 LOCAL_ENV = Path(__file__).resolve().parents[1] / ".env"
+SERVICE_SETTINGS = (
+    "GEMINI_API_KEY",
+    "TAVILY_API_KEY",
+    "TAVILY_ALLOWED_DOMAINS",
+    "GRADIUM_API_KEY",
+    "GRADIUM_VOICE_ID",
+    "CLICKHOUSE_URL",
+    "CLICKHOUSE_DATABASE",
+    "CLICKHOUSE_USER",
+    "CLICKHOUSE_PASSWORD",
+    "CLICKHOUSE_CREATE_TABLE",
+    "MEDBOT_RECORD_POSITION",
+)
 BANNER = (
     '<aside aria-label="Preview status" style="position:fixed;bottom:4px;right:4px;'
     "z-index:1000;pointer-events:none;padding:3px 7px;background:#123d33;color:white;"
@@ -145,14 +160,26 @@ def sms_account(env_path: Path):
     return auth, password
 
 
-def preview_app(state_dir, password, port, *, sms_auth=None):
-    # The launcher is a separate process. Never use a user's live service credentials,
-    # upload directory or station pose feed, even if their shell has exported them.
+def preview_app(state_dir, password, port, *, sms_auth=None, services=False):
+    # The launcher owns this process. Opt-in partner access does not load station settings.
+    settings = {}
+    if services:
+        config = Config(LOCAL_ENV if LOCAL_ENV.is_file() else None, environ=os.environ)
+        settings = {
+            key: value for key in SERVICE_SETTINGS if (value := config(key, default=""))
+        }
     for name in tuple(os.environ):
         if name.startswith(
             ("MEDBOT_", "CLICKHOUSE_", "TAVILY_", "GEMINI_", "GRADIUM_", "VONAGE_")
         ):
             os.environ.pop(name)
+    if services:
+        os.environ.update(settings)
+        root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
+        os.environ["MEDBOT_EVENTS_DB"] = str(root / "medbot/preview.sqlite3")
+        recorder = FleetRecorder.from_env()
+    else:
+        recorder = FleetRecorder(state_dir / "events.sqlite")
     auth = sms_auth or FleetAuth(
         "medic",
         hash_password(password),
@@ -168,7 +195,7 @@ def preview_app(state_dir, password, port, *, sms_auth=None):
         auth=auth,
         data_dir=state_dir / "missions",
         maps_dir=LOCAL_ENV.parent / "maps",
-        recorder=FleetRecorder(state_dir / "events.sqlite"),
+        recorder=recorder,
     )
 
     delivery = (
@@ -218,12 +245,41 @@ def main():
         action="store_true",
         help="Send real verification codes using Vonage Verify.",
     )
+    parser.add_argument(
+        "--services",
+        action="store_true",
+        help="Use configured partner services with simulated robots and save the preview event history.",
+    )
     args = parser.parse_args()
 
     from prepare_fleet_scan import DEFAULT_OUTPUT, find_release_capture, prepare_scan
 
-    if not (DEFAULT_OUTPUT / "space.yaml").is_file() and find_release_capture():
-        prepare_scan()
+    if not (DEFAULT_OUTPUT / "space.model.json").is_file() and find_release_capture():
+        if importlib.util.find_spec("cv2"):
+            prepare_scan(model=True)
+        else:
+            uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
+            if Path(uv).is_file():
+                result = subprocess.run(
+                    [
+                        uv,
+                        "run",
+                        "--locked",
+                        "--group",
+                        "localize",
+                        "python",
+                        "scripts/prepare_fleet_scan.py",
+                        "--model",
+                    ],
+                    cwd=LOCAL_ENV.parent,
+                    check=False,
+                )
+                if result.returncode:
+                    print(
+                        "Model preparation failed. The preview can display the occupancy floor map."
+                    )
+            if not (DEFAULT_OUTPUT / "space.yaml").is_file():
+                prepare_scan()
 
     if args.sms:
         sms_auth, password = sms_account(LOCAL_ENV)
@@ -252,10 +308,25 @@ def main():
         async def startup(self, sockets=None):
             await super().startup(sockets=sockets)
             if self.started:
+                if args.services:
+                    services = ", ".join(
+                        label
+                        for label, setting in (
+                            ("Gemini", "GEMINI_API_KEY"),
+                            ("Tavily", "TAVILY_API_KEY"),
+                            ("Gradium", "GRADIUM_API_KEY"),
+                            ("ClickHouse", "CLICKHOUSE_URL"),
+                        )
+                        if os.getenv(setting)
+                    )
+                    history = f"Mission history: {os.environ['MEDBOT_EVENTS_DB']}\nConfigured services: {services or 'none'}"
+                else:
+                    history = "Temporary mission history. Use --services for saved history and configured partners."
                 print(
                     f"MedBot local preview is ready at {url}\n"
                     f"Username: {username}\n{password_message}\n"
                     f"{instructions}\nAll three robots are simulated.\n"
+                    f"{history}\n"
                     "Keep Terminal open. Press Control-C here to stop the preview.\n",
                     flush=True,
                 )
@@ -264,7 +335,9 @@ def main():
                 ).start()
 
     with listener, tempfile.TemporaryDirectory(prefix="medbot-preview-") as directory:
-        app = preview_app(Path(directory), password, port, sms_auth=sms_auth)
+        app = preview_app(
+            Path(directory), password, port, sms_auth=sms_auth, services=args.services
+        )
         config = uvicorn.Config(
             app,
             host=HOST,

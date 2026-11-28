@@ -3,8 +3,8 @@
 import json
 import secrets
 import sqlite3
-from datetime import UTC, datetime
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from threading import Event
 
 import httpx
@@ -12,11 +12,11 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from medbot import fleet_partners
 from medbot.app import create_app
 from medbot.fleet import PRIMARY
 from medbot.fleet_events import FleetRecorder
 from medbot.fleet_sites import SITES, SimulatedLink
-from medbot import fleet_partners
 
 BASE = "http://127.0.0.1:8000"
 SOCKET = "ws://127.0.0.1:8000"
@@ -66,9 +66,11 @@ def assembled(account, db):
 
 
 def denied_socket(client, path):
-    with client.websocket_connect(SOCKET + path) as ws:
-        with pytest.raises(WebSocketDisconnect) as refused:
-            ws.receive_json()
+    with (
+        client.websocket_connect(SOCKET + path) as ws,
+        pytest.raises(WebSocketDisconnect) as refused,
+    ):
+        ws.receive_json()
     assert refused.value.code == 4403
 
 
@@ -150,7 +152,9 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
     }
     observation = "The test participant reports a closed gate."
 
-    async def search(venue):
+    async def search(venue, *, public_pin):
+        assert venue == SITES[SIM].location
+        assert public_pin == (SITES[SIM].latitude, SITES[SIM].longitude)
         return {"sources": [source], "venue": venue}
 
     async def generate(venue, observations, sources, *, image_jpeg=None):
@@ -168,7 +172,7 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
     monkeypatch.setattr(fleet_partners, "search_venue", search)
     monkeypatch.setattr(fleet_partners, "logistics_brief", generate)
     db = tmp_path / "events.sqlite"
-    with assembled(enrolled_medic, db) as (app, client, _link):
+    with assembled(enrolled_medic, db) as (_app, client, _link):
         enrolled_medic.login(client)
         enrolled_medic.connect(client, SIM)
         assert client.post(f"/api/fleet/{SIM}/research").json()["sources"] == [source]

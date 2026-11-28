@@ -15,6 +15,7 @@ async def test_search_only_publishes_requested_domains_and_deduplicates(monkeypa
     monkeypatch.setenv("TAVILY_ALLOWED_DOMAINS", "venue.example")
 
     async def fake(service, url, headers, request):
+        assert "Lustgarten, Berlin (52.519, 13.399)" in request["query"]
         assert request["include_domains"] == ["venue.example"]
         assert request["include_answer"] is False
         if "time_range" in request:
@@ -46,13 +47,13 @@ async def test_search_only_publishes_requested_domains_and_deduplicates(monkeypa
         }
 
     monkeypatch.setattr(partners, "_post_json", fake)
-    result = await partners.search_venue("Training Hall")
+    result = await partners.search_venue("Lustgarten", public_pin=(52.519, 13.399))
     assert [s["id"] for s in result["sources"]] == ["S1", "S2"]
     assert result["sources"][0]["kind"] == "possible visitor map"
     assert result["sources"][1]["kind"] == "recent event or public notice"
 
 
-@pytest.mark.parametrize("source,success", [("O1", True), ("S4", False)])
+@pytest.mark.parametrize("source,success", [("F1", True), ("S4", False)])
 async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
 
@@ -60,7 +61,12 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
         assert url.endswith("gemini-4-hydrogen:generateContent")
         assert "tools" not in request
         parts = request["contents"][0]["parts"]
-        assert parts[2]["inlineData"]["mimeType"] == "image/jpeg"
+        assert parts[2]["inlineData"] == {
+            "mimeType": "image/jpeg",
+            "data": base64.b64encode(image).decode("ascii"),
+        }
+        instructions = request["systemInstruction"]["parts"][0]["text"]
+        assert "visible posture" in instructions and "Do not identify anyone" in instructions
         return {
             "candidates": [
                 {
@@ -71,9 +77,9 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
                             {
                                 "text": json.dumps(
                                     {
-                                        "summary": "Operator reported a visible sign [O1].",
-                                        "unknowns": [],
-                                        "source_ids": [source],
+                                        "summary": "A mannequin lies on the mat [F1]. The operator reported a sign [O1].",
+                                        "unknowns": ["Confirm which entrance is open."],
+                                        "source_ids": [source, "O1"],
                                     }
                                 )
                             },
@@ -84,14 +90,15 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
         }
 
     monkeypatch.setattr(partners, "_post_json", fake)
+    image = b"\xff\xd8\xfftestjpeg\xff\xd9"
     call = partners.logistics_brief(
         "Training hall",
         ["Operator reported a visible sign."],
         [],
-        image_jpeg=b"\xff\xd8\xfftestjpeg\xff\xd9",
+        image_jpeg=image,
     )
     if success:
-        assert (await call)["source_ids"] == ["O1"]
+        assert (await call)["source_ids"] == ["F1", "O1"]
     else:
         with pytest.raises(partners.PartnerError, match="evidence"):
             await call

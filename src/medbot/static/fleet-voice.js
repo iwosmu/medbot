@@ -110,10 +110,14 @@ export function proposeVoiceAction(context) {
     action = {
       type: "motion",
       vector: directions.get(words),
+      connection: context.connection,
+      mapControl: !!context.mapControl,
       label:
         words === "stop"
           ? "Stop this simulator."
-          : "Move this simulator " + words + " for 200 milliseconds at quarter speed.",
+          : context.mapControl
+            ? "Request a 25 cm step " + words + " on this simulator’s map."
+            : "Move this simulator " + words + " for 200 milliseconds at quarter speed.",
     };
   } else if (role === "Medic" && destinations.has(words)) {
     const [tab, name] = destinations.get(words);
@@ -145,6 +149,9 @@ export function confirmVoiceAction(proposal, current) {
     !proposal ||
     ["id", "role", "epoch", "words"].some((field) => proposal[field] !== current[field])
   )
+    return null;
+  if (proposal.type === "motion" &&
+      (proposal.connection !== current.connection || proposal.mapControl !== !!current.mapControl))
     return null;
   return proposeVoiceAction(current);
 }

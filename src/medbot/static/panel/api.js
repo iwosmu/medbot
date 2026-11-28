@@ -20,6 +20,7 @@ import { state, emit } from "./state.js";
 
 import { canEdit, canMove, markScanOnly, offlineRoom, openFleetSite, stationView } from "./fleet-panel.js";
 import { readSiteScan, displaySiteScan } from "./site-scan.js";
+import { connectSiteWalk } from "./site-walk.js";
 
 function set(name, value) {
   state[name] = value;
@@ -474,6 +475,10 @@ async function startScan(site) {
     const bundle = await readSiteScan(site.robot_id);
     const { title, caption } = displaySiteScan(site.scene, bundle);
     markScanOnly(title + " · " + caption);
+    if (site.map_control && canMove() && bundle.map) {
+      backend = connectSiteWalk(site.robot_id, (message) => say(message));
+      window.addEventListener("pagehide", () => backend.close(), { once: true });
+    }
   } catch (error) {
     markScanOnly(error.message);
     throw error;
@@ -483,7 +488,7 @@ async function startScan(site) {
 let backend;
 export async function start() {
   const site = await openFleetSite();
-  if (site?.simulated) return startScan(site);
+  if (site?.map_control || site?.simulated) return startScan(site);
   backend = offlineRoom ? mock() : real(site);
   await backend.start();
 }
@@ -497,7 +502,7 @@ function mayMove() {
 // The twin. Answers come as events: `path`, `twin`, `rejected`, `stopped`.
 export function goto(x, y) { if (mayMove()) backend.goto(x, y); }
 export function stop() { if (mayMove()) backend.stop(); }
-export function teleport(x, y, yaw) { if (mayMove()) backend.teleport(x, y, yaw); }
+export function teleport(x, y, yaw) { if (mayMove()) backend.teleport?.(x, y, yaw); }
 export function setScale(v) { if (mayMove()) backend.setScale(v); }
 
 // Incidents. Each resolves to the incident (deleteIncident: to true), or to

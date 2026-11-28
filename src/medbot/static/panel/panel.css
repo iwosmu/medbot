@@ -644,7 +644,8 @@ button { cursor: pointer; }
 .fleet-panel-nav { display: grid; gap: 6px; margin-top: var(--space-3); }
 .fleet-panel-note { color: var(--text-2); font-size: 12px; line-height: 1.35; }
 .fleet-view-only .menu__scroll > .controls,
-.fleet-scan-only .menu__scroll > :not(.layers),
+.fleet-scan-only:not(.fleet-map-walk) .menu__scroll > :not(.layers),
+.fleet-map-walk .menu__scroll > :not(.layers):not(.controls):not(.readings),
 .fleet-scan-only .layers [hidden] { display: none; }
 
 @media (max-width: 650px) {

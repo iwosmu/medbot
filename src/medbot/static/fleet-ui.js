@@ -4,6 +4,7 @@ import {
   confirmVoiceAction,
   patientIntro,
 } from "./fleet-voice.js";
+import { on } from "./panel/state.js";
 
 const $ = (id) => document.getElementById(id);
 const sites = new Map();
@@ -114,16 +115,18 @@ function paintAccess() {
   $("disconnect").disabled = busy;
   $("granted").hidden = !granted;
   $("console-link").hidden = Boolean(site?.simulated);
-  $("sim-connect").hidden = !site?.simulated || socketReady;
+  $("sim-connect").hidden = !site?.simulated || site?.map_control || socketReady;
+  $("map-stop").hidden = !site?.map_control;
+  $("scene").setWalking(granted && !switching && site?.map_control ? site.robot_id : null);
   $("sim-connect").disabled = Boolean(socket) || busy;
   $("sim-panel").hidden = !(site?.simulated && socketReady && granted);
   $("voice-inputs").disabled = !granted || busy;
   $("voice-access").hidden = granted;
   $("control-intro").textContent = granted
     ? site?.simulated
-      ? "This robot moves only inside the simulation."
+      ? "Click a reachable destination on the floor model to walk the simulated robot."
       : "Open the native console for the physical robot’s camera and drive controls."
-    : "Verify this robot with a code sent to your enrolled phone.";
+    : "Verify this robot to use its controls.";
   setBusyNav();
   updateVoice();
 }
@@ -331,8 +334,7 @@ function updateVoice() {
   $("patient-prompt").hidden = $("role").value !== "Patient actor";
   $("role-help").textContent = roleHints[$("role").value];
   if (proposal)
-    $("apply-intent").disabled =
-      !enabled || voiceBusy || (proposal.type === "motion" && (!site?.simulated || !socketReady));
+    $("apply-intent").disabled = voiceBusy || !confirmVoiceAction(proposal, drillContext());
 }
 function revokeUI() {
   granted = pending = false;
@@ -427,7 +429,7 @@ async function refresh() {
         pending = false;
       }
     }
-    if (site.simulated && data.pose) {
+    if (site.simulated && !site.map_control && data.pose) {
       const [x, y] = data.pose;
       $("sim-position").textContent = "Simulator position · x " + x.toFixed(1) + " m · y " + y.toFixed(1) + " m";
     }
@@ -468,7 +470,7 @@ async function accessAction(action, data) {
     const result = await post(authPath(id, action), data);
     if (result.status === "code_sent") {
       pending = true;
-      notice("access-status", "Check the enrolled phone for this robot’s code.");
+      notice("access-status", "Enter the verification code for this robot.");
     }
     if (result.status === "connected") {
       granted = true;
@@ -610,10 +612,12 @@ for (const b of $("pad").querySelectorAll("[data-drive]")) {
   };
 }
 $("sim-stop").onclick = halt;
+$("map-stop").onclick = () => $("scene").walk?.stop();
 window.addEventListener("blur", () => {
   if (moving) halt();
 });
 window.addEventListener("pagehide", () => {
+  $("scene").setWalking(null);
   controller.abort();
   closeSim();
   clearVoice();
@@ -793,6 +797,9 @@ function clearProposal() {
   $("candidate").hidden = true;
 }
 function drillContext() {
+  const connection = site?.map_control
+    ? $("scene").walk?.connection
+    : socketReady && socket?.readyState === WebSocket.OPEN && socket;
   return {
     granted: granted && !switching && !authBusy,
     consented: $("voice-consent").checked,
@@ -801,7 +808,9 @@ function drillContext() {
     words: $("readback").value,
     id: site?.robot_id,
     simulated: site?.simulated,
-    driveReady: socketReady && socket?.readyState === WebSocket.OPEN,
+    driveReady: Boolean(connection),
+    mapControl: Boolean(site?.map_control),
+    connection,
   };
 }
 function previewIntent() {
@@ -817,6 +826,7 @@ function previewIntent() {
   updateVoice();
 }
 $("preview-intent").onclick = previewIntent;
+on("online", updateVoice);
 $("apply-intent").onclick = () => {
   const item = confirmVoiceAction(proposal, drillContext());
   clearProposal();
@@ -830,8 +840,14 @@ $("apply-intent").onclick = () => {
     void playSpeech(item.reply);
     return;
   }
-  if (!site.simulated || !socketReady || socket?.readyState !== WebSocket.OPEN) return;
   const [vx, vy] = item.vector;
+  if (item.mapControl) {
+    const walk = $("scene").walk;
+    const sent = vx || vy ? walk.step(vx, vy) : walk.stop();
+    notice("voice-status", sent ? "Confirmed map simulation command sent." : "Map simulation disconnected.", !sent);
+    return;
+  }
+  if (!site.simulated || !socketReady || socket?.readyState !== WebSocket.OPEN) return;
   halt();
   if (vx || vy) {
     socket.send(JSON.stringify({ t: "cmd", vx, vy, yaw: 0 }));
@@ -963,16 +979,25 @@ async function loadTrials() {
     if (!trials.length) return;
     const table = document.createElement("table");
     const header = table.createTHead().insertRow();
+    const counts = [
+      ...(site.simulated ? [
+        ["Map goals", "map_goals"],
+        ["Map arrivals", "map_arrivals"],
+        ["Map stops", "map_stops"],
+        ["Rejected goals", "map_rejections"],
+      ] : []),
+      ["Joystick commands", "joystick_requests"],
+      ["Drive stops", "stops"],
+      ["Clips", "clips"],
+      ["Rejected drive commands", "rejections"],
+      ["Drive timeouts", "drive_timeouts"],
+    ];
     for (const title of [
       "Mission",
       "Started (UTC)",
       "Status",
       "Events",
-      "Commands",
-      "Stops",
-      "Clips",
-      "Rejected",
-      "Timeouts",
+      ...counts.map(([label]) => label),
       "Source",
     ]) {
       const th = element("th", title);
@@ -991,11 +1016,7 @@ async function loadTrials() {
         start,
         trial.status,
         trial.event_count,
-        trial.joystick_requests,
-        trial.stops,
-        trial.clips,
-        trial.rejections,
-        trial.drive_timeouts,
+        ...counts.map(([, field]) => trial[field]),
         trial.source,
       ])
         tr.insertCell().textContent = String(value ?? "—");

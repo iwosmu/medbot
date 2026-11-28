@@ -62,6 +62,10 @@ KINDS = frozenset(
         "navigation_cancelled",
         "navigation_write_failed",
         "simulated_position",
+        "simulated_goal",
+        "simulated_goal_rejected",
+        "simulated_stopped",
+        "simulated_arrived",
         "drive_rejected",
         "driver_connected",
         "driver_disconnected",
@@ -223,15 +227,15 @@ class FleetRecorder:
         )
         for v in (vx, vy, yaw):
             if v is not None and (
-                kind not in {"drive_commanded", "navigation_commanded"}
+                kind not in {"drive_commanded", "navigation_commanded", "simulated_position"}
                 or not _number(v)
-                or abs(v) > 1
+                or (kind != "simulated_position" and abs(v) > 1)
             ):
                 valid = False
         for pos in (x, y, z):
             if pos is not None and (
                 kind
-                not in {"position_observed", "position_estimated", "simulated_position"}
+                not in {"position_observed", "position_estimated", "simulated_position", "simulated_goal"}
                 or not _number(pos)
             ):
                 valid = False
@@ -345,6 +349,14 @@ class FleetRecorder:
             content=data,
         )
         res.raise_for_status()
+        # Both CREATE and INSERT return HTTP 200 with no result rows. A proxy
+        # page or a late ClickHouse exception in the body is not an insert ack.
+        if (
+            res.status_code != 200
+            or res.content.strip()
+            or res.headers.get("X-ClickHouse-Exception-Code", "0") != "0"
+        ):
+            raise httpx.RemoteProtocolError("Invalid ClickHouse acknowledgement")
 
     async def _upload_loop(self):
         table_ready = not self._create_table
@@ -445,6 +457,8 @@ class FleetRecorder:
                 )
                 SELECT mission_id, min(CASE WHEN kind = 'mission_started' THEN captured_at END) AS started_at,
                     max(captured_at) AS last_event_at, count(*) AS event_count,
+                    sum(kind = 'simulated_goal') AS map_goals, sum(kind = 'simulated_arrived') AS map_arrivals,
+                    sum(kind = 'simulated_stopped') AS map_stops, sum(kind = 'simulated_goal_rejected') AS map_rejections,
                     sum(kind = 'drive_commanded') AS joystick_requests,
                     sum(kind = 'stop_commanded') AS stops, sum(kind = 'camera_clip_saved') AS clips,
                     sum(kind = 'drive_rejected') AS rejections, sum(kind = 'drive_timeout') AS drive_timeouts,
@@ -465,6 +479,10 @@ class FleetRecorder:
             key: int(row[key])
             for key in (
                 "event_count",
+                "map_goals",
+                "map_arrivals",
+                "map_stops",
+                "map_rejections",
                 "joystick_requests",
                 "stops",
                 "clips",
@@ -498,6 +516,8 @@ class FleetRecorder:
             SELECT mission_id,
                 if(countIf(kind = 'mission_started') > 0, minIf(captured_at, kind = 'mission_started'), NULL) AS started_at,
                 max(captured_at) AS last_event_at, count() AS event_count,
+                countIf(kind = 'simulated_goal') AS map_goals, countIf(kind = 'simulated_arrived') AS map_arrivals,
+                countIf(kind = 'simulated_stopped') AS map_stops, countIf(kind = 'simulated_goal_rejected') AS map_rejections,
                 countIf(kind = 'drive_commanded') AS joystick_requests,
                 countIf(kind = 'stop_commanded') AS stops, countIf(kind = 'camera_clip_saved') AS clips,
                 countIf(kind = 'drive_rejected') AS rejections, countIf(kind = 'drive_timeout') AS drive_timeouts,

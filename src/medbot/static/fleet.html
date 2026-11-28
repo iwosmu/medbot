@@ -54,6 +54,7 @@
             <div>
               <strong id="coordinates"></strong
               ><small id="scan-caption" role="status"></small><small id="sim-position"></small>
+              <small id="map-feedback" role="status"></small>
             </div>
             <div class="zoom" aria-label="Scene zoom">
               <button type="button" id="zoom-out" aria-label="Zoom out">−</button
@@ -140,6 +141,7 @@
                 </div>
               </form>
               <div id="granted" hidden>
+                <button type="button" class="action" id="map-stop" hidden>Stop simulated walk</button>
                 <a class="action" href="/console" id="console-link">Open robot console ↗</a
                 ><button type="button" class="action" id="sim-connect" hidden>
                   Connect simulator controls
@@ -209,10 +211,10 @@
               id="observation"
               rows="2"
               maxlength="400"
-              placeholder="Which entrance or supply label did you observe?"
+              placeholder="What did you observe in this exercise?"
             ></textarea>
             <label for="frame"
-              >Sign or equipment photo <small>(optional JPEG, up to 1 MB)</small></label
+              >Staged scene photo <small>(actor, mannequin or equipment · JPEG up to 1 MB)</small></label
             ><input id="frame" type="file" accept="image/jpeg" />
             <label class="check"
               ><input type="checkbox" id="brief-consent" required /><span
@@ -282,9 +284,9 @@
           <p class="mission-code">Mission ID <code id="mission-id"></code></p>
           <p id="export-status"></p>
           <ol id="event-list" class="event-list"></ol>
-          <h3 class="trials-title">Mission trials</h3>
+          <h3 class="trials-title" id="trials-heading">Recent trials</h3>
           <p class="notice" id="trials-status" role="status"></p>
-          <div id="trials-list"></div>
+          <div id="trials-list" role="region" aria-labelledby="trials-heading" tabindex="0"></div>
         </section>
       </section>
       <noscript>Enable JavaScript to select a site and operate the fleet console.</noscript>

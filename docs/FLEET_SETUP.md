@@ -1,35 +1,41 @@
 # Run the medic fleet demo
 
-This revision runs one local gateway process, one pre-enrolled medic account and three robot identities. Cerber 01 uses the existing Lite3 camera and drive adapter. Cerber 02 and 03 run in memory and send no hardware commands. Each has its own stop timer, driver ownership, mission ID, telemetry and authorization checks. The three Berlin pins identify demo venues for research. The fleet and planning views share the LiDAR renderer and can load a separate map for each robot.
+The Mac preview runs three simulated robots. Each starts at its assigned place in the processed LiDAR map and has its own mission, movement history and robot-access check. The three Berlin pins identify public venues for research. Both the fleet workspace and the planning panel support click-to-walk.
 
 ## Try the app on a Mac
 
-Double-click [Open MedBot Preview.command](../Open%20MedBot%20Preview.command) in Finder. It opens the fleet in your browser and prints the local URL in Terminal. It tries **http://127.0.0.1:8766/** first and picks a free port if needed. Sign in as `medic` with the temporary password printed in Terminal. Terminal displays a fresh six-digit code for each login or robot-control request. Choose Cerber 02 to try driving, then switch to Cerber 03 to see its separate access check.
+For a rehearsal with configured cloud services and saved mission history, run this from the checkout.
 
-The local preview runs three simulated robots, keeps mission data in a temporary directory, and uses a terminal inbox for the two verification steps. Cloud services are offline. Keep the Terminal window open while using the demo. Press Control-C there to stop it.
+```sh
+"./Open MedBot Preview.command" --services
+```
+
+The launcher opens the fleet in your browser and prints the local URL in Terminal. It tries **http://127.0.0.1:8766/** first and picks a free port if needed. Sign in as `medic` with the temporary password printed in Terminal. Enter the first six-digit Terminal code to browse. Choose a robot and select **Send robot access code**. Enter the second Terminal code, then click a reachable spot on the floor. The robot follows the planned path. Select **Stop simulated walk** or switch locations to stop. Each new robot requires its own code.
+
+With `--services`, local events persist in `~/.local/state/medbot/preview.sqlite3` (under `$XDG_STATE_HOME` if set). The launcher loads configured partners from your environment or private `.env`. Double-clicking [Open MedBot Preview.command](../Open%20MedBot%20Preview.command) or running it without flags starts an offline rehearsal with a temporary database. Keep Terminal open while using the demo. Press Control-C there to stop it.
 
 ### Try live SMS with simulated robots
 
 On a Mac, double-click [Open MedBot SMS.command](../Open%20MedBot%20SMS.command) in Finder. You can also run the launcher from this checkout in Terminal.
 
 ```sh
-"./Open MedBot Preview.command" --sms
+"./Open MedBot Preview.command" --sms --services
 ```
 
 The launcher reads the medic’s enrolled phone and Vonage credentials from your private `.env`. If your secret is saved and the account key is missing, the Mac launcher opens the Vonage dashboard. Sign in, open **Settings → API Settings** and copy the public **API Key** from the account dropdown. Press **Return** in Terminal to let the launcher read it from the clipboard once for this run. You can also type the key at the hidden prompt. [Vonage API settings](https://developer.vonage.com/en/dashboard/control/api-settings)
 
-When MedBot opens in your browser, enter the medic username and password shown in Terminal, or use your enrolled password if you configured one. Successful password entry requests a six-digit SMS code for the enrolled phone. Connecting to a robot requests a separate code. Both challenges use live Vonage Verify and consume account credit. All three robots are simulated.
+When MedBot opens, enter the medic username and password shown in Terminal, or use your enrolled password if configured. Successful password entry requests a six-digit SMS code for the enrolled phone. Connecting to a robot requests a separate code. Both challenges use live Vonage Verify and consume account credit. You can omit `--sms` to deliver both codes in Terminal or omit `--services` to keep a temporary event history with the other providers offline.
 
 ### Load the real LiDAR scenes
 
-Download the project's iPhone capture to Downloads. Both Mac launchers recognize the original filename, prepare the map on first use, and reuse the local copy on later launches. The measured geometry covers a single building. Cerber 01 opens its overview, Cerber 02 opens the east corridor, and Cerber 03 opens the south corridor. The Berlin coordinates identify the separate venue research exercises. [Project LiDAR release](https://github.com/iwosmu/medbot/releases/tag/scan-2026-11-28)
+The fleet opens the locally processed floor, walls and objects from `maps/reference/space.model.json`. The original iPhone capture covers one building. Cerber 01 starts in the overview, Cerber 02 in the east corridor and Cerber 03 in the south corridor. On a fresh checkout, download the release capture to Downloads. The launcher recognizes its original name, prepares the model and reuses it on later launches. [Project LiDAR release](https://github.com/iwosmu/medbot/releases/tag/scan-2026-11-28)
 
-To prepare the reference scan manually, run `uv run --locked python scripts/prepare_fleet_scan.py` from the checkout. For the optional **Model** view, run `uv run --locked --group localize python scripts/prepare_fleet_scan.py --model` before starting the gateway. **Points** shows the measured color. Drag to orbit, scroll to zoom, and select **Top** or **Fit** to see the whole space. In the fleet preview, focus the map and press **Home** to restore the selected robot’s starting view.
+To prepare the reference model manually, run `uv run --locked --group localize python scripts/prepare_fleet_scan.py --model`. The fleet and planning panel display the processed geometry without loading the raw points. If only an occupancy map is installed, the renderer can still show the floor layout. Drag to orbit and scroll to zoom. In the fleet workspace, focus the map and press **Home** to restore the selected robot’s starting view.
 
 To give a robot its own capture, run the following command with its ID and capture path, then restart the gateway. Use `cerber`, `cerber-02`, or `cerber-03`. A station map supplied with `--map` takes precedence for Cerber 01. All maps are read from the local `maps/` directory or station map path and served to signed-in medics.
 
 ```sh
-uv run --locked python scripts/prepare_fleet_scan.py /path/to/site.ply --output-dir maps/cerber-02
+uv run --locked --group localize python scripts/prepare_fleet_scan.py /path/to/site.ply --model --output-dir maps/cerber-02
 ```
 
 ## 1. Enroll a medic
@@ -57,8 +63,8 @@ Open **http://127.0.0.1:8000**. For the first rehearsal choose **Cerber 02** or 
 
 1. Enter the enrolled username and password. Enter the six-digit Vonage SMS code. The fleet page now exposes the three sites, their previews, public venue research, logistics handoffs and mission history.
 2. Open the 3D planning panel and switch locations in its site selector. Cerber 01 uses the native scan and mission dashboard when a map is loaded. Each additional venue opens its assigned capture or its camera view in the shared training scan. In the fleet workspace, drag its 3D preview to orbit or use the zoom buttons. Browsing needs no additional SMS.
-3. Choose **Send robot access code**. Enter the new code and open that robot’s controls. Hold and release a simulated drive control. Look in **Activity** for the applied joystick input and simulated trace.
-4. Disconnect and select the other simulated robot. Its controls require a fresh challenge. One browser drive socket owns a robot at a time. Logout, grant expiry or disconnect invalidates control. A closed drive connection requires fresh verification. Sessions last up to one hour, robot grants up to 15 minutes, and individual codes up to three minutes.
+3. Choose **Send robot access code** and enter the new code. On a simulated robot, click the floor to set a destination. Look in **Activity** for the goal, position and velocity samples, and the arrival or stop.
+4. Release access or switch robots while a walk is in progress. The walk stops. The next robot requires a fresh challenge. Sessions last up to one hour, robot grants up to 15 minutes, and individual codes up to three minutes.
 5. For physical controls, follow the [hardware setup](../README.md#run-with-cerber), start without `--no-video`, verify **Cerber 01** and open its operator console. The separate vendor controller remains available at the station. The web gateway protects its own remote-control and media entry points. Keep the underlying robot UDP/RTSP network restricted to the station.
 
 ## 3. Turn on the partner services
@@ -67,14 +73,16 @@ Set these values in `.env` and restart the gateway. Use newly issued server keys
 
 | Service | Configuration and demonstration |
 | --- | --- |
-| Tavily | Set `TAVILY_API_KEY` to a key issued by Tavily. Select a pinned location and choose **Venue research → Search venue**. The gateway searches its public venue name and city for visitor maps and entrances, plus a separate date-specific search for events and public notices. Review the URL, retrieval date and excerpt. A pin selects a venue in this demo. A published map or event listing does not establish what is happening on scene. [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) |
-| Gemini | Set `GEMINI_API_KEY` for a project with access to `gemini-4-hydrogen`. Choose **Handoff brief**, optionally add a staged sign/equipment JPEG or exercise observation, confirm sharing and generate the draft. Gemini receives recent distinct mission observations and the selected venue’s source excerpts. The server validates the returned evidence IDs. The medic reviews the summary, citations and unresolved questions, then can approve the draft for this mission. Other signed-in browsers see the last approved handoff. The originating session must approve within five minutes. The gateway stores the approved summary and cited public links locally. Use fictional, nonclinical exercise material. [Model](https://aistudio.google.com/docs/models/gemini-4-hydrogen) |
+| Tavily | Set `TAVILY_API_KEY` to a key issued by Tavily. Select a location, then choose **Venue research → Search venue**. Both searches include the venue name, city and registered public GPS pin. One looks for maps and accessible entrances. The other looks for recent events, closures and notices. Results include the public URL, retrieval time and excerpt. They describe published information and can be checked against on-scene observations. [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) |
+| Gemini | Set `GEMINI_API_KEY` for a project with access to `gemini-4-hydrogen`. Choose **Handoff brief**, optionally add a staged JPEG or exercise observation, confirm sharing and generate the draft. Gemini receives recent mission events, available venue research and the evidence you select. It can describe a mannequin’s visible posture, nearby landmarks and signs. The draft identifies sources and unanswered questions for the medic. The originating session can approve the draft within five minutes. Other signed-in browsers can see the last approved handoff. [Model](https://aistudio.google.com/docs/models/gemini-4-hydrogen) |
 | Gradium | Set `GRADIUM_API_KEY` and optionally `GRADIUM_VOICE_ID`. Verify the selected robot, open **Voice drill**, select a role and obtain participant consent. The browser captures a short microphone turn. The server streams PCM to Gradium for transcription and synthesizes a read-back for the browser speaker. Use a device at the scene to let the actor hear the reply. The current hardware has no integrated microphone/speaker bridge. [Gradium documentation](https://docs.gradium.ai/) |
 | ClickHouse | For Cloud, set `CLICKHOUSE_URL` to the HTTPS HTTP interface, plus database, user and password. For a local instance set a strong `CLICKHOUSE_PASSWORD`, start `docker compose --env-file .env -f compose.clickhouse.yml up -d` and set `CLICKHOUSE_URL=http://127.0.0.1:8123`. Local event recording starts even when ClickHouse is unavailable. The background worker replays committed rows after reconnection. See [schema, queries and clip storage](FLEET_EVENTS.md). |
 
 To enable short drill recordings on the Cerber console, choose a private persistent directory for `MEDBOT_CLIPS_DIR`. With participant consent, the operator can save a ten-second video-only clip of the displayed feed. The file stays on the gateway under robot-scoped authorization. ClickHouse receives its identifier and measured metadata. A disabled camera, missing hardware or absent API key stays visible as unavailable.
 
-On the Voice drill tab, the medic can say “show activity” and approve navigation. A volunteer can propose a short movement on a verified simulated robot and confirm it. A patient actor can practice hearing and answering the scripted prompt. The physical robot remains under manual drive control.
+To repeat the Gemini image drill, select Cerber 01 and open **Handoff brief**. Attach the [staged Gate A exercise image](../tests/fixtures/cerber-gate-a-drill.jpg) and add the operator observation “Marked Gate A is the rehearsal meeting point.” Confirm sharing and generate the draft. Check which statements cite the image and which cite the operator. Whether the door is unlocked requires a separate observation.
+
+On the Voice drill tab, the medic can say “show activity” and approve navigation. A volunteer can propose a 25 cm step on a verified map simulator and confirm it. A patient actor can practice hearing and answering the scripted prompt.
 
 ### Connect real position measurements
 

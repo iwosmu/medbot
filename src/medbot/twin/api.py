@@ -78,6 +78,7 @@ class Hub:
     async def close(self) -> None:
         if self._task is not None:
             self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
 
     async def _run(self) -> None:
@@ -138,6 +139,9 @@ class Hub:
             self.tabs.remove(tab)
             self.twin.socket_closed(self.clock())
 
+    def goto(self, connection, x, y, ident) -> dict:
+        return self.twin.goto(x, y, ident)
+
     def hear(self, tab: Tab, raw: str | None, control: bool = True) -> None:
         """One frame from a tab."""
         try:
@@ -151,7 +155,7 @@ class Hub:
                 self._send(tab, {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": "verify_robot", "nearest": None})
                 return
             if kind == "goto":
-                answer = self.twin.goto(msg["x"], msg["y"], path_id(msg.get("id")))
+                answer = self.goto(tab.ws, msg["x"], msg["y"], path_id(msg.get("id")))
                 if answer["t"] == "rejected":  # only the tab that asked hears a no
                     self._send(tab, answer)
             elif kind == "stop":
@@ -175,6 +179,31 @@ class Hub:
         if self._walkable is None or self._walkable[0] != rev:
             self._walkable = (rev, gzip.compress(self.twin.walkable(), 6))
         return self._walkable[1]
+
+    async def serve(self, ws: WebSocket, session_allowed, control_allowed=None) -> None:
+        """Serve an accepted socket, rechecking permission before sending and receiving."""
+        tab = self.join(ws)
+        pump = asyncio.create_task(tab.pump(session_allowed))
+        try:
+            while True:
+                if session_allowed and not session_allowed(ws):
+                    await ws.close(code=4403)
+                    break
+                try:
+                    frame = await asyncio.wait_for(ws.receive(), timeout=0.25)
+                except TimeoutError:
+                    continue
+                if frame["type"] == "websocket.disconnect":
+                    break
+                if session_allowed and not session_allowed(ws):
+                    continue
+                self.hear(tab, frame.get("text"), control_allowed is None or control_allowed(ws))
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            pump.cancel()
+            self.leave(tab)
+            await asyncio.gather(pump, return_exceptions=True)
 
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
@@ -249,24 +278,4 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         if not ctx.trusted(ws.headers) or (ctx.session_allowed and not ctx.session_allowed(ws)):
             await ws.close(code=4403)
             return
-        tab = hub.join(ws)
-        pump = asyncio.create_task(tab.pump(ctx.session_allowed))
-        try:
-            while True:
-                if ctx.session_allowed and not ctx.session_allowed(ws):
-                    await ws.close(code=4403)
-                    break
-                try:
-                    frame = await asyncio.wait_for(ws.receive(), timeout=0.25)
-                except TimeoutError:
-                    continue
-                if frame["type"] == "websocket.disconnect":
-                    break
-                if ctx.session_allowed and not ctx.session_allowed(ws):
-                    continue
-                hub.hear(tab, frame.get("text"), ctx.control_allowed is None or ctx.control_allowed(ws))
-        except (WebSocketDisconnect, RuntimeError):  # RuntimeError: read after the socket was closed for being too slow
-            pass
-        finally:
-            pump.cancel()
-            hub.leave(tab)
+        await hub.serve(ws, ctx.session_allowed, ctx.control_allowed)

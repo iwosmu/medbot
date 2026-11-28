@@ -20,7 +20,7 @@ test("site changes select distinct views of the release and clear the previous c
   const scan = { ...release, reference: false, cloud: { source: "another-building.ply" } };
   assert.equal(displaySiteScan("east-corridor", scan).caption, "Site-specific map");
   assert.equal(state.map.startView, undefined);
-  assert.equal(state.cloud.source, "another-building.ply");
+  assert.equal(state.cloud, null); // the fleet viewer never downloads the points payload
   displaySiteScan("east-corridor", { map: null, cloud: null });
   assert.equal(state.map, null);
   assert.equal(state.cloud, null);

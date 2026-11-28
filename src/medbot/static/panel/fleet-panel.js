@@ -11,6 +11,7 @@ export const fleetHref = "/?site=" + encodeURIComponent(siteId);
 let verified = false;
 let switching = false;
 let scanCaption = "";
+let mapControl = false;
 
 const select = h("select", { "aria-label": "Planning location", disabled: true });
 const description = h("p", { class: "fleet-panel-note" });
@@ -42,6 +43,7 @@ export function createFleetNav() {
 function reflect() {
   const page = document.documentElement;
   page.classList.toggle("fleet-scan-only", !!scanCaption);
+  page.classList.toggle("fleet-map-walk", !!(scanCaption && mapControl && canMove()));
   page.classList.toggle("fleet-view-only", !canMove());
   if (scanCaption) {
     description.textContent = scanCaption;
@@ -50,7 +52,7 @@ function reflect() {
       ? "Station planning twin · robot access verified"
       : "Station planning twin · browsing";
   }
-  station.hidden = !(scanCaption && siteId === primaryId);
+  station.hidden = mapControl || !(scanCaption && siteId === primaryId);
 }
 
 export function markScanOnly(caption) {
@@ -59,7 +61,7 @@ export function markScanOnly(caption) {
 }
 
 export function canMove() {
-  return !switching && (offlineRoom || (verified && !scanCaption && siteId === primaryId));
+  return !switching && (offlineRoom || (verified && (mapControl || (!scanCaption && siteId === primaryId))));
 }
 
 export function canEdit() {
@@ -104,6 +106,7 @@ export async function openFleetSite() {
   if (!site) throw new Error("Unknown fleet location. Open the fleet workspace to select a site.");
   await releaseOtherRobot(siteId, auth);
   verified = auth.robot_id === siteId;
+  mapControl = site.map_control;
   for (const s of fleet.sites)
     select.append(h("option", { value: s.robot_id, text: s.location + " · " + s.name }));
   select.value = siteId;

@@ -16,6 +16,7 @@ Pass pseudonymous mission, robot and correlation IDs. Each row has a stable even
 
 - `drive_commanded.vx/vy/yaw` are signed normalized joystick inputs. They do not measure speed, distance, posture or completed travel.
 - `position_observed.x/y/z` are coordinates from a separately verified source. Specify its frame consistently within a mission. `simulated_position` is a distinct event type, permits synthetic coordinates and must stay labeled in displays.
+- The fleet map simulator records `simulated_goal` with the accepted destination in the selected scan's meter coordinates. While walking, it records `simulated_position` up to twice per second with simulated forward speed `vx` in m/s, lateral speed `vy` in m/s and turn rate `yaw` in rad/s. Arrival or stop records the final stationary position and `simulated_arrived` or `simulated_stopped`. Each of these rows carries the source `map_simulator`.
 - Camera fields `width`, `height`, `frame_count` and `duration_ms` describe what the provider measured. Leave missing measurements null. A camera view request and receipt of a frame are separate observations. Store video externally, with its own access controls. An opaque `correlation_id` can refer to that recording. Keep URLs, audio, transcript text, exact GPS positions, OTPs, phone numbers and credentials outside this schema.
 - `relay_heard` is a gateway observation of the robot watchdog. Physical motion and the presence of a human require their own evidence.
 
@@ -65,8 +66,14 @@ MediaMTX availability changes come from its local status API during authorized c
 
 `await recorder.trials(robot_id, limit=10)` reviews up to 50 recent missions for the authorized robot. Each row contains the mission and robot IDs, UTC start and last-event times, status, event count, joystick request count, explicit stops, saved clips, rejected drive requests, drive timeouts, driver disconnections, and stale relay observations. The recorder queries a local SQLite aggregate and, when configured, a parameterized ClickHouse aggregate using `FINAL` and a 1.2 second remote deadline. Use a gateway database credential with SELECT permission to see archived trials; an insert-only credential supports local review. Local rows include offline observations and take precedence for the same mission. Every result labels its actual source. A Cloud-only mission with no recorded end is shown as unknown. A prior gateway process with a recorded start and no end is shown as interrupted. Missing starts are null. A recorded disconnection or timeout describes the control link. A rejected command is separate from a sample lost from the in-memory telemetry queue. Queue drops are reported at the process level.
 
+For simulated sites, **Activity → Recent trials** also shows map goals accepted by the planner (`map_goals`), destinations reached (`map_arrivals`), simulator stop events (`map_stops`), and goals rejected by the planner (`map_rejections`). Map stops include manual stops, blocked walks and stops after robot access ends. An arrival increments the arrival count. Missions recorded before these events were introduced show zero in each map column. Joystick commands, drive stops and rejected drive commands retain their own counts.
+
 ```sql
-SELECT mission_id, countIf(kind = 'drive_commanded') AS joystick_requests,
+SELECT mission_id, countIf(kind = 'simulated_goal') AS map_goals,
+       countIf(kind = 'simulated_arrived') AS map_arrivals,
+       countIf(kind = 'simulated_stopped') AS map_stops,
+       countIf(kind = 'simulated_goal_rejected') AS map_rejections,
+       countIf(kind = 'drive_commanded') AS joystick_requests,
        countIf(kind = 'stop_commanded') AS stops,
        countIf(kind = 'camera_clip_saved') AS clips,
        countIf(kind = 'drive_rejected') AS rejections,

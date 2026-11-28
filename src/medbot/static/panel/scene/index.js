@@ -177,7 +177,7 @@ export function createScene(container) {
   async function loadMap() {
     const m = state.map;
     rig.reset();
-    lookWanted = m?.scanAssets?.mesh ? "solid" : m?.scanAssets && state.cloud ? "points" : null;
+    lookWanted = null;
     floor.setMap(null);
     note.textContent = m ? "" : (state.scanMessage || "No map. Start medbot with --map, or open /panel?mock=1.");
     refit();
@@ -203,7 +203,10 @@ export function createScene(container) {
   // The twin's mask. Asked again when the twin says its area changed (`walkable_rev`, after a teleport).
   async function loadWalkable() {
     const m = state.map, ask = ++walkableAsk;
-    if (!m || !m.walkable || !floor.ready) return;
+    if (!m || !m.walkable || !floor.ready) {
+      if (floor.ready) { floor.setWalkable(null); requestRender(); }
+      return;
+    }
     let mask;
     try {
       mask = new Uint8Array(await bytesAt(m.walkable));
@@ -315,6 +318,15 @@ export function createScene(container) {
   let lastWalk = 0; // the last frame in which the robot moved over the floor
 
   function onTwin(t) {
+    if (!t?.pose) {
+      shown = from = to = null;
+      walkableRev = undefined;
+      lastV = lastW = 0;
+      marks.setRobot(null);
+      if (robot) robot.object.visible = false;
+      requestRender();
+      return;
+    }
     if (t.walkable_rev !== walkableRev) {
       walkableRev = t.walkable_rev;
       loadWalkable();
@@ -469,6 +481,7 @@ export function createScene(container) {
     on("map", loadMap),
     on("map", loadMesh),
     on("map", loadModel),
+    on("walkable", loadWalkable),
     on("cloud", loadCloud),
     on("twin", onTwin),
     on("online", requestRender),

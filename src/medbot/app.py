@@ -26,6 +26,7 @@ from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .fleet import PRIMARY, Fleet
 from .fleet_scans import mount_scans
 from .fleet_sites import SITES
+from .fleet_twins import mount_site_twins
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
@@ -329,7 +330,8 @@ def create_app(
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     fleet.mount(app)
-    mount_scans(app, fleet.require_app, map_file, maps_dir if maps_dir is not None else Path("maps"))
+    site_floor = mount_scans(app, fleet.require_app, map_file, maps_dir if maps_dir is not None else Path("maps"))
+    ctx.shutdown.append(mount_site_twins(app, fleet, site_floor))
     app.state.fleet = fleet
     app.state.driver = driver
 

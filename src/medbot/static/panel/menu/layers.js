@@ -27,8 +27,10 @@ export function createLayers() {
     document.documentElement.dataset.labels = state.layers.labels === false ? "off" : "on";
     none.hidden = !state.map || !!state.cloud || !!(state.map.scanAssets?.model || state.map.scanAssets?.mesh);
     if (state.map?.scanAssets) {
-      for (const [key, button] of switches) button.hidden = !["cloud", "ceiling", "color"].includes(key);
-      switches.get("cloud").firstChild.textContent = "Scan";
+      for (const [key, button] of switches) {
+        button.hidden = !["cloud", "ceiling", "walkable", "path"].includes(key);
+      }
+      switches.get("cloud").firstChild.textContent = "Building model";
     }
   }
   on("layers", show);

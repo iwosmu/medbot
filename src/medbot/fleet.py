@@ -69,6 +69,10 @@ class Fleet:
     def emit(self, robot_id, kind, **attrs):
         self.recorder.record(self.missions[robot_id], robot_id, kind, **attrs)
 
+    def site_details(self, site):
+        simulated = isinstance(self.drivers[site.robot_id].link, SimulatedLink)
+        return {**site.public(), "simulated": simulated, "map_control": simulated}
+
     def require_app(self, request):
         if not self.trusted(request.headers):
             raise HTTPException(403, "wrong host or origin")
@@ -287,7 +291,7 @@ class Fleet:
             self.require_app(request)
             return {
                 "sites": [
-                    {**s.public(), "mission_id": self.missions[k]}
+                    {**self.site_details(s), "mission_id": self.missions[k]}
                     for k, s in SITES.items()
                 ],
                 "telemetry": self.recorder.status(),
@@ -307,7 +311,7 @@ class Fleet:
                     raise
                 approved, handoff_status = None, "storage unavailable"
             return {
-                "site": site.public(),
+                "site": self.site_details(site),
                 "mission_id": self.missions[robot_id],
                 "control": self.auth.robot_allowed(request, robot_id),
                 "pose": self.drivers[robot_id].link.pose() if site.simulated else None,
@@ -380,7 +384,10 @@ class Fleet:
             self.emit(robot_id, "reference_requested")
             try:
                 started = time.monotonic()
-                result = await partners.search_venue(SITES[robot_id].location)
+                site = SITES[robot_id]
+                result = await partners.search_venue(
+                    site.location, public_pin=(site.latitude, site.longitude)
+                )
                 self.research[robot_id] = result
                 self.emit(
                     robot_id,

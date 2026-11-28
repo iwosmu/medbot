@@ -1,13 +1,18 @@
 """Smoke the actual rehearsal entry point without opening a network listener."""
 
+import json
 import os
 import re
 import runpy
 import secrets
+import sqlite3
+from contextlib import closing
 from pathlib import Path
-from unittest.mock import Mock, patch
+from threading import Event
+from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -88,15 +93,138 @@ def test_busy_preview_port_gets_a_fresh_loopback_listener(monkeypatch):
     assert attempts == [("127.0.0.1", preview["PREFERRED_PORT"]), ("127.0.0.1", 0)]
 
 
+def test_service_preview_replays_earlier_simulated_mission_with_terminal_auth(
+    tmp_path, monkeypatch, capsys
+):
+    preview_app = runpy.run_path(str(PREVIEW))["preview_app"]
+    settings = tmp_path / ".env"
+    settings.write_text(
+        "TAVILY_API_KEY=test-venue\nGEMINI_API_KEY=test-model\n"
+        "CLICKHOUSE_CREATE_TABLE=0\n"
+        "VONAGE_API_SECRET=test-sms\nMEDBOT_MEDIC_PHONE=+12025550142\n"
+        "MEDBOT_STATION_POSE_TOKEN=station-secret\n"
+    )
+    monkeypatch.setitem(preview_app.__globals__, "LOCAL_ENV", settings)
+    state = tmp_path / "persistent"
+    station_db = tmp_path / "station.sqlite3"
+    environment = {
+        "XDG_STATE_HOME": str(state),
+        "MEDBOT_EVENTS_DB": str(station_db),
+        "MEDBOT_CLIPS_DIR": str(tmp_path / "station-clips"),
+        "VONAGE_API_KEY": "test-sms-key",
+    }
+    base = "http://127.0.0.1:18057"
+    password = secrets.token_urlsafe(12)
+    with patch.dict(os.environ, environment, clear=True):
+        first = preview_app(tmp_path / "run-1", password, 18057, services=True)
+        assert os.environ["TAVILY_API_KEY"] == "test-venue"
+        assert os.environ["GEMINI_API_KEY"] == "test-model"
+        assert {
+            "VONAGE_API_SECRET",
+            "VONAGE_API_KEY",
+            "MEDBOT_MEDIC_PHONE",
+            "MEDBOT_CLIPS_DIR",
+            "MEDBOT_STATION_POSE_TOKEN",
+        }.isdisjoint(os.environ)
+        assert all(
+            isinstance(d.link, SimulatedLink)
+            for d in first.state.fleet.drivers.values()
+        )
+        with TestClient(first, base_url=base) as client:
+            assert "verification codes in Terminal" in client.get("/login").text
+            login = client.post(
+                "/api/auth/login", json={"username": "medic", "password": password}
+            )
+            assert login.is_success
+            code = re.search(
+                r"New preview verification code: (\d{6})", capsys.readouterr().out
+            )[1]
+            assert client.post("/api/auth/login/verify", json={"code": code}).is_success
+            status = client.get("/api/fleet/cerber-02/overview").json()
+            assert status["telemetry"]["clickhouse_configured"] is False
+            first_mission = status["mission_id"]
+    spool = state / "medbot" / "preview.sqlite3"
+    assert spool.is_file()
+    with closing(sqlite3.connect(spool)) as db:
+        pending = dict(
+            db.execute(
+                "SELECT event_id, json_extract(body, '$.kind') FROM events "
+                "WHERE mission_id=? AND exported=0",
+                (first_mission,),
+            )
+        )
+    assert {"mission_started", "mission_ended"} <= set(pending.values())
+
+    seen = {}
+    delivered = Event()
+
+    def insert(request):
+        assert request.url.params["query"].startswith("INSERT INTO medbot_fleet_events")
+        for raw in request.content.splitlines():
+            row = json.loads(raw)
+            if row["mission_id"] == first_mission:
+                seen[row["event_id"]] = row["kind"]
+        if seen == pending:
+            delivered.set()
+        return httpx.Response(200)
+
+    with patch.dict(
+        os.environ,
+        {**environment, "CLICKHOUSE_URL": "https://archive.invalid"},
+        clear=True,
+    ):
+        second = preview_app(tmp_path / "run-2", password, 18057, services=True)
+        second.state.fleet.recorder._transport = httpx.MockTransport(insert)
+        with TestClient(second, base_url=base):
+            assert delivered.wait(timeout=4), (
+                "The second launch should replay the first mission."
+            )
+    assert not station_db.exists()
+    assert not (tmp_path / "station-clips").exists()
+
+
+@pytest.mark.parametrize("sms", [False, True])
+@pytest.mark.parametrize("services", [False, True])
+def test_services_cli_enables_partner_access_independently_of_sms(
+    tmp_path, monkeypatch, services, sms
+):
+    main = runpy.run_path(str(PREVIEW))["main"]
+    monkeypatch.syspath_prepend(str(PREVIEW.parent))
+    import prepare_fleet_scan
+
+    monkeypatch.setattr(prepare_fleet_scan, "find_release_capture", lambda: None)
+    account = Mock(return_value=(Mock(username="medic"), "exercise-password"))
+    app = Mock()
+    socket = MagicMock()
+    socket.getsockname.return_value = ("127.0.0.1", 18059)
+    flags = [flag for flag, on in [("--services", services), ("--sms", sms)] if on]
+    monkeypatch.setattr("sys.argv", [str(PREVIEW), *flags])
+    monkeypatch.setattr("uvicorn.Server.run", lambda *args, **kwargs: None)
+    settings = tmp_path / ".env"
+    with patch.dict(
+        main.__globals__,
+        LOCAL_ENV=settings,
+        sms_account=account,
+        open_listener=Mock(return_value=socket),
+        preview_app=app,
+    ):
+        main()
+    app.assert_called_once()
+    assert app.call_args.kwargs["services"] is services
+    if sms:
+        account.assert_called_once_with(settings)
+        assert app.call_args.kwargs["sms_auth"] is account.return_value[0]
+    else:
+        account.assert_not_called()
+        assert app.call_args.kwargs["sms_auth"] is None
+
+
 def test_sms_mode_uses_verify_after_password_and_again_for_selected_robot(
     tmp_path, monkeypatch, capsys
 ):
     import getpass
-    import json
     import sys
     from uuid import uuid4
-
-    import httpx
 
     from medbot.fleet_auth import VonageVerify
 
