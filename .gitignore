@@ -6,3 +6,8 @@ __pycache__/
 .playwright-cli/
 .impeccable/
 medbot.local.toml
+# LiDAR scans and the maps made from them: large, and they show a real place
+scans/
+maps/
+*.ply
+*.pcd
