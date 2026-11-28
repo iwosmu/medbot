@@ -4,8 +4,10 @@ Status: **designed and built on the bench, not on the robot.** Seen end to
 end on a laptop (below). The bridge
 (`onboard/phone_bridge.py`), the watchdog's `--phone-link` and a stand-in phone
 (`scripts/fake-phone-link.py`) run on a laptop on 127.0.0.1. The app's side is
-not built yet: this document is its contract. Nothing here has touched the
-real phone, the Jetson or the motion computer.
+built (`phone/MedbotPhone/Net/PhoneLinkServer.swift`, phone/README.md) and
+tested on the laptop against the real bridge over TCP; it has not run on the
+phone with the cable. Nothing here has touched the real phone, the Jetson or
+the motion computer.
 
 ## Why
 
@@ -287,9 +289,12 @@ The bridge: `tests/test_phone_bridge.py`.
 - ASSUMED: 0.6 m to stop (`--phone-stop-m`), 0.5 s for "fresh", 2 s for
   "running". Not tried on the robot: at 0.3 m/s the robot needs some
   centimetres to stand; how many is not measured.
-- Not done: the app's side (the phone worker's job). The bridge's usbmuxd
-  client was tested against a stand-in usbmuxd written from usbmuxd's source,
-  not against the real one. No cable, no phone, no Jetson was used.
+- The app's side is built and tested on the laptop only
+  (`tests/test_phone_robot_link_app.py`: the real bridge against the app's
+  Swift server over TCP). The bridge's usbmuxd client was tested against a
+  stand-in usbmuxd written from usbmuxd's source, not against the real one. No
+  cable, no phone, no Jetson was used. The app sends `interview` "none" until
+  the interview without connection is built; `person` is always null.
 - Not done: authentication. Anyone who can send to port 43991 on the inner
   network can make the robot hold (at most `--interview-max-s`) or end a leg.
   Bind `--phone-link` to the inner address and use `--phone-from`.
@@ -302,7 +307,9 @@ For a person at the robot. One action per step.
 
 1. Copy `onboard/phone_bridge.py` and `onboard/medbot-phone-bridge.service` to the Jetson.
 2. On the Jetson: `sudo apt install usbmuxd libimobiledevice-utils`.
-3. Unlock the phone.
+3. Unlock the phone. In Settings, switch **Personal Hotspot off**: with it on,
+   the Jetson takes the phone's mobile data as its route and its own control
+   link breaks (seen 2026-11-28). The app warns when it is on.
 4. Plug the phone into the Jetson's USB port with its cable.
 5. On the phone, tap **Trust**, then type the phone's passcode.
 6. On the Jetson: `idevicepair validate`. It must say "SUCCESS".

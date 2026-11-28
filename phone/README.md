@@ -670,6 +670,45 @@ laptop -> {"v":1,"t":"done","map":{"name","version","width_m","height_m","cloud"
 - `tests/test_phonescan.py` compiles `ScanWire.swift` on the laptop and checks
   that medbot takes its header and that it reads medbot's answers.
 
+## The cable to the robot: "medbot phone link v1"
+
+The phone on the robot is plugged into the robot's Jetson with its USB cable.
+The app is a TCP server on **port 47810** (`Net/PhoneLinkServer.swift`) from the
+moment it opens, streaming or not. The Jetson's bridge
+(`onboard/phone_bridge.py`) reaches it through usbmuxd, which connects to the
+phone's own loopback address. A connection from any other address is closed at
+once. The contract, the frames and the setup steps are in
+`docs/phone-robot-link.md`.
+
+- **Personal Hotspot off** when the phone is plugged into the robot. With it
+  on, the Jetson took the phone's mobile data as its route and its control
+  link broke (seen 2026-11-28). The app says so on its state line when the
+  robot is connected and the hotspot serves the cable. Hotspot **on** is only
+  for the cable to the laptop (above).
+- **The app in front, the screen on.** While the robot is connected the app
+  keeps the screen from locking. A locked phone sends nothing; the robot then
+  hears silence.
+- **What it sends**, 10 times a second, also when nothing changed:
+  - `interview`: `none` until the app runs an interview (the interview without
+    connection sets `running`, then `ended` with its reason: `AppModel.interviewNow`).
+  - `ahead`: metres to the nearest thing in the 0.6 m corridor straight ahead,
+    from the 9 sectors of the newest "ahead" report. A sector the phone does not
+    see (under 20 % of its pixels trusted) counts as a thing at 0.12 m: **not
+    seen is not clear**, as in medbot's corridor check. `"clear"` only when
+    every sector is seen and nothing is in the corridor. `"unknown"` when the
+    report is older than 0.5 s, cannot be trusted (covered, tilted, no depth),
+    or tracking is not normal, and while the app does not stream.
+  - `person`: always `null`: the phone has no person detector.
+- **What it reads**: the robot's answer twice a second. The side panel shows
+  "Robot hears the phone: 10/s. It stays: interview." and the like. No answer
+  for 3 s: the app closes the connection and waits for the bridge's next one.
+  A new connection replaces the old one.
+- **Tested on the laptop** (`tests/test_phone_robot_link_app.py`): the app's
+  frame is the contract's example byte for byte; its reader counts bad frames as
+  the bridge does; the real bridge connected to the Swift server over TCP reads
+  10 frames a second and the app reads the bridge's answers. Not tried with the
+  cable, usbmuxd or the Jetson.
+
 ## Mount the phone on the robot
 
 - **Rigid.** The phone must not swing or slide against the robot's body. Any
@@ -835,6 +874,8 @@ robot.
 | `MedbotPhone/Tracking/FrontDistance.swift` | Feeds an ARFrame's depth, intrinsics and pose to `FrontCorridor`. |
 | `MedbotPhone/Net/UDPLink.swift` | UDP sending that never blocks the caller. |
 | `MedbotPhone/Net/ScanUpload.swift` | Send scan to laptop: one TCP upload, each way to the laptop in turn, a time limit on every step. |
+| `MedbotPhone/Wire/PhoneLinkWire.swift` | "medbot phone link v1", the cable to the robot: frames, CRC-32, the reader, "ahead" for the robot. Foundation only. |
+| `MedbotPhone/Net/PhoneLinkServer.swift` | The robot link's TCP server, port 47810, loopback only: state out 10 a second, answers in. |
 | `MedbotPhone/Net/Routes.swift` | The ways to the laptop, best first (cable, wifi, Tailscale); which interface is the cable. Foundation only. |
 | `MedbotPhone/Tracking/Tracking.swift` | The ARKit configuration; tracking state to words. |
 | `MedbotPhone/Tracking/PlaceStore.swift` | The saved place (ARWorldMap) on the phone's disk. |
@@ -856,6 +897,7 @@ robot.
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
 | `Tests/ScanSample/` | Saved scans, the coverage and a real upload, run on the Mac (`tests/test_phone_scandisk.py`). |
 | `Tests/GuideSample/` | The scan guide on floors drawn in characters, run on the Mac (`tests/test_phone_guide.py`). |
+| `Tests/LinkSample/` | The robot link's wire and server, run on the Mac against the bridge (`tests/test_phone_robot_link_app.py`). |
 | `Tests/VideoSample/` | Runs the video path on the Mac against a MediaMTX. |
 | `mediamtx-phone.yml` | A MediaMTX config that takes the phone's picture. |
 | `mac-bridge/` | The laptop's end of the Bonjour link: a Swift command-line tool. |

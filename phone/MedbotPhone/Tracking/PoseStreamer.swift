@@ -16,6 +16,8 @@ nonisolated struct StreamSnapshot: Sendable {
   var frontIsObstacle = false
   /// The last "ahead" report sent: nil when none; its why when it cannot be trusted.
   var ahead: AheadSectors.Report?
+  /// The depth picture's time of that report (systemUptime): for the robot link's "ahead_age".
+  var aheadAt: TimeInterval?
   /// The saved place's id while the pose is in its frame (map relocalized).
   var place: UUID?
   /// The floor's height in the world, from an ARKit plane classified as
@@ -336,6 +338,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.snapshot.frontIsObstacle = reading?.obstacle != nil
       if let report { state.ahead = (report, ts) }
       state.snapshot.ahead = state.ahead?.report
+      state.snapshot.aheadAt = state.ahead?.ts
       let ahead = state.ahead.map { AheadMessage(report: $0.report, age: ProcessInfo.processInfo.systemUptime - $0.ts) }
       let message = PoseMessage(
         seq: state.seq, session: state.session, ts: ts, wall: wall, p: position,

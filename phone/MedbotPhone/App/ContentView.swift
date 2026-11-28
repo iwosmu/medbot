@@ -442,6 +442,9 @@ private struct SidePanel: View {
           Row("Place", placeWords)
           Row("This phone", model.phoneAddress.map { "On wifi, \($0)" } ?? "On no wifi")
         }
+        if let robot = model.robotWords {
+          Row("Robot", robot)
+        }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(12)
