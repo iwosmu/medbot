@@ -123,7 +123,8 @@ def main() -> None:
     if a.announce:
         announcer = Announcer(int(phone.address.rpartition(":")[2]), int(scan.address.rpartition(":")[2]) if scan else None)
         if announcer.start():
-            print(f"medbot: announcing {SERVICE} as \"{announcer.name}\" on the local network", flush=True)
+            cable, tail = announcer.facts
+            print(f"medbot: announcing {SERVICE} as \"{announcer.name}\" on the local network (cable {','.join(cable) or 'none'}, Tailscale {tail or 'none'}; renewed when they change)", flush=True)
     try:
         uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)
     finally:
