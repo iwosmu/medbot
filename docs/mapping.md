@@ -13,9 +13,12 @@ map. medbot shows the map next to the camera.
 as the phone's pose. Then the phone's dot is on the map with no click.
 
 1. Start, wait for "Tracking well", press **Scan for the map**, walk the place.
-2. Press **Save this place**. Do it before the export.
-3. Press **Stop scan**, then **Export scan (PLY)**. Copy the file to the laptop.
-4. `uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply`. No options needed.
+2. Press **Save this place**. Do it before the export or the send.
+3. Press **Stop scan**, then **Send scan to laptop**. medbot, started with
+   `--phone-scan`, makes the map and the page shows it with no restart:
+   section 4, "One button". That is all.
+4. By hand instead: **Export scan (PLY)**, copy the file to the laptop, then
+   `uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply`. No options needed.
 5. In the app, **Load saved place** before each run. docs/position.md has the rest.
 
 **With another app**, as for the first scan:
@@ -186,8 +189,9 @@ the controls too, so STOP stays where it was. Without `--map` the page is
 as before. Move the pointer over the map: the line under it shows that
 place in metres.
 
-- medbot reads the map once, at the start. After you make the map again,
-  start medbot again.
+- medbot reads the `--map` map once, at the start. After you make the map
+  again by hand, start medbot again. A map made from a scan the app sends
+  (below) needs no restart on this page.
 - A map file with a mistake stops medbot at the start, with the reason.
 - The picture must be an 8-bit PNG, not interlaced. A `.pgm` map from ROS
   must be converted first.
@@ -204,6 +208,90 @@ place in metres.
   `toWorld(column, row)`. The robot's and a person's position (#5, #7)
   go on the map through these. The phone's position is drawn this way:
   docs/position.md.
+
+### One button: the scan from the app to the page
+
+```bash
+uv run medbot --map maps/old.yaml --phone-pose 47800 --phone-scan 47801   # --map is optional
+```
+
+In the app: **Stop scan**, then **Send scan to laptop**. The app sends the
+same PLY file that Export writes to medbot's scan port: the pose port + 1
+(the launch argument `-scanPort` sets another). It tries the laptop
+addresses whose acks come first, then the others. Under the button it shows
+the progress, then "Map made: 14.5 × 12.2 m", or the laptop's reason for a
+refusal. The scan stays on the phone; send it again or export it.
+
+medbot then, off the request path:
+
+1. writes the file as `<data dir>/scans/scan-<time>.ply` (medbot chooses the
+   name);
+2. runs `scripts/scan-to-map.py <scan> --cloud -o maps/scan-<time>`
+   (`maps/` under the folder medbot runs in), and makes that map the
+   **current map**, version 1, 2, 3, ...;
+3. puts the phone on it from its `medbot_place`, when the scan was made in a
+   saved place; an operator's "The phone is here" from the old map is
+   dropped;
+4. answers the phone ("done" and the size);
+5. then runs `scripts/scan-to-model.py <scan> --map maps/scan-<time>.yaml`:
+   the clean model beside the map (section 7). The phone does not wait for
+   it.
+
+The drive page asks `/api/scan` every 2 s. When the current map's version
+changes, it fetches the new cells (`/api/scan/map/cells`) and draws the new
+map in place of the old one, with no reload: the phone's marker and the
+robot's (robot.js) go on through `window.medbotMap`, which keeps its object
+and gets the new numbers. A page opened later shows the newest map.
+
+**The panel and its twin keep the map medbot started with.** The twin
+(`twin.Twin`) builds its grid once, and its mask, planner, signal model and
+places hold it; `/api/map` stays the twin's map so the panel's layers agree
+with each other. To see the new map in the panel, start medbot again with
+`--map maps/scan-<time>.yaml`: the cloud and the clean model are beside it.
+
+**Not the solid mesh** (section 6): `scripts/scan-to-mesh.py` needs the
+points' normals, which the app's PLY does not have, and open3d, which is
+not in medbot's environment.
+
+`/api/scan` (behind the same Host/Origin check as every route):
+
+| key | |
+|---|---|
+| `listening` | the TCP address |
+| `state` | `idle`, `receiving`, `checking`, `making` (the map), `modelling` (the clean model) |
+| `received`, `of` | bytes so far, while receiving |
+| `last` | the last upload's end: `done` with `map` and `model`, `failed` or `refused` with `why` |
+| `map` | the current map's facts as `/api/map` gives them, plus `version`; `null` before the first |
+
+**What medbot takes, and what it refuses.** The port is open to the
+network, so the listener (`src/medbot/phonescan.py`) trusts nothing:
+
+- Only from an address that sent a valid pose in the last 5 s, and only
+  for the session that address sends now and medbot follows (`--phone-pose`
+  is needed). Anyone else gets a refusal and nothing more.
+- One upload at a time, from the first byte to the end of the model.
+- At most 300 MB, counted while reading; the header within 10 s, no pause
+  over 20 s, the whole upload within 15 minutes, each script within 300 s.
+- The file is checked before anything reads it: the app's own format only
+  (binary little-endian, float x y z, the app's header comment, the length
+  the header says, finite points within 1 km). A file that fails is
+  deleted. Nothing in it is run.
+
+The wire, "medbot phone scan v1", is in phone/README.md.
+
+Timings, laptop only (`tests/room.py`'s generated room as the fake phone
+sends it, 362,364 points, 4.3 MB, over 127.0.0.1): received and checked in
+0.01 s, map made 0.17 s later, the page showed it 1.7 s after that (it asks
+every 2 s).
+
+With the real phone (2026-11-28, iPhone 16 Pro Max on the robot's wifi, a
+45 s scan of a small area, saved place first): 552,462 points, 6.6 MB.
+From the press to "received" 3.96 s (about 13 Mbit/s), map made 0.31 s
+later, "Map made: 9.3 × 13.6 m" on the phone 4.27 s after the press, the
+drive page showed the new map 1.8 s after that, with no reload, and the
+phone's marker was "placed by itself from the saved place" at once. The
+clean model failed on that scan ("no wall found": the area had no wall
+the scan saw up to 2 m); the map was not affected.
 
 ## 5. The point cloud for the 3D panel
 
@@ -619,6 +707,11 @@ a 10 s orbit come in under 16.7 ms.
   its door, its cabinet and its floor against its known shape.
 
 ## Limits
+
+- **The panel shows a map sent from the phone after a restart only** (its
+  twin's grid is built once). The drive page shows it at once.
+- **Maps made from the phone pile up** in `maps/` and the scans in
+  `<data dir>/scans/`, one set for each send. Nothing deletes them.
 
 - **Which end is up is not detected.** A floor and a ceiling look the same
   to the script. It takes the positive end of the up axis as up, as scan

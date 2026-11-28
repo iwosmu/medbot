@@ -16,28 +16,37 @@
 
 (async () => {
   const el = (id) => document.getElementById(id);
-  let map;
-  try {
-    const r = await fetch("/api/map");
-    if (!r.ok) return;
-    map = (await r.json()).map;
-  } catch { return; }
-  if (!map) return;
+  const ASK_SCAN_MS = 2000;
 
-  const { width, height, resolution, origin } = map;
+  // The map to show: the newest made from a phone scan (/api/scan, with --phone-scan),
+  // else the one medbot started with (/api/map, --map). null when there is none.
+  async function fetchMap() {
+    let map = null;
+    try {
+      const r = await fetch("/api/scan");
+      if (r.ok) map = ((await r.json()).scan || {}).map || null;
+    } catch { /* an older medbot: no scans */ }
+    try {
+      if (!map) {
+        const r = await fetch("/api/map");
+        if (!r.ok) return null;
+        map = (await r.json()).map;
+      }
+      if (!map) return null;
+      // The server has sorted each cell as map_server does: 2 in the way, 1 floor seen,
+      // 0 not seen. The page does not read the picture's pixels itself: some browsers
+      // add noise to that, and the grey for "not seen" is close to a threshold.
+      const r = await fetch(map.cells);
+      if (!r.ok) return null;
+      const kind = new Uint8Array(await r.arrayBuffer());
+      return kind.length === map.width * map.height ? { map, kind } : null;
+    } catch { return null; }
+  }
+
+  let map, kind, width, height, resolution, origin, facts = "";
   const toPixel = (x, y) => [(x - origin[0]) / resolution, height - (y - origin[1]) / resolution];
   const toWorld = (c, r) => [origin[0] + c * resolution, origin[1] + (height - r) * resolution];
 
-  // The server has sorted each cell as map_server does: 2 in the way, 1 floor seen,
-  // 0 not seen. The page does not read the picture's pixels itself: some browsers
-  // add noise to that, and the grey for "not seen" is close to a threshold.
-  let kind;
-  try {
-    const r = await fetch(map.cells);
-    if (!r.ok) return;
-    kind = new Uint8Array(await r.arrayBuffer());
-  } catch { return; }
-  if (kind.length !== width * height) return;
   const canvas = el("map-canvas");
   const ctx = canvas.getContext("2d");
   const css = getComputedStyle(document.documentElement);
@@ -50,6 +59,7 @@
   // than the map, several cells share one dot: a wall among them wins, then floor.
   // So a wall one cell thick does not vanish on a small screen.
   function paint() {
+    if (!kind) return;
     const box = canvas.getBoundingClientRect();
     const w = Math.max(1, Math.min(width, Math.round(box.width * devicePixelRatio)));
     const h = Math.max(1, Math.min(height, Math.round((w * height) / width)));
@@ -69,39 +79,74 @@
     canvas.dataset.painted = "1";
   }
 
-  // The box keeps a shape near the camera's; a long thin map sits inside it whole.
-  const ratio = width / height;
   const section = el("map");
   const main = section.parentElement;
-  main.style.setProperty("--map-ratio", ratio);
-  main.style.setProperty("--map-shape", Math.min(1.6, Math.max(0.7, ratio)));
 
-  // A scale bar: a round length, at most a quarter of the map's width.
-  const metres = width * resolution;
-  const bar = [50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1].find((m) => m <= metres / 4) || 0.1;
-  el("map-scale").style.width = "calc(" + (100 * bar) / metres + "% - 2px)";
-  el("map-scale").dataset.label = bar >= 1 ? bar + " m" : bar * 100 + " cm";
+  // Draw a map: the first, or a new one from the phone in place of the old (same canvas, same marks).
+  function show(next) {
+    ({ map, kind } = next);
+    ({ width, height, resolution, origin } = map);
 
-  const size = metres.toFixed(1) + " × " + (height * resolution).toFixed(1) + " m";
-  const cell = resolution >= 1 ? resolution + " m" : +(resolution * 100).toFixed(1) + " cm";
-  const facts = [map.name, size, cell + " cells"].join("  ·  ");
-  el("map-facts").textContent = facts;
+    // The box keeps a shape near the camera's; a long thin map sits inside it whole.
+    const ratio = width / height;
+    main.style.setProperty("--map-ratio", ratio);
+    main.style.setProperty("--map-shape", Math.min(1.6, Math.max(0.7, ratio)));
+
+    // A scale bar: a round length, at most a quarter of the map's width.
+    const metres = width * resolution;
+    const bar = [50, 20, 10, 5, 2, 1, 0.5, 0.2, 0.1].find((m) => m <= metres / 4) || 0.1;
+    el("map-scale").style.width = "calc(" + (100 * bar) / metres + "% - 2px)";
+    el("map-scale").dataset.label = bar >= 1 ? bar + " m" : bar * 100 + " cm";
+
+    const size = metres.toFixed(1) + " × " + (height * resolution).toFixed(1) + " m";
+    const cell = resolution >= 1 ? resolution + " m" : +(resolution * 100).toFixed(1) + " cm";
+    facts = [map.name, size, cell + " cells"].join("  ·  ");
+    el("map-facts").textContent = facts;
+
+    main.classList.add("has-map");
+    section.hidden = false;
+    delete canvas.dataset.painted;
+    paint();
+    // In place: showPhone holds this object.
+    window.medbotMap = Object.assign(window.medbotMap || {}, { name: map.name, version: map.version || 0, width, height, resolution, origin, toPixel, toWorld, canvas });
+    window.dispatchEvent(new CustomEvent("medbot-map"));
+  }
 
   // Under the pointer: where that is, in the map's metres.
   const sign = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
   canvas.addEventListener("pointermove", (e) => {
+    if (!map) return;
     const box = canvas.getBoundingClientRect();
     const [x, y] = toWorld(((e.clientX - box.left) / box.width) * width, ((e.clientY - box.top) / box.height) * height);
     el("map-facts").textContent = facts + "  ·  x " + sign(x) + " m, y " + sign(y) + " m";
   });
   canvas.addEventListener("pointerleave", () => { el("map-facts").textContent = facts; });
-
-  main.classList.add("has-map");
-  section.hidden = false;
-  paint();
   new ResizeObserver(paint).observe(canvas);
-  window.medbotMap = { name: map.name, width, height, resolution, origin, toPixel, toWorld, canvas };
-  showPhone(window.medbotMap, section);
+
+  let phoneShown = false;
+  const first = await fetchMap();
+  if (first) { show(first); phoneShown = true; showPhone(window.medbotMap, section); }
+
+  // A map made from the phone's scan (--phone-scan): /api/scan's version goes up, and the
+  // page draws the new map with no reload. Without --phone-scan, one question and no more.
+  async function watch() {
+    try {
+      const r = await fetch("/api/scan");
+      if (!r.ok) return;
+      const scan = (await r.json()).scan;
+      if (!scan) return;
+      const version = scan.map ? scan.map.version : 0;
+      if (version && version !== (map && map.version)) {
+        const next = await fetchMap();
+        if (next) {
+          show(next);
+          if (!phoneShown) { phoneShown = true; showPhone(window.medbotMap, section); }
+        }
+      }
+    } catch { /* medbot restarts: ask again */ }
+    setTimeout(watch, ASK_SCAN_MS);
+  }
+  watch();
 })();
 
 // The phone's position on the map. Only when medbot runs with --phone-pose: without
@@ -354,6 +399,12 @@ async function showPhone(map, section) {
       if (r.ok && body.phone) take(body.phone);
       else note = { text: "Not changed: " + (body.detail || "the server answered " + r.status), until: performance.now() + 5000 };
     } catch { note = { text: "Not changed: medbot does not answer.", until: performance.now() + 5000 }; }
+  });
+
+  // A new map from the phone's scan (see above): its own cells, and the trail was drawn on the old one.
+  window.addEventListener("medbot-map", () => {
+    marks.setAttribute("viewBox", "0 0 " + map.width + " " + map.height);
+    trail = []; shown = null; drawTrail();
   });
 
   take(first);
