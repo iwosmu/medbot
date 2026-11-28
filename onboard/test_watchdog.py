@@ -294,11 +294,15 @@ class ProbeTest(Rig):
         self.silence(2.0)
         fwd = triples(self.out())
         self.assertEqual(set(fwd), {(0.2, 0.0, 0.0), (0.0, 0.0, 0.0)})  # the walk, then the stop
-        self.silence(4.0)
+        looked = len([t for t in fwd if t != (0.0, 0.0, 0.0)])
+        self.assertTrue(19 <= looked <= 21)
+        self.silence(6.0)
         back = [t for t in triples(self.out()) if t != (0.0, 0.0, 0.0)]
         self.assertEqual(set(back), {(-0.2, 0.0, 0.0)})
-        self.assertEqual(len(back), len([t for t in fwd if t != (0.0, 0.0, 0.0)]))
-        self.assertTrue(19 <= len(back) <= 21)
+        # A real robot walks less far backwards than forwards. So it does not stop where the
+        # look started: it goes on back along the older record, until the link or the record's end.
+        self.assertGreater(len(back), looked)
+        self.assertEqual(len(self.dog.record), 0)
         self.assertEqual(self.dog.state, wd.WAIT)
 
     def test_finding_the_link_ends_it(self):

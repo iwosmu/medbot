@@ -111,13 +111,11 @@ class Watchdog:
         self.state = DRIVE
         self.beat = 0  # the last heartbeat passed on; the watchdog's own continue from it
         self.lost_at = None  # when the stop for a lost link went out
-        self.todo = 0  # samples still to walk back
         self.stepped_at = None  # the watchdog's own last velocity
         self.arrivals = collections.deque()  # when the client was heard since the link was lost
         self.probe = None  # looking for connection: the (vx, vy, yaw) to walk with
         self.probe_until = None
         self.probe_lost = False  # the link went silent during this look
-        self.probe_samples = 0
         self.client = None
         self.heard_at = None  # last datagram from the client
         self.axes = {VX: 0.0, VY: 0.0, YAW: 0.0}  # the velocities last passed on
@@ -232,7 +230,7 @@ class Watchdog:
             if self.moving and self.heard_at is not None and now - self.heard_at > self.timeout_s:
                 self.stop("nothing from %s for %.0f ms while walking" % (self.client, (now - self.heard_at) * 1000))
                 if self.walk_back and self.record:
-                    self._lose_the_link(now, len(self.record))
+                    self._lose_the_link(now)
             self._sample(now)
         elif self.state == BACK:
             self._walk_back(now)
@@ -255,7 +253,6 @@ class Watchdog:
         self.probe = speeds
         self.probe_until = now + seconds
         self.probe_lost = False
-        self.probe_samples = 0
         self.stepped_at = None
         return True
 
@@ -265,20 +262,20 @@ class Watchdog:
             self.arrivals.clear()
         if now >= self.probe_until - 1e-6:
             if self.probe_lost:
+                # Back along the look and, if the link is still not there, on along the older
+                # record: a robot walks less far backwards than forwards (seen in simulation).
                 self.stop("no link where the robot looked: walking back")
-                self._lose_the_link(now, self.probe_samples)
+                self._lose_the_link(now)
             else:
                 self.stop("the time to look is up, the link never went")
                 self.state = DRIVE
         elif self.stepped_at is None or now - self.stepped_at >= RECORD_STEP_S - 1e-6:
             self._drive(*self.probe)
             self.record.append(self.probe)
-            self.probe_samples += 1
 
-    def _lose_the_link(self, now, samples):
+    def _lose_the_link(self, now):
         self.state = BACK
         self.lost_at = now
-        self.todo = samples
         self.stepped_at = None
         self.arrivals.clear()
 
@@ -287,12 +284,11 @@ class Watchdog:
             return  # a short loss heals by itself
         if self.stepped_at is not None and now - self.stepped_at < RECORD_STEP_S - 1e-6:
             return
-        if self.todo == 0 or not self.record:
+        if not self.record:
             self.stop("walked back all of the record, still no link")
             self.state = WAIT
             return
         vx, vy, yaw = self.record.pop()  # the newest first, each sign flipped
-        self.todo -= 1
         self._drive(-vx, -vy, -yaw)
 
     def _sample(self, now):
