@@ -14,7 +14,8 @@ from typing import Callable
 
 import numpy as np
 
-from .explore import Mission, Scan
+from .explore import GrowingMap, Mission, Scan
+from .floor import FloorMap
 from .planner import Point
 from .pose import Pose2D
 
@@ -24,6 +25,16 @@ class World:
         """`walls`: True where a wall is; row 0 is the top row, as in a floor map."""
         self.walls, self.resolution, self.origin = walls, resolution, origin
         self.people = list(people)
+
+    @classmethod
+    def from_floor_map(cls, floor: FloorMap, people: list[Point] | tuple = ()) -> World:
+        """Use an existing floor map (e.g. from scripts/scan-to-map.py) as the hidden world."""
+        return cls(~floor.floor, floor.resolution, floor.origin, people)
+
+    def empty_grid(self, resolution: float | None = None) -> GrowingMap:
+        """An empty GrowingMap covering this world's extent and origin."""
+        res = self.resolution if resolution is None else resolution
+        return GrowingMap(self.walls.shape[1] * self.resolution, self.walls.shape[0] * self.resolution, res, self.origin)
 
     def _wall(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
         cols = np.floor((xs - self.origin[0]) / self.resolution).astype(int)
@@ -79,7 +90,7 @@ def run(
     mission: Mission,
     start: Pose2D,
     *,
-    detect_range: float = 3.0,  # how far the camera tells a person from the room
+    detect_range: float | None = None,  # how far the camera tells a person from the room; None = mission.detect_range (or 3 m)
     replan_m: float = 1.0,  # ask the mission again after this much walking: the map has grown
     scan_every_m: float = 0.3,
     limit_s: float = 7200.0,
@@ -87,11 +98,12 @@ def run(
 ) -> Run:
     """Walk a mission to its end in the simulated world. Time is counted, not waited for."""
     pose, t = start, 0.0
+    cam_range = detect_range if detect_range is not None else (mission.detect_range if mission.detect_range is not None else 3.0)
 
     def look() -> None:
         mission.sense(pose, world.scan(pose, max_range=mission.sensor_range), t)
         for x, y in world.people:
-            if world.sees(pose, x, y, detect_range):
+            if world.sees(pose, x, y, cam_range):
                 mission.person_seen(x, y, 1.0, t)
         if on_look:
             on_look(pose, t)
@@ -115,6 +127,8 @@ def run(
             if since_scan >= scan_every_m:
                 look()
                 since_scan = 0.0
+                if mission.found and mission.return_when_found and mission.phase.value == "explore":
+                    break
             if walked >= replan_m:
                 break
         t += mission.stop_s if walked < replan_m else 0.0  # it stopped at the goal to look

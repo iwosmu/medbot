@@ -29,6 +29,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from . import draw
 from .floor import FloorMap
 from .planner import GridPlanner, Planner, Point
 from .pose import Pose2D
@@ -52,6 +53,7 @@ class GrowingMap:
         self.resolution = resolution
         self.origin = origin
         self.cells = np.zeros((round(height_m / resolution), round(width_m / resolution)), dtype=np.uint8)
+        self.searched = np.zeros(self.cells.shape, dtype=bool)  # True where the person sensor looked with line of sight
 
     # --- the frame: metres, x right, y up; row 0 is the top, as in FloorMap ----------------
 
@@ -82,10 +84,25 @@ class GrowingMap:
     def seen_m2(self) -> float:
         return float((self.cells == FLOOR).sum()) * self.resolution**2
 
+    @property
+    def searched_m2(self) -> float:
+        """Floor area looked over within the person sensor's reach, in square metres."""
+        return float(((self.cells == FLOOR) & self.searched).sum()) * self.resolution**2
+
+    @property
+    def seen_fraction(self) -> float:
+        """Part of the map grid seen so far (floor or wall): 0 at the start, up to 1."""
+        return float((self.cells != UNKNOWN).mean()) if self.cells.size else 0.0
+
     # --- sensing ---------------------------------------------------------------------------
 
-    def integrate(self, pose: Pose2D, scan: Scan) -> None:
-        """Mark what one scan from `pose` saw. A wall, once seen, stays a wall."""
+    def integrate(self, pose: Pose2D, scan: Scan, *, look_range: float | None = None) -> None:
+        """Mark what one scan from `pose` saw. A wall, once seen, stays a wall.
+
+        `look_range`: how far the camera tells a person from the room. Floor past that
+        distance is still mapped for walking, but stays unsearched so the robot keeps going
+        until the camera has looked at it too. None means the whole scan counts as searched.
+        """
         angles = pose.yaw + scan.angles
         reach = np.minimum(scan.ranges, scan.max_range)
         along = np.arange(0.0, scan.max_range, self.resolution / 2)
@@ -97,6 +114,11 @@ class GrowingMap:
         rows, cols = rows[ok], cols[ok]
         not_seen = self.cells[rows, cols] == UNKNOWN
         self.cells[rows[not_seen], cols[not_seen]] = FLOOR
+        look = reach if look_range is None else np.minimum(reach, look_range)
+        checked = along[None, :] < look[:, None] - 1e-9
+        c_rows, c_cols = self._rows_cols(xs[checked], ys[checked])
+        c_ok = self._inside(c_rows, c_cols)
+        self.searched[c_rows[c_ok], c_cols[c_ok]] = True
         hit = scan.ranges < scan.max_range - 1e-9
         rows, cols = self._rows_cols(pose.x + scan.ranges[hit] * np.cos(angles[hit]), pose.y + scan.ranges[hit] * np.sin(angles[hit]))
         ok = self._inside(rows, cols)
@@ -104,11 +126,15 @@ class GrowingMap:
 
     # --- frontiers -------------------------------------------------------------------------
 
+    def _to_see(self) -> np.ndarray:
+        """Cells not mapped yet, or mapped as floor but not looked over for a person yet."""
+        return (self.cells == UNKNOWN) | ((self.cells == FLOOR) & ~self.searched)
+
     def frontier_cells(self) -> np.ndarray:
-        """True for floor cells with a not-seen cell above, below, left or right."""
-        unknown = np.pad(self.cells == UNKNOWN, 1)  # beyond the grid's edge there is nothing to see
-        beside = unknown[:-2, 1:-1] | unknown[2:, 1:-1] | unknown[1:-1, :-2] | unknown[1:-1, 2:]
-        return (self.cells == FLOOR) & beside
+        """True for searched floor cells next to not-seen or not-yet-searched cells."""
+        to_see = np.pad(self._to_see(), 1)  # beyond the grid's edge there is nothing to see
+        beside = to_see[:-2, 1:-1] | to_see[2:, 1:-1] | to_see[1:-1, :-2] | to_see[1:-1, 2:]
+        return (self.cells == FLOOR) & self.searched & beside
 
     def frontiers(self, min_cells: int = 3) -> list[list[Point]]:
         """Frontier cells in connected groups, as map points. Groups of fewer than `min_cells` are specks, left out."""
@@ -130,7 +156,7 @@ class GrowingMap:
         return groups
 
     def visible_unknown_m2(self, x: float, y: float, max_range: float, rays: int = 120) -> float:
-        """Not-seen area a sensor at this point would look into: rays stop at walls, not-seen cells let them through."""
+        """Not-seen (or not yet searched) area a sensor at this point would look into: rays stop at walls."""
         angles = np.linspace(-math.pi, math.pi, rays, endpoint=False)
         along = np.arange(0.0, max_range, self.resolution / 2)
         xs, ys = x + along[None, :] * np.cos(angles)[:, None], y + along[None, :] * np.sin(angles)[:, None]
@@ -138,9 +164,14 @@ class GrowingMap:
         inside = self._inside(rows, cols)
         state = np.full(rows.shape, WALL, dtype=np.uint8)  # off the grid ends a ray like a wall
         state[inside] = self.cells[rows[inside], cols[inside]]
+        to_see_grid = self._to_see()
+        to_see = np.zeros(rows.shape, dtype=bool)
+        to_see[inside] = to_see_grid[rows[inside], cols[inside]]
         open_ = np.cumsum(state == WALL, axis=1) == 0
-        seen = open_ & (state == UNKNOWN)
-        return len(set(zip(rows[seen].tolist(), cols[seen].tolist()))) * self.resolution**2
+        seen = open_ & to_see
+        if not seen.any():
+            return 0.0
+        return float(np.unique(rows[seen] * self.cells.shape[1] + cols[seen]).size) * self.resolution**2
 
     # --- saving ----------------------------------------------------------------------------
 
@@ -205,10 +236,11 @@ class Mission:
         budget_s: float = 300.0,
         speed: float = 0.3,  # m/s, to turn metres into seconds
         sensor_range: float = 4.0,
+        detect_range: float | None = 3.0,  # how far the camera tells a person from the room; None = same as sensor_range
         return_when_found: bool = True,
         nearest_first: bool = False,  # the baseline: always the nearest frontier
         reach_m: float = 1.0,  # how far from a frontier cell the robot may stand to look at it
-        min_gain_m2: float = 0.3,  # less new area than this is not worth a walk
+        min_gain_m2: float = 0.2,  # less new area than this is not worth a walk
         stop_s: float = 3.0,  # time each stop costs, on top of the walking
         home_margin: float = 1.3,  # the way back is taken as this much longer than planned
         home_spare_s: float = 5.0,
@@ -216,6 +248,7 @@ class Mission:
         self.grid, self.home = grid, home
         self.planner: Planner = planner or GridPlanner()
         self.budget_s, self.speed, self.sensor_range = budget_s, speed, sensor_range
+        self.detect_range = detect_range
         self.return_when_found, self.nearest_first = return_when_found, nearest_first
         self.reach_m, self.min_gain_m2, self.stop_s = reach_m, min_gain_m2, stop_s
         self.home_margin, self.home_spare_s = home_margin, home_spare_s
@@ -228,13 +261,17 @@ class Mission:
         self._t0: float | None = None
         self._now = 0.0
 
+    @property
+    def _look_range(self) -> float:
+        return self.sensor_range if self.detect_range is None else min(self.sensor_range, self.detect_range)
+
     # --- what the robot tells the mission --------------------------------------------------
 
     def sense(self, pose: Pose2D, scan: Scan, t: float) -> None:
         if self._t0 is None:
             self._t0 = t
         self._now = t
-        self.grid.integrate(pose, scan)
+        self.grid.integrate(pose, scan, look_range=self.detect_range)
         if self.track:
             self.walked_m += math.dist(self.track[-1], (pose.x, pose.y))
         self.track.append((pose.x, pose.y))
@@ -297,9 +334,11 @@ class Mission:
         """The frontier to look at next, as the point to stand on. None when none is worth a walk."""
         grid = self.grid
         allowed, _ = self.planner.allowed(grid.floor_map())
-        start = self._onto_allowed(allowed, grid.cell(pose.x, pose.y))
+        snap = max(5, int(math.ceil(0.5 / grid.resolution)))
+        start = self._onto_allowed(allowed, grid.cell(pose.x, pose.y), reach=snap)
         dist = distances(allowed, start, grid.resolution) if start else np.full(allowed.shape, np.inf)
         reach = int(math.ceil(self.reach_m / grid.resolution))
+        look_range = self._look_range
         best, best_score, not_reached = None, -math.inf, []
         for group in grid.frontiers():
             for fx, fy in group[:: max(1, int(0.5 / grid.resolution))]:  # one in every half metre of frontier
@@ -313,7 +352,7 @@ class Mission:
                 if math.dist((x, y), (pose.x, pose.y)) < 0.25:
                     self._given_up.append((fx, fy))  # it stands there and still cannot see past this edge
                     continue
-                gain = grid.visible_unknown_m2(x, y, self.sensor_range)
+                gain = grid.visible_unknown_m2(x, y, look_range)
                 if gain < self.min_gain_m2:
                     continue
                 metres = float(dist[stand])
@@ -367,6 +406,8 @@ class Mission:
             "time_s": round(self.time_s, 1),
             "walked_m": round(self.walked_m, 2),
             "seen_m2": round(self.grid.seen_m2, 2),
+            "searched_m2": round(self.grid.searched_m2, 2),
+            "seen_fraction": round(self.grid.seen_fraction, 3),
             "home": [self.home[0], self.home[1]],
             "not_reached": [[round(x, 2), round(y, 2)] for x, y in thin],
             "track": [[round(x, 2), round(y, 2)] for x, y in self.track],
@@ -377,3 +418,37 @@ class Mission:
                 "height": int(self.grid.cells.shape[0]),
             },
         }
+
+
+def draw_mission(
+    mission: Mission,
+    *,
+    planner: GridPlanner | None = None,
+    scale: int = 4,
+    note: str = "",
+) -> Image.Image:
+    """A picture of the grown map, the route and any person found, drawn with nav.draw."""
+    floor = mission.grid.floor_map()
+    use_planner = planner if planner is not None else (mission.planner if isinstance(mission.planner, GridPlanner) else None)
+    allowed = use_planner.allowed(floor)[0] if use_planner is not None else None
+    report = mission.report()
+    marks: list[tuple[str, tuple[int, int, int], tuple[float, float]]] = [("start", draw.BELIEVED, mission.home)]
+    for p in mission.found:
+        marks.append((f"person ({p.t_s:.0f} s)", draw.TRUE, (p.x, p.y)))
+    for pt in report["not_reached"]:
+        marks.append(("not reached", (200, 120, 0), (pt[0], pt[1])))
+    found_text = f"{len(mission.found)} person found" if mission.found else "nobody found"
+    title = [
+        f"explore: {mission.phase.value} ({mission.reason})" if mission.reason else f"explore: {mission.phase.value}",
+        f"walked {mission.walked_m:.1f} m in {mission.time_s:.0f} s, seen {mission.grid.seen_m2:.1f} m2 ({mission.grid.seen_fraction:.0%} of grid), {found_text}",
+    ]
+    if note:
+        title.append(note)
+    return draw.render(
+        floor,
+        allowed=allowed,
+        lines=[("route", draw.PLAN, list(mission.track))],
+        marks=marks,
+        title=title,
+        scale=scale,
+    )
