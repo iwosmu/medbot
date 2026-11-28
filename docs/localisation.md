@@ -60,19 +60,33 @@ Result with the default seed (7):
 |---|---|---|---|---|---|
 | any | odometry only | 1.20 m | 2.57 m | 2.57 m | 8.1 deg |
 | calibrated | odometry + tags | 0.10 m | 0.44 m | 0.44 m | 1.7 deg |
-| not calibrated | odometry + tags | 0.24 m | 0.44 m | 0.43 m | 3.5 deg |
+| not calibrated (a lucky guess) | odometry + tags | 0.24 m | 0.44 m | 0.43 m | 3.5 deg |
+| bad lens guess | odometry + tags | 0.54 m | 0.75 m | 0.70 m | 4.7 deg |
 
 443 pictures, 199 tags found, 97 of them too small and 10 blurred, 91 fixes
-used, 1 rejected. The largest error is at the end of the walk: the last 8 m
-are an open hall with no wall near enough for a tag. The filter's own sigma
-grows there too. The true error was inside 3 sigma for 100 % of the walk
-(calibrated) and 99 % (not calibrated).
+used, 1 rejected (calibrated). The largest error is at the end of the walk:
+the last 8 m are an open hall with no wall near enough for a tag. The
+filter's own sigma grows there too.
 
-"Calibrated" means: lens numbers within 0.5 % of the true ones, the mount
-within 1 cm and 0.6 degrees. "Not calibrated" means: a guessed 70 degree lens
-with no distortion (the true one has strong distortion and is 4 % off), and
-the default mount (2 cm, 1 cm and 3 degrees off). Other seeds (1, 2) gave
-0.10 to 0.11 m calibrated and 0.16 to 0.19 m not calibrated.
+The three cases:
+
+- **Calibrated**: lens numbers within 0.5 % of the true ones, the mount
+  within 1 cm and 0.6 degrees. The true error was inside 3 sigma for 100 %
+  of the walk.
+- **Not calibrated**: the guessed 70 degree lens with no distortion, and the
+  default mount (2 cm, 1 cm and 3 degrees off). The simulated lens has strong
+  distortion, and its focal length happens to be only 4 % from the guess.
+  Inside 3 sigma for 99 % of the walk. **This is a lucky guess.**
+- **Bad lens guess**: a 95 degree guess, 33 % off in focal length. Every
+  distance to a tag is a third too short. The filter is told 10 %, so it is
+  too sure: the true error was inside 3 sigma for only 53 % of the walk. For
+  the first 30 s it was worse than odometry alone. Over the whole walk it
+  was still better (0.54 m against 1.20 m), because the error of a fix stays
+  bounded and odometry's does not.
+
+The real lens is not known, so the real "not calibrated" case can be either
+of the last two. Calibrate before trusting the pose. Other seeds (1, 2) gave
+0.10 to 0.11 m calibrated and 0.16 to 0.19 m with the lucky guess.
 
 Options: `--seed`, `--waypoints 1.0,2.0 4.0,2.0`, `--tags <tag map>`,
 `--spacing`, `--map`, `--fps`, `--bitrate`, `--out`.
@@ -105,7 +119,7 @@ est = loc.estimate()
 | `sources` | what fed it in the last 5 s, e.g. `("arkit", "tags")` |
 | `last_fix_stamp`, `last_fix_tag`, `distance_since_fix` | the last tag fix, and metres walked on odometry alone since |
 | `fixes_accepted`, `fixes_rejected`, `rejected_in_a_row` | counts |
-| `lost` | 5 fixes in a row disagreed with the pose. Stop walking by yourself and ask the operator |
+| `lost` | 5 or more fixes in a row, over at least 1.5 s, disagreed with the pose. Stop walking by yourself and ask the operator. One tag that is wrong in the tag map can cause this too: `loc.filter.rejections` shows which tag |
 
 Rules of the interface:
 
@@ -118,7 +132,8 @@ Rules of the interface:
   (ARKit) uses `increment_between(pose_before, pose_now, stamp, "arkit")`.
   Only the step is used, so the source's own frame need not be the map.
 - **One clock.** Odometry stamps and picture stamps must be on the same
-  clock. `stream.frames()` uses `time.time()` minus a guessed delay.
+  clock, the laptop's. `stream.frames()` uses `time.time()` minus a guessed
+  delay; `frames(url, clock=time.monotonic)` changes the clock.
 - **One source at a time.** Two sources at once would count every step
   twice. `SourcePicker` lets through the first live source in its order.
 - **It works with odometry only.** Give a start pose; the uncertainty grows
@@ -147,6 +162,26 @@ squared, and under 0.3 `SourcePicker` falls back to the next source.
 The phone's pose is the phone's, not the body centre's. When the robot turns,
 a phone 0.2 m ahead of the centre moves sideways. Whoever makes the ARKit
 increments must move the pose to the robot's origin first.
+
+**With `medbot.nav`** (branch 7-autonomy-bench, read on 2026-11-28, not
+imported here). Its `Pose2D` has the same frames and units as this package:
+metres, radians, body x forward and y left, map x right and y up. Its
+`PoseSample.at` is `time.monotonic()`, so read the camera with
+`clock=time.monotonic`. A sample becomes an increment like this:
+
+```python
+from medbot.localize.fusion import Stepper
+step = Stepper("arkit")                      # one per source
+s = source.latest()                          # a medbot.nav PoseSample
+inc = step(s.pose.x, s.pose.y, s.pose.yaw, s.at, ok=s.ok, frame=s.frame)
+if inc is not None:
+    loc.odometry(inc)
+```
+
+`Stepper` gives no increment for the first pose, and none across a change
+of `frame` (a new ARKit session has a new origin). `ok=False` gives
+`trust` 0.1, and `SourcePicker` then falls back to the next source.
+`MapAnchor` is not needed on this path: the filter holds the map pose.
 
 ## How a tag becomes a fix
 
@@ -291,6 +326,10 @@ uv run python -m medbot.localize mount rtsp://192.168.2.1:8554/test \
     --camera out/localize/camera.yaml --distance 1.00 --height 0.40 --write out/localize/mount.yaml
 ```
 
+The pan it gives is only as good as how square the robot stands to the wall:
+1 degree off square is 1 degree of pan. Use a floor line or measure both
+front feet to the wall.
+
 **Check it.** The same command with `--mount out/localize/mount.yaml` and no
 `--write` prints the difference to the file. While walking, every picture's
 report has `height_errors`: the height each tag is seen at, minus its height
@@ -310,12 +349,12 @@ All figures below are from synthetic pictures (a 160 mm tag, a lens of about
 | Robot heading from one tag seen from the side | 1 to 1.5 deg | several degrees |
 | Tag seen head-on at 3 m | centre within 6 cm; heading from the filter, not from the tag | |
 | Farthest usable tag | about 5 m | about 5 m |
-| Bench walk of 27 m, mean error | 0.10 m | 0.24 m |
+| Bench walk of 27 m, mean error | 0.10 m | 0.24 m (focal guess 4 % off) to 0.54 m (33 % off) |
 
 What the errors in each file do:
 
 - **Focal length** wrong by 4 %: every distance to a tag is wrong by 4 %
-  (12 cm at 3 m).
+  (12 cm at 3 m). Wrong by 33 %: 1 m at 3 m.
 - **Distortion** ignored: tags near the picture's edge are placed some
   degrees off.
 - **Pan** wrong by 1 degree: the heading is wrong by 1 degree, which is 5 cm
@@ -325,7 +364,10 @@ What the errors in each file do:
 
 The filter is told how good the camera file is (`focal_sigma`: 10 % for a
 guess, about 1 % after calibration), so with a guessed lens it trusts each
-fix less. It still works, and it is still much better than odometry alone.
+fix less. That covers a guess that is up to about 10 % off. It does not
+cover a guess that is 33 % off: then the pose is wrong by about 0.5 m and the
+reported sigma is too small (the third bench case). Without calibration, do
+not use the pose for walking by itself.
 
 ## Not verified against the real camera
 
@@ -378,7 +420,7 @@ package sends it nothing. The rules in section 4 of `docs/PLAN.md` hold.
 
 | Path | What |
 |---|---|
-| `src/medbot/localize/fusion.py` | The filter and its plain data: `OdomIncrement`, `TagFix`, `Estimate`. numpy only. |
+| `src/medbot/localize/fusion.py` | The filter and its plain data: `OdomIncrement`, `TagFix`, `Estimate`, `Stepper`. numpy only. |
 | `src/medbot/localize/frames.py` | Frames, and the camera's place on the robot (`Mount`). numpy only. |
 | `src/medbot/localize/localizer.py` | `Localizer` (all in one object) and `SourcePicker`. |
 | `src/medbot/localize/detect.py` | Tags in a picture, with pose and quality. |
@@ -390,7 +432,7 @@ package sends it nothing. The rules in section 4 of `docs/PLAN.md` hold.
 | `src/medbot/localize/render.py` | Draws tags and the board through a known lens. Tests and bench only. |
 | `src/medbot/localize/bench.py` | The bench run. |
 | `src/medbot/localize/example-tags.yaml` | An example tag map. |
-| `tests/test_localize_*.py` | 55 tests. No robot, no real map, no network. |
+| `tests/test_localize_*.py` | 56 tests. No robot, no real map, no network. |
 
 Dependencies: the group `localize` in `pyproject.toml` (numpy,
 opencv-python-headless, pyyaml, pillow), installed by default with `uv sync`.

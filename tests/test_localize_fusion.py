@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from medbot.localize.fusion import (
-    NOISE, OdomIncrement, OdomNoise, PoseFilter, TagFix, increment_between, increment_from_velocity,
+    NOISE, OdomIncrement, OdomNoise, PoseFilter, Stepper, TagFix, increment_between, increment_from_velocity,
 )
 from medbot.localize.localizer import SourcePicker
 
@@ -99,11 +99,16 @@ def test_a_wild_fix_is_rejected_reported_and_changes_nothing():
 
 
 def test_many_rejected_fixes_in_a_row_mean_lost_and_the_pose_is_not_reset_silently():
-    f = PoseFilter(lost_after=4)
+    f = PoseFilter(lost_after=4, lost_span_s=1.5)
+    f.reset(0, 0, 0, sigma_xy=0.05, sigma_yaw=math.radians(2), stamp=0.0)
+    wrong = lambda t: f.update_tag(fix_for((4.0, 2.0, 1.0), (5.0, 2.0, math.pi), t))  # the robot is somewhere else entirely
+    for k in range(10):
+        wrong(k / 30)                       # a burst at 30 pictures a second: a third of a second
+    assert f.estimate().rejected_in_a_row == 10 and not f.estimate().lost
     f.reset(0, 0, 0, sigma_xy=0.05, sigma_yaw=math.radians(2), stamp=0.0)
     for k in range(4):
         assert not f.estimate().lost
-        f.update_tag(fix_for((4.0, 2.0, 1.0), (5.0, 2.0, math.pi), 0.0))  # the robot is somewhere else entirely
+        wrong(k * 0.5)                      # 4 rejected fixes over 1.5 s
     e = f.estimate()
     assert e.lost and e.rejected_in_a_row == 4
     assert (e.x, e.y) == (0.0, 0.0)  # still the old pose: a person decides
@@ -209,6 +214,16 @@ def test_helpers_for_pose_sources_and_speed_sources():
     assert (inc.dx, inc.dy, inc.dyaw) == pytest.approx((1.0, 0.0, 0.1)) and inc.source == "arkit"
     v = increment_from_velocity(0.3, 0.0, 0.5, 0.1, 2.0)
     assert (v.dx, v.dy, v.dyaw) == pytest.approx((0.03, 0.0, 0.05)) and v.source == "commanded"
+
+
+def test_stepper_makes_increments_from_poses_and_skips_a_new_frame():
+    step = Stepper("arkit")
+    assert step(1.0, 1.0, 0.0, 0.0, frame="a") is None               # the first pose: nothing to compare with
+    inc = step(1.1, 1.0, 0.0, 0.033, frame="a")
+    assert (inc.dx, inc.dy, inc.dyaw, inc.stamp) == pytest.approx((0.1, 0.0, 0.0, 0.033)) and (inc.source, inc.trust) == ("arkit", 1.0)
+    assert step(1.2, 1.0, 0.0, 0.066, ok=False, frame="a").trust == 0.1   # tracking limited
+    assert step(-7.0, 3.0, 2.0, 0.1, frame="b") is None              # a new session: a new origin, not a jump
+    assert step(-7.0, 3.1, 2.0, 0.133, frame="b").dx == pytest.approx(0.1 * math.sin(2.0))
 
 
 def test_source_picker_uses_the_best_live_source_and_falls_back():

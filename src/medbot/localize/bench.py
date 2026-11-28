@@ -255,7 +255,8 @@ CASES = {
         Camera(1280, 720, 883.5, 885.0, 653.5, 350.0, (-0.295, 0.095, 0.0006, -0.0004, 0.0), focal_sigma=0.01, calibrated=True, note="as a good calibration would give"),
         Mount(0.31, 0.0, 0.355, tilt=2.6, roll=0.0, pan=0.0, measured=True),
     ),
-    "not calibrated": (Camera.guess(1280, 720, 70.0), Mount()),
+    "not calibrated": (Camera.guess(1280, 720, 70.0), Mount()),       # a lucky guess: the focal length is 4 % off
+    "bad lens guess": (Camera.guess(1280, 720, 95.0), Mount()),       # an unlucky one: 33 % off
 }
 
 

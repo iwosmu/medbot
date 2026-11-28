@@ -51,6 +51,31 @@ def increment_between(a: tuple[float, float, float], b: tuple[float, float, floa
     return OdomIncrement(stamp, c * dx + s * dy, -s * dx + c * dy, _wrap(b[2] - a[2]), source, **kw)
 
 
+class Stepper:
+    """Turns the poses of one source into increments.
+
+        step = Stepper("arkit")
+        inc = step(x, y, yaw, stamp, ok=sample_ok, frame=session_id)   # None: nothing to add
+
+    The first pose gives no increment. Nor does the first pose after the frame's
+    name changes (a new ARKit session has a new origin): the jump between two
+    frames is not a movement. ok=False (the source says its tracking is limited)
+    gives an increment with trust 0.1, which SourcePicker does not let through.
+    """
+
+    def __init__(self, source: str):
+        self.source = source
+        self._last: tuple[float, float, float] | None = None
+        self._frame: str | None = None
+
+    def __call__(self, x: float, y: float, yaw: float, stamp: float, *, ok: bool = True, frame: str = "") -> OdomIncrement | None:
+        last, self._last = self._last, (x, y, yaw)
+        same, self._frame = frame == self._frame, frame
+        if last is None or not same:
+            return None
+        return increment_between(last, (x, y, yaw), stamp, self.source, trust=1.0 if ok else 0.1)
+
+
 def increment_from_velocity(vx: float, vy: float, wz: float, dt: float, stamp: float, source: str = "commanded") -> OdomIncrement:
     """The step for body speeds held for dt seconds. The last resort: commanded speeds."""
     return OdomIncrement(stamp, vx * dt, vy * dt, wz * dt, source)
@@ -137,7 +162,7 @@ class Estimate:
     fixes_accepted: int
     fixes_rejected: int
     rejected_in_a_row: int
-    lost: bool              # several fixes in a row disagree with the pose: do not trust it
+    lost: bool              # fixes kept disagreeing with the pose for a while: do not trust it
 
     def as_dict(self) -> dict:
         d = {k: getattr(self, k) for k in self.__dataclass_fields__}
@@ -162,7 +187,8 @@ class _Step:
 class PoseFilter:
     noise: OdomNoise | dict[str, OdomNoise] = field(default_factory=OdomNoise)
     history_s: float = 3.0      # how late a fix may come and still be put at its own time
-    lost_after: int = 5         # this many rejected fixes in a row: lost
+    lost_after: int = 5         # this many rejected fixes in a row ...
+    lost_span_s: float = 1.5    # ... spread over at least this long: lost
     sources_window_s: float = 5.0
 
     def __post_init__(self):
@@ -177,6 +203,8 @@ class PoseFilter:
         self.accepted = 0
         self.rejected = 0
         self.rejected_in_a_row = 0
+        self._streak_from: float | None = None
+        self._streak_to: float | None = None
         self.rejections: deque[FixResult] = deque(maxlen=50)
 
     # -- start ---------------------------------------------------------------
@@ -188,6 +216,7 @@ class PoseFilter:
         self.ok, self.stamp = True, stamp
         self._steps.clear()
         self.rejected_in_a_row = 0
+        self._streak_from = self._streak_to = None
         self._since_fix = 0.0
 
     # -- odometry ------------------------------------------------------------
@@ -273,11 +302,14 @@ class PoseFilter:
         if res.accepted:
             self.accepted += 1
             self.rejected_in_a_row = 0
+            self._streak_from = self._streak_to = None
             self._last_fix = (res.stamp, res.tag_id)
             self._since_fix = 0.0
         else:
             self.rejected += 1
             self.rejected_in_a_row += 1
+            self._streak_from = res.stamp if self._streak_from is None else min(self._streak_from, res.stamp)
+            self._streak_to = res.stamp if self._streak_to is None else max(self._streak_to, res.stamp)
             self.rejections.append(res)
         return res
 
@@ -324,7 +356,11 @@ class PoseFilter:
 
     @property
     def lost(self) -> bool:
-        return self.rejected_in_a_row >= self.lost_after
+        """Many fixes in a row, over some time, disagree with the pose. One bad picture,
+        or one burst at 30 pictures a second, is not enough."""
+        if self.rejected_in_a_row < self.lost_after or self._streak_from is None:
+            return False
+        return self._streak_to - self._streak_from >= self.lost_span_s
 
     def estimate(self, now: float | None = None) -> Estimate:
         t = self.stamp if self.stamp is not None else (now or 0.0)

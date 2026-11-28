@@ -16,13 +16,13 @@ def is_live(url: str) -> bool:
 
 
 def frames(url: str, *, latency: float = 0.2, every: int = 1, reconnect: bool = True, stop: threading.Event | None = None,
-           open_timeout: float = 15.0) -> Iterator[tuple[float, np.ndarray]]:
+           open_timeout: float = 15.0, clock=time.time) -> Iterator[tuple[float, np.ndarray]]:
     """(stamp, BGR picture) pairs.
 
     A video file: every picture in order; the stamp is the time inside the video.
     A stream: only the newest picture, so a slow reader never falls behind; the stamp
-    is the laptop's clock (time.time()) minus latency, the guessed delay between the
-    lens and here. every=3 keeps each third picture. A stream that gives no picture
+    is the laptop's clock minus latency, the guessed delay between the lens and here.
+    clock: time.time by default; give time.monotonic when the odometry stamps use that. every=3 keeps each third picture. A stream that gives no picture
     within open_timeout seconds of the start raises OSError; after the first picture,
     a lost stream is opened again (reconnect) and the wait has no limit.
     """
@@ -41,10 +41,10 @@ def frames(url: str, *, latency: float = 0.2, every: int = 1, reconnect: bool = 
             i += 1
         cap.release()
         return
-    yield from _live(url, latency, every, reconnect, stop or threading.Event(), open_timeout)
+    yield from _live(url, latency, every, reconnect, stop or threading.Event(), open_timeout, clock)
 
 
-def _live(url: str, latency: float, every: int, reconnect: bool, stop: threading.Event, open_timeout: float) -> Iterator[tuple[float, np.ndarray]]:
+def _live(url: str, latency: float, every: int, reconnect: bool, stop: threading.Event, open_timeout: float, clock) -> Iterator[tuple[float, np.ndarray]]:
     # RTSP over TCP: over UDP, lost packets smear the picture and the tags with it.
     os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
     box: dict = {"n": 0, "img": None, "at": 0.0, "dead": False}
@@ -58,7 +58,7 @@ def _live(url: str, latency: float, every: int, reconnect: bool, stop: threading
                 if not ok:
                     break
                 with cond:
-                    box.update(n=box["n"] + 1, img=img, at=time.time())
+                    box.update(n=box["n"] + 1, img=img, at=clock())
                     cond.notify_all()
             cap.release()
             if not reconnect:

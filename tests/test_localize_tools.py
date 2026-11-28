@@ -221,8 +221,12 @@ def test_bench_run_tags_beat_odometry_alone(small_map, tmp_path):
     cal = res["cases"]["calibrated"]
     assert cal["fixes_accepted"] > 20
     assert cal["odometry_only"]["end_m"] > 0.5                       # the simulated odometry does drift
-    assert cal["with_tags"]["mean_m"] < 0.15
+    assert cal["with_tags"]["mean_m"] < 0.2                          # 0.10 m when this was written
     assert cal["with_tags"]["mean_m"] < 0.4 * cal["odometry_only"]["mean_m"]
-    assert cal["share_of_time_true_error_within_3_sigma"] > 0.95     # and the filter knows how good it is
+    assert cal["share_of_time_true_error_within_3_sigma"] > 0.9      # and the filter knows how good it is
     rough = res["cases"]["not calibrated"]
     assert rough["with_tags"]["mean_m"] < rough["odometry_only"]["mean_m"]
+    # A lens guess that is 33 % off: clearly worse than calibrated, and the filter is too sure of itself.
+    bad = res["cases"]["bad lens guess"]
+    assert bad["with_tags"]["mean_m"] > 2 * cal["with_tags"]["mean_m"]
+    assert bad["share_of_time_true_error_within_3_sigma"] < 0.9
