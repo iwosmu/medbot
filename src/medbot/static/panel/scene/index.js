@@ -1,271 +1,379 @@
-// The space: a stub until the 3D scene (T5) is here. A flat picture seen
-// from above on a 2D canvas, so that mock mode can be seen to work: the
-// cells, the twin as a dot with a line for its heading, the path, the pins.
-// No camera: the map is fitted to the stage.
+// The space: the scanned room as a point cloud, the walkable floor, the
+// path, the pins, and Cerber walking. The right side of the panel.
 //
-// It keeps what docs/panel/CONTRACTS.md §6 asks of the scene: it reads
-// `state` and listens to its events itself; pickFloor is pure math; a press
-// and release within 5 px and 400 ms on the floor is `floor-click`; it
-// answers `tag-drag` with `tag-drop`; pins are DOM elements
-// <div class="pin pin--fire" data-id="…"><i></i><span>Fire 1</span></div>,
-// centred on their place as CSS2DRenderer centres them; it moves the robot
-// it was given (setPose, setMotion, update); it draws only after a change.
+// It reads `state` and listens to its events itself (docs/panel/CONTRACTS.md
+// §6). main.js needs only createScene(container) and, of what it returns,
+// pickFloor, setRobot and dispose.
+//
+//   cloud.js   the points, one draw call        floor.js   the floor's picture, the blocks
+//   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
+//   camera.js  the camera and its moves         style.js   the scene's own CSS
+//
+// Cheap by design. A picture is drawn only when something changed
+// (requestRender), and again each frame only while the camera or the robot
+// moves. pickFloor is plane math: a line from the eye against z = 0, never
+// a test against the points. The pixel ratio is 2 at most.
 
+import { DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from "three";
+import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit } from "../state.js";
+import { createCloud } from "./cloud.js";
+import { createFloor, BLOCK_M } from "./floor.js";
+import { createMarks } from "./marks.js";
+import { createPins } from "./pins.js";
+import { createRig, FOV } from "./camera.js";
+import { STYLE } from "./style.js";
+import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
 
-const CLICK_PX = 5, CLICK_MS = 400;
+const JUMP_M = 0.75;     // a pose this far from the last one is a teleport: shown at once, not glided to
+const STALE_MS = 500;    // no `twin` event for this long: the robot is not known to move any more
+const SLOW_MS = 22;      // frames slower than this while the robot walks: draw the thinner cloud until it stops
 
 export function createScene(container) {
-  const canvas = document.createElement("canvas");
-  canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
-  const pins = document.createElement("div");
-  const note = document.createElement("p");
-  note.style.cssText = "position:absolute;left:0;right:0;top:45%;text-align:center;color:var(--text-2);pointer-events:none";
-  // The stub's own look for a pin, so one can be seen before panel.css has any. :where() weighs nothing: any rule of panel.css wins.
-  const look = document.createElement("style");
-  look.textContent = ":where(.pin){position:absolute;left:0;top:0;display:flex;flex-direction:column;align-items:center;font-size:12px;cursor:grab;user-select:none;white-space:nowrap}"
-    + ":where(.pin i){width:14px;height:14px;border-radius:50%;background:var(--pin);border:2px solid var(--surface)}"
-    + ":where(.pin.is-selected i){outline:2px solid var(--pin)}";
-  container.append(look, canvas, pins, note);
-  const ctx = canvas.getContext("2d");
+  const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), { className, ...props });
+  const look = el("style", "", { textContent: STYLE });
+  const canvas = el("canvas", "scene-canvas");
+  const labelLayer = el("div", "scene-labels");
+  const note = el("p", "scene-note");
+  const views = el("div", "scene-views");
+  views.setAttribute("role", "group");
+  views.setAttribute("aria-label", "View");
+  container.append(look, canvas, labelLayer, note, views);
+  const removeDom = () => { for (const node of [look, canvas, labelLayer, note, views]) node.remove(); };
 
-  const css = getComputedStyle(document.documentElement);
-  const token = (name) => css.getPropertyValue(name).trim();
-  const rgb = (name) => [1, 3, 5].map((i) => parseInt(token(name).slice(i, i + 2), 16));
+  let renderer;
+  try {
+    // With two device pixels for each CSS pixel the edges are fine enough: smoothing them again costs more than it gives.
+    renderer = new WebGLRenderer({ canvas, antialias: (window.devicePixelRatio || 1) < 2, alpha: false, powerPreference: "high-performance" });
+  } catch (e) {
+    console.error(e);
+    note.textContent = "This browser cannot draw the 3D view (no WebGL).";
+    return { pickFloor: () => null, setRobot() {}, dispose: removeDom };
+  }
+  renderer.setClearColor(colourOf("--stage", "#FAFAFA"));
+  const labels = new CSS2DRenderer({ element: labelLayer });
 
-  let cells = null, walkable = null, picture = null; // of state.map
-  let view = { x: 0, y: 0, scale: 60 };               // the map point at the stage's middle, and pixels for one metre
-  let robot = null, ghost = null, held = null;        // held: a pin under the pointer {id, x, y}
-  let width = 1, height = 1, frame = 0, last = 0;
+  const scene = new Scene();
+  // Soft light from above for the blocks and the robot's model. The cloud, the floor and the marks carry their own colours.
+  const sun = new DirectionalLight(0xffffff, 1.5);
+  sun.position.set(-0.45, 1, 0.3);
+  scene.add(new HemisphereLight(0xffffff, 0xdcdce2, 2.3), sun);
 
-  const toScreen = (x, y) => [width / 2 + (x - view.x) * view.scale, height / 2 - (y - view.y) * view.scale];
+  const cloud = createCloud();
+  const floor = createFloor(renderer.capabilities.getMaxAnisotropy());
+  const marks = createMarks();
+  let frame = 0, last = 0, disposed = false;
+  const requestRender = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
+  const rig = createRig(canvas, { onChange: requestRender, onRest: requestRender });
+  const placeLabels = () => labels.render(scene, rig.camera);
 
-  // Where on the floor (the plane z = 0) a point of the screen is. null outside the stage.
+  let width = 1, height = 1, ratio = 1;
+
+  // Where on the floor (the plane z = 0) a point of the screen is. A line
+  // from the eye through that point, cut with the plane. null outside the
+  // scene, at or above the horizon, and farther than the camera draws.
+  const eye = new Vector3(), ray = new Vector3();
   function pickFloor(clientX, clientY) {
     const box = container.getBoundingClientRect();
     if (clientX < box.left || clientX > box.right || clientY < box.top || clientY > box.bottom) return null;
-    return { x: view.x + (clientX - box.left - width / 2) / view.scale, y: view.y - (clientY - box.top - height / 2) / view.scale };
+    const camera = rig.camera;
+    camera.updateMatrixWorld();
+    eye.setFromMatrixPosition(camera.matrixWorld);
+    ray.set(((clientX - box.left) / box.width) * 2 - 1, 1 - ((clientY - box.top) / box.height) * 2, 0.5).unproject(camera).sub(eye);
+    if (ray.y > -1e-9) return null;
+    const k = -eye.y / ray.y;
+    if (k * Math.hypot(ray.x, ray.z) > camera.far) return null;
+    return { x: eye.x + k * ray.x, y: -(eye.z + k * ray.z) }; // three (x, 0, z) is map (x, -z)
   }
 
-  function requestRender() {
-    if (!frame) frame = requestAnimationFrame(render);
+  const pins = createPins({ pickFloor, placeLabels });
+  scene.add(floor.object, cloud.object, marks.object, pins.object);
+
+  // --- the three buttons ----------------------------------------------------------
+  const buttons = {};
+  for (const [name, text, title] of [["3d", "3D", "Three-quarter view"], ["top", "Top", "From above, north up"], ["fit", "Fit", "The whole map"]]) {
+    buttons[name] = el("button", "", { type: "button", textContent: text, title, onclick: () => rig.view(name) });
+    views.append(buttons[name]);
+  }
+  let shownTop = null;
+  function markView() {
+    const top = rig.top;
+    if (top === shownTop) return;
+    shownTop = top;
+    buttons["3d"].setAttribute("aria-pressed", String(!top));
+    buttons.top.setAttribute("aria-pressed", String(top));
   }
 
-  function fit() {
-    const m = state.map;
-    if (!m) return;
-    const w = m.width * m.resolution, h = m.height * m.resolution;
-    view = { x: m.origin[0] + w / 2, y: m.origin[1] + h / 2, scale: 0.92 * Math.min(width / w, height / h) };
-  }
+  // --- the map, the mask, the cloud ----------------------------------------------
+  let cloudLoading = false, walkableRev, walkableAsk = 0;
 
-  function resize() {
-    const box = container.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
-    width = Math.max(1, box.width);
-    height = Math.max(1, box.height);
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    fit();
-    requestRender();
-  }
-
-  // The cells as a small picture, one pixel for each: painted once, then scaled.
-  function paint() {
-    picture = null;
-    const m = state.map;
-    if (!m || !cells) return;
-    const colours = { floor: rgb("--surface"), area: rgb("--accent-soft"), wall: rgb("--text-2") };
-    const tint = state.layers.walkable && walkable;
-    const out = new ImageData(m.width, m.height);
-    for (let i = 0; i < cells.length; i++) {
-      if (!cells[i]) continue; // not seen: the stage shows through
-      out.data.set(cells[i] === 2 ? colours.wall : tint && walkable[i] === 2 ? colours.area : colours.floor, 4 * i);
-      out.data[4 * i + 3] = 255;
-    }
-    picture = document.createElement("canvas");
-    picture.width = m.width;
-    picture.height = m.height;
-    picture.getContext("2d").putImageData(out, 0, 0);
+  // What Fit shows: the seen part of the map, else the map, else the cloud; as high as what stands on it.
+  function refit() {
+    const m = state.map, c = cloud.loaded ? state.cloud : null;
+    const b = floor.bounds()
+      || (m && [m.origin[0], m.origin[1], m.origin[0] + m.width * m.resolution, m.origin[1] + m.height * m.resolution])
+      || (c && [c.min[0], c.min[1], c.max[0], c.max[1]]);
+    if (!b) return;
+    rig.setBox({ x0: b[0], y0: b[1], x1: b[2], y1: b[3], top: c ? Math.min(c.max[2], c.ceiling_z ?? c.max[2]) : BLOCK_M });
   }
 
   async function loadMap() {
     const m = state.map;
-    cells = walkable = null;
+    floor.setMap(null);
     note.textContent = m ? "" : "No map. Start medbot with --map, or open /panel?mock=1.";
-    paint();
-    fit();
+    refit();
     requestRender();
     if (!m) return;
-    const bytes = async (address) => {
-      try {
-        const r = await fetch(address);
-        if (!r.ok) return null;
-        const b = new Uint8Array(await r.arrayBuffer());
-        return b.length === m.width * m.height ? b : null;
-      } catch { return null; }
-    };
-    const [c, w] = await Promise.all([bytes(m.cells), m.walkable ? bytes(m.walkable) : null]);
-    if (state.map !== m) return; // another map came meanwhile
-    cells = c;
-    walkable = w;
-    if (!cells) note.textContent = "The map's cells did not load.";
-    paint();
+    let cells;
+    try {
+      cells = new Uint8Array(await bytesAt(m.cells));
+      if (cells.length !== m.width * m.height) throw new Error("the cells do not fit the map");
+    } catch (e) {
+      if (state.map === m) note.textContent = "The map's cells did not load.";
+      return console.error(e);
+    }
+    if (state.map !== m || disposed) return; // another map came meanwhile
+    floor.setMap(m, cells);
+    floor.setTint(state.layers.walkable);
+    refit();
+    requestRender();
+    loadWalkable();
+  }
+
+  // The twin's mask. Asked again when the twin says its area changed (`walkable_rev`, after a teleport).
+  async function loadWalkable() {
+    const m = state.map, ask = ++walkableAsk;
+    if (!m || !m.walkable || !floor.ready) return;
+    let mask;
+    try {
+      mask = new Uint8Array(await bytesAt(m.walkable));
+    } catch {
+      return; // no mask (the twin is not there): the floor has no tint, nothing else is lost
+    }
+    if (state.map !== m || ask !== walkableAsk || disposed || mask.length !== m.width * m.height) return;
+    floor.setWalkable(mask);
     requestRender();
   }
 
-  const colourOf = (type) => "var(--" + type.replace(/_/g, "-") + ")";
-
-  function makePins() {
-    pins.replaceChildren(...state.incidents.map((incident) => {
-      const pin = document.createElement("div");
-      pin.className = "pin pin--" + incident.type + (incident.id === state.selected ? " is-selected" : "");
-      pin.dataset.id = incident.id;
-      pin.style.setProperty("--pin", colourOf(incident.type));
-      pin.style.touchAction = "none";
-      pin.append(document.createElement("i"), Object.assign(document.createElement("span"), { textContent: incident.name }));
-      // A press and release in one place is pin-click; a drag moves the pin and ends as pin-move.
-      pin.addEventListener("pointerdown", (down) => {
-        if (down.button !== 0) return;
-        down.preventDefault();
-        pin.setPointerCapture(down.pointerId);
-        const drag = new AbortController();
-        const far = (e) => Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) > CLICK_PX;
-        pin.addEventListener("pointermove", (e) => {
-          const at = far(e) && pickFloor(e.clientX, e.clientY);
-          if (at) held = { id: incident.id, ...at };
-          requestRender();
-        }, { signal: drag.signal });
-        pin.addEventListener("pointerup", (e) => {
-          drag.abort();
-          const at = far(e) && pickFloor(e.clientX, e.clientY);
-          held = null;
-          if (at) emit("pin-move", { id: incident.id, ...at });
-          else if (!far(e)) emit("pin-click", { id: incident.id });
-          requestRender();
-        }, { signal: drag.signal });
-        pin.addEventListener("pointercancel", () => { drag.abort(); held = null; requestRender(); }, { signal: drag.signal });
-      });
-      return pin;
-    }));
-    placePins(); // now, not at the next frame: a new pin is never seen in the corner
-  }
-
-  function placePins() {
-    for (const pin of pins.children) {
-      const incident = state.incidents.find((i) => i.id === pin.dataset.id);
-      if (!incident) continue;
-      const at = held && held.id === incident.id ? held : incident;
-      const [x, y] = toScreen(at.x, at.y);
-      pin.style.transform = "translate(-50%,-50%) translate(" + x.toFixed(1) + "px," + y.toFixed(1) + "px)";
+  async function loadCloud() {
+    const facts = state.cloud;
+    cloud.clear();
+    cloudLoading = !!facts;
+    requestRender();
+    if (!facts) return;
+    try {
+      const buffer = await bytesAt(facts.points);
+      if (state.cloud !== facts || disposed) return;
+      cloud.load(facts, buffer);
+    } catch (e) {
+      if (state.cloud !== facts) return;
+      console.error(e);
+      emit("say", { text: "The point cloud did not load: " + e.message + ". The walls are shown as blocks.", kind: "warn" });
     }
+    cloudLoading = false;
+    refit();
+    requestRender();
   }
 
-  function render(now) {
+  // --- the robot ---------------------------------------------------------------------
+  // The twin's poses come 10 times a second. Each one is glided to from the
+  // pose drawn now, over the time the last two were apart: the robot moves
+  // every frame, one message behind, and never jumps.
+  let robot = null;
+  let shown = null, from = null, to = null, glideStart = 0, glideSpan = 100;
+  let lastTwin = 0, lastV = 0, lastW = 0;
+
+  function onTwin(t) {
+    if (t.walkable_rev !== walkableRev) {
+      walkableRev = t.walkable_rev;
+      loadWalkable();
+    }
+    const now = performance.now(), p = t.pose;
+    const gap = lastTwin ? now - lastTwin : 100;
+    lastTwin = now;
+    const aim = to || shown;
+    const same = aim && aim.x === p.x && aim.y === p.y && aim.yaw === p.yaw;
+    if (!shown || Math.hypot(p.x - shown.x, p.y - shown.y) > JUMP_M) {
+      shown = { ...p };
+      from = to = null;
+      requestRender();
+    } else if (!same) {
+      from = { ...shown };
+      to = { ...p };
+      glideStart = now;
+      glideSpan = clamp(gap, 50, 250);
+      requestRender();
+    } else if (t.v !== lastV || t.w !== lastW) requestRender(); // it starts or stops on the spot: the model's gait changes
+    lastV = t.v;
+    lastW = t.w;
+    // A twin that stands still sends the same pose 10 times a second: no picture is drawn for those.
+  }
+
+  // Each frame. True while the robot still moves.
+  function moveRobot(now, dt) {
+    const t = state.twin;
+    if (!t || !shown) {
+      marks.setRobot(null);
+      return false;
+    }
+    let gliding = false;
+    if (to) {
+      const k = clamp((now - glideStart) / glideSpan, 0, 1);
+      shown = { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, yaw: turn(from.yaw, to.yaw, k) };
+      if (k >= 1) to = null;
+      else gliding = true;
+    }
+    const fresh = now - lastTwin < STALE_MS;
+    marks.setRobot(shown, state.robot ? state.robot.radius : 0.4);
+    let alive = false;
+    if (robot) {
+      robot.setPose(shown.x, shown.y, shown.yaw);
+      robot.setMotion(fresh ? t.v : 0, fresh ? t.w : 0);
+      alive = !!robot.update(dt);
+    }
+    return gliding || alive || (fresh && (t.v !== 0 || t.w !== 0));
+  }
+
+  // --- drawing -------------------------------------------------------------------------
+  const counts = { frames: 0, drawMs: 0 };   // for scene/perf.html
+  let slow = false, streak = 0, pace = 0;    // pace: the smoothed time between frames while the robot walks
+
+  function draw() {
+    const cloudOn = state.layers.cloud && cloud.loaded;
+    cloud.show({ on: cloudOn, thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready });
+    // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
+    floor.showBlocks(!(state.layers.cloud && (cloud.loaded || cloudLoading)));
+    marks.update(rig.camera, height * ratio, ratio);
+    markView();
+    const began = performance.now();
+    renderer.render(scene, rig.camera);
+    placeLabels();
+    counts.frames++;
+    counts.drawMs = performance.now() - began;
+  }
+
+  function tick(now) {
     frame = 0;
-    const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
+    const gap = last ? now - last : 0;
     last = now;
-    const dpr = canvas.width / width, m = state.map, t = state.twin;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-
-    if (m && picture) {
-      const [left, top] = toScreen(m.origin[0], m.origin[1] + m.height * m.resolution);
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(picture, left, top, m.width * m.resolution * view.scale, m.height * m.resolution * view.scale);
+    const cameraMoves = rig.update(now);
+    const robotMoves = moveRobot(now, Math.min(0.1, gap / 1000));
+    // The robot walks and the camera rests: every frame draws the whole cloud. On a machine where that is too much, the thinner one.
+    if (robotMoves && !rig.moving && gap) {
+      pace = streak++ ? pace + 0.15 * (gap - pace) : gap;
+      if (streak > 20 && pace > SLOW_MS) slow = true;
+    } else if (!robotMoves) {
+      if (slow) requestRender(); // it stopped: once more, with all the points
+      slow = false;
+      streak = 0;
     }
-
-    if (state.layers.path && state.path) {
-      ctx.strokeStyle = token("--accent");
-      ctx.lineWidth = 3;
-      ctx.lineJoin = ctx.lineCap = "round";
-      ctx.beginPath();
-      state.path.points.forEach(([x, y], i) => (i ? ctx.lineTo(...toScreen(x, y)) : ctx.moveTo(...toScreen(x, y))));
-      ctx.stroke();
-      const [gx, gy] = toScreen(state.path.goal.x, state.path.goal.y);
-      ctx.beginPath();
-      ctx.arc(gx, gy, 6, 0, 2 * Math.PI);
-      ctx.stroke();
-    }
-
-    if (t) {
-      const [x, y] = toScreen(t.pose.x, t.pose.y);
-      const radius = (state.robot ? state.robot.radius : 0.4) * view.scale;
-      ctx.fillStyle = token("--accent-soft");
-      ctx.strokeStyle = token("--accent");
-      ctx.lineWidth = 1;
-      ctx.beginPath(); // the robot's radius: what must stay clear of everything
-      ctx.arc(x, y, radius, 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.stroke();
-      ctx.lineWidth = 3;
-      ctx.beginPath(); // its heading
-      ctx.moveTo(x, y);
-      ctx.lineTo(x + Math.cos(t.pose.yaw) * radius, y - Math.sin(t.pose.yaw) * radius);
-      ctx.stroke();
-      ctx.fillStyle = token("--accent-strong");
-      ctx.beginPath();
-      ctx.arc(x, y, 6, 0, 2 * Math.PI);
-      ctx.fill();
-    }
-
-    if (ghost) { // a chip on its way to the floor
-      ctx.strokeStyle = token("--" + ghost.type.replace(/_/g, "-"));
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(...toScreen(ghost.x, ghost.y), 9, 0, 2 * Math.PI);
-      ctx.stroke();
-    }
-
-    placePins();
-
-    if (robot && robot.update(dt)) requestRender(); // the model still moves: one more frame
+    draw();
+    if (cameraMoves || robotMoves) requestRender();
+    else if (!frame) last = 0; // nothing moves: the next picture starts a new count of time
   }
 
-  // The floor: a press and release in one place, soon enough, is a click. A stub has no camera to give the rest to.
+  function resize() {
+    const box = container.getBoundingClientRect();
+    width = Math.max(1, Math.round(box.width));
+    height = Math.max(1, Math.round(box.height));
+    ratio = Math.min(window.devicePixelRatio || 1, 2);
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(width, height, false); // the canvas fills the container through CSS
+    labels.setSize(width, height);
+    rig.resize(width, height);
+    cloud.resize(height * ratio, FOV, ratio);
+    draw(); // at once: a new size clears the canvas
+  }
+
+  // --- the pointer on the floor -----------------------------------------------------------
+  // A press and release within 5 px and 400 ms is a click on the floor. Anything else is the camera's.
   let press = null;
-  canvas.addEventListener("pointerdown", (e) => { if (e.button === 0) press = { x: e.clientX, y: e.clientY, at: e.timeStamp }; });
-  canvas.addEventListener("pointerup", (e) => {
+  const onDown = (e) => {
+    press = e.isPrimary && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey ? { x: e.clientX, y: e.clientY, at: e.timeStamp } : null;
+  };
+  const onUp = (e) => {
     const p = press;
     press = null;
     if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_PX || e.timeStamp - p.at > CLICK_MS) return;
     const at = pickFloor(e.clientX, e.clientY);
     if (at) emit("floor-click", at);
-  });
+  };
+  const onCancel = () => { press = null; };
+  // The pointer's look says where a click sends the robot: a hand over its area, an arrow elsewhere.
+  const onMove = (e) => {
+    if (e.pointerType !== "mouse") return;
+    const at = e.buttons ? null : pickFloor(e.clientX, e.clientY);
+    canvas.style.cursor = e.buttons ? "grabbing" : at && floor.walkableAt(at.x, at.y) === 2 ? "pointer" : "default";
+  };
+  canvas.addEventListener("pointerdown", onDown);
+  canvas.addEventListener("pointerup", onUp);
+  canvas.addEventListener("pointercancel", onCancel);
+  canvas.addEventListener("pointermove", onMove);
+  canvas.addEventListener("webglcontextrestored", requestRender);
 
+  // --- what the scene listens to -------------------------------------------------------------
+  const showPath = () => { marks.setPath(state.path, state.layers.path); requestRender(); };
   const off = [
     on("map", loadMap),
-    on("twin", (t) => {
-      if (robot) {
-        robot.setPose(t.pose.x, t.pose.y, t.pose.yaw);
-        robot.setMotion(t.v, t.w);
-      }
-      requestRender();
+    on("cloud", loadCloud),
+    on("twin", onTwin),
+    on("online", requestRender),
+    on("path", showPath),
+    on("layers", () => {
+      floor.setTint(state.layers.walkable);
+      pins.setLabels(state.layers.labels);
+      showPath();
     }),
-    on("path", requestRender),
-    on("incidents", makePins),
-    on("selected", makePins),
-    on("layers", () => { paint(); requestRender(); }),
-    on("fly-to", ({ x, y }) => { view = { ...view, x, y }; requestRender(); }),
-    on("tag-drag", ({ type, clientX, clientY, phase }) => {
-      const at = phase === "cancel" ? null : pickFloor(clientX, clientY);
-      ghost = at && phase !== "end" ? { type, ...at } : null;
-      if (at && phase === "end") emit("tag-drop", { type, x: at.x, y: at.y, clientX, clientY });
-      requestRender();
-    }),
+    on("fly-to", ({ x, y }) => rig.flyTo(x, y)),
   ];
   const watch = new ResizeObserver(resize);
   watch.observe(container);
   resize();
   if (state.map) loadMap();
-  makePins();
+  if (state.cloud) loadCloud();
+  if (state.twin) onTwin(state.twin);
+  pins.setLabels(state.layers.labels);
+  showPath();
 
   return {
     pickFloor,
-    setRobot(r) { robot = r; requestRender(); },
+
+    // What createRobot() returns. The scene owns its motion: setPose, setMotion and update(dt), each frame while it moves.
+    setRobot(next) {
+      if (robot) scene.remove(robot.object);
+      robot = next;
+      if (robot) scene.add(robot.object);
+      requestRender();
+    },
+
     dispose() {
+      disposed = true;
+      cancelAnimationFrame(frame);
       off.forEach((stop) => stop());
       watch.disconnect();
-      cancelAnimationFrame(frame);
-      look.remove(); canvas.remove(); pins.remove(); note.remove();
+      canvas.removeEventListener("pointerdown", onDown);
+      canvas.removeEventListener("pointerup", onUp);
+      canvas.removeEventListener("pointercancel", onCancel);
+      canvas.removeEventListener("pointermove", onMove);
+      canvas.removeEventListener("webglcontextrestored", requestRender);
+      if (robot) scene.remove(robot.object); // the robot's own to dispose of
+      pins.dispose();
+      rig.dispose();
+      cloud.dispose();
+      floor.dispose();
+      marks.dispose();
+      renderer.dispose();
+      removeDom();
+    },
+
+    // Not part of the contract: scene/perf.html and browser checks look inside through this.
+    probe: {
+      renderer,
+      camera: rig.camera,
+      orbit: (angle) => rig.orbit(angle),       // turns the camera as a drag would
+      view: (name) => rig.view(name),
+      draw,                                     // one picture, now
+      stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, points: cloud.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },
   };
 }
