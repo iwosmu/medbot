@@ -9,6 +9,8 @@ nonisolated struct StreamSnapshot: Sendable {
   var frames = 0
   var notFinite = 0
   var position: SIMD3<Float>?
+  /// Metres to the nearest thing ahead in the last pose sent; nil = no reading.
+  var front: Float?
   var failure: String?
   var interrupted = false
   var link: UDPLink.Status?
@@ -32,6 +34,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     var notBefore: TimeInterval = 0
     var rate = Wire.defaultRate
     var nextDue: TimeInterval = 0
+    var window = FrontWindow()
     var snapshot = StreamSnapshot()
   }
 
@@ -56,10 +59,11 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   }
 
   /// Call just before ARSession.run with Tracking.freshStart.
-  func start(host: NWEndpoint.Host, port: NWEndpoint.Port, rate: Int) {
+  func start(host: NWEndpoint.Host, port: NWEndpoint.Port, rate: Int, window: FrontWindow) {
     let old = state.withLock { state in
       defer { state.link = UDPLink(host: host, port: port) }
       state.rate = rate
+      state.window = window
       state.snapshot = StreamSnapshot()
       Self.newSession(&state)
       return state.link
@@ -105,6 +109,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     state.snapshot.session = state.session
     state.snapshot.track = nil
     state.snapshot.position = nil
+    state.snapshot.front = nil
     state.snapshot.failure = nil
     state.snapshot.interrupted = false
   }
@@ -119,21 +124,31 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     let age = ProcessInfo.processInfo.systemUptime - ts
     let wall = Date().timeIntervalSince1970 - age  // the phone's clock when the frame was taken
 
-    let out: (UDPLink, Data)? = state.withLock { state in
-      guard let link = state.link, ts > state.notBefore else { return nil }
+    let position = SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
+
+    // 1. Is a pose due for this frame? ARKit gives 60 frames a second.
+    let due: (session: UUID, window: FrontWindow)? = state.withLock { state in
+      guard state.link != nil, ts > state.notBefore else { return nil }
       state.snapshot.frames += 1
       state.snapshot.track = track
-      let position = SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
       state.snapshot.position = position
-
-      // ARKit gives 60 frames a second. Send every frame that is due.
       let interval = 1.0 / Double(state.rate)
       guard ts + 0.004 >= state.nextDue else { return nil }
       state.nextDue = ts - state.nextDue > interval ? ts + interval : state.nextDue + interval
+      return (state.session, state.window)
+    }
+    guard let due else { return }
 
+    // 2. The depth picture, outside the lock. Only for frames that go out.
+    let front = due.window.nearest(in: frame)
+
+    // 3. Number it and send it, unless the origin changed meanwhile.
+    let out: (UDPLink, Data)? = state.withLock { state in
+      guard let link = state.link, state.session == due.session else { return nil }
+      state.snapshot.front = front
       let message = PoseMessage(
         seq: state.seq, session: state.session, ts: ts, wall: wall, p: position,
-        q: simd_normalize(simd_quatf(transform).vector), track: track)
+        q: simd_normalize(simd_quatf(transform).vector), track: track, front: front)
       guard let data = message.encoded() else {
         state.snapshot.notFinite += 1
         return nil

@@ -9,6 +9,9 @@ final class AppModel {
   var host: String
   var port: String
   var rate: Int
+  /// The window of the depth picture that counts as "ahead", in percent of the picture.
+  var frontWidthPercent: Int
+  var frontHeightPercent: Int
 
   let canTrack = Tracking.isSupported
   private(set) var isStreaming = false
@@ -31,6 +34,10 @@ final class AppModel {
     port = String(savedPort == 0 ? Int(Wire.defaultPort) : savedPort)
     let savedRate = defaults.integer(forKey: Key.rate)
     rate = Wire.rateRange.contains(savedRate) ? savedRate : Wire.defaultRate
+    let savedWidth = defaults.integer(forKey: Key.frontWidth)
+    frontWidthPercent = Self.frontPercentRange.contains(savedWidth) ? savedWidth : 33
+    let savedHeight = defaults.integer(forKey: Key.frontHeight)
+    frontHeightPercent = Self.frontPercentRange.contains(savedHeight) ? savedHeight : 67
     streamer = PoseStreamer(device: Self.deviceModel, app: Self.appVersion)
     session.delegate = streamer
     session.delegateQueue = streamer.delegateQueue
@@ -56,10 +63,15 @@ final class AppModel {
     defaults.set(address, forKey: Key.host)
     defaults.set(Int(number), forKey: Key.port)
     defaults.set(rate, forKey: Key.rate)
+    defaults.set(frontWidthPercent, forKey: Key.frontWidth)
+    defaults.set(frontHeightPercent, forKey: Key.frontHeight)
+    var window = FrontWindow()
+    window.widthShare = Double(frontWidthPercent) / 100
+    window.heightShare = Double(frontHeightPercent) / 100
 
     notice = nil
     history = []
-    streamer.start(host: NWEndpoint.Host(address), port: endpointPort, rate: rate)
+    streamer.start(host: NWEndpoint.Host(address), port: endpointPort, rate: rate, window: window)
     session.run(Tracking.makeConfiguration(), options: Tracking.freshStart)
     isStreaming = true
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
@@ -125,7 +137,7 @@ final class AppModel {
     let link = new.link
     log(
       "state track=\(new.track?.rawValue ?? "-") frames=\(new.frames) sent=\(link?.sent ?? 0)"
-        + " rate=\(String(format: "%.1f", sentPerSecond)) dropped=\(link?.dropped ?? 0)"
+        + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
         + " link=\(link?.state ?? "-") lastError=\(link?.lastError ?? "none")"
         + " interrupted=\(new.interrupted)")
   }
@@ -137,10 +149,14 @@ final class AppModel {
     print("medbot-phone \(line)")
   }
 
+  static let frontPercentRange = 10...100
+
   private enum Key {
     static let host = "laptopHost"
     static let port = "laptopPort"
     static let rate = "rate"
+    static let frontWidth = "frontWidthPercent"
+    static let frontHeight = "frontHeightPercent"
   }
 
   /// E.g. "iPhone17,2".

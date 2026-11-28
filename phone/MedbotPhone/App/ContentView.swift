@@ -57,6 +57,14 @@ private struct ControlPanel: View {
         }
         .disabled(model.isStreaming)
 
+        DisclosureGroup("Obstacle window: \(model.frontWidthPercent) % wide, \(model.frontHeightPercent) % high") {
+          Stepper("Middle \(model.frontWidthPercent) % of the width", value: $model.frontWidthPercent,
+            in: AppModel.frontPercentRange, step: 5)
+          Stepper("Lower \(model.frontHeightPercent) % of the height", value: $model.frontHeightPercent,
+            in: AppModel.frontPercentRange, step: 5)
+        }
+        .disabled(model.isStreaming)
+
         HStack(spacing: 8) {
           Button {
             typing = false
@@ -88,6 +96,7 @@ private struct ControlPanel: View {
         Divider()
 
         Row("Tracking", tracking)
+        Row("Nearest thing ahead", front)
         Row("Sent", sent)
         Row("Last send error", sendError)
         Row("Network", network)
@@ -107,6 +116,12 @@ private struct ControlPanel: View {
     guard model.isStreaming else { return "Not running" }
     if model.snapshot.interrupted { return "The camera is interrupted. No pose." }
     return model.snapshot.track?.plainWords ?? "Waiting for the camera"
+  }
+
+  private var front: String {
+    guard model.isStreaming else { return "Not running" }
+    guard let metres = model.snapshot.front else { return "No reading (nothing within about 5 m, or no depth)" }
+    return "\(metres.formatted(.number.precision(.fractionLength(2)))) m"
   }
 
   private var sent: String {

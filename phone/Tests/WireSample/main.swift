@@ -15,7 +15,8 @@ for (seq, track) in TrackState.allCases.enumerated() {
   emit(
     PoseMessage(
       seq: seq, session: session, ts: 81234.567891234, wall: 1_795_875_000.123456,
-      p: [1.25, -0.000012345, 12345.678], q: [0, half, 0, half], track: track
+      p: [1.25, -0.000012345, 12345.678], q: [0, half, 0, half], track: track,
+      front: seq == 0 ? 1.2345 : seq == 2 ? .nan : nil
     ).encoded())
 }
 emit(
@@ -37,3 +38,43 @@ emit(
   PoseMessage(
     seq: 8, session: session, ts: 1, wall: 2, p: [0, 0, 0], q: [0, .infinity, 0, 1], track: .normal
   ).encoded())
+
+// FrontWindow on made-up depth pictures, 90 columns by 60 rows.
+let width = 90
+let height = 60
+
+func nearest(
+  _ window: FrontWindow = FrontWindow(), confidence level: UInt8 = 2,
+  _ paint: (inout [Float32]) -> Void
+) -> String {
+  var depth = [Float32](repeating: 2.0, count: width * height)
+  paint(&depth)
+  let confidence = [UInt8](repeating: level, count: width * height)
+  let result = depth.withUnsafeBytes { depthBytes in
+    confidence.withUnsafeBytes { confidenceBytes in
+      window.nearest(
+        depth: depthBytes.baseAddress!, depthBytesPerRow: width * 4,
+        confidence: confidenceBytes.baseAddress!, confidenceBytesPerRow: width,
+        width: width, height: height)
+    }
+  }
+  return result.map { String(format: "%.3f", $0) } ?? "nil"
+}
+
+func box(_ depth: inout [Float32], columns: Range<Int>, rows: Range<Int>, at metres: Float32) {
+  for row in rows { for column in columns { depth[row * width + column] = metres } }
+}
+
+let standard = FrontWindow()
+print("window \(standard.columns(of: width)) \(standard.rows(of: height))")
+print("wall", nearest { _ in })
+print("box", nearest { box(&$0, columns: 40..<50, rows: 30..<40, at: 0.8) })
+print("outside", nearest { box(&$0, columns: 5..<25, rows: 30..<40, at: 0.8) })
+print("speck", nearest { box(&$0, columns: 40..<43, rows: 30..<31, at: 0.3) })
+print("low", nearest(confidence: 0) { _ in })
+print("far", nearest { depth in
+  for index in depth.indices { depth[index] = index % 2 == 0 ? 0 : .nan }
+})
+var wide = FrontWindow()
+wide.widthShare = 1
+print("wide", nearest(wide) { box(&$0, columns: 5..<25, rows: 30..<40, at: 0.8) })

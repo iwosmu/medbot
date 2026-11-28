@@ -128,6 +128,10 @@ def test_another_version_or_type_is_dropped_as_foreign(message):
         pose(track=...),
         pose(map="yes"),
         pose(map=...),
+        pose(front="1.0"),
+        pose(front=-0.5),
+        pose(front=True),
+        pose(front=[1.0]),
         hello(mount="upside_down"),
         hello(rate=0),
         hello(rate="30"),
@@ -160,6 +164,18 @@ def test_a_broken_v1_message_is_refused(message):
 def test_bytes_that_are_not_a_message_are_refused(datagram):
     with pytest.raises(rx.WireError):
         rx.parse(datagram)
+
+
+def test_front_is_optional_and_may_be_null():
+    assert rx.parse(raw(pose())).front is None
+    assert rx.parse(raw(pose(front=None))).front is None
+    assert rx.parse(raw(pose(front=1.23))).front == 1.23
+    assert rx.parse(raw(pose(front=0))).front == 0.0
+    stats = rx.Stats()
+    stats.add(rx.parse(raw(pose(front=1.23))))
+    assert "front 1.23 m" in stats.report(1.0)
+    stats.add(rx.parse(raw(pose(seq=1, front=None))))
+    assert "front - " in stats.report(1.0)
 
 
 def test_float32_quaternion_passes_the_unit_check():
@@ -270,11 +286,13 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
     subprocess.run(
         ["swiftc", "-swift-version", "6", "-o", str(binary),
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "Wire.swift"),
+         str(ROOT / "phone" / "MedbotPhone" / "Wire" / "FrontWindow.swift"),
          str(ROOT / "phone" / "Tests" / "WireSample" / "main.swift")],
         check=True,
     )
     lines = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 10
+    assert len(lines) == 18
+    lines, window = lines[:10], lines[10:]
     poses = [rx.parse(line.encode()) for line in lines[:7]]
     assert [p.seq for p in poses] == list(range(7))
     assert {p.track for p in poses[:6]} == rx.TRACK_STATES
@@ -288,3 +306,15 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
     assert greeting == rx.Hello(SESSION.lower(), "iPhone17,2", '0.1.0 "quoted" \\ \x01\n', 30.0, "landscape_right")
     # A pose with NaN or infinity is not sent at all.
     assert lines[8:] == ["nil", "nil"]
+    assert poses[0].front == 1.23 and poses[1].front is None
+    # FrontWindow on made-up depth pictures (see Tests/WireSample/main.swift).
+    assert window == [
+        "window 30..<60 20..<60",  # middle third of 90 columns, lower two thirds of 60 rows
+        "wall 2.005",              # a wall 2 m away
+        "box 0.805",               # a box 0.8 m away in the window, in front of the wall
+        "outside 2.005",           # the same box left of the window: not in the path
+        "speck 2.005",             # 3 near pixels are noise, not an obstacle
+        "low nil",                 # confidence low everywhere
+        "far nil",                 # no return within range (zeros and NaN)
+        "wide 0.805",              # full-width window sees the box on the left
+    ]

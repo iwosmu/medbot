@@ -65,12 +65,12 @@ account the app stops opening after 7 days: build and install again.
 
 The screen shows: the tracking state in plain words, the poses really sent
 per second, how long ago the last send error was, the network state, and the
-camera picture. The screen stays awake while the app streams.
+camera picture, and the distance to the nearest thing ahead. The screen stays awake while the app streams.
 
 `receiver.py` prints one line a second:
 
 ```
- 30.0/s lost 0 (0.0%) late 0 | seq 412 session 3f2504e0 | p [+0.012 -0.003 -1.204] m q [...] | from start 1.204 m | normal=30 map none age +12 ms
+ 30.0/s lost 0 (0.0%) late 0 | seq 412 session 3f2504e0 | p [+0.012 -0.003 -1.204] m q [...] | from start 1.204 m | front 1.87 m | normal=30 map none age +12 ms
 ```
 
 - `lost` comes from gaps in `seq`. `late` counts datagrams that came out of order.
@@ -113,8 +113,35 @@ p is the position in metres and q the rotation (unit quaternion) of ARFrame.came
 
 sent once a second.
 
-What this app does inside those rules (a receiver must not rely on more than
-the format above):
+### One more key, still v1: `front`
+
+Every pose datagram also carries `"front"`: the distance in metres to the
+nearest thing in the robot's path ahead, or `null` when there is no reading.
+A receiver that does not know the key ignores it, so the format stays v1.
+
+```
+"front": <metres, 2 decimals> | null
+```
+
+- The source is the LiDAR depth picture of the same frame (`sceneDepth`,
+  256 x 192 pixels). The distance is along the camera's axis, from the phone,
+  not from the robot's nose.
+- Only a window of the picture counts: by default the middle third of the
+  width and the lower two thirds of the height. Both are options on the
+  screen ("Obstacle window"), set before Start.
+- The value is the depth that 1 % of the usable pixels in the window are
+  nearer than, to 1 cm. So a few noisy pixels are not an obstacle. Something
+  smaller than 1 % of the window (a thin cable, a chair leg far away) can be
+  missed.
+- Pixels with low confidence are not used (medium and high are).
+- `null` means: no LiDAR, no depth for this frame, or fewer than 5 % of the
+  window's pixels usable. The LiDAR reaches about 5 m, so an empty corridor
+  gives `null` too. **`null` is "no reading", not "the way is clear".**
+- Glass, mirrors and very dark surfaces can give no return. Smoke was not tried.
+
+### What the app does inside those rules
+
+A receiver must not rely on more than the format above.
 
 - `seq` counts pose datagrams only. `hello` has no `seq`. A pose the phone
   could not hand to the network still uses up its `seq`, so the receiver sees
@@ -132,7 +159,8 @@ the format above):
 `receiver.py` is the reference parser. Its tests are
 `tests/test_phone_wire.py` (`uv run pytest`). One of them compiles the app's
 encoder (`MedbotPhone/Wire/Wire.swift`) on the Mac and parses what it prints,
-so the two sides cannot drift apart unnoticed.
+so the two sides cannot drift apart unnoticed. The same test runs
+`FrontWindow` on made-up depth pictures.
 
 ## Mount the phone on the robot
 
@@ -183,6 +211,8 @@ receiver must add the offset of the mount.
 | `project.yml` | The Xcode project's source (xcodegen). |
 | `Config/` | Build settings. `Local.xcconfig` (signing) is ignored by git. |
 | `MedbotPhone/Wire/Wire.swift` | The wire format. Foundation only. |
+| `MedbotPhone/Wire/FrontWindow.swift` | The nearest depth in the window ahead. Foundation only. |
+| `MedbotPhone/Tracking/FrontDistance.swift` | Feeds an ARFrame's depth to `FrontWindow`. |
 | `MedbotPhone/Net/UDPLink.swift` | UDP sending that never blocks the caller. |
 | `MedbotPhone/Tracking/Tracking.swift` | The ARKit configuration; tracking state to words. |
 | `MedbotPhone/Tracking/PoseStreamer.swift` | ARKit frames in, datagrams out. Sessions, rate, reset. |

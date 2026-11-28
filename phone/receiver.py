@@ -58,6 +58,7 @@ class Pose:
     q: tuple[float, float, float, float]  # x, y, z, w
     track: str
     map: str
+    front: float | None = None  # metres to the nearest thing ahead; None = no reading or not sent
 
 
 @dataclass(frozen=True)
@@ -144,7 +145,13 @@ def parse(datagram: bytes) -> Pose | Hello:
         map_state = _string(obj, "map")
         if map_state not in MAP_STATES:
             raise WireError(f'"map" is {map_state!r}')
+        front = None
+        if obj.get("front") is not None:  # optional key; null means "no reading"
+            front = _number(obj, "front")
+            if front < 0:
+                raise WireError('"front" must not be negative')
         return Pose(
+            front=front,
             seq=seq,
             session=_session(obj),
             ts=_number(obj, "ts"),
@@ -247,6 +254,7 @@ class Stats:
                 f" | p [{pose.p[0]:+.3f} {pose.p[1]:+.3f} {pose.p[2]:+.3f}] m"
                 f" q [{pose.q[0]:+.3f} {pose.q[1]:+.3f} {pose.q[2]:+.3f} {pose.q[3]:+.3f}]"
                 f" | from start {self.distance_from_start():.3f} m"
+                f" | front {'-' if pose.front is None else f'{pose.front:.2f} m'}"
                 f" | {tracks} map {pose.map}{age}"
             )
         if self.invalid:
