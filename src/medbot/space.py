@@ -1,34 +1,57 @@
-"""One space for every simulation (issue #32): '<map yaml stem>.space.json' beside the map.
+"""One space for every simulation (issue #32): a folder made from one scan by scripts/make-space.py.
 
-scripts/make-space.py makes a space from one LiDAR scan: the map, its cloud
-and its models (docs/mapping.md), all in the map's frame, and this file with
-what the map does not hold:
+    spaces/space-v1/
+        space-v1.yaml + .png                 the map as scanned: what the operator sees, what a real walk plans on
+        space-v1.closed.yaml + .png          the true world for simulations: floor or wall, nothing unknown
+        space-v1.guessed.png                 which floor of the closed map nobody saw (white): guessed, not scanned
+        space-v1.cloud.json, .points.bin, .model.json, .mesh.json, .mesh.glb    the 3D panel's pieces
+        space-v1.space.json                  this module: the rest
+
+The closed map: what the scan saw as floor is floor; what it saw in the way
+is wall. What it did not see is floor when it lies inside the floor outline
+of the clean model (scripts/scan-to-model.py) and under none of its walls,
+and wall everywhere else. So a simulated robot cannot walk out through an
+open corridor end, and a strip the scan missed between two rooms does not
+cut one room off. The guessed cells are kept apart in their own file: a
+simulation may treat them as it likes, and the panel may draw them apart.
+
+'<name>.space.json':
 
     {
       "schema": "medbot.space/1",
       "name": "space-v1",
+      "scanned_map": "space-v1.yaml",
+      "closed_map": "space-v1.closed.yaml" | null,
+      "guessed_map": "space-v1.guessed.png" | null,
       "start": {"x": 0.03, "y": 0.03, "yaw_deg": 90.0},   # where Cerber stands at the start
       "access_point": {"x": 0.03, "y": 0.03} | null,      # where the wifi is
       "people": [{"x": 7.1, "y": -3.2, "name": "person 1"}, ...],   # test people, for the explore simulation (#30)
-      "made_from": {"scan": "...", "scan_sha256": "...", "made": "...", "commit": "..."},
+      "made_from": {"scan": "...", "scan_sha256": "...", "made": "...", "commit": "...", "cut_m": [0.08, 0.6]},
       "checked_against_building": false                   # a person sets it, after one door and one corner were compared
     }
 
-The twin starts at "start" and takes "access_point" for its signal model
-until an Access point tag on the panel says another place. The file is
-optional: a map with no such file works as before.
+For simulations: `load_space(folder)` (or a map's YAML, or the JSON) gives a
+`Space`; `space.closed()` gives the true world as arrays. For the server:
+`find_space(map_file)` gives the space beside `--map`, or None. The twin
+then walks in the closed map, starts at "start", and takes "access_point"
+for its signal model until an Access point tag on the panel says another.
 
-    GET /api/map/space   {"space": <the JSON>} or {"space": null}
+    GET /api/map/space   {"space": <Space.to_dict()>} or {"space": null}
 """
 
 from __future__ import annotations
 
+import io
 import json
 import math
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+from PIL import Image, ImageDraw
+
+from .files import MB, checked
 
 if TYPE_CHECKING:
     from .twin.sim import Twin
@@ -37,9 +60,95 @@ SPACE_SCHEMA = "medbot.space/1"
 MAX_BYTES = 256 * 1024
 MAX_PEOPLE = 100
 LIMIT_M = 10_000.0  # a place further than this from the map's origin is a mistake, not a building
+NOT_SEEN, FLOOR, IN_THE_WAY = 0, 1, 2  # as medbot.app's map cells
+GREY_FREE, GREY_OCCUPIED = 254, 0  # map_server's picture
+
+
+# --- what a space holds ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Start:
+    """Where Cerber stands at the start: map metres, the yaw in degrees."""
+
+    x: float
+    y: float
+    yaw_deg: float
+
+    def as_tuple(self) -> tuple[float, float, float]:
+        return (self.x, self.y, self.yaw_deg)
+
+
+@dataclass(frozen=True)
+class Person:
+    """A test person: map metres and a name."""
+
+    x: float
+    y: float
+    name: str
+
+
+@dataclass(frozen=True)
+class Closed:
+    """The true world of a space, as arrays of the map's shape, row 0 the top row."""
+
+    walls: np.ndarray  # bool: wall, or anything the robot cannot be in
+    guessed: np.ndarray  # bool: floor nobody saw (inside the building's outline); never a wall
+    resolution: float
+    origin: tuple[float, float]  # the map point of the lower-left corner
+
+
+@dataclass(frozen=True)
+class Space:
+    name: str
+    folder: Path
+    file: Path
+    scanned_map: Path
+    closed_map: Path | None
+    guessed_map: Path | None
+    start: Start
+    access_point: tuple[float, float] | None
+    people: tuple[Person, ...]
+    made_from: dict
+    checked_against_building: bool = False
+
+    def closed(self) -> Closed:
+        """The closed map as arrays. With no closed map: every cell the scan did not see as floor is wall."""
+        from .app import load_map  # here: medbot.app imports the panel, which imports this module
+
+        source = self.closed_map or self.scanned_map
+        m = load_map(source)
+        cells = np.frombuffer(m["cells"], dtype=np.uint8).reshape(m["height"], m["width"])
+        guessed = np.zeros(cells.shape, dtype=bool)
+        if self.closed_map is not None and self.guessed_map is not None:
+            guessed = _read_mask(self.guessed_map, cells.shape)
+        return Closed(cells != FLOOR, guessed & (cells == FLOOR), float(m["resolution"]), (float(m["origin"][0]), float(m["origin"][1])))
+
+    def to_dict(self) -> dict:
+        """As the JSON file holds it, map files named relative to the folder."""
+
+        def rel(p: Path | None) -> str | None:
+            return None if p is None else p.relative_to(self.folder).as_posix()
+
+        return {
+            "schema": SPACE_SCHEMA,
+            "name": self.name,
+            "scanned_map": rel(self.scanned_map),
+            "closed_map": rel(self.closed_map),
+            "guessed_map": rel(self.guessed_map),
+            "start": {"x": self.start.x, "y": self.start.y, "yaw_deg": self.start.yaw_deg},
+            "access_point": None if self.access_point is None else {"x": self.access_point[0], "y": self.access_point[1]},
+            "people": [{"x": p.x, "y": p.y, "name": p.name} for p in self.people],
+            "made_from": dict(self.made_from),
+            "checked_against_building": self.checked_against_building,
+        }
+
+
+# --- reading -----------------------------------------------------------------------------
 
 
 def space_file(map_file: Path) -> Path:
+    """'<map stem>.space.json' beside a map."""
     return map_file.with_name(map_file.stem + ".space.json")
 
 
@@ -47,51 +156,157 @@ def _metres(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) <= LIMIT_M
 
 
-def _place(path: Path, key: str, v, keys: tuple[str, ...]) -> dict:
+def _place(path: Path, key: str, v, keys: tuple[str, ...]) -> dict[str, float]:
     if not isinstance(v, dict) or not all(_metres(v.get(k)) for k in keys):
         raise ValueError(f"{path}: '{key}' must be {{{', '.join(repr(k) for k in keys)}}}, numbers within {LIMIT_M:,.0f} m")
     return {k: float(v[k]) for k in keys}
 
 
-def load_space(map_file: Path) -> dict | None:
-    """Read '<map stem>.space.json' beside the map. None when it is not there. Raises ValueError that says what is wrong."""
-    path = space_file(map_file)
-    if not path.exists():
-        return None
+def _named(path: Path, key: str, value, suffixes: tuple[str, ...], max_bytes: int) -> Path:
+    """A file the space names: inside its folder, there, and of the right kind."""
+    if not isinstance(value, str) or not value or Path(value).is_absolute():
+        raise ValueError(f"{path}: '{key}' must name a file inside {path.parent}")
     try:
-        if path.stat().st_size > MAX_BYTES:
-            raise ValueError(f"more than {MAX_BYTES:,} bytes")
-        data = json.loads(path.read_text())
+        return checked(path.parent / value, suffixes, max_bytes, inside=path.parent)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{path}: '{key}': {' '.join(str(e).split())}") from None
+
+
+def _read(path: Path) -> Space:
+    try:
+        path = checked(path, (".json",), MAX_BYTES)
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as e:
         raise ValueError(f"{path}: cannot read the space file: {' '.join(str(e).split())}") from None
     if not isinstance(data, dict) or data.get("schema") != SPACE_SCHEMA:
         raise ValueError(f"{path}: 'schema' must be \"{SPACE_SCHEMA}\"")
-    if not isinstance(data.get("name"), str):
+    name = data.get("name")
+    if not isinstance(name, str) or not name:
         raise ValueError(f"{path}: 'name' must be text")
-    start = _place(path, "start", data.get("start"), ("x", "y", "yaw_deg"))
+    beside = path.name[: -len(".space.json")] + ".yaml" if path.name.endswith(".space.json") else f"{name}.yaml"
+    scanned = _named(path, "scanned_map", data.get("scanned_map", beside), (".yaml", ".yml"), MB)
+    closed = None if data.get("closed_map") is None else _named(path, "closed_map", data["closed_map"], (".yaml", ".yml"), MB)
+    guessed = None if data.get("guessed_map") is None else _named(path, "guessed_map", data["guessed_map"], (".png",), 64 * MB)
+    s = _place(path, "start", data.get("start"), ("x", "y", "yaw_deg"))
     ap = data.get("access_point")
-    ap = None if ap is None else _place(path, "access_point", ap, ("x", "y"))
-    people = data.get("people", [])
-    if not isinstance(people, list) or len(people) > MAX_PEOPLE:
+    ap = None if ap is None else tuple(_place(path, "access_point", ap, ("x", "y")).values())
+    raw = data.get("people", [])
+    if not isinstance(raw, list) or len(raw) > MAX_PEOPLE:
         raise ValueError(f"{path}: 'people' must be a list of {MAX_PEOPLE} at most")
-    placed = []
-    for i, p in enumerate(people):
+    people = []
+    for i, p in enumerate(raw):
         one = _place(path, "people", p, ("x", "y"))
-        name = p.get("name", f"person {i + 1}")
-        placed.append(one | {"name": name if isinstance(name, str) else f"person {i + 1}"})
-    checked = data.get("checked_against_building", False)
-    if not isinstance(checked, bool):
+        label = p.get("name")
+        people.append(Person(one["x"], one["y"], label if isinstance(label, str) and label else f"person {i + 1}"))
+    checked_flag = data.get("checked_against_building", False)
+    if not isinstance(checked_flag, bool):
         raise ValueError(f"{path}: 'checked_against_building' must be true or false")
     made_from = data.get("made_from", {})
-    return {
-        "schema": SPACE_SCHEMA,
-        "name": data["name"],
-        "start": start,
-        "access_point": ap,
-        "people": placed,
-        "made_from": made_from if isinstance(made_from, dict) else {},
-        "checked_against_building": checked,
-    }
+    if not isinstance(made_from, dict):
+        raise ValueError(f"{path}: 'made_from' must be a JSON object")
+    return Space(name, path.parent, path, scanned, closed, guessed, Start(s["x"], s["y"], s["yaw_deg"]), ap, tuple(people), made_from, checked_flag)
+
+
+def load_space(target: str | Path) -> Space:
+    """A space from its folder, its '.space.json', or the YAML of its scanned or closed map. Raises ValueError."""
+    target = Path(target)
+    if target.is_dir():
+        found = sorted(target.glob("*.space.json"))
+        mine = target / f"{target.name}.space.json"
+        if mine in found:
+            return _read(mine)
+        if len(found) == 1:
+            return _read(found[0])
+        raise ValueError(f"{target}: {'no' if not found else 'more than one'} .space.json file in the folder")
+    if target.suffix in (".yaml", ".yml"):
+        space = find_space(target)
+        if space is None:
+            raise ValueError(f"{target}: no space file beside this map")
+        return space
+    return _read(target)
+
+
+def find_space(map_file: str | Path) -> Space | None:
+    """The space beside a map ('<stem>.space.json', also for '<stem>.closed.yaml'), or None. A bad file raises ValueError."""
+    map_file = Path(map_file)
+    for path in (space_file(map_file), map_file.with_name(map_file.stem.removesuffix(".closed") + ".space.json")):
+        if path.exists():
+            return _read(path)
+    return None
+
+
+# --- writing -----------------------------------------------------------------------------
+
+
+def _read_mask(path: Path, shape: tuple[int, int]) -> np.ndarray:
+    with Image.open(path) as im:
+        mask = np.asarray(im.convert("L")) > 127
+    if mask.shape != shape:
+        raise ValueError(f"{path}: {mask.shape[1]} x {mask.shape[0]} cells; the map has {shape[1]} x {shape[0]}")
+    return mask
+
+
+def _png(grey: np.ndarray) -> bytes:
+    out = io.BytesIO()
+    Image.fromarray(grey.astype(np.uint8), "L").save(out, "PNG", optimize=True)
+    return out.getvalue()
+
+
+def _inside_model(model_file: Path, shape: tuple[int, int], resolution: float, origin: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
+    """The cells inside the clean model's floor outlines, and the cells under its walls."""
+    h, w = shape
+
+    def px(p) -> tuple[float, float]:
+        return ((p[0] - origin[0]) / resolution, h - (p[1] - origin[1]) / resolution)
+
+    model = json.loads(model_file.read_text(encoding="utf-8"))
+    floor, walls = Image.new("1", (w, h), 0), Image.new("1", (w, h), 0)
+    df, dw = ImageDraw.Draw(floor), ImageDraw.Draw(walls)
+    for shape_ in model.get("floor", []):
+        if len(shape_.get("outline", [])) >= 3:
+            df.polygon([px(p) for p in shape_["outline"]], fill=1)
+            for hole in shape_.get("holes", []):
+                if len(hole) >= 3:
+                    df.polygon([px(p) for p in hole], fill=0)
+    for wall in model.get("walls", []):
+        thick = max(1, round(float(wall.get("t", resolution)) / resolution))
+        dw.line([px(wall["a"]), px(wall["b"])], fill=1, width=thick)
+    return np.asarray(floor, dtype=bool), np.asarray(walls, dtype=bool)
+
+
+def write_closed_map(map_file: Path, model_file: Path | None = None) -> tuple[Path, Path, dict]:
+    """Write '<stem>.closed.yaml' + '.png' and '<stem>.guessed.png' beside the scanned map.
+
+    `model_file`: the clean model's JSON; by default '<stem>.model.json' if it is there. With none, nothing is guessed:
+    every cell not seen is wall. Returns the closed map's YAML, the guessed cells' PNG, and square metres of each kind.
+    """
+    from .app import load_map
+
+    m = load_map(map_file)
+    h, w, res = m["height"], m["width"], float(m["resolution"])
+    origin = (float(m["origin"][0]), float(m["origin"][1]))
+    cells = np.frombuffer(m["cells"], dtype=np.uint8).reshape(h, w)
+    model_file = model_file or map_file.with_name(map_file.stem + ".model.json")
+    guessed = np.zeros((h, w), dtype=bool)
+    if model_file.exists():
+        inside, under_walls = _inside_model(model_file, (h, w), res, origin)
+        guessed = (cells == NOT_SEEN) & inside & ~under_walls
+    floor = (cells == FLOOR) | guessed
+
+    base = map_file.stem
+    png, yaml_file, guessed_file = (map_file.with_name(f"{base}{tail}") for tail in (".closed.png", ".closed.yaml", ".guessed.png"))
+    png.write_bytes(_png(np.where(floor, GREY_FREE, GREY_OCCUPIED)))
+    guessed_file.write_bytes(_png(np.where(guessed, 255, 0)))
+    yaml_file.write_text(
+        f"# The closed map of {map_file.name} (issue #32, medbot.space): the true world for simulations.\n"
+        f"# Floor seen, or not seen inside the clean model's floor ({guessed_file.name} says which); the rest is wall.\n"
+        f"image: {png.name}\nresolution: {res!r}\norigin: [{origin[0]!r}, {origin[1]!r}, 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n",
+        encoding="utf-8",
+    )
+    load_map(yaml_file)  # what was written reads back
+    cell = res * res
+    stats = {"seen_floor_m2": float((cells == FLOOR).sum() * cell), "guessed_floor_m2": float(guessed.sum() * cell), "model": model_file.exists()}
+    return yaml_file, guessed_file, stats
 
 
 def write_space(
@@ -102,30 +317,55 @@ def write_space(
     access_point: tuple[float, float] | None,
     people: list[tuple[float, float]],
     made_from: dict,
+    closed_map: Path | None = None,
+    guessed_map: Path | None = None,
 ) -> Path:
-    """Write '<map stem>.space.json' beside the map. `start` is x, y and the yaw in degrees."""
+    """Write '<map stem>.space.json' beside the scanned map. `start` is x, y and the yaw in degrees."""
     path = space_file(map_file)
     data = {
         "schema": SPACE_SCHEMA,
         "name": name,
+        "scanned_map": map_file.name,
+        "closed_map": None if closed_map is None else closed_map.name,
+        "guessed_map": None if guessed_map is None else guessed_map.name,
         "start": {"x": round(start[0], 3), "y": round(start[1], 3), "yaw_deg": round(start[2], 1)},
         "access_point": None if access_point is None else {"x": round(access_point[0], 3), "y": round(access_point[1], 3)},
         "people": [{"x": round(x, 3), "y": round(y, 3), "name": f"person {i + 1}"} for i, (x, y) in enumerate(people)],
         "made_from": made_from,
         "checked_against_building": False,
     }
-    path.write_text(json.dumps(data, indent=2) + "\n")
-    load_space(map_file)  # what was written reads back
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _read(path)  # what was written reads back
     return path
 
 
-def spread_people(twin: Twin, n: int) -> list[tuple[float, float]]:
+# --- where the test people stand ---------------------------------------------------------
+
+
+def grow(mask: np.ndarray, cells: int) -> np.ndarray:
+    """The cells within `cells` steps (up, down, left, right) of a True cell."""
+    out = mask.copy()
+    for _ in range(max(0, cells)):
+        nxt = out.copy()
+        nxt[1:] |= out[:-1]
+        nxt[:-1] |= out[1:]
+        nxt[:, 1:] |= out[:, :-1]
+        nxt[:, :-1] |= out[:, 1:]
+        out = nxt
+    return out
+
+
+def spread_people(twin: Twin, n: int, avoid: np.ndarray | None = None) -> list[tuple[float, float]]:
     """n places for test people, on cells the twin can walk to from its start: the first as far from the start as
-    can be, each next as far from the start and the ones before as can be (straight-line distance). Always the same
-    places for the same map and start."""
+    can be, each next as far from the start and the ones before as can be (straight-line distance). `avoid`: cells of
+    the map (row 0 the top) to keep them off, as the scan's ragged edges; when it leaves no place, it is not used.
+    Always the same places for the same map, start and `avoid`."""
     if n <= 0 or twin.grid is None or twin.mask is None or not twin.area:
         return []
-    rows, cols = np.nonzero(twin.mask.area[1:-1, 1:-1] == twin.area)
+    ok = twin.mask.area[1:-1, 1:-1] == twin.area
+    if avoid is not None and (ok & ~avoid).any():
+        ok &= ~avoid
+    rows, cols = np.nonzero(ok)
     xs = twin.grid.origin_x + (cols + 0.5) * twin.grid.res
     ys = twin.grid.origin_y + (twin.grid.height - rows - 0.5) * twin.grid.res
     far = np.hypot(xs - twin.pose.x, ys - twin.pose.y)

@@ -10,14 +10,16 @@ folder and all in the map's frame:
     scan-to-map.py --cloud   <name>.yaml + .png, <name>.cloud.json + .points.bin
     scan-to-model.py         <name>.model.json   (the clean walls, floor, things)
     scan-to-mesh.py          <name>.mesh.json + .mesh.glb   (the solid scan; --no-mesh leaves it out: it takes a minute)
+    medbot.space             <name>.closed.yaml + .png      the true world for simulations: floor or wall, nothing unknown
+                             <name>.guessed.png             the floor of it the scan missed, inside the clean model's floor
 
 and writes <name>.space.json (medbot.space) with what the map does not hold:
 
-    start          where Cerber stands: the cell the twin would start on (the allowed cell nearest to map (0, 0),
-                   where the phone began the scan), or --start x,y,yaw_deg
+    start          where Cerber stands: the cell the twin starts on in the closed map without one (the allowed
+                   cell nearest to map (0, 0), where the phone began the scan), or --start x,y,yaw_deg
     access_point   where the wifi is: the start until somebody measures it, or --access-point x,y
-    people         test people for the explore simulation (#30): --people N spread far apart on floor the robot
-                   reaches, or --person x,y as many times as wanted
+    people         test people for the explore simulation (#30): --people N spread far apart on seen floor the
+                   robot reaches, --keep-off metres from what the scan missed, or --person x,y as often as wanted
     made_from      the scan's name and SHA-256, when, and the commit of the scripts
 
 The folder shows a real place: keep it out of git (spaces/ is ignored) and
@@ -33,11 +35,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from medbot.app import load_map  # noqa: E402
-from medbot.space import load_space, spread_people, write_space  # noqa: E402
+from medbot.space import grow, load_space, spread_people, write_closed_map, write_space  # noqa: E402
 from medbot.twin.sim import Twin  # noqa: E402
 
 
@@ -78,6 +82,9 @@ def main() -> None:
     ap.add_argument("scan", type=Path, help="the LiDAR scan, PLY")
     ap.add_argument("--out", type=Path, required=True, help="the space's folder; its name is the space's name")
     ap.add_argument("--no-mesh", action="store_true", help="leave out the solid scan (scan-to-mesh.py, about a minute)")
+    ap.add_argument("--z-min", type=float, default=0.08, help="the map's cut, metres above the floor (default 0.08, as the panel's space was made)")
+    ap.add_argument("--z-max", type=float, default=0.60, help="the top of the cut (default 0.60)")
+    ap.add_argument("--keep-off", type=float, default=1.5, help="metres the spread people keep from what the scan missed (default 1.5)")
     ap.add_argument("--start", type=lambda t: pair(t, 3), help="x,y,yaw_deg: where Cerber starts")
     ap.add_argument("--access-point", type=pair, help="x,y: where the wifi is")
     ap.add_argument("--people", type=int, default=3, help="how many test people to spread (default 3)")
@@ -89,32 +96,46 @@ def main() -> None:
     name = a.out.name
     a.out.mkdir(parents=True, exist_ok=True)
     stem = a.out / name
-    map_file = stem.with_suffix(".yaml")
+    map_file = stem.with_name(stem.name + ".yaml")
+    cut = ["--z-min", str(a.z_min), "--z-max", str(a.z_max)]
 
-    step("the map and the cloud", [sys.executable, str(ROOT / "scripts" / "scan-to-map.py"), str(a.scan), "--cloud", "-o", str(stem)])
+    step("the map and the cloud", [sys.executable, str(ROOT / "scripts" / "scan-to-map.py"), str(a.scan), "--cloud", *cut, "-o", str(stem)])
     step("the clean model", [sys.executable, str(ROOT / "scripts" / "scan-to-model.py"), str(a.scan), "--map", str(map_file)])
     if not a.no_mesh:  # its own heavy tools (open3d), which uv fetches for it alone
         step("the solid scan", ["uv", "run", str(ROOT / "scripts" / "scan-to-mesh.py"), str(a.scan), "--map", str(map_file)])
 
-    floor_map = load_map(map_file)
-    twin = Twin(floor_map, start=a.start)
+    closed_file, guessed_file, stats = write_closed_map(map_file)
+    print(f"closed     {closed_file.name}: {stats['seen_floor_m2']:.1f} m2 of floor seen, {stats['guessed_floor_m2']:.1f} m2 guessed inside the building ({guessed_file.name})" + ("" if stats["model"] else "; no clean model, so nothing guessed"))
+
+    scanned = load_map(map_file)
+    twin = Twin(load_map(closed_file), start=a.start)
     start = (twin.pose.x, twin.pose.y, a.start[2] if a.start else round(twin.pose.yaw * 180 / 3.141592653589793, 1))
     if a.start and (abs(twin.pose.x - a.start[0]) > 0.05 or abs(twin.pose.y - a.start[1]) > 0.05):
         print(f"start      {a.start[0]:.2f}, {a.start[1]:.2f} is no place for the robot: the nearest allowed cell is taken")
-    people = [tuple(p) for p in a.person] if a.person else spread_people(twin, a.people)
+    missed = np.frombuffer(scanned["cells"], dtype=np.uint8).reshape(scanned["height"], scanned["width"]) != 1  # not seen as floor
+    people = [tuple(p) for p in a.person] if a.person else spread_people(twin, a.people, avoid=grow(missed, round(a.keep_off / scanned["resolution"])))
     for x, y in people:
         if twin.mask.area_at(*twin.grid.cell(x, y)) != twin.area:
             print(f"warning    the person at {x:.2f}, {y:.2f} is where the robot cannot walk from the start")
     access_point = tuple(a.access_point) if a.access_point else (start[0], start[1])
 
-    made_from = {"scan": a.scan.name, "scan_sha256": sha256(a.scan), "made": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "commit": commit()}
-    path = write_space(map_file, name=name, start=start, access_point=access_point, people=people, made_from=made_from)
-    space = load_space(map_file)
+    made_from = {
+        "scan": a.scan.name,
+        "scan_sha256": sha256(a.scan),
+        "made": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "commit": commit(),
+        "cut_m": [a.z_min, a.z_max],
+    }
+    path = write_space(map_file, name=name, start=start, access_point=access_point, people=people, made_from=made_from, closed_map=closed_file, guessed_map=guessed_file)
+    space = load_space(a.out)
 
-    s = space["start"]
-    print(f"start      {s['x']:.2f}, {s['y']:.2f}, facing {s['yaw_deg']:.0f} deg")
-    print(f"wifi       {space['access_point']['x']:.2f}, {space['access_point']['y']:.2f}" + ("" if a.access_point else " (the start: nobody has measured where the access point is)"))
-    print(f"people     {len(space['people'])}: " + ", ".join(f"({p['x']:.1f}, {p['y']:.1f})" for p in space["people"]))
+    cell = scanned["resolution"] ** 2
+    reach = (twin.mask.area[1:-1, 1:-1] == twin.area).sum() * cell
+    s = space.start
+    print(f"walk       the robot reaches {reach:.1f} m2 from the start in the closed map")
+    print(f"start      {s.x:.2f}, {s.y:.2f}, facing {s.yaw_deg:.0f} deg")
+    print(f"wifi       {space.access_point[0]:.2f}, {space.access_point[1]:.2f}" + ("" if a.access_point else " (the start: nobody has measured where the access point is)"))
+    print(f"people     {len(space.people)}: " + ", ".join(f"({p.x:.1f}, {p.y:.1f})" for p in space.people))
     print(f"wrote      {path}")
     print("checked    not checked against the building yet: compare one door and one corner, then set checked_against_building")
     print(f"use        uv run medbot --map {map_file}")
