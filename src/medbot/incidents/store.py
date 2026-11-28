@@ -8,7 +8,7 @@ order, with the same code that applies an event when it is written, so what
 is in memory and what a restart gives cannot differ.
 
 Everything else talks to the Store class only. Another database (issue #12,
-ClickHouse) takes its place by giving the same six methods.
+ClickHouse) takes its place by giving the same methods.
 """
 
 from __future__ import annotations
@@ -39,6 +39,8 @@ LABELS = {t["type"]: t["label"] for t in TYPES}
 STATUSES = ("open", "confirmed", "resolved", "false_alarm")
 FIELDS = ("name", "type", "note", "x", "y", "z", "status", "outcome")  # what an update may change
 ONLY_ONE = "access_point"  # the twin's signal model starts from it: there is one place, not two
+BLOCKS = "blocked"  # the twin keeps away from these
+IN_FORCE = ("open", "confirmed")  # a Blocked path tag that is resolved, or was a false alarm, blocks nothing
 ID_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 
@@ -252,3 +254,16 @@ class Store:
                 return None if ap is None else (float(ap["x"]), float(ap["y"]))
             except (KeyError, TypeError, ValueError):  # a hand-edited file
                 return None
+
+    def blocked(self) -> list[tuple[float, float]]:
+        """Where the Blocked path tags in force are, for the twin's planner: those open or confirmed."""
+        with self._lock:
+            places = []
+            for incident in self._incidents.values():
+                if incident.get("type") != BLOCKS or incident.get("status") not in IN_FORCE:
+                    continue
+                try:
+                    places.append((float(incident["x"]), float(incident["y"])))
+                except (KeyError, TypeError, ValueError):  # a hand-edited file
+                    continue
+            return places

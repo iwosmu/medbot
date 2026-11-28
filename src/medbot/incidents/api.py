@@ -129,6 +129,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
 
     ctx.emit = emit
     ctx.access_point = store.access_point
+    ctx.blocked = store.blocked
 
     async def begin() -> None:
         hold.take()  # again when the same app is started a second time (a test does that)

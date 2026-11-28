@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 
 from medbot.twin import params, planner
+from medbot.twin.grid import Grid
 from medbot.twin.sim import Twin
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,6 +179,27 @@ def assert_path_clear(m: dict, points, radius: float = RADIUS) -> None:
             assert_clear(m, ax + (bx - ax) * i / n, ay + (by - ay) * i / n, radius, "the path")
 
 
+def assert_keeps_from(m: dict, points, tags, keep: float = params.BLOCKED_KEEP_M) -> None:
+    """A path and the Blocked path tags, by the ruler, every quarter cell: the robot's centre is never nearer than `keep` to a tag.
+
+    One thing is let through, as the twin lets it through: a path that
+    starts inside a tag's keep (the tag was put on the robot). Then it goes
+    out of it without ever coming nearer, and from there on keeps away.
+    """
+    step = m["resolution"] / 4
+    samples = []
+    for (ax, ay), (bx, by) in zip(points, points[1:]):
+        n = max(1, math.ceil(math.hypot(bx - ax, by - ay) / step))
+        samples += [(ax + (bx - ax) * i / n, ay + (by - ay) * i / n) for i in range(n + 1)]
+    for tag in tags:
+        far = [math.dist(p, tag) for p in samples]
+        out = next((i for i, d in enumerate(far) if d >= keep - SLACK), len(far))
+        for i in range(1, min(out + 1, len(far))):
+            assert far[i] >= far[i - 1] - 1e-9, f"the path at ({samples[i][0]:.4f}, {samples[i][1]:.4f}) comes nearer to the Blocked path tag at {tag} while inside its keep"
+        for i in range(out, len(far)):
+            assert far[i] >= keep - SLACK, f"the path at ({samples[i][0]:.4f}, {samples[i][1]:.4f}) is {far[i]:.4f} m from the Blocked path tag at {tag}; it must keep {keep}"
+
+
 def test_the_checker_measures_from_the_bytes():
     cells = np.ones((40, 60), dtype=np.uint8)  # 3 x 2 m of floor in 5 cm cells, the corner at (10, 20)
     cells[20, 30] = 2  # one cell in the way: the square x 11.5 to 11.55, y 20.95 to 21.0
@@ -195,6 +217,14 @@ def test_the_checker_measures_from_the_bytes():
         assert_clear(m, 11.11, 20.975)
     with pytest.raises(AssertionError):
         assert_path_clear(m, [(11.0, 20.5), (11.0, 20.975), (12.5, 20.975)])  # through the cell
+    # The tags' ruler: a path past a tag at the keep is fine, one a centimetre nearer is not.
+    assert_keeps_from(m, [(10.5, 20.4), (12.5, 20.4)], [(11.5, 21.0)])
+    with pytest.raises(AssertionError, match="it must keep 0.6"):
+        assert_keeps_from(m, [(10.5, 20.41), (12.5, 20.41)], [(11.5, 21.0)])
+    # From inside a keep: out is fine, across is not.
+    assert_keeps_from(m, [(11.5, 20.8), (11.5, 20.2), (12.5, 20.2)], [(11.5, 21.0)])
+    with pytest.raises(AssertionError, match="comes nearer"):
+        assert_keeps_from(m, [(11.5, 20.8), (11.5, 21.5)], [(11.5, 21.0)])
 
 
 # --- the proof ------------------------------------------------------------------
@@ -213,23 +243,45 @@ def random_place(rng: np.random.Generator, m: dict) -> tuple[float, float]:
     return float(rng.uniform(ox - 0.5, ox + m["width"] * m["resolution"] + 0.5)), float(rng.uniform(oy - 0.5, oy + m["height"] * m["resolution"] + 0.5))
 
 
-def paths_stay_clear(seeds, goals: int = 12) -> int:
-    """Random goals on random maps, each planned from where the last one ended. Returns how many paths were checked."""
+def change_tags(rng: np.random.Generator, m: dict, twin: Twin, tags: list) -> tuple[float, float] | None:
+    """The operator at the Blocked path tags: one more (often right on the walk under way, or on the robot), or one less. Returns a new one."""
+    if tags and (len(tags) >= 4 or rng.random() < 0.3):
+        del tags[int(rng.integers(len(tags)))]
+        return None
+    where = rng.random()
+    points = [(twin.pose.x, twin.pose.y)] + (twin.follower.points[twin.follower.next :] if twin.follower is not None else [])
+    if where < 0.4 and len(points) > 1:  # on the path ahead
+        i, t = int(rng.integers(len(points) - 1)), float(rng.random())
+        tag = (points[i][0] + (points[i + 1][0] - points[i][0]) * t, points[i][1] + (points[i + 1][1] - points[i][1]) * t)
+    elif where < 0.6:  # on the robot, or beside it
+        tag = (twin.pose.x + float(rng.uniform(-0.7, 0.7)), twin.pose.y + float(rng.uniform(-0.7, 0.7)))
+    else:
+        tag = random_place(rng, m)
+    tags.append(tag)
+    return tag
+
+
+def paths_stay_clear(seeds, goals: int = 12, with_tags: bool = True) -> int:
+    """Random goals on random maps, each planned from where the last one ended, with Blocked path tags coming and going. Returns how many paths were checked."""
     checked = 0
     for seed in seeds:
         rng = np.random.default_rng(seed)
         m = random_map(rng)
-        twin = Twin(m)
+        tags: list[tuple[float, float]] = []
+        twin = Twin(m, blocked=lambda: list(tags))
         if not twin.area:
             continue
         assert_clear(m, twin.pose.x, twin.pose.y, what="the start")
         for _ in range(goals):
+            if with_tags and rng.random() < 0.5:
+                change_tags(rng, m, twin, tags)
             answer = twin.goto(*random_place(rng, m))
             if answer["t"] != "path":
                 continue
             points = twin.follower.points  # the exact ones; the message rounds them to the millimetre
             assert points[0] == (twin.pose.x, twin.pose.y) and len(points) >= 2
             assert_path_clear(m, points)
+            assert_keeps_from(m, points, tags)
             checked += 1
             twin.teleport(*points[-1], 0.0)  # the next plan starts at this goal
             if rng.random() < 0.3:
@@ -238,16 +290,36 @@ def paths_stay_clear(seeds, goals: int = 12) -> int:
 
 
 def episode(seed: int, moves: int = 160, guard_steps: bool = True, check_paths: bool = True) -> dict:
-    """Random goto, stop, teleport and scale against a clock passed in. After every step the robot's circle is on floor."""
+    """Random goto, stop, teleport, scale and Blocked path tags against a clock passed in.
+
+    After every step the robot's circle is on floor, and its centre keeps
+    the distance from every tag: by the map's bytes and a ruler.
+    """
     rng = np.random.default_rng(seed)
     m = random_map(rng)
     log = Log()
-    twin = Twin(m, emit=log)
+    tags: list[tuple[float, float]] = []  # what the operator has put down: the twin asks for them, as it asks the incidents
+    twin = Twin(m, emit=log, blocked=lambda: list(tags))
     if not guard_steps:  # the follower's own look at each step, taken out
         twin.may_stand = lambda x, y: True
-    seen = {"steps": 0, "paths": 0, "walked": 0.0, "reasons": set(), "rejected": set()}
+    seen = {"steps": 0, "paths": 0, "walked": 0.0, "reasons": set(), "rejected": set(), "tags": 0, "out_of_a_keep": 0}
     leapt = [False]
     step = twin._step
+    # A tag put on the robot: it is inside that keep through no step of its own. From then on it may only go out.
+    inside: dict[tuple[float, float], float] = {}  # for each such tag: how far the robot was from it at the last look
+
+    def keeps_from_tags(what: str) -> None:
+        here = (twin.pose.x, twin.pose.y)
+        for tag in list(inside):
+            if tag not in tags:
+                del inside[tag]
+        for tag in tags:
+            far = math.dist(here, tag)
+            if far >= params.BLOCKED_KEEP_M - SLACK:
+                seen["out_of_a_keep"] += inside.pop(tag, None) is not None
+                continue
+            assert tag in inside and far >= inside[tag] - 1e-9, f"seed {seed}, {what}: the robot is {far:.4f} m from the Blocked path tag at {tag}, and was not put there by the tag"
+            inside[tag] = far
 
     def checked_step():
         before = twin.pose
@@ -255,6 +327,7 @@ def episode(seed: int, moves: int = 160, guard_steps: bool = True, check_paths: 
         seen["steps"] += 1
         after = twin.pose
         assert_clear(m, after.x, after.y, what=f"seed {seed}, after step {seen['steps']}")
+        keeps_from_tags(f"after step {seen['steps']}")
         if not leapt[0]:  # nothing but walking and turning moved it, within the limits
             assert math.hypot(after.x - before.x, after.y - before.y) <= params.V_MAX_MPS * params.STEP_S + 1e-9
             turned = abs(math.atan2(math.sin(after.yaw - before.yaw), math.cos(after.yaw - before.yaw)))
@@ -266,6 +339,12 @@ def episode(seed: int, moves: int = 160, guard_steps: bool = True, check_paths: 
     twin._step = checked_step
     now = 0.0
     for _ in range(moves):
+        if rng.random() < 0.15:
+            tag = change_tags(rng, m, twin, tags)
+            if tag is not None:
+                seen["tags"] += 1
+                if math.dist((twin.pose.x, twin.pose.y), tag) < params.BLOCKED_KEEP_M:
+                    inside[tag] = math.dist((twin.pose.x, twin.pose.y), tag)
         what = rng.random()
         if what < 0.55:
             now = run(twin, 0.05 * int(rng.integers(1, 21)), now)
@@ -275,6 +354,7 @@ def episode(seed: int, moves: int = 160, guard_steps: bool = True, check_paths: 
                 seen["paths"] += 1
                 if check_paths:
                     assert_path_clear(m, twin.follower.points)
+                    assert_keeps_from(m, twin.follower.points, tags)
             else:
                 seen["rejected"].add(answer["reason"])
         elif what < 0.83:
@@ -284,6 +364,8 @@ def episode(seed: int, moves: int = 160, guard_steps: bool = True, check_paths: 
             if twin.teleport(*random_place(rng, m), float(rng.uniform(-7, 7))) is None:
                 leapt[0] = True
                 assert_clear(m, twin.pose.x, twin.pose.y, what=f"seed {seed}, after a teleport")
+                inside.clear()  # put down somewhere: never inside a keep
+                keeps_from_tags("after a teleport")
         else:
             twin.set_scale(int(rng.choice(params.SCALES)))
         for message in twin.outbox:
@@ -291,6 +373,11 @@ def episode(seed: int, moves: int = 160, guard_steps: bool = True, check_paths: 
                 seen["reasons"].add(message["reason"])
         twin.outbox.clear()
     seen["walked"] = twin.odometer
+    seen["replanned"] = log.kinds().count("twin.replanned")
+    seen["stopped_by_a_tag"] = sum(1 for kind, data in log.events if kind == "twin.blocked" and data.get("by") == "tag")
+    # "blocked" with no tag behind it is the follower's own look refusing a step: a path led where the robot may not stand.
+    seen["stopped_by_the_step_check"] = sum(1 for kind, data in log.events if kind == "twin.blocked" and data.get("by") != "tag")
+    assert log.unmarked == []
     return seen
 
 
@@ -299,15 +386,17 @@ def test_no_path_enters_an_obstacle():
 
 
 def test_no_step_of_a_random_episode_enters_an_obstacle():
-    total = {"steps": 0, "paths": 0, "walked": 0.0, "reasons": set(), "rejected": set()}
+    total = {"steps": 0, "paths": 0, "walked": 0.0, "reasons": set(), "rejected": set(), "tags": 0, "out_of_a_keep": 0, "replanned": 0, "stopped_by_a_tag": 0, "stopped_by_the_step_check": 0}
     for seed in range(100, 120):
         seen = episode(seed)
         for key, value in seen.items():
             total[key] = total[key] | value if isinstance(value, set) else total[key] + value
     # The episodes did walk, replan, arrive and get refused: the check above saw all of it.
     assert total["steps"] > 40_000 and total["paths"] > 300 and total["walked"] > 120
-    assert {"operator", "arrived", "replaced"} <= total["reasons"] and "blocked" not in total["reasons"]
+    assert {"operator", "arrived", "replaced"} <= total["reasons"] and total["stopped_by_the_step_check"] == 0
     assert {"occupied", "out_of_map"} & total["rejected"]
+    # And with Blocked path tags: put on the path under way, on the robot, in doors. Walks went another way, stopped, were refused, and the robot walked out of keeps put on it.
+    assert total["tags"] > 150 and total["replanned"] > 20 and total["stopped_by_a_tag"] > 3 and total["out_of_a_keep"] > 10 and "blocked" in total["rejected"]
 
 
 def test_a_path_on_the_comfort_clearance_keeps_that_far():
@@ -383,6 +472,16 @@ def test_with_sight_and_the_step_check_broken_the_episodes_fail(broken_sight):
     with pytest.raises(AssertionError, match="after step"):
         for seed in range(100, 120):
             episode(seed, guard_steps=False, check_paths=False)  # the paths are wrong, that is known: what do the steps say?
+
+
+def test_with_the_tags_not_closing_anything_the_checker_says_so(monkeypatch):
+    """The tags' ruler is not the twin's own: a twin that hears of the tags and closes no cell walks through them, and the proof sees it."""
+    monkeypatch.setattr(Grid, "close", lambda self, places, keep: None)
+    with pytest.raises(AssertionError, match="Blocked path tag"):
+        paths_stay_clear(range(40))
+    with pytest.raises(AssertionError, match="Blocked path tag"):
+        for seed in range(100, 120):
+            episode(seed, check_paths=False)  # the paths are wrong, that is known: what do the steps say?
 
 
 # --- what the package may know ----------------------------------------------------

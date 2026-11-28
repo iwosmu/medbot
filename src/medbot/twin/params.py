@@ -44,6 +44,10 @@ SNAP_DISTANCE_M = 0.75
 # A place from a request is within this of the map's (0, 0), as an incident's is (incidents/api.py): no
 # map is this large. Beyond it a place has no cell: 1e308 m divided by a cell's size is not a number.
 MAX_METRES = 1_000_000.0
+# The twin's centre keeps this far from every Blocked path tag: its own circle (0.40 m) and 0.20 m more.
+# Decided by the coordinator 2026-11-28. A tag in the middle of a corridor closes one up to 2 m wide:
+# 0.6 m to each side of the tag, and the robot's radius from each wall.
+BLOCKED_KEEP_M = 0.6
 # Which way the twin looks at the start: up the picture, as the page's mock does. An assumption.
 START_YAW_RAD = math.pi / 2
 

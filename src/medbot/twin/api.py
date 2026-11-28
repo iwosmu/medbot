@@ -173,8 +173,8 @@ class Hub:
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
-    # ctx.emit and ctx.access_point are looked up at each call: incidents may set them after this.
-    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point())
+    # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
+    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked())
     hub = Hub(twin)
     app.state.twin_hub = hub
     ctx.startup.append(hub.start)
