@@ -382,6 +382,7 @@ export function createScene(container) {
       camera: rig.camera,
       orbit: (angle) => rig.orbit(angle),       // turns the camera as a drag would
       view: (name) => rig.view(name),
+      look: (v) => { rig.look(v); draw(); },    // the camera at a view, at once
       draw,                                     // one picture, now
       stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, points: cloud.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },

@@ -158,6 +158,14 @@ export function createRig(dom, { onChange, onRest }) {
       controls.update();
     },
 
+    // Puts the camera at a view at once: any of x, y, azimuth, polar, distance. For scene/perf.html and browser checks.
+    look(v) {
+      glide = null;
+      touched = true;
+      place({ ...here(), ...v });
+      controls.update();
+    },
+
     // Each frame. True while the camera still moves on its own (a glide, or the damping after a drag).
     update(now) {
       if (glide) {
