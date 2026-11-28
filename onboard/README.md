@@ -19,7 +19,8 @@ laptop: medbot ──UDP 43990──► robot computer: watchdog ──UDP 43893
 - Acks every datagram, so the medbot page shows "watchdog hears us" or
   "watchdog silent". Without it, medbot cannot tell whether UDP arrives.
 - Stops the robot (3 zeros, then manual mode) when the robot walks and
-  nothing comes from medbot for 500 ms. One stop, not a stream.
+  no velocity comes from medbot for 500 ms. Pings and dropped datagrams do
+  not count. One stop, not a stream.
 - Never sends stand/sit by itself.
 - One client at a time.
 

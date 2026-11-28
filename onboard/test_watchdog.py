@@ -95,6 +95,23 @@ class WatchdogTest(unittest.TestCase):
         time.sleep(0.4)
         self.assertEqual(self.ctl.drain(), [], "one stop, not a stream of them")
 
+    def test_pings_alone_do_not_hold_a_walk(self):
+        # medbot pings whenever it thinks the robot stands. If its stop was lost, the robot still walks:
+        # the pings must not keep the watchdog from stopping it.
+        self.send(vel(wd.VX, 0.15), vel(wd.VY, 0.0), vel(wd.YAW, 0.0))
+        self.ctl.drain()
+        for _ in range(8):  # 0.4 s of pings, longer than the 0.2 s timeout
+            self.send(wd.PING)
+        self.assertEqual(self.ctl.drain(), wd.stop_frames())
+        self.assertFalse(self.dog.moving)
+
+    def test_junk_from_the_client_does_not_hold_a_walk(self):
+        self.send(vel(wd.VX, 0.15))
+        self.ctl.drain()
+        for _ in range(8):
+            self.send(b"junk")
+        self.assertEqual(self.ctl.drain(), wd.stop_frames())
+
     def test_silence_while_standing_sends_nothing(self):
         self.send(wd.PING)
         time.sleep(0.4)
