@@ -482,13 +482,39 @@ def test_acks_go_on_for_ten_minutes_after_the_poses_stop(acking):
 
 def test_at_most_four_senders_and_a_new_session_restarts_seq(acking):
     phone, phones = acking
-    for i, s in enumerate(phones[:5]):
+    for i, s in enumerate(phones[:5]):  # five phones, each its own session
         phone.clock.now += 0.01
-        from_phone(phone, s, pose(seq=100 + i))
+        from_phone(phone, s, pose(seq=100 + i, session=f"00000000-0000-4000-8000-00000000000{i}"))
     assert len(phone.peers) == pp.ACK_PEERS and phones[0].getsockname() not in phone.peers  # the one heard from longest ago left
     phone.clock.now += 2
     from_phone(phone, phones[4], pose(seq=0, session=OTHER))
     ack = acks_to(phones[4])[-1]
+    assert (ack["session"], ack["seq"]) == (OTHER, 0)
+
+
+def test_the_ack_follows_the_session_to_a_new_address(acking):
+    """Wifi to Tailscale, or a reconnect from a new port: the same session, a new sender. The acks go there only."""
+    phone, (wifi, tailscale, *_) = acking
+    from_phone(phone, wifi, pose(seq=1))
+    assert len(acks_to(wifi)) == 1
+    phone.clock.now += 1.5
+    from_phone(phone, tailscale, pose(seq=2))
+    (ack,) = acks_to(tailscale)
+    assert ack["seq"] == 2 and list(phone.peers) == [tailscale.getsockname()]
+    phone.clock.now += 1.5
+    phone.send_acks(phone.clock())
+    wifi.settimeout(0.1)
+    assert acks_to(wifi) == [] and len(acks_to(tailscale)) == 1
+
+
+def test_a_late_pose_of_an_old_session_does_not_move_the_ack_back(acking):
+    phone, (a, *_) = acking
+    from_phone(phone, a, pose(seq=50))
+    from_phone(phone, a, pose(seq=0, session=OTHER))  # a new session
+    from_phone(phone, a, pose(seq=51))  # late, from the old one
+    phone.clock.now += 1.5
+    phone.send_acks(phone.clock())
+    ack = acks_to(a)[-1]
     assert (ack["session"], ack["seq"]) == (OTHER, 0)
 
 

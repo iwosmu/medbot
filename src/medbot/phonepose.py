@@ -545,10 +545,15 @@ class PhonePose:
             return  # rubbish, a hello or a foreign message: never a reason to send
         peer = self.peers.get(addr)
         if peer is None:
+            # The same session from a new address or port (wifi to Tailscale, a reconnect): the acks follow it there.
+            for old in [a for a, other in self.peers.items() if other.session == pose.said_session]:
+                del self.peers[old]
             if len(self.peers) >= ACK_PEERS:
                 del self.peers[min(self.peers, key=lambda a: self.peers[a].last_pose)]  # the one heard from longest ago
             peer = self.peers[addr] = Peer(pose.said_session, pose.seq, now)
         if pose.said_session != peer.session:
+            if pose.session != self.tracker.session:
+                return  # a late pose of a session already replaced: it does not move the ack back
             peer.session, peer.seq = pose.said_session, pose.seq
         peer.seq, peer.last_pose = max(peer.seq, pose.seq), now
         peer.heard.append(now)

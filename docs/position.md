@@ -118,7 +118,8 @@ from our app the dot comes back by itself.
   heard, `heard` the poses in the last second, `wall` the laptop's clock.
   Only a sender of a valid pose gets acks, never an address that sent only
   rubbish, so medbot is no reflector. At most one a second to each sender,
-  at most 4 senders. The acks go on for 10 minutes after the last valid
+  at most 4 senders. A session that comes from a new address or port (wifi
+  to Tailscale, a reconnect) takes its acks with it. The acks go on for 10 minutes after the last valid
   pose, with `heard` 0: on one wifi the path from the phone came back only
   once the laptop spoke to the phone first (seen once, 2026-11-28). The app
   reads "no ack for 3 s" as "the laptop does not hear me"; an old medbot
@@ -242,7 +243,9 @@ dot is on the map by itself. fake-phone.py prints where it should be
 - **No scale.** The map and ARKit both work in metres. If the map's scale is
   wrong, the marker runs ahead or falls behind.
 - **Anyone on the wifi can send a pose.** The format has no authentication.
-  medbot takes datagrams from any sender on that port.
+  medbot takes datagrams from any sender on that port. One valid pose with
+  a forged source address makes medbot send that address one ack a second
+  for 10 minutes (about 600 small datagrams).
 - **One phone.** The newest session wins.
 - **`age` is the time since the laptop got the pose.** The delay inside the
   phone and on the wifi is not in it: the two clocks are not compared.
