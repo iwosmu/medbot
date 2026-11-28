@@ -227,6 +227,8 @@ function renderSources(data) {
     section.append(element("p", schedule.scope));
     if (schedule.status === "matched") {
       for (const excerpt of schedule.excerpts) section.append(element("p", excerpt));
+      if (schedule.verification_method === "publisher_direct_after_tavily")
+        section.append(element("small", "Tavily found venue sources. The date was verified directly on the organizer’s website."));
       section.append(element("small", "Scheduled by the organizer. On-site conditions need confirmation."));
     } else {
       section.append(element("p", schedule.status === "no_match"

@@ -98,3 +98,105 @@ async def test_tavily_confirms_and_cites_individual_futurium_event(monkeypatch):
         result["sources"][0]["url"] == URL
         and scope["source_id"] == result["sources"][0]["id"]
     )
+
+
+OFFICIAL_CALENDAR_HTML = """
+<html><body><nav>Skip to main content</nav>
+<main>
+  <h3><span>Saturday, November 28</span></h3>
+  <a href="https://www.futurium.de/en/game/example/11-3"><div>Places available</div>
+    <time>11:30 – 12:30</time><span>Museum tour for everyone</span></a>
+  <a href="https://foreign.example/en/game/local/3">11:30 – 12:30 Other host</a>
+  <a href="/en/game/second/3"><span>13:00 – 14:00</span> <span>Another title</span></a>
+  <a href="/en/game/third/3"><span>14:00 – 15:00</span>Third title</a>
+  <h3>Sunday, November 29</h3>
+  <a href="/en/game/different-day/3"><span>10:00 – 11:00</span> Unrelated event</a>
+</main></body></html>
+"""
+OFFICIAL_DETAIL_HTML = """
+<html><body><main>
+  <h1><span>Museum tour</span> <em>for everyone</em></h1>
+  <p>An exercise fixture about a museum tour.</p>
+  <div><time>28 Nov 2026</time></div>
+  <div><span>11:30</span> – <span>12:30</span></div>
+</main></body></html>
+"""
+
+
+@pytest.mark.parametrize(
+    "detail,verified",
+    [
+        (OFFICIAL_DETAIL_HTML, True),
+        (OFFICIAL_DETAIL_HTML.replace("2026", "2027"), False),
+        (OFFICIAL_DETAIL_HTML.replace("28 Nov", "29 Nov"), False),
+        (OFFICIAL_DETAIL_HTML.replace("11:30", "15:30"), False),
+        (OFFICIAL_DETAIL_HTML.replace("for everyone", "from the archive"), False),
+        ("<h1>Museum tour for everyone</h1><p>More details later.</p>", False),
+    ],
+)
+async def test_direct_futurium_evidence_after_incomplete_tavily(
+    monkeypatch, detail, verified
+):
+    """Exercise the production HTML-to-text reader against the nested cards and the detail page."""
+    from medbot import fleet_publisher
+
+    class Today(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 28, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(partners, "datetime", Today)
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture")
+    monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
+    direct = []
+    first = URL.replace("https://futurium.de", "https://www.futurium.de")
+    second = "https://futurium.de/en/game/second/3"
+
+    async def tavily(_service, endpoint, _headers, _data):
+        if endpoint.endswith("/extract"):
+            return {
+                "results": [
+                    {
+                        "url": CALENDAR,
+                        "raw_content": "Museum visitor information and opening times.",
+                    }
+                ]
+            }
+        return {"results": []}
+
+    async def read_page(_client, url):
+        direct.append(url)
+        if url == CALENDAR:
+            return fleet_publisher.official_text(OFFICIAL_CALENDAR_HTML, url)
+        if url == first:
+            return fleet_publisher.official_text(detail, url)
+        assert url == second
+        return ""
+
+    monkeypatch.setattr(partners, "_post_json", tavily)
+    monkeypatch.setattr(fleet_publisher, "_read_page", read_page)
+    result = await partners.search_venue("Futurium", public_pin=(52.524, 13.374))
+    assert direct == [CALENDAR, first, second]
+    schedule = result["schedule"]
+    assert schedule["status"] == ("matched" if verified else "no_match")
+    assert schedule["verification_method"] == "publisher_direct_after_tavily"
+    if verified:
+        assert schedule["url"] == result["sources"][0]["url"] == first
+        assert "28 Nov 2026" in schedule["excerpts"][0]
+    else:
+        assert schedule["url"] == CALENDAR and schedule["excerpts"] == []
+
+
+async def test_futurium_direct_does_not_request_events_of_another_day(monkeypatch):
+    from medbot import fleet_publisher
+
+    async def no_today(urls, domains):
+        assert urls == [CALENDAR]
+        return {
+            CALENDAR: LISTING.replace("Saturday, November 28", "Friday, November 27")
+        }
+
+    monkeypatch.setattr(fleet_publisher, "read_official_pages", no_today)
+    schedule = {"url": CALENDAR, "status": "unavailable", "excerpts": []}
+    await partners._futurium_schedule(schedule, None, DAY, {}, ["futurium.de"])
+    assert schedule["status"] == "no_match" and not schedule["excerpts"]

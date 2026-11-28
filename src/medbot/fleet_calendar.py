@@ -151,7 +151,7 @@ def futurium_event_links(markdown: str, day: date) -> dict:
                 or len(title) > 200
                 or not re.search(r"[A-Za-z]{3}", title)
                 or parts.scheme != "https"
-                or parts.netloc != "futurium.de"
+                or parts.netloc not in {"futurium.de", "www.futurium.de"}
                 or not re.fullmatch(r"/en/(?:[a-z0-9-]+/)+[a-z0-9-]+/?", parts.path)
                 or parts.query
                 or parts.fragment
@@ -288,27 +288,31 @@ def campus_event_rows(markdown: str, day: date) -> list[str]:
     """Check both the event and its published date before naming the weekend programme."""
     if day not in HACK_DAYS:
         return []
-    # Extract can return either headings or plain text, and puts the date above the
-    # title on some renderings. Only this organizer's individual event URL calls here.
     text = unescape(markdown[:160_000]).replace("\u200b", "").replace("\xa0", " ")
-    text = re.sub(r"\[([^\]\n]+)\]\([^)]*\)", r"\1", text)
+    # Use the canonical event's main content; a "next up" nav or related card is
+    # not evidence about this event's date. Ignore dates inside all URLs.
+    heading = re.search(r"(?im)^#\s+BIG\s+BERLIN\s+HACK\b", text)
+    if heading:
+        text = text[heading.start() :]
+    text = re.split(
+        r"\b(?:more events on campus|related events|other upcoming events)\b",
+        text,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    text = _CARD_LINK.sub(lambda m: "" if "/events/" in m[2] else m[1], text)
     text = re.sub(r"https?://\S+", "", text)
-    title = re.compile(r"\bbig\s+berlin\s+hack\b", re.IGNORECASE)
-    date_pattern = re.compile(
-        r"\b(?:2026-11-28|28[./]11[./]2026|28(?:th)?\s+(?:Nov(?:ember)?)[.,]?\s+2026|"
-        r"Nov(?:ember)?[.]?\s+28(?:th)?[,]?\s+2026)\b",
-        re.IGNORECASE,
-    )
-    dated = next(
-        (
-            m
-            for m in date_pattern.finditer(text)
-            if title.search(text[max(0, m.start() - 800) : m.end() + 800])
-        ),
-        None,
-    )
-    if not dated or re.search(
-        r"\b(cancelled|canceled|postponed|abgesagt|verschoben)\b", text, re.IGNORECASE
+    if not _HACK_TITLE.search(text) or _CANCELED.search(text):
+        return []
+    # The date can follow the event intro or appear lower in the "Save your spot" section.
+    if not any(
+        _HACK_TITLE.search(text[max(0, m.start() - 800) : m.end() + 800])
+        or re.search(
+            r"(?:save your spot|register for (?:this |the )?event)[^\n]{0,50}$",
+            text[max(0, m.start() - 100) : m.start()],
+            re.IGNORECASE,
+        )
+        for m in _NOV_28_2026.finditer(text)
     ):
         return []
     if day == HACK_DAYS[1] and not (
@@ -317,6 +321,40 @@ def campus_event_rows(markdown: str, day: date) -> list[str]:
     ):
         return []
     return [f"{day:%A, %d %B %Y} · BIG BERLIN HACK (published programme)"]
+
+
+def campus_schedule(detail: str, calendar: str, day: date) -> dict:
+    """Verify the published event start, and require a timed agenda on day two."""
+    if day not in HACK_DAYS or _CANCELED.search(detail):
+        return {}
+    if matches := campus_event_rows(detail, day):
+        return {
+            "status": "matched",
+            "scope": "BIG BERLIN HACK at The Delta Campus",
+            "url": HACK_LISTING,
+            "excerpts": matches,
+        }
+    if not campus_calendar_start(calendar):
+        return {}
+    calendar_url = CALENDARS[DELTA_CAMPUS][1]
+    if day == HACK_DAYS[0]:
+        return {
+            "status": "matched",
+            "scope": "The Delta Campus event calendar",
+            "url": calendar_url,
+            "excerpts": [f"{day:%d %B %Y} · BIG BERLIN HACK (published start date)"],
+        }
+    if campus_sunday_programme(detail):
+        return {
+            "status": "matched",
+            "scope": "BIG BERLIN HACK · Sunday programme",
+            "url": HACK_LISTING,
+            "excerpts": [
+                f"{day:%d %B %Y} · Sunday activities listed in the event agenda"
+            ],
+            "supporting_url": calendar_url,
+        }
+    return {}
 
 
 def campus_visitor_excerpt(markdown: str) -> str:

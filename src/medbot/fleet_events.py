@@ -18,6 +18,11 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 
+try:
+    import fcntl
+except ImportError:  # The gateway still exports on platforms without POSIX locks.
+    fcntl = None
+
 log = logging.getLogger(__name__)
 KINDS = frozenset(
     [
@@ -183,7 +188,8 @@ def _operational_metrics(counts, first, last, coordinates):
 
 def _temporary_cloud_error(error):
     return isinstance(error, (TimeoutError, httpx.TimeoutException)) or (
-        isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (408, 429, 502, 503, 504)
+        isinstance(error, httpx.HTTPStatusError)
+        and error.response.status_code in (408, 429, 502, 503, 504)
     )
 
 
@@ -195,7 +201,9 @@ async def read_clickhouse_when_ready(client, url, *, params, content):
         for attempt in range(2):
             try:
                 response = await client.post(
-                    url, params={**params, "readonly": 1}, content=content,
+                    url,
+                    params={**params, "readonly": 1},
+                    content=content,
                     timeout=httpx.Timeout(38, connect=6, write=5, pool=5),
                 )
                 response.raise_for_status()
@@ -326,7 +334,8 @@ class FleetRecorder:
         )
         for v in (vx, vy, yaw):
             if v is not None and (
-                kind not in {"drive_commanded", "navigation_commanded", "simulated_position"}
+                kind
+                not in {"drive_commanded", "navigation_commanded", "simulated_position"}
                 or not _number(v)
                 or (kind != "simulated_position" and abs(v) > 1)
             ):
@@ -334,7 +343,12 @@ class FleetRecorder:
         for pos in (x, y, z):
             if pos is not None and (
                 kind
-                not in {"position_observed", "position_estimated", "simulated_position", "simulated_goal"}
+                not in {
+                    "position_observed",
+                    "position_estimated",
+                    "simulated_position",
+                    "simulated_goal",
+                }
                 or not _number(pos)
             ):
                 valid = False
@@ -454,13 +468,35 @@ class FleetRecorder:
                 self._queue.task_done()
             self._wake.set()
 
-    def _pending(self):
+    def _pending(self, through):
         with self._open() as conn:
             return conn.execute(
-                "SELECT row_num, body FROM events WHERE exported = 0 "
+                "SELECT row_num, body FROM events WHERE exported = 0 AND row_num <= ? "
                 "ORDER BY row_num LIMIT ?",
-                (BATCH,),
+                (through, BATCH),
             ).fetchall()
+
+    async def export_batch(self, client, *, through=2**63 - 1):
+        """Send one original spool batch. None means another exporter owns it, zero means empty."""
+        # Keep the queue writable while waiting on Cloud. A lock on the SQLite connection itself
+        # would block the live recorder. Original event IDs also cover older gateways and lost acks.
+        flag = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(
+            os.open(str(self.db) + ".upload.lock", flag, 0o600), "wb"
+        ) as guard:
+            if fcntl:
+                try:
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return None
+            rows = await asyncio.to_thread(self._pending, through)
+            if rows:
+                data = ("\n".join(body for _, body in rows) + "\n").encode()
+                await self._query(
+                    f"INSERT INTO {TABLE} FORMAT JSONEachRow", data, client=client
+                )
+                await asyncio.to_thread(self._mark_sent, rows)
+            return len(rows)
 
     def _mark_sent(self, rows):
         with self._open() as conn:
@@ -470,10 +506,14 @@ class FleetRecorder:
             )
 
     def _wake_cold_service(self, error):
-        if not _temporary_cloud_error(error) or not (urlsplit(self._url).hostname or "").endswith(".clickhouse.cloud"):
+        if not _temporary_cloud_error(error) or not (
+            urlsplit(self._url).hostname or ""
+        ).endswith(".clickhouse.cloud"):
             return
         now = asyncio.get_running_loop().time()
-        if now < self._next_wakeup or (self._cloud_wakeup and not self._cloud_wakeup.done()):
+        if now < self._next_wakeup or (
+            self._cloud_wakeup and not self._cloud_wakeup.done()
+        ):
             return
         self._next_wakeup = now + 90
         self._cloud_wakeup = asyncio.create_task(self._warm_archive())
@@ -482,13 +522,16 @@ class FleetRecorder:
         # Fast dashboard reads already fell back to the local spool. Keep one read alive for the next refresh.
         try:
             await read_clickhouse_when_ready(
-                self._http, self._url, params={"database": self._database}, content=b"SELECT 1"
+                self._http,
+                self._url,
+                params={"database": self._database},
+                content=b"SELECT 1",
             )
         except (httpx.HTTPError, TimeoutError):
             pass
 
-    async def _query(self, sql, data=b""):
-        res = await self._http.post(
+    async def _query(self, sql, data=b"", *, client=None):
+        res = await (client or self._http).post(
             self._url,
             params={
                 "database": self._database,
@@ -517,21 +560,20 @@ class FleetRecorder:
                 if not table_ready:
                     await self._query(SCHEMA)
                     table_ready = True
-                rows = await asyncio.to_thread(self._pending)
-                if rows:
-                    data = ("\n".join(body for _, body in rows) + "\n").encode()
-                    await self._query(f"INSERT INTO {TABLE} FORMAT JSONEachRow", data)
-                    await asyncio.to_thread(self._mark_sent, rows)
-                    self._exported += len(rows)
+                count = await self.export_batch(self._http)
+                if count is None:
+                    await asyncio.sleep(0.5)
+                    continue
+                self._exported += count
                 self._upload_error = None
                 pause = 1
-                if not rows:
+                if not count:
                     await self._wake.wait()
-                elif len(rows) < BATCH:
+                elif count < BATCH:
                     await asyncio.sleep(
                         0.5
                     )  # batch small bursts without slowing the control path
-            except (httpx.HTTPError, httpx.InvalidURL, sqlite3.Error) as exc:
+            except (httpx.HTTPError, httpx.InvalidURL, sqlite3.Error, OSError) as exc:
                 self._upload_error = (
                     f"ClickHouse HTTP {exc.response.status_code}"
                     if isinstance(exc, httpx.HTTPStatusError)
@@ -700,7 +742,13 @@ class FleetRecorder:
                         },
                     ),
                 }
-        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+        except (
+            TimeoutError,
+            httpx.HTTPError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as error:
             self._wake_cold_service(error)
             return ledger, {"database": "ClickHouse", "status": "query unavailable"}
 
