@@ -217,6 +217,25 @@ class RecordTest(Rig):
         self.walk(1.0)  # zeros: standing still
         self.assertEqual(list(self.dog.record), [(0.2, 0.0, 0.0)] * 10)
 
+    def test_a_rest_with_the_link_up_starts_a_new_record(self):
+        # Where the robot stood and heard the laptop, the link works: no way back past that point.
+        # And in a long rest the robot may be turned or moved with the vendor's pad.
+        self.walk(1.0, vx=0.2)
+        self.walk(0.1)  # zeros: it stands
+        self.pings(60)  # 6 s
+        self.walk(1.0, yaw=0.3)
+        self.assertEqual(list(self.dog.record), [(0.0, 0.0, 0.3)] * 10)
+
+    def test_a_short_rest_or_a_silent_one_keeps_the_record(self):
+        self.walk(1.0, vx=0.2)
+        self.walk(0.1)
+        self.pings(30)  # 3 s: shorter than the rest
+        self.walk(1.0, yaw=0.3)
+        self.walk(0.1)
+        self.silence(6.0)  # long, but the laptop is not heard: nothing says the link works here
+        self.walk(1.0, vx=0.1)
+        self.assertEqual(len(self.dog.record), 30)
+
     def test_keeps_the_last_10_s(self):
         self.walk(3.0, vx=0.1)
         self.walk(10.0, vx=0.2)
@@ -354,6 +373,14 @@ class ProbeTest(Rig):
         self.walk(0.1, yaw=0.3)
         self.assertEqual(self.dog.state, wd.DRIVE)
         self.assertEqual(triples(self.out())[-1], (0.0, 0.0, 0.3))
+
+    def test_stand_sit_during_a_look_stops_it_and_is_not_passed_on(self):
+        self.wait_for_an_answer()
+        self.step(probe(vx=0.2, seconds=5.0))
+        self.out()
+        self.step(simple(wd.STAND_SIT))  # a toggle right after a walk could drop the robot
+        self.assertEqual(self.out(), wd.stop_frames())
+        self.assertEqual(self.dog.state, wd.DRIVE)
 
     def test_clamped(self):
         self.wait_for_an_answer()

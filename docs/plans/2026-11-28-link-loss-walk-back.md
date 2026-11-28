@@ -15,7 +15,7 @@
 | What | Value | Why |
 |---|---|---|
 | Stop | no message from medbot for 500 ms while the robot walks → the robot stops | already in the watchdog (#2). Short on purpose: a blind robot at 0.3 m/s goes 15 cm in 500 ms |
-| Record | the last 10 s of movement, one sample every 0.1 s (100 samples); standing still is not recorded | "last 10 seconds of movement" |
+| Record | the last 10 s of movement, one sample every 0.1 s (100 samples); standing still is not recorded. After 5 s of standing with the link up, the record starts again from nothing | "last 10 seconds of movement". The link works where the robot stood and heard us; and in a rest someone may turn the robot with the pad (found in review) |
 | Sure that the link is lost | 2.0 s more of silence after the stop (so 2.5 s in all) → only then it walks back. Messages come back in that time: it is a hiccup, driving goes on, no question | stopping fast is safe; walking by itself needs more certainty |
 | Walk back | the record backwards, every speed with its sign flipped, at the recorded speeds. **Only until the link is back: then it stops at once.** The 10 s of record is the most it can ever walk back, for when the link never returns | the shortest way back into coverage; #9: the robot may not follow low speeds, so we do not slow the replay down |
 | Link back | the robot hears medbot 3 times within 1.0 s. (A datagram is one small message from medbot: a ping every 0.2 s while standing, about 50 a second while driving.) | one lucky message at the edge of coverage must not count |
@@ -38,6 +38,18 @@ What no simulation tells us: whether the real Lite3 retraces its path when the c
 - Main changed the watchdog meanwhile: the silence now counts from the last velocity, so pings cannot hold a walk. The walk back keeps that rule.
 - The autopilot from #7 is refused like the driving tab while the watchdog is silent or not in its drive state.
 
+### What the review changed (2026-11-28)
+
+A fresh reviewer read the whole branch. No critical finding. Fixed, each with a test seen failing first:
+
+- Stand / Sit during a look ended the look and was then passed on to the robot. Now it ends the look and is dropped; medbot refuses Stand / Sit while the watchdog walks the robot, waits, or is not heard.
+- Closing the driving tab or stopping medbot did not stop a look or a walk back (medbot looked only at its own "moving"). Now the stop goes out.
+- With `scripts/staged-link-loss.py` and the real robot, the page's STOP was dropped during a staged loss. Now it goes through and ends the staging. Ctrl-C and a closed terminal also send the stop.
+- The record never aged. Now a rest of 5 s with the link up starts a new one.
+- The look ran at the Speed slider, up to 0.6 m/s, but the 3 s limit was found at 0.3 m/s. Now a look is never faster than 0.3 m/s.
+
+Left as they are, for Part B to answer: the watchdog sends the auto-mode frame with every step of a walk back, which is the worst case for a person with the vendor's pad (B6); after "stay in teleop" the heartbeat numbers the controller sees go backwards (B6); a watchdog that is killed and restarted sends no stop at its start (matters for B9).
+
 ## Global Constraints
 
 - `onboard/medbot_watchdog.py` and `onboard/test_watchdog.py`: standard library only, Python 3.6 syntax (no dataclasses, no walrus, no `from __future__ import annotations`).
@@ -55,7 +67,7 @@ What no simulation tells us: whether the real Lite3 retraces its path when the c
 1. **The laptop dies (not a dead spot).** The watchdog cannot tell the difference, so the robot walks back up to 10 s for nothing. Expected: the stop still comes first, within 0.8 s, and the walk back starts only after the pause. Test in Task 3.
 2. **Another laptop appears during a walk back** (the operator taking over). Expected: its datagrams count as "link back", it becomes the client, and it gets the question. Test in Task 2.
 3. **A broken "look for connection" datagram:** NaN, zero speed, negative or huge time. Expected: dropped or clamped, the robot does not move. Test in Task 3.
-4. **A person takes the robot with the vendor's pad during a walk back.** The watchdog keeps sending the auto-mode frame. Cannot be tested on the laptop: Part B, step B5.
+4. **A person takes the robot with the vendor's pad during a walk back.** The watchdog keeps sending the auto-mode frame. Cannot be tested on the laptop: Part B, step B6.
 5. **The watchdog dies mid walk back** (power, `kill -9`). Then nothing stops the robot except what the Lite3 does by itself. Part B, step B1 answers this.
 
 ## File Structure

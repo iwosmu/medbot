@@ -19,9 +19,19 @@ asks the person. What is not: the loss itself. If the real wifi drops, nothing
 here can help, because the watchdog is on the wrong side of it. Say "staged
 link loss, watchdog on the laptop" wherever this is shown.
 
-The robot on a stand, legs free, a person at the vendor's pad. Run it
-yourself; never from a script. Try it first against the stand-in:
-`uv run scripts/fake-robot.py` and `--robot 127.0.0.1:43893`.
+THE ROBOT WALKS BY ITSELF HERE: backwards for up to --record-s seconds after
+a loss, and forwards for "look for connection" (3 s from the page, at most
+0.3 m/s). How to stop it:
+  * STOP or Space on the page. It goes through the staged loss and ends it:
+    the link is up everywhere until the next Enter.
+  * Ctrl-C in this terminal: the stop goes out, the script ends.
+  * the vendor's pad.
+
+First time: the robot on a stand, legs free (then --edge means nothing; use
+Enter). On the floor only after that, with clear space behind and ahead. A
+person at the vendor's pad, always. Run it yourself; never from a script.
+Try it first against the stand-in: `uv run scripts/fake-robot.py` and
+`--robot 127.0.0.1:43893`.
 """
 
 import argparse

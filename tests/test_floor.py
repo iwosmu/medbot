@@ -114,3 +114,50 @@ def test_the_picture_page_and_its_data(started):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def walking_back(relay: FloorRelay, link: Lite3Link) -> None:
+    """Walk, cut the link by hand, and wait until the watchdog walks the robot back."""
+    for _ in range(5):
+        link.send(1, 0, 0)
+        time.sleep(0.1)
+    relay.cut = True
+    deadline = time.monotonic() + 3
+    while not (relay.dog.state == wd.BACK and relay.dog.moving) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert relay.dog.state == wd.BACK and relay.dog.moving
+
+
+def test_with_the_real_robot_stop_gets_through_a_staged_loss(started):
+    # The real wifi is up in the staged set-up: the page's STOP must not be lost with the staged link.
+    robot = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    robot.bind(("127.0.0.1", 0))
+    robot.settimeout(0.2)
+    relay = started(covered=coverage(edge=100.0, strip=0.0), forward=robot.getsockname(), pause_s=0.2)
+    link = link_to(relay)
+    walking_back(relay, link)
+    link.stop()
+    time.sleep(0.2)
+    assert not relay.dog.moving and relay.dog.state == wd.WAIT
+    assert relay.linked  # the staging is over, so the page hears the watchdog and can ask
+    got = []
+    try:
+        while True:
+            got.append(robot.recv(64))
+    except TimeoutError:
+        pass
+    assert got[-len(wd.stop_frames()):] == wd.stop_frames()
+    link.close()
+    robot.close()
+
+
+def test_in_simulation_a_stop_does_not_get_through_a_lost_link(started):
+    # Without a real robot the loss is meant to be like a real one: nothing reaches the robot.
+    relay = started(covered=coverage(edge=100.0, strip=0.0), pause_s=0.2, record_s=10.0)
+    link = link_to(relay)
+    walking_back(relay, link)
+    link.stop()
+    time.sleep(0.15)
+    assert relay.dog.state == wd.BACK
+    assert not relay.linked
+    link.close()

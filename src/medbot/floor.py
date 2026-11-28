@@ -17,6 +17,7 @@ import ipaddress
 import json
 import math
 import select
+import signal
 import socket
 import sys
 import threading
@@ -52,6 +53,8 @@ class FloorRelay:
         self.covered = covered
         self.floor = floor or Floor()
         self.cut = False  # True: the link is staged as lost, wherever the robot is
+        # False after a STOP went through a staged loss: the link is up everywhere until a new loss is staged.
+        self.staging = True
         self.forward = forward
         self.forward_error: str | None = None
         self.on_frame = on_frame
@@ -65,7 +68,27 @@ class FloorRelay:
 
     @property
     def linked(self) -> bool:
-        return not self.cut and self.covered(self.floor.x, self.floor.y)
+        return not self.staging or (not self.cut and self.covered(self.floor.x, self.floor.y))
+
+    def stage(self, cut: bool) -> None:
+        """Lose the link by hand (True) or bring it back (False). The coverage edge counts again."""
+        self.cut = cut
+        self.staging = True
+
+    @staticmethod
+    def _is_stop(data: bytes) -> bool:
+        """A zero velocity or the manual-mode frame: what medbot's STOP is made of."""
+        if len(data) == wd.VELOCITY.size:
+            return wd.VELOCITY.unpack(data)[3] == 0.0
+        return len(data) == wd.SIMPLE.size and wd.SIMPLE.unpack(data)[0] == wd.MANUAL_MODE
+
+    def _stop_through(self) -> None:
+        """With the real robot, the page's STOP beats the staging: the real wifi is up, so a
+        person must not lose the stop because we pretend the link is gone."""
+        self.dog.stop("STOP from the page: it goes through the staged loss")
+        self.dog.state = wd.WAIT  # as after a walk back: the page asks, nothing drives until the answer
+        self.staging = False
+        print("STOP from the page went through. The staged loss is over: the link is up everywhere until Enter.", flush=True)
 
     # --- the watchdog's socket -------------------------------------------------------
 
@@ -127,6 +150,8 @@ class FloorRelay:
                     data = None  # e.g. an ICMP error from an earlier send
                 if data is not None and self.linked:
                     self.dog.on_datagram(data, sender)
+                elif data is not None and self.forward and self._is_stop(data) and (self.dog.moving or self.dog.state in (wd.BACK, wd.PROBE)):
+                    self._stop_through()
             self.dog.tick()
             now = time.monotonic()
             self.floor.step(now - last)
@@ -145,6 +170,7 @@ class FloorRelay:
             "moving": self.dog.moving,
             "linked": self.linked,
             "cut": self.cut,
+            "staging": self.staging,
             "track": [[round(x, 3), round(y, 3)] for x, y in list(self.track)],
             "forward": f"{self.forward[0]}:{self.forward[1]}" if self.forward else None,
             "forward_error": self.forward_error,
@@ -196,12 +222,20 @@ def run_floor(
 
         def keys() -> None:
             for _ in sys.stdin:
-                relay.cut = not relay.cut
-                print("LINK CUT (Enter brings it back)" if relay.cut else "link back", flush=True)
+                relay.stage(not relay.cut)
+                print("LINK CUT (Enter brings it back)" if relay.cut else "link back (it is still lost past the edge)", flush=True)
 
         threading.Thread(target=keys, daemon=True).start()
+    running = [True]
+
+    def finish(signum, _frame) -> None:  # a closed terminal or a kill must stop the robot too
+        running[0] = False
+
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), finish)
     try:
-        relay.serve()
+        relay.serve(lambda: running[0])
     except KeyboardInterrupt:
         pass
     finally:

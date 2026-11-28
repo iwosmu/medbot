@@ -30,6 +30,9 @@ Off unless the watchdog is started with `--walk-back`. Without it, everything
 above is all it does.
 
 - It remembers the last 10 s of movement (`--record-s`), one sample every 0.1 s.
+  After the robot has stood for 5 s and still hears medbot, the record starts
+  again from nothing: the link works there, so there is no way back past that
+  place, and someone may have moved the robot with the vendor's pad meanwhile.
 - The link is lost while walking: the stop, as above. Then 2 s more of
   silence (`--pause-ms`). If medbot comes back in that time, driving goes on.
 - Still silent: it walks back the way the robot came, the record backwards
@@ -42,7 +45,11 @@ above is all it does.
   - "Look for connection": it walks in the direction the person chose, for
     the time they chose (at most `--probe-max-s`, 10 s). Link found: driving
     goes on. No link at the end: it walks the same way back and waits again.
-- A command from the person ends a "look for connection" at once.
+- A velocity or a mode frame from medbot ends a "look for connection" at once.
+  From the page that is STOP or Space: medbot refuses the driving keys while
+  the watchdog looks. A stand/sit ends the look too and is not passed on.
+  None of this reaches a robot that is outside the coverage: there the look
+  ends by time, or when the link is found.
 - Every ack tells medbot which of these the watchdog is doing.
 
 The watchdog cannot tell a dead spot from a dead laptop. With `--walk-back`

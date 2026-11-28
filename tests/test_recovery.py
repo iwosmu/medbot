@@ -14,9 +14,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from medbot.app import create_app
-from medbot.drive import Driver, NotWaiting
+from medbot.drive import Busy, Driver, NotWaiting
 from medbot.events import Events
-from medbot.lite3 import ACK, ACK_MAGIC, DRIVE, MANUAL_MODE, WAIT, FullStick, Lite3Link, command, simple
+from medbot.lite3 import ACK, ACK_MAGIC, BACK, DRIVE, MANUAL_MODE, PROBE, WAIT, FullStick, Lite3Link, command, simple
 
 
 class FakeRelay:
@@ -185,3 +185,56 @@ async def test_link_events_are_written(relay, tmp_path):
 
 def test_events_that_cannot_be_written_do_not_raise(tmp_path):
     Events(tmp_path / "no-such-folder" / "e.jsonl").write("link-silent")  # the dead-man runs in the same loop
+
+
+STOP = command(0.0, 0.0, 0.0) * 3 + [simple(MANUAL_MODE)]
+
+
+def test_stand_sit_is_refused_while_the_watchdog_walks_the_robot_or_waits(relay):
+    for state in (BACK, WAIT, PROBE):
+        d, _ = driver(relay, state)
+        with pytest.raises(Busy):
+            d.stand_sit()
+    assert relay.answer(DRIVE) == []  # nothing went to the robot
+    d, _ = driver(relay, DRIVE)
+    assert d.stand_sit() is True
+
+
+def test_stand_sit_is_refused_while_the_watchdog_is_silent(relay):
+    d, _ = driver(relay, DRIVE)
+    assert relay.link.heard_within(0.5)  # reads the ack now; none come after this
+    time.sleep(0.6)  # no acks: the robot may be on a look, out of reach
+    with pytest.raises(Busy):
+        d.stand_sit()
+    assert relay.answer(DRIVE) == []
+
+
+def test_stand_sit_endpoint_says_why(relay):
+    app = create_app(relay.link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        relay.answer(WAIT)
+        time.sleep(0.3)
+        relay.answer(WAIT)
+        r = client.post("/api/stand-sit")
+        assert r.status_code == 409 and "waits for your answer" in r.json()["detail"]
+
+
+def test_closing_the_tab_stops_a_look_and_a_walk_back(relay):
+    for state in (PROBE, BACK):
+        d, me = driver(relay, state)
+        d.leave(me)  # medbot's own `moving` is False here: the watchdog walks the robot
+        assert relay.answer(state) == STOP
+
+
+async def test_shutting_medbot_down_stops_a_look(relay):
+    d, me = driver(relay, PROBE)
+    await d.close()
+    assert relay.answer(PROBE) == STOP
+
+
+def test_a_look_is_never_faster_than_the_speed_it_was_tried_at(relay):
+    relay.link.full_stick = FullStick(0.6, 0.3, 1.0)  # the page's full stick today
+    d, me = driver(relay, WAIT)
+    assert d.probe(1, 0, 3) and d.probe(-0.25, 0, 3) and d.probe(0, -1, 3)
+    looks = [struct.unpack("<8sdddd", frame)[1:3] for frame in relay.answer(WAIT)]
+    assert looks == [(0.3, 0.0), (-0.15, 0.0), (0.0, -0.3)]  # 0.3 m/s at most; a slower one is left alone

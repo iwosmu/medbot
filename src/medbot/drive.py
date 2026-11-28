@@ -31,6 +31,10 @@ class NotWaiting(Exception):
     """An answer is refused when the watchdog on the robot did not ask."""
 
 
+class Busy(Exception):
+    """Stand/sit is refused while the watchdog walks the robot, waits for an answer, or is not heard."""
+
+
 # Why the robot does not take driving now, by the watchdog's state.
 BUSY = {
     BACK: "the robot is walking back",
@@ -39,6 +43,9 @@ BUSY = {
 }
 # The watchdog's states, as they are written to the events and sent to the page.
 STATES = ("drive", "back", "wait", "probe")
+# The fastest "look for connection", in m/s. In simulation a look comes back up to this speed
+# (scripts/walk-back-sweep.py); faster ones did not. The Speed slider goes to twice that.
+PROBE_MPS = 0.3
 # How long the robot may look for connection, in seconds.
 PROBE_S = (1.0, 10.0)
 
@@ -140,7 +147,7 @@ class Driver:
         if self._task is not None:
             self._task.cancel()
         self._cancel_auto("medbot shuts down")
-        if self.moving:
+        if self.moving or self._robot_walks_by_itself():
             self.stop()
         self.link.close()
 
@@ -154,7 +161,7 @@ class Driver:
         if self.owner is who:
             self.owner = None
             self._cancel_auto("the driving tab closed")
-            if self.moving:
+            if self.moving or self._robot_walks_by_itself():
                 self.stop()
 
     def command(self, who: object, vx, vy, yaw) -> bool:
@@ -191,6 +198,13 @@ class Driver:
             return "the watchdog on the robot does not answer"
         return BUSY.get(self.link.robot_state)
 
+    def _robot_walks_by_itself(self) -> bool:
+        """With the watchdog: it walks the robot back or looks for connection. Our own `moving` is False then."""
+        if not self.link.relay:
+            return False
+        self.link.heard  # reads the acks that came, so the state is the newest one
+        return self.link.robot_state in (BACK, PROBE)  # also a stale one: a stop into silence costs nothing
+
     def _must_wait(self) -> None:
         if not (self.link.relay and self.link.heard_within(ACK_FRESH_S) and self.link.robot_state == WAIT):
             raise NotWaiting
@@ -209,7 +223,9 @@ class Driver:
         if sticks == (0.0, 0.0):
             raise ValueError("no direction")
         self._must_wait()
-        self.link_ok = self.link.probe(*sticks, 0.0, seconds)
+        full = self.link.full_stick
+        vx, vy = (max(-PROBE_MPS / top, min(PROBE_MPS / top, stick)) if top > PROBE_MPS else stick for stick, top in zip(sticks, (full.vx, full.vy)))
+        self.link_ok = self.link.probe(vx, vy, 0.0, seconds)
         return self.link_ok
 
     def stop(self) -> bool:
@@ -222,6 +238,9 @@ class Driver:
     def stand_sit(self) -> bool:
         if self.moving:
             raise Moving
+        refused = self._refused()  # our own `moving` does not see a robot the watchdog walks
+        if refused:
+            raise Busy(refused)
         now = time.monotonic()
         if self._posture_at is not None and now - self._posture_at < POSTURE_PAUSE_S:
             raise TooSoon

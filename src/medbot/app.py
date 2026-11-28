@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .drive import POSTURE_PAUSE_S, STATES, Driver, Moving, NotWaiting, TooSoon
+from .drive import POSTURE_PAUSE_S, STATES, Busy, Driver, Moving, NotWaiting, TooSoon
 from .events import Events
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
@@ -367,6 +367,8 @@ def create_app(
             sent = driver.stand_sit()
         except Moving:
             raise HTTPException(409, "the robot is walking: stop it first") from None
+        except Busy as e:
+            raise HTTPException(409, f"not now: {e}") from None
         except TooSoon:
             raise HTTPException(409, f"sent less than {POSTURE_PAUSE_S:.0f} s ago: wait for the robot") from None
         return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)

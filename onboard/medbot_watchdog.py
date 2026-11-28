@@ -47,6 +47,8 @@ ZERO_REPEATS = 3
 
 # The record of movement: one sample of the three velocities every this long.
 RECORD_STEP_S = 0.1
+# The client counts as heard, for starting a new record, when its last datagram is this recent.
+HEARD_S = 1.0
 
 # What the watchdog is doing. medbot reads it from every ack.
 #   DRIVE  passes medbot's commands on
@@ -90,7 +92,7 @@ def log(*parts):
 
 class Watchdog:
     def __init__(self, listen, controller, timeout_s=0.5, limits=(0.6, 0.3, 1.0), client_hold_s=2.0, clock=time.monotonic,
-                 sock=None, walk_back=False, record_s=10.0, pause_s=2.0, link_back=(3, 1.0), probe_max_s=10.0):
+                 sock=None, walk_back=False, record_s=10.0, pause_s=2.0, link_back=(3, 1.0), probe_max_s=10.0, rest_s=5.0):
         self.controller = controller
         self.timeout_s = timeout_s
         self.limits = {VX: limits[0], VY: limits[1], YAW: limits[2]}
@@ -100,6 +102,8 @@ class Watchdog:
         self.pause_s = pause_s
         self.link_back = link_back
         self.probe_max_s = probe_max_s
+        self.rest_s = rest_s
+        self.stood_at = None  # since when the robot stands, in DRIVE
         if sock is None:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.bind(listen)
@@ -201,15 +205,19 @@ class Watchdog:
             else:
                 self.stop("the link is back")
                 self.state = WAIT
+        took_over = False
         if self.state == PROBE:
             if len(data) in (VELOCITY.size, SIMPLE.size):
                 self.stop("the person takes over")
                 self.state = DRIVE
+                took_over = True
             elif self.probe_lost and self._link_is_back(now):
                 self.stop("found the link")
                 self.state = DRIVE
         if data == PING:
             pass
+        elif took_over and len(data) == SIMPLE.size and SIMPLE.unpack(data)[0] == STAND_SIT:
+            self.dropped += 1  # it ended the look, but a toggle right after a walk could drop the robot
         elif self.state == DRIVE:
             frame = self.check(data)
             if frame is None:
@@ -299,7 +307,16 @@ class Watchdog:
         """Add what the robot does now to the record. Standing still is not recorded."""
         if not self.moving:
             self.sampled_at = None
-        elif self.sampled_at is None or now - self.sampled_at >= RECORD_STEP_S - 1e-6:
+            if self.stood_at is None:
+                self.stood_at = now
+            # A rest with the link up starts a new record. The link works where the robot stands
+            # and hears medbot, so there is no way back past this point. And in a long rest
+            # someone may turn or move the robot with the vendor's pad: the old way back is void.
+            elif self.record and now - self.stood_at >= self.rest_s and self.heard_at is not None and now - self.heard_at <= HEARD_S:
+                self.record.clear()
+            return
+        self.stood_at = None
+        if self.sampled_at is None or now - self.sampled_at >= RECORD_STEP_S - 1e-6:
             self.sampled_at = now
             self.record.append((self.axes[VX], self.axes[VY], self.axes[YAW]))
 

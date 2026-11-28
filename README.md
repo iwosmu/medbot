@@ -46,7 +46,9 @@ Cerber on 2026-11-26.
   as soon as the link is back. Then the page asks the person: stay in teleop,
   or let the robot look for connection for 3 s in a direction they choose (it
   comes back if it finds none). Until the answer, nothing drives the robot: a
-  key that is still held does nothing. With the watchdog, medbot also stops
+  key that is still held does nothing, and Stand / Sit is refused. A rest of
+  5 s with the link up starts a new record: the robot never walks back past
+  a place where it stood and heard us. With the watchdog, medbot also stops
   sending when the watchdog has not answered for 0.5 s, and `--events FILE`
   writes each loss and what the robot did, one JSON object a line.
   **Seen in simulation only** (below), in Chrome: not on Cerber. The
@@ -179,11 +181,12 @@ once. **STOP cannot end a look once the robot is outside the coverage**: no
 stop reaches it there. The look ends by time, or when the link is found.
 
 `uv run scripts/walk-back-sweep.py` runs the same thing thousands of times
-with an imperfect robot. What it shows: the walk back after a loss works for
-every robot tried. "Look for connection" comes back only when the robot keeps
-its heading: with a turn of 0.05 rad/s by itself a 3 s look still comes back,
-a 5 s look does not. That is why the page's look is 3 s. The numbers of the
-real Lite3 are not measured yet.
+with an imperfect robot. What it shows, at 0.3 m/s: the walk back after a
+loss works for every robot tried. "Look for connection" comes back only when
+the robot keeps its heading: with a turn of 0.05 rad/s by itself a 3 s look
+still comes back, a 5 s look does not. At 0.6 m/s (`--speed 0.6`) both get
+worse. That is why the page's look is 3 s and never faster than 0.3 m/s.
+The numbers of the real Lite3 are not measured yet.
 
 ## Not known yet
 
