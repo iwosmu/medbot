@@ -27,8 +27,13 @@ function set(name, value) {
 const say = (text, kind = "info") => emit("say", { text, kind });
 const byCreated = (a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0);
 
+// A changed incident keeps its place: `created_at` counts whole seconds, and two tags made in the
+// same second must not change places in the list each time one of them is edited.
 function putIncident(incident) {
-  set("incidents", state.incidents.filter((i) => i.id !== incident.id).concat(incident).sort(byCreated));
+  const next = state.incidents.slice(), at = next.findIndex((i) => i.id === incident.id);
+  if (at < 0) next.push(incident);
+  else next[at] = incident;
+  set("incidents", next.sort(byCreated)); // the sort keeps the order of equals
 }
 function dropIncident(id) {
   set("incidents", state.incidents.filter((i) => i.id !== id));
