@@ -62,7 +62,7 @@ everyday test video, no robot and no phone:
 cd assess
 uv sync --extra local          # the detector and the local model's runtime (Apple Silicon)
 ./scripts/get-test-media.sh    # test video into media/, 110 MB, not committed
-uv run pytest                  # 55 tests
+uv run pytest                  # 56 tests
 ```
 
 The first run fetches the weights from Hugging Face into its cache: the

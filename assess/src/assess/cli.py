@@ -100,11 +100,11 @@ def _run_assess(args, out: Path, report: dict) -> int:
     transcript = load_transcript(args.transcript) if args.transcript else None
     try:
         provider = providers.get(args.provider, args.model)
-    except ProviderError as e:  # the model cannot load: keep the transcript, say why there is no assessment
+    except ProviderError as e:  # the model cannot load: say why there is no new assessment
         add_assessment(out, report, None, transcript)
-        report["assessment_note"] = f"not assessed: {e}"
+        report["assessment_note"] = report["assessment_note"].replace("no model provider was given", str(e))
         write_report(out, report)
-        print(f"not assessed: {e}", file=sys.stderr)
+        print(report["assessment_note"], file=sys.stderr)
         return EXIT_NOT_ASSESSED
     result = add_assessment(out, report, provider, transcript)
     if result is None:

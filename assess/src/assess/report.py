@@ -187,22 +187,30 @@ def load_evidence(out: Path, report: dict) -> list[Evidence]:
 def add_assessment(out: Path, report: dict, provider: Provider | None, transcript: Transcript | None) -> Assessment | None:
     """Assess the report's evidence and write the result into the report.
 
-    With no provider, no person or a model that cannot run, the assessment
-    stays null and `assessment_note` says why. Nothing is made up.
+    With no provider, no person or a model that cannot run, no assessment is
+    written and `assessment_note` says why. Nothing is made up. An earlier
+    assessment in the report is kept.
     """
-    report["transcript"] = transcript.model_dump() if transcript is not None and not transcript.empty else None
     result: Assessment | None = None
     if not report.get("evidence"):
-        report["assessment_note"] = "not assessed: no person was found"
+        why = "no person was found"
     elif provider is None:
-        report["assessment_note"] = "not assessed: no model provider was given"
+        why = "no model provider was given"
     else:
         try:
             result = assess(load_evidence(out, report), transcript, provider)
-            report["assessment_note"] = None
         except ProviderError as e:
-            report["assessment_note"] = f"not assessed: {e}"
-    report["assessment"] = result.model_dump() if result else None
+            why = str(e)
+    if result is not None:
+        report["transcript"] = transcript.model_dump() if transcript is not None and not transcript.empty else None
+        report["assessment"] = result.model_dump()
+        report["assessment_note"] = None
+    elif report.get("assessment") is not None:
+        # An earlier assessment is in the report. A failed new one must not wipe it.
+        report["assessment_note"] = f"the earlier assessment was kept; a new one was not made: {why}"
+    else:
+        report["transcript"] = transcript.model_dump() if transcript is not None and not transcript.empty else None
+        report["assessment_note"] = f"not assessed: {why}"
     write(out, report)
     return result
 

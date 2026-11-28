@@ -114,6 +114,22 @@ def test_cli_reassess_with_a_provider_that_cannot_load_writes_no_assessment(vide
     assert saved["assessment"] is None and "no such model here" in saved["assessment_note"]
 
 
+def test_a_failed_reassess_keeps_the_earlier_assessment(video, tmp_path, monkeypatch, capsys):
+    out = tmp_path / "r"
+    r = report.find(str(video), out, EveryFramePerson(), every_s=0.5)
+    report.add_assessment(out, r, CannedProvider(json.dumps(answer())), Transcript(text="first"))
+
+    def broken(name, model=None):
+        raise cli.ProviderError("no such model here")
+
+    monkeypatch.setattr(cli.providers, "get", broken)
+    assert cli.main(["reassess", str(out), "--provider", "mlx"]) == cli.EXIT_NOT_ASSESSED
+    saved = report.read(out)
+    assert saved["assessment"]["position"]["value"] == "lying"
+    assert saved["transcript"]["text"] == "first"
+    assert "earlier assessment was kept" in saved["assessment_note"] and "no such model here" in saved["assessment_note"]
+
+
 def test_cli_reassess_prints_findings(video, tmp_path, monkeypatch, capsys):
     out = tmp_path / "r"
     report.find(str(video), out, EveryFramePerson(), every_s=0.5)
