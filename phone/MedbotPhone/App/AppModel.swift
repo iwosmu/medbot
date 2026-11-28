@@ -24,6 +24,12 @@ final class AppModel {
   /// Pose datagrams the system really took, per second, over the last second.
   private(set) var sentPerSecond = 0.0
   private(set) var secondsSinceSendError: Int?
+  /// This phone's address on the wifi; nil when it is on none.
+  private(set) var phoneAddress = wifiAddress()
+  /// Where the poses go, for the screen.
+  private(set) var target = ""
+  /// The app went to the background while it streamed: start again when it is back.
+  private var startsAgainWhenActive = false
   /// The saved place on this phone's disk, if there is one.
   private(set) var savedPlace = PlaceStore.info
   private(set) var isSavingPlace = false
@@ -67,26 +73,44 @@ final class AppModel {
     }
   }
 
+  /// The app is on the screen for the first time since it was opened. On the
+  /// robot nobody presses Start: if the app was streaming when it last
+  /// closed, it streams again, to the same address and with the same switches.
+  func opened() {
+    log("opened version=\(Self.appVersion) streamsWhenOpened=\(defaults.bool(forKey: Key.streamsWhenOpened)) phone=\(phoneAddress ?? "no-wifi")")
+    guard defaults.bool(forKey: Key.streamsWhenOpened), !isStreaming else { return }
+    if startByItself() { notice = "Started by itself: the app was streaming when it last closed." }
+  }
+
+  /// Start with what was in use last, the saved place too. false: could not start (notice says why).
+  private func startByItself() -> Bool {
+    let inPlace = defaults.bool(forKey: Key.usesSavedPlace) && savedPlace != nil
+    if start(inSavedPlace: inPlace) { return true }
+    // The saved place may be unreadable. A stream in a new frame is better than none.
+    return inPlace && start(inSavedPlace: false)
+  }
+
   /// inSavedPlace: load the saved map, so the pose is in the saved place's frame.
-  func start(inSavedPlace: Bool = false) {
-    guard !isStreaming else { return }
-    guard canTrack else { return }
+  @discardableResult
+  func start(inSavedPlace: Bool = false) -> Bool {
+    guard !isStreaming else { return true }
+    guard canTrack else { return false }
     let address = host.trimmingCharacters(in: .whitespaces)
     guard !address.isEmpty else {
       notice = "Type the laptop's address first."
-      return
+      return false
     }
     guard let number = UInt16(port.trimmingCharacters(in: .whitespaces)), number > 0,
       let endpointPort = NWEndpoint.Port(rawValue: number)
     else {
       notice = "The port must be a number from 1 to 65535."
-      return
+      return false
     }
     var videoTarget: UInt16?
     if sendsVideo {
       guard let number = UInt16(videoPort.trimmingCharacters(in: .whitespaces)), number > 0 else {
         notice = "The camera picture's port must be a number from 1 to 65535."
-        return
+        return false
       }
       videoTarget = number
       defaults.set(Int(number), forKey: Key.videoPort)
@@ -105,7 +129,7 @@ final class AppModel {
     if inSavedPlace {
       do { place = try PlaceStore.load() } catch {
         notice = error.localizedDescription
-        return
+        return false
       }
     }
 
@@ -122,6 +146,12 @@ final class AppModel {
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
     log("start target=\(address):\(number) rate=\(rate) savedPlace=\(place != nil)")
+    target = address
+    // Remembered so the app can start by itself next time (see opened()).
+    defaults.set(true, forKey: Key.streamsWhenOpened)
+    defaults.set(place != nil, forKey: Key.usesSavedPlace)
+    startsAgainWhenActive = false
+    phoneAddress = wifiAddress()
     poll = Task { [weak self] in
       var tick = 0
       while !Task.isCancelled {
@@ -131,6 +161,14 @@ final class AppModel {
         self.refresh(everySecond: tick % 4 == 0)
       }
     }
+    return true
+  }
+
+  /// The Stop button. The app will not start by itself after this.
+  func stopByHand() {
+    defaults.set(false, forKey: Key.streamsWhenOpened)
+    startsAgainWhenActive = false
+    stop()
   }
 
   func stop(because reason: String? = nil) {
@@ -155,6 +193,7 @@ final class AppModel {
   func resetOrigin() {
     guard isStreaming else { return }
     streamer.resetOrigin()
+    defaults.set(false, forKey: Key.usesSavedPlace)
     scan = streamer.scan.status
     session.run(Tracking.makeConfiguration(), options: Tracking.freshStart)
     log("reset origin")
@@ -176,6 +215,7 @@ final class AppModel {
     case .success(let info):
       savedPlace = info
       streamer.placeSaved(in: id)
+      defaults.set(true, forKey: Key.usesSavedPlace)
       notice = nil
       log("place saved bytes=\(info.bytes)")
     case .failure(let failure):
@@ -194,6 +234,7 @@ final class AppModel {
     do {
       let place = try PlaceStore.load()
       streamer.lookForSavedPlace()
+      defaults.set(true, forKey: Key.usesSavedPlace)
       scan = streamer.scan.status
       session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
       notice = nil
@@ -237,11 +278,37 @@ final class AppModel {
   }
 
   func scenePhaseChanged(to phase: ScenePhase) {
+    log("scene \(phase)")
     // In the background iOS takes the camera away, so there is no pose.
-    // Stop for real and say so, in place of going quiet behind the person's back.
+    // Stop for real, in place of going quiet behind the person's back, and
+    // start again when the app is back: on the robot nobody presses Start.
     if phase == .background, isStreaming {
-      stop(because: "Streaming stopped: the app went to the background. Press Start to stream again.")
+      stop(because: "Streaming stopped: the app went to the background.")
+      startsAgainWhenActive = true
+    } else if phase == .active, startsAgainWhenActive, !isStreaming {
+      startsAgainWhenActive = false
+      if startByItself() {
+        notice = "The app was in the background and sent nothing meanwhile. It started again by itself: a new session."
+      }
     }
+  }
+
+  /// The one line a person must be able to read from two steps away.
+  var headline: (isSending: Bool, words: String) {
+    guard isStreaming else { return (false, "NOT sending: \(notice ?? "stopped. Press Start.")") }
+    if snapshot.interrupted { return (false, "NOT sending: the camera is interrupted") }
+    guard let link = snapshot.link else { return (false, "NOT sending: starting") }
+    if phoneAddress == nil { return (false, "NOT sending: this phone is on no wifi") }
+    if !link.ready {
+      return (false, "NOT sending: no way to \(target) (\(link.state)). Wifi on? Local Network allowed?")
+    }
+    if sentPerSecond < 1 {
+      if let error = link.lastError, let seconds = secondsSinceSendError, seconds < 5 {
+        return (false, "NOT sending: \(error)" + (error.contains("refused") ? " (nothing listens on the laptop's port)" : ""))
+      }
+      return (false, "NOT sending: no camera frames yet")
+    }
+    return (true, "Sending to \(target): \(Int(sentPerSecond.rounded()))/s")
   }
 
   private func refresh(everySecond: Bool) {
@@ -270,10 +337,11 @@ final class AppModel {
       return
     }
     guard everySecond else { return }
+    phoneAddress = wifiAddress()
     streamer.sendHello()
     let link = new.link
     log(
-      "state track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
+      "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
         + " link=\(link?.state ?? "-") lastError=\(link?.lastError ?? "none")"
         + " interrupted=\(new.interrupted)"
@@ -281,11 +349,12 @@ final class AppModel {
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
   }
 
-  /// One line per second on stdout while streaming. With the phone on a
-  /// cable, "xcrun devicectl device process launch --console" shows it on
-  /// the laptop. It holds no pose and no personal data.
+  /// One line per second while streaming, on stdout and in a small file in
+  /// the app's Documents (StateLog). With the phone on a cable the laptop can
+  /// read either. The lines hold the laptop's address, no pose and nothing personal.
   private func log(_ line: String) {
     print("medbot-phone \(line)")
+    StateLog.shared.add(line)
   }
 
   static let frontPercentRange = 10...100
@@ -294,6 +363,8 @@ final class AppModel {
     static let host = "laptopHost"
     static let port = "laptopPort"
     static let rate = "rate"
+    static let streamsWhenOpened = "streamsWhenOpened"
+    static let usesSavedPlace = "usesSavedPlace"
     static let sendsVideo = "sendsVideo"
     static let videoPort = "videoPort"
     static let frontWidth = "frontWidthPercent"

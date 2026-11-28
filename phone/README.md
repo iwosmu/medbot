@@ -41,9 +41,22 @@ paired, with Developer Mode on. The app needs iOS 26 or later.
    ```
    `--console` keeps the command attached and prints one state line a second
    while the app streams (`medbot-phone state track=... rate=... link=...`).
-   **An app started with `--console` stops when the cable is pulled** (seen
-   on the real phone). To carry the phone or put it on the robot, open the
-   app from its icon on the phone, or launch it without `--console`.
+   `--console` ties the command, and perhaps the app, to the cable. To carry
+   the phone or put it on the robot, launch without it:
+   ```bash
+   xcrun devicectl device process launch --device <identifier> --terminate-existing \
+     <your bundle id prefix>.medbot-phone -- -streamsWhenOpened YES
+   ```
+   `-streamsWhenOpened YES` makes the app start streaming at once, to the
+   address it remembers, with nobody pressing Start.
+4. Read what the app did, with the phone on the cable (it keeps one state
+   line a second in a small file):
+   ```bash
+   xcrun devicectl device copy from --device <identifier> --domain-type appDataContainer \
+     --domain-identifier <your bundle id prefix>.medbot-phone \
+     --source Documents/medbot-phone.log --destination medbot-phone.log
+   ```
+   The times in it are UTC.
 
 If the install says the device is locked, unlock it and run the command again.
 If iOS says the developer is not trusted, open Settings > General > VPN &
@@ -65,6 +78,15 @@ account the app stops opening after 7 days: build and install again.
 5. **Reset origin here** makes the place and heading of the phone at that
    moment the new origin (a new `session`). It also leaves the saved place.
 6. **Stop** ends the AR session and the sending.
+
+**The app starts by itself.** On the robot nobody presses buttons. If the app
+was streaming when it last closed, it streams again as soon as it is opened:
+same address, ports and switches, and the saved place if one was in use.
+Only the Stop button ends that. The top of the status panel says in large
+letters `Sending to <address>: N/s` (green) or `NOT sending: <why>` (red).
+"Sending" means the phone's network took the datagrams. UDP cannot tell
+whether the laptop got them: look at the laptop for that. The row **This
+phone** shows the phone's own wifi address.
 
 The screen shows: the tracking state in plain words, the poses really sent
 per second, how long ago the last send error was, the network state, and the
@@ -195,9 +217,9 @@ there. Only the laptop can watch.
 - **Tracking limited or lost:** the pose still goes out, with `track` saying so.
   The app never repeats an old pose. A pose with a number that is not finite
   is not sent.
-- **App to the background:** iOS takes the camera away. The app stops
-  streaming and shows a notice when you come back. Press Start again; that is
-  a new session.
+- **App to the background:** iOS takes the camera away, so the app stops
+  streaming. When it is back in front it starts again by itself, as a new
+  session, and says so. iOS does not let it track or start in the background.
 - **Camera interrupted in the foreground** (a call, Control Centre): nothing
   is sent meanwhile. Afterwards the app starts a new session, because the
   phone may have moved.
@@ -372,6 +394,8 @@ from lens to browser, a long run (heat, battery), anything on the robot.
 | `MedbotPhone/Video/H264Encoder.swift` | The hardware encoder (VideoToolbox). |
 | `MedbotPhone/Video/RTSPPublisher.swift` | ANNOUNCE, SETUP, RECORD to MediaMTX; reconnects. |
 | `MedbotPhone/Video/VideoStreamer.swift` | Pictures in, RTSP out. Knows nothing of ARKit. |
+| `MedbotPhone/Net/WifiAddress.swift` | The phone's own wifi address. |
+| `MedbotPhone/App/StateLog.swift` | The state lines in a file the laptop can fetch. |
 | `MedbotPhone/App/` | The app, its state, the one screen. |
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
 | `Tests/VideoSample/` | Runs the video path on the Mac against a MediaMTX. |

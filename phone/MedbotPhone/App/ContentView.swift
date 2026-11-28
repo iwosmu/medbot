@@ -20,6 +20,7 @@ struct ContentView: View {
       .padding(.vertical, 8)
     }
     .preferredColorScheme(.dark)
+    .onAppear { model.opened() }
     .onChange(of: scenePhase) { _, phase in
       model.scenePhaseChanged(to: phase)
     }
@@ -80,7 +81,7 @@ private struct ControlPanel: View {
         HStack(spacing: 8) {
           Button {
             typing = false
-            if model.isStreaming { model.stop() } else { model.start() }
+            if model.isStreaming { model.stopByHand() } else { model.start() }
           } label: {
             Text(model.isStreaming ? "Stop" : "Start")
               .frame(maxWidth: .infinity)
@@ -161,6 +162,11 @@ private struct StatusPanel: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 7) {
+        Text(model.headline.words)
+          .font(.title3.bold())
+          .foregroundStyle(model.headline.isSending ? .green : .red)
+          .fixedSize(horizontal: false, vertical: true)
+          .accessibilityAddTraits(.isHeader)
         Row("Tracking", tracking)
         Row("Place", place)
         Row("Camera picture", video)
@@ -169,6 +175,7 @@ private struct StatusPanel: View {
         Row("Sent", sent)
         Row("Last send error", sendError)
         Row("Network", network)
+        Row("This phone", model.phoneAddress ?? "No wifi address")
         if let session = model.snapshot.session {
           Row("Session", String(session.uuidString.prefix(8)))
         }
