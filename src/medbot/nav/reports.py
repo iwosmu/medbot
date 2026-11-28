@@ -46,7 +46,8 @@ STATE = struct.Struct("<3i 3i4x 18d I?3x I i d i??2x 2d")
 JOINT = struct.Struct("<3i 12d")
 HANDLE = struct.Struct("<3i 6d")
 IMU = struct.Struct("<3i I 9f")
-assert (STATE.size, JOINT.size, HANDLE.size, IMU.size) == (220, 108, 60, 52)
+if (STATE.size, JOINT.size, HANDLE.size, IMU.size) != (220, 108, 60, 52):  # the vendor's sizes; checked under python -O too
+    raise ImportError(f"report layouts do not match the vendor's sizes: {(STATE.size, JOINT.size, HANDLE.size, IMU.size)}")
 SUBSCRIBE = b"MBRPsub1"  # the same bytes as in onboard/medbot_reports.py
 
 
