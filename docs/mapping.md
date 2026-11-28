@@ -560,7 +560,8 @@ The script needs `numpy` and `opencv-python-headless`, named at its own
 top. Both are in this repo's environment already, so the tests run it. A
 map with no `.model.json` beside it works as before. Add
 `--picture over.png` to see what it read, drawn over the map: the floor
-blue, things orange, walls red, screens purple.
+blue, things orange, walls red, screens purple. Add `--compare both.png`
+to see the scan from above beside the model from above, at one scale.
 
 ### What comes from where
 
@@ -585,7 +586,9 @@ things are the map's own cells, redrawn.
 3. **Lines** are fitted to the cells' points: the line with the most cells
    on it first, its cells taken away, then the next (a Hough transform, in
    which each cell votes only for lines that run as the cells around it
-   do). A line within a few degrees of the map's axes is put on the axis:
+   do: those within 0.14 m, else those within 0.3 m. The wider look finds
+   the way of a thin wall seen from both sides, whose two faces fill a
+   band two or three cells wide). A line within a few degrees of the map's axes is put on the axis:
    the map's matrix has put the walls square. A line that stays oblique is
    kept when it is 0.6 m long.
 4. **Pieces of one wall are joined.** A hole under 0.7 m (`--opening`) is
@@ -601,7 +604,8 @@ things are the map's own cells, redrawn.
 6. **Thickness.** Two faces back to back, up to 0.45 m apart, are the two
    sides of one wall. A face alone gets 0.1 m (`--thickness`) behind it:
    away from the side where the map has floor. The face the scan saw stays
-   where the scan has it.
+   where the scan has it. A face left over inside another wall (a door on
+   one side cut it into a shorter piece) is dropped.
 7. **Corners are closed.** An end within 0.4 m of another wall's line goes
    on to meet it. Pieces under 0.6 m that meet nothing are dropped. Small
    tall blobs away from every wall are kept as posts.
@@ -648,7 +652,8 @@ of floor all round, the twin's own rule). The outline is drawn on a grid
 of 0.25 m, squared off, and stops at walls. Each solid has one height:
 what the scan has there (the lower third of it: a desk's top, not the
 screen on it), to 10 cm, 1 m at the most. Blobs under 0.05 m² are dropped:
-a chair's leg is not drawn.
+a chair's leg is not drawn. A blob in which the scan saw nothing standing
+is dropped too: it is unseen floor in a doorway, between two wall ends.
 
 ### The file
 
@@ -685,15 +690,57 @@ of git, as the map: it is the plan of a real place.
 On the first scan (the paths made short):
 
 ```
-scan       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points, read in 6.4 s
-ceiling    3.17 m above the floor; 3,744 cells hold an upright surface, 2,912 of them to above 2.0 m
-walls      49 from 43 straight pieces (5 of them screens under 2.0 m, 19 posts); 67.3 m in all; holes under 0.7 m closed
-floor      1 polygons, 260.2 m2; the map has seen 236.4 m2
-things     57 solids, 67.2 m2; the map has 32.3 m2 in the way
-wrote      maps/space.model.json (17,011 bytes) in 7.7 s
+scan       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points, read in 6.0 s
+height     the scan reaches 3.24 m above the floor (99.5% of its points are lower); walls are read to above 2 m
+ceiling    3.17 m above the floor; 3,692 cells hold an upright surface, 2,865 of them to above 2.0 m
+walls      51 from 52 straight pieces (5 of them screens under 2.0 m, 21 posts); 72.2 m in all; holes under 0.7 m closed
+floor      1 polygons, 257.1 m2; the map has seen 232.2 m2
+things     56 solids, 47.0 m2; the map has 20.8 m2 in the way
+wrote      maps/space.model.json (15,387 bytes) in 7.3 s
 ```
 
 Nearly all of the time is reading the file; 2.2 GB of memory at the most.
+
+### A whole floor
+
+`tests/floor.py` generates a whole floor: five rooms and a corridor, six
+doors, glass between a room and the corridor, furniture, an open door leaf,
+and two edges where the scan just ends (the corridor runs on past the
+building, and a room's far end was not scanned). `tests/test_floor_model.py`
+checks the model against its true plan, once with the ceiling seen and once
+seen to 1.4 m only:
+
+- every stretch of true wall has a model wall on it, and the walls between
+  rooms are one wall each, 0.12 m thick, as built;
+- the six doors stay open, and open floor has no wall and no thing;
+- no wall is drawn across an edge where the scan ends: the floor just ends;
+- the glass is closed: its frame and the wall above it say a wall stands
+  there, as the map does;
+- the sofa, the counter, the cabinet and the box are low blocks; the tables
+  on legs are not drawn (as before); the open door leaf is a small block.
+
+Seen to 1.4 m, things taller than that (a 1.8 m cabinet, a 2 m shelf, the
+door leaf) are drawn as short walls: below the reach nothing tells them
+from a wall.
+
+Before this test, walls between rooms (two faces 0.12 m apart) came out as
+low blocks, not walls. Only walls seen from one side were found.
+
+Time and memory on this laptop, for the generated floor as the app writes
+it, and for the real scans:
+
+| scan | points | file | map (`--cloud`) | model |
+|---|---|---|---|---|
+| generated floor, 22 x 13 m | 2.3 M | 27 MB | 1.1 s | 0.3 s |
+| the same, denser | 4.2 M | 50 MB | 1.5 s, 0.7 GB | 0.4 s, 0.35 GB |
+| the same, denser | 8.3 M | 100 MB | 3.6 s, 1.2 GB | 0.6 s, 0.7 GB |
+| the same, denser | 12.5 M | 150 MB | 5.5 s, 1.8 GB | 0.7 s, 0.9 GB |
+| six floors side by side, 66 x 27 m | 10.9 M | 130 MB | 8.3 s, 1.6 GB | 2.6 s, 1.2 GB |
+| first app scan, 9.3 x 13.6 m | 0.55 M | 6.6 MB | 0.4 s, 0.18 GB | 0.1 s |
+| first scan (another app, ASCII) | 21.7 M | | 10.4 s, 3.4 GB | 7.9 s |
+
+medbot gives each step 300 s (`JOB_S` in `phonescan.py`) and takes 300 MB at
+most: far from both.
 
 ### How the panel draws it
 
@@ -735,9 +782,14 @@ a 10 s orbit come in under 16.7 ms.
 - **Furniture is not recognised.** A solid says "the map blocks here, and
   the scan is about this high". A table on thin legs is not drawn at all:
   the map has only its legs, and those are specks.
-- **Thresholds are numbers, tried on one scan and one generated room.**
-  The tests (`tests/test_scan_to_model.py`) check the room's four walls,
-  its door, its cabinet and its floor against its known shape.
+- **Thresholds are numbers, tried on three real scans, a generated room
+  and a generated floor.** The tests (`tests/test_scan_to_model.py`,
+  `tests/test_floor_model.py`) check them against the known shapes.
+- **On the real scans many walls are still missing.** On the first app
+  scan (phone held low), most walls were seen only to about 0.9 m: they are
+  low blocks, not walls. On the first scan (another app, the ceiling seen)
+  some long walls that the scan clearly has are not found, for example
+  where shelves stand along them. `--compare` shows where.
 
 ## Limits
 

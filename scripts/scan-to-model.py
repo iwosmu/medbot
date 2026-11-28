@@ -330,19 +330,46 @@ def sort_columns(
 # --- walls ----------------------------------------------------------------------------------------
 
 
-def directions(x: np.ndarray, y: np.ndarray, radius: float = 0.14) -> np.ndarray:
-    """For each point, which way the points around it run: an angle from 0 to pi. NaN where they run no way (a blob, a lone point)."""
+def directions(x: np.ndarray, y: np.ndarray, res: float = 0.05, radius: float = 0.14, wider: float = 0.3) -> np.ndarray:
+    """For each point, which way the points around it run: an angle from 0 to pi. NaN where they run no way (a blob, a lone point).
+
+    The points are the upright cells' surfaces, one in each cell of `res`. The points within `radius` are
+    looked at first. Where they run no way, those within `wider`: the two faces of a thin wall, 0.1 m apart,
+    fill a band two or three cells wide, which is as wide as it is long in the small window.
+    Box sums over the grid of cells, so a whole floor of upright cells takes a few milliseconds.
+    """
+    import cv2
+
     out = np.full(len(x), np.nan)
-    pts = np.stack([x, y], axis=1)
-    for i in range(len(x)):
-        near = pts[(np.abs(x - x[i]) < radius) & (np.abs(y - y[i]) < radius)]
-        if len(near) < 3:
-            continue
-        d = near - near.mean(axis=0)
-        cov = d.T @ d
-        values, vectors = np.linalg.eigh(cov)
-        if values[0] < 0.3 * values[1]:  # longer than wide: a line goes through here
-            out[i] = math.atan2(vectors[1, 1], vectors[0, 1]) % math.pi
+    if len(x) == 0:
+        return out
+    k_wide = max(1, int(round(wider / res)))
+    cx, cy = float(np.mean(x)), float(np.mean(y))
+    u, v = (x - cx).astype(np.float64), (y - cy).astype(np.float64)
+    ix = np.floor((x - x.min()) / res).astype(np.int64) + k_wide
+    iy = np.floor((y - y.min()) / res).astype(np.int64) + k_wide
+    shape = (int(iy.max()) + k_wide + 1, int(ix.max()) + k_wide + 1)
+    grids = []
+    for values in (np.ones_like(u), u, v, u * u, v * v, u * v):
+        g = np.zeros(shape, np.float64)
+        np.add.at(g, (iy, ix), values)
+        grids.append(g)
+
+    def look(r: float) -> np.ndarray:
+        k = max(1, int(round(r / res)))
+        n, su, sv, suu, svv, suv = (cv2.boxFilter(g, -1, (2 * k + 1, 2 * k + 1), normalize=False, borderType=cv2.BORDER_CONSTANT)[iy, ix] for g in grids)
+        n_ = np.maximum(n, 1)
+        cxx, cyy, cxy = suu / n_ - (su / n_) ** 2, svv / n_ - (sv / n_) ** 2, suv / n_ - (su / n_) * (sv / n_)
+        half, spread = (cxx + cyy) / 2, np.sqrt(((cxx - cyy) / 2) ** 2 + cxy**2)
+        longer, wide = half + spread, half - spread
+        # Longer than wide: a line goes through here. Its way is the long axis of the points' spread.
+        line = (n >= 2.5) & (wide < 0.3 * longer) & (longer > 0)
+        return np.where(line, (0.5 * np.arctan2(2 * cxy, cxx - cyy)) % math.pi, np.nan)
+
+    out = look(radius)
+    blank = np.isnan(out)
+    if blank.any():
+        out[blank] = look(wider)[blank]
     return out
 
 
@@ -364,7 +391,7 @@ def find_faces(
     metres long.
     """
     faces: list[Face] = []
-    way = directions(x, y)
+    way = directions(x, y, res)
     alive = ~np.isnan(way)
     taken = np.zeros(len(x), bool)
     if not alive.any():
@@ -580,6 +607,32 @@ def thicken(faces: list[Face], map_file: MapFile, *, thickness: float = 0.1, thi
             shift = 0.0  # seen from both sides, or from neither: the face is the wall's middle
         walls.append(Wall(f.a + side * shift, f.b + side * shift, thickness))
     return walls
+
+
+def drop_doubles(walls: list[Wall], *, covered: float = 0.8) -> list[Wall]:
+    """A wall that lies inside a longer one is a face of it that found no partner: it is dropped.
+
+    Inside: within 4 degrees of the same way, its middle line within the two walls' half thicknesses of
+    the other's (they overlap), and `covered` of its length alongside the other. Two faces of a thin wall
+    can be cut into pieces of different lengths: only one of them pairs, the others are left over.
+    """
+    walls = sorted(walls, key=lambda w: -w.length)
+    kept: list[Wall] = []
+    for w in walls:
+        double = False
+        for o in kept:
+            if (o.h > 0) != (w.h > 0) or abs(cross(o.along, w.along)) > math.sin(math.radians(4)):
+                continue
+            off = abs(cross(o.along, (w.a + w.b) / 2 - o.a))
+            if off > (o.t + w.t) / 2 + 0.05:  # touching or overlapping: two faces of one wall, 0.1 m apart or so
+                continue
+            s = sorted([(w.a - o.a) @ o.along, (w.b - o.a) @ o.along])
+            if min(s[1], o.length) - max(s[0], 0.0) >= covered * w.length:
+                double = True
+                break
+        if not double:
+            kept.append(w)
+    return kept
 
 
 def close_corners(walls: list[Wall], *, reach: float = 0.4, fragment: float = 0.6) -> list[Wall]:
@@ -855,7 +908,7 @@ def find_things(
     inside of one (up to `inside` square metres); the outline is drawn on
     a grid of `coarse` cells, with its small notches filled and its small
     bumps taken off; blobs under `speck` square metres are dropped. A solid has one height: what
-    the scan has there, to 10 cm, `cap` at most.
+    the scan has there, to 10 cm, `cap` at most. A blob in which the scan saw nothing standing is no thing.
     """
     import cv2
 
@@ -921,8 +974,10 @@ def find_things(
         under = own[part].astype(np.uint8)
         under |= cv2.dilate(under, np.ones((3, 3), np.uint8)) & body
         seen = tops[(under == 1) & (tops > 0)]
+        if not len(seen):
+            continue  # nothing was seen standing here: unseen floor between wall ends (a threshold), not the inside of a thing
         # The lower third of what stands there: a desk's top, not the screen on it or the head of who sits at it.
-        height = float(np.percentile(seen, 30)) if len(seen) else 0.3
+        height = float(np.percentile(seen, 30))
         to_map_xy = lambda ring: ring * res + np.array([ox, oy])  # noqa: E731
         for shape in trace(under):
             things.append({
@@ -992,7 +1047,7 @@ def build_model(points: np.ndarray, normals: np.ndarray | None, map_file: MapFil
     faces, taken = find_faces(columns.x[rows, cols], columns.y[rows, cols], columns.tall[rows, cols], columns.top[rows, cols], res)
     pieces = len(faces)
     faces = join_faces(faces, columns, map_file, opening=opening)
-    walls = close_corners(thicken(faces, map_file, thickness=thickness))
+    walls = close_corners(drop_doubles(thicken(faces, map_file, thickness=thickness)))
     posts = find_posts(columns, taken, walls, map_file)
     walls += posts
     note = None
@@ -1069,6 +1124,47 @@ def draw_picture(model: dict, map_file: MapFile, path: Path, scale: int = 4) -> 
     cv2.imwrite(str(path), img)
 
 
+def draw_compare(model: dict, map_file: MapFile, points: np.ndarray, path: Path, *, k: int = 40, under: float = 2.2) -> None:
+    """The scan from above beside the model from above, at the same scale: to judge by eye what the model got right.
+
+    Left, each pixel is the highest point over it under `under` (the panel's ceiling cut): light low, dark high,
+    the floor lightest. Right, the model: walls black, low walls purple, things blue-grey, the floor white.
+    """
+    import cv2
+
+    rows, cols = map_file.cells.shape
+    width, height = int(cols * map_file.resolution * k), int(rows * map_file.resolution * k)
+
+    def px(p):
+        p = (np.asarray(p, float) - map_file.origin) * k
+        return np.round(np.stack([p[:, 0], height - p[:, 1]], axis=1)).astype(np.int32)
+
+    z = points[:, 2]
+    q = px(points[:, :2])
+    ok = (q[:, 0] >= 0) & (q[:, 0] < width) & (q[:, 1] >= 0) & (q[:, 1] < height) & (z < under)
+    top = np.full((height, width), -1.0, np.float32)
+    np.maximum.at(top, (q[ok, 1], q[ok, 0]), z[ok])
+    seen = top > -1
+    left = np.full((height, width), 255, np.uint8)
+    left[seen] = (60 + 170 * np.clip(1 - (top[seen] - 0.05) / 2.0, 0, 1)).astype(np.uint8)
+    left[seen & (top < 0.08)] = 225
+    left = cv2.cvtColor(left, cv2.COLOR_GRAY2BGR)
+    right = np.full((height, width, 3), 245, np.uint8)
+    for f in model["floor"]:
+        cv2.fillPoly(right, [px(f["outline"])] + [px(h) for h in f["holes"]], (255, 255, 255))
+        cv2.polylines(right, [px(f["outline"])], True, (200, 200, 200), 1, cv2.LINE_AA)
+    for t in model["things"]:
+        cv2.fillPoly(right, [px(t["outline"])] + [px(h) for h in t["holes"]], (150, 170, 190))
+    for w in model["walls"]:
+        corners = Wall(np.array(w["a"]), np.array(w["b"]), max(w["t"], 0.06)).corners()
+        cv2.fillPoly(right, [px(corners)], (150, 60, 140) if "h" in w else (40, 40, 40), cv2.LINE_AA)
+    img = np.concatenate([left, np.full((height, 16, 3), 255, np.uint8), right], axis=1)
+    band = np.full((36, img.shape[1], 3), 255, np.uint8)
+    cv2.putText(band, f"the scan from above, under {under:g} m (darker: higher)", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+    cv2.putText(band, "the model: walls black, low walls purple, things blue-grey", (width + 24, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+    cv2.imwrite(str(path), np.concatenate([band, img], axis=0))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Read walls, floor and things out of a LiDAR scan: the clean model for the 3D panel.")
     p.add_argument("scan", type=Path, help="the scan's PLY file: the one the map was made from")
@@ -1078,6 +1174,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--thickness", type=float, default=0.1, help="how thick a wall is drawn when the scan saw one side of it only, metres (default 0.1)")
     p.add_argument("--wall-top", type=float, default=2.0, help="a wall stands from the floor to above this height, metres (default 2.0: higher than people and furniture)")
     p.add_argument("--picture", type=Path, help="also draw the model over the map's picture, into this PNG")
+    p.add_argument("--compare", type=Path, help="also draw the scan from above beside the model from above, into this PNG")
     a = p.parse_args(argv)
     clock = time.monotonic()
     try:
@@ -1089,11 +1186,13 @@ def main(argv: list[str] | None = None) -> int:
         out = write_model(model, a.out or a.map.with_suffix(""))
         if a.picture:
             draw_picture(model, map_file, a.picture)
+        if a.compare:
+            draw_compare(model, map_file, points, a.compare)
     except ModelError as e:
         print(f"scan-to-model: {e}", file=sys.stderr)
         return 1
     print("\n".join(report))
-    print(f"wrote      {out} ({out.stat().st_size:,} bytes) in {time.monotonic() - clock:.1f} s" + (f"; picture {a.picture}" if a.picture else ""))
+    print(f"wrote      {out} ({out.stat().st_size:,} bytes) in {time.monotonic() - clock:.1f} s" + (f"; picture {a.picture}" if a.picture else "") + (f"; compare {a.compare}" if a.compare else ""))
     return 0
 
 

@@ -199,8 +199,9 @@ def test_the_file_is_small_and_in_the_maps_frame(room, tmp_path):
 def test_command_line(room, tmp_path, capsys):
     scan = tmp_path / "room.ply"
     R.write_ply(scan, R.as_phone_scan(R.make_room()))
-    assert s2model.main([str(scan), "--map", str(room["yaml"]), "--out", str(tmp_path / "out"), "--picture", str(tmp_path / "over.png")]) == 0
+    assert s2model.main([str(scan), "--map", str(room["yaml"]), "--out", str(tmp_path / "out"), "--picture", str(tmp_path / "over.png"), "--compare", str(tmp_path / "both.png")]) == 0
     said = capsys.readouterr().out
+    assert (tmp_path / "both.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and "compare" in said
     assert "no normals" in said and "walls      5 from" in said and "wrote" in said
     assert json.loads((tmp_path / "out.model.json").read_text())["walls"] == room["model"]["walls"]
     assert (tmp_path / "over.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
