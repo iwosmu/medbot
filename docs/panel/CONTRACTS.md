@@ -34,6 +34,10 @@ Frozen for T1–T6: `src/medbot/app.py`, `src/medbot/__main__.py`,
 `src/medbot/static/panel/{main.js,state.js,api.js}`,
 `src/medbot/static/vendor/**`, this file. No new dependency without asking.
 
+**Your own test server.** Port 8000 is the user's. Start yours with
+`--host 127.0.0.1 --no-video --port <yours>` and your own `--data-dir`:
+T1 8101, T2 8102, T3 8103, T4 8104, T5 8105, T6 8106, T7 8107, T8 8108.
+
 Repo rules (`docs/PLAN.md` §4–5): Conventional Commits; `uv run pytest`
 green before you report; **no AI attribution in commits**; say what you
 saw yourself and what you only assume.
@@ -138,8 +142,11 @@ about 0.61 × 0.37 m: confirm and say where you read it); comfort clearance
   in the robot's connected area within the snap distance (`snapped: true`),
   else rejected. A rejected goal leaves a walk under way alone.
 - A new goal while walking plans from the current pose and replaces the path.
-- `stop`: speed zero in the same tick, path cleared, from any tab. No
-  message from any client for 3 s also stops it.
+- `stop`: speed zero in the same tick, path cleared, from any tab.
+- Nobody watching: when the last `/ws/twin` socket has been closed for 3 s
+  during a walk, the twin stops with reason `silent`. A walk started over
+  REST with no socket ever open is left alone. Pings are not counted: a
+  hidden tab sends them late.
 - Start pose: the allowed cell nearest to map (0, 0) in the largest area.
 - `scale`: simulated time runs 1, 2, 4 or 8 times faster (a demo of a 20 m
   walk at 0.3 m/s takes 67 s otherwise). Limits are in simulated time.
@@ -178,14 +185,14 @@ client → server
   {"t":"stop"}
   {"t":"teleport","x":0,"y":0,"yaw":0}      // put the robot somewhere allowed; snapped like a goal
   {"t":"scale","value":4}
-  {"t":"ping"}                              // every second while the page is open
+  {"t":"ping"}                              // once a second; the server ignores it (it keeps proxies from closing the socket)
 
 server → client
   {"t":"hello","v":1,"robot":{"radius":0.4,"length":0.61,"width":0.37,"v_max":0.3,"w_max":0.5},"scale":1}
   {"t":"state","seq":120,"ts":12.35,
    "pose":{"x":1.2,"y":0.4,"yaw":1.57},"v":0.3,"w":0.0,
    "mode":"idle|walking|turning|blocked",
-   "goal":{"x":3.2,"y":-1.5}|null,"path_id":7|null,"odometer_m":14.2,"scale":1,
+   "goal":{"x":3.2,"y":-1.5}|null,"path_id":7|null,"odometer_m":14.2,"scale":1,"walkable_rev":1,
    "battery":{"pct":93.1,"watts":75,"eta_min":96,"used_wh":8.7,"source":"sim"},
    "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"}}          // 10 times a second
   {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
@@ -342,3 +349,43 @@ values.
 Green means the brand and "fine". It is never the colour of an incident.
 Every simulated number carries a small "simulated" mark; a measured one
 says "measured".
+
+## 7. Settled after the skeleton (T0)
+
+Questions the skeleton raised, and the answers. Where this section and the
+text above differ, this section holds.
+
+1. **Addresses in `state`.** `state.map.cells` and `state.map.walkable` are
+   addresses to `fetch()`, in real mode and in mock mode (`blob:` there).
+   Both give one byte for each cell, the top row first.
+2. **When the walkable mask changes.** The twin's `state` carries
+   `walkable_rev`, a number that grows when the robot's connected area
+   changes (a teleport). The scene fetches `state.map.walkable` again when
+   the number it sees in a `twin` event differs from the one it drew.
+3. **`tag-drop`.** The scene sends it; the menu listens, shows the name box
+   at `clientX, clientY` and calls `createIncident`.
+4. **The robot.** The scene owns the motion: it calls `setPose`,
+   `setMotion` and `update(dt)` on what `setRobot` gave it.
+5. **`state.robot`** is set at `hello`, before the first `twin` event. No event of its own.
+6. **Replacing a walk.** The server sends `stopped` with `replaced`, then the new `path`.
+7. **The cloud's JSON.** Required: `schema`, `points`, `count`, `min`,
+   `max`, `ranges`, `ceiling_z`. `points` is relative to the JSON file.
+8. **The guard** is on every panel route, the reads and `/panel` too.
+9. **`data_dir`.** `medbot --data-dir` defaults to `~/medbot-data/missions`;
+   `create_app` with none uses a scratch folder (tests never touch the real
+   log). Whoever writes there makes the folder.
+10. **`GET /api/events?after=&limit=`** gives the oldest `limit` events
+    after `after`, oldest first. `last` is the last seq of the whole log:
+    the page asks again until it has reached it.
+11. **Small ones.** Plurals: Fires, Injured people, Hazards, Blocked paths,
+    Access points, Notes. `PATCH` answers 200 with the incident, `DELETE`
+    204. Errors are FastAPI's `{"detail": "…"}` with a plain sentence.
+12. **Pins.** CSS2DRenderer puts the element's centre on the point. So the
+    element is as large as its dot `<i>` only, and the label `<span>` is
+    placed beside it with `position: absolute`: the dot's centre is the
+    place. Classes the scene sets: `is-selected`, `is-dragging`, and
+    `pin--ghost` for the pin shown while a chip is dragged. In class and
+    token names the type's `_` becomes `-` (`access_point` → `pin--access-point`, `--access-point`).
+13. **Spacing tokens.** `--space-1` 4px, `--space-2` 8px, `--space-3` 12px,
+    `--space-4` 16px, `--space-5` 24px, `--space-6` 32px. T4 adds them.
+14. **README and `docs/PLAN.md`** are T7's and the coordinator's.
