@@ -113,6 +113,7 @@ def match(truth, found, conf: float, least: float = IOU):
 def main() -> None:
     p = argparse.ArgumentParser(description="Measure person detectors on the E-FPDS or the PST900 pictures.")
     p.add_argument("--set", choices=("efpds", "pst900"), default="efpds", help="which dataset `data` is (default efpds)")
+    p.add_argument("--split", choices=("all", "train", "test"), default="all", help="pst900 only: which half to measure on; a detector trained by scripts/train-spotter.py must be measured on test")
     p.add_argument("data", type=Path, help="the folder with the pictures and their .txt files (searched with its subfolders)")
     p.add_argument("models", nargs="+", help="weights: names ultralytics knows, or files")
     p.add_argument("--size", type=int, default=640, help="the picture's longer side as the detector sees it")
@@ -124,7 +125,7 @@ def main() -> None:
 
     mine = a.set == "pst900"
     if mine:
-        pictures = sorted(f for f in a.data.glob("*/rgb/*.png") if (f.parents[1] / "labels" / f.name).exists())
+        pictures = sorted(f for f in a.data.glob(("*" if a.split == "all" else a.split) + "/rgb/*.png") if (f.parents[1] / "labels" / f.name).exists())
         truth = [survivors(f.parents[1] / "labels" / f.name) for f in pictures]
     else:
         pictures = sorted(f for f in a.data.rglob("*.png") if f.with_suffix(".txt").exists())
@@ -138,15 +139,16 @@ def main() -> None:
     empty = len(pictures) - with_fallen
     if mine:
         print(f"{len(pictures)} pictures, {fallen} survivors in {with_fallen} of them, {empty} pictures with none; {device}, size {a.size}")
-        print(f"{'model':<14}{'conf':>6}{'survivor':>10}{'loose':>9}{'flagged':>9}{'false':>8}{'ms':>7}")
+        print(f"{'model':<26}{'conf':>6}{'survivor':>10}{'loose':>9}{'flagged':>9}{'false':>8}{'ms':>7}")
     else:
         print(f"{len(pictures)} pictures, {fallen} fallen people, {upright} upright, {with_fallen} pictures with a fallen person; {device}, size {a.size}, IoU {IOU}")
-        print(f"{'model':<14}{'conf':>6}{'fallen':>9}{'upright':>9}{'flagged':>9}{'false':>8}{'ms':>7}")
+        print(f"{'model':<26}{'conf':>6}{'fallen':>9}{'upright':>9}{'flagged':>9}{'false':>8}{'ms':>7}")
 
     for name in a.models:
         path = Path(name)
         if not path.exists() and path.parent == Path("."):
             path = ROOT / ".tools" / name  # where the spotter keeps its models
+        shown = path.name if path.name != "best.pt" else path.parents[1].name  # a trained one: its run's name
         model = YOLO(str(path))
         model.predict(str(pictures[0]), device=device, imgsz=a.size, verbose=False)  # the first one is slow: not timed
         found = []
@@ -168,12 +170,12 @@ def main() -> None:
                 flagged += any(f for f, _ in t) and any(c >= conf for _, c in d)
             if mine:
                 print(
-                    f"{path.name:<14}{conf:>6.2f}{hit_f / fallen:>10.1%}{loose / fallen:>9.1%}{flagged / with_fallen:>9.1%}"
+                    f"{shown[:25]:<26}{conf:>6.2f}{hit_f / fallen:>10.1%}{loose / fallen:>9.1%}{flagged / with_fallen:>9.1%}"
                     f"{stray_empty / empty * 100:>8.1f}{ms:>7.0f}"
                 )
                 continue
             print(
-                f"{path.name:<14}{conf:>6.2f}{hit_f / fallen:>9.1%}{hit_u / upright:>9.1%}{flagged / with_fallen:>9.1%}"
+                f"{shown[:25]:<26}{conf:>6.2f}{hit_f / fallen:>9.1%}{hit_u / upright:>9.1%}{flagged / with_fallen:>9.1%}"
                 f"{stray / len(pictures) * 100:>8.1f}{ms:>7.0f}"
             )
 
