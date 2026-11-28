@@ -5,9 +5,9 @@ import { Color, SRGBColorSpace } from "three";
 // A press and release within these is a click; anything longer or farther is a drag (CONTRACTS.md §6).
 export const CLICK_PX = 5, CLICK_MS = 400;
 
-// The map's frame is x right, y up the picture, z up from the floor.
-// three's is y up: map (x, y, z) is three (x, z, -y). Used wherever a place is set.
-export const toThree = (v, x, y, z = 0) => v.set(x, z, -y);
+// The map's frame is x right, y up the picture, z up from the floor. three's
+// is y up: map (x, y, z) is three (x, z, -y). Every place the scene sets is
+// written that way, where it is set.
 
 // Heights above the floor, in metres, of what lies flat on it. Each a little
 // over the one before, so none of them flickers against another.
@@ -44,7 +44,7 @@ export async function bytesAt(address) {
   return r.arrayBuffer();
 }
 
-// An angle as -pi to pi, and the short way from one angle to another.
-export const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+// An angle as -pi to pi, for the short way from one angle to another.
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 export const turn = (from, to, t) => from + wrap(to - from) * t;
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));

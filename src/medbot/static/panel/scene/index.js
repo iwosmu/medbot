@@ -215,6 +215,7 @@ export function createScene(container) {
   // Each frame. True while the robot still moves.
   function moveRobot(now, dt) {
     const t = state.twin;
+    if (robot) robot.object.visible = !!(t && shown); // no pose yet (the twin has not spoken): no robot, not one at the map's origin
     if (!t || !shown) {
       marks.setRobot(null);
       return false;
@@ -347,7 +348,10 @@ export function createScene(container) {
     setRobot(next) {
       if (robot) scene.remove(robot.object);
       robot = next;
-      if (robot) scene.add(robot.object);
+      if (robot) {
+        robot.object.visible = !!(state.twin && shown);
+        scene.add(robot.object);
+      }
       lastWalk = performance.now(); // a new model may settle too
       requestRender();
     },

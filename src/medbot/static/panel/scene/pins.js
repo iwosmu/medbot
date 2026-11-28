@@ -136,7 +136,10 @@ export function createPins({ pickFloor, placeLabels }) {
 
   const off = [
     on("incidents", sync),
-    on("selected", () => { for (const pin of pins.values()) show(pin); }),
+    on("selected", () => {
+      for (const pin of pins.values()) show(pin);
+      placeLabels(); // the selected pin goes over the others now, not at the next picture
+    }),
     // A chip from the menu on its way to the floor: a ghost pin under the pointer, and `tag-drop` where it is let go.
     on("tag-drag", ({ type, clientX, clientY, phase }) => {
       const at = phase === "cancel" ? null : pickFloor(clientX, clientY);
