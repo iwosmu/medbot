@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Callable
+from typing import Callable, Iterable
 
 import numpy as np
 
@@ -27,6 +27,10 @@ log = logging.getLogger("medbot.twin")
 
 ROBOT = {"radius": params.ROBOT_RADIUS_M, "length": params.ROBOT_LENGTH_M, "width": params.ROBOT_WIDTH_M, "v_max": params.V_MAX_MPS, "w_max": params.W_MAX_RADPS}
 SMOOTHING = 1.0 - math.exp(-params.STEP_S / params.SIGNAL_SMOOTH_S)  # how much of the way to the new signal one step goes
+# How far around itself a robot with a Blocked path tag put on it looks for a way out, in metres, and how many cells it tries.
+WAY_OUT_M = 2 * params.BLOCKED_KEEP_M
+WAY_OUT_TRIES = 400
+Point = tuple[float, float]
 # A place counts as inside a cell from this far outside it, in cells: the sums that put the robot on a
 # cell's edge may leave it a hair to either side. Far below anything the proof's checker could see.
 EDGE = 1e-9
@@ -37,9 +41,24 @@ def _r(v: float, places: int) -> float:
     return round(v, places) + 0.0
 
 
+def _off_line(p: Point, a: Point, b: Point) -> float:
+    """Metres from p to the nearest point of the straight line from a to b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    along = dx * dx + dy * dy
+    t = 0.0 if along == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / along))
+    return math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy))
+
+
 def _number(v, name: str) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-        raise ValueError(f"'{name}' must be a number")
+    """A place or an angle from a request. Raises ValueError: the caller answers 422, or "invalid" on the socket.
+
+    Compared, never converted first: a whole number of 400 digits is a
+    number to JSON and too large for a float, and math.isfinite raises on
+    it. NaN and the infinities fail the comparison too. A number beyond
+    the limit is a mistake, and as a place it has no cell to look at.
+    """
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not -params.MAX_METRES <= v <= params.MAX_METRES:
+        raise ValueError(f"'{name}' must be a number, {params.MAX_METRES:,.0f} at most")
     return float(v)
 
 
@@ -51,11 +70,25 @@ class Twin:
         now: float = 0.0,
         emit: Callable[[str, dict], None] | None = None,
         access_point: Callable[[], tuple[float, float] | None] | None = None,
+        walls: signal.WallCount | None = None,
+        blocked: Callable[[], Iterable[Point]] | None = None,
     ):
-        """floor_map is what medbot.app.load_map returns, or None. `now` is the caller's clock, in seconds."""
+        """floor_map is what medbot.app.load_map returns, or None. `now` is the caller's clock, in seconds.
+
+        `walls` answers "how many walls between A and B" for the signal
+        model. With none it is the map's own count (signal.walls_between):
+        runs of in-the-way cells, furniture too. `blocked` gives the
+        places of the Blocked path tags: the twin keeps away from each.
+        """
         self.grid = Grid.from_map(floor_map) if floor_map else None
+        if walls is None and self.grid is not None:
+            grid = self.grid
+            walls = lambda a, b: signal.walls_between(grid, a, b)  # noqa: E731
+        self._walls_between = walls
         self._emit = emit
         self._access_point = access_point
+        self._blocked = blocked
+        self.tags: tuple[Point, ...] = ()  # the Blocked path tags, as last heard: the twin's centre keeps params.BLOCKED_KEEP_M from each
         self.mask: Mask | None = None  # the cells allowed for the robot's radius
         self.area = 0  # the number of the area the robot is in; 0 with no map, or no allowed cell at all
         self.pose = Pose(0.0, 0.0, params.START_YAW_RAD if self.grid else 0.0)
@@ -90,19 +123,22 @@ class Twin:
         self.sockets = 0  # open /ws/twin sockets
         self._alone_since: float | None = None  # when the last one closed
         self._watched = False  # did a socket see this walk?
+        self._used = False  # has anybody opened the panel or commanded the twin? The battery counts from then
         self._battery_low_said = False
         self._signal_low_said = False
         self._link_armed = True  # a "link" stop is for a drop: after one, not again until the signal was good again
         self._ap = self.home
-        self._dbm, self._walls = signal.measure(self.grid, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
+        self._dbm, self._walls = signal.measure(self._walls_between, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
 
     # --- the log and the access point: other packages' code, so nothing of theirs may stop the twin ---
 
     def _say(self, kind: str, data: dict) -> None:
+        """One line for the mission log. Each says it is of the simulation, as the state's battery and signal do:
+        a log taken away as a file must not read as if the robot had walked, or its link had been measured."""
         if self._emit is None:
             return
         try:
-            self._emit(kind, data)
+            self._emit(kind, data | {"source": "sim"})
         except Exception:
             log.exception("the mission log refused %s", kind)
 
@@ -116,6 +152,42 @@ class Twin:
                 self._ap = (_number(place[0], "x"), _number(place[1], "y"))
         except Exception:
             log.exception("no access point from the incidents")
+
+    def _find_blocked(self, walk: bool = True) -> None:
+        """The Blocked path tags, asked at every tick as the access point is, and before every command: a
+        goal or a place is judged with the tags of now. Other tags than before close other cells.
+
+        `walk` False: the walk under way is not looked at here (the command that asks replaces it, or looks itself).
+        """
+        if self._blocked is None or self.grid is None:
+            return
+        try:
+            tags = tuple(sorted({(_number(x, "x"), _number(y, "y")) for x, y in self._blocked()}))
+        except Exception:
+            log.exception("no blocked paths from the incidents")
+            return  # the ones known stay: a path closed a moment ago is still closed
+        if tags != self.tags:
+            self._close(tags)
+            if walk:
+                self._check_walk()
+
+    def _close(self, tags: tuple[Point, ...]) -> None:
+        """The Blocked path tags changed: other cells are allowed now."""
+        self.tags = tags
+        self.grid.close(list(tags), params.BLOCKED_KEEP_M)
+        self.mask = self.grid.mask(params.ROBOT_RADIUS_M)
+        self._places = {}
+        start = self._start()
+        self.area = self.mask.area_at(*start[1]) if start else 0
+        self.walkable_rev += 1  # the page draws the walkable cells again
+
+    def _check_walk(self) -> None:
+        """What is left of the walk under way: still free, every line of it? Then it goes on and nothing is said. Else another way, or a stop."""
+        if self.follower is None:
+            return
+        ahead = [(self.pose.x, self.pose.y)] + self.follower.points[self.follower.next :]
+        if not all(planner.sight(self.grid, self.mask, a, b) for a, b in zip(ahead, ahead[1:])):
+            self._replan()
 
     # --- places ---
 
@@ -134,21 +206,89 @@ class Twin:
         i = int(d2.argmin())
         return float(xs[i]), float(ys[i]), math.sqrt(float(d2[i]))
 
-    def standing_cell(self, x: float, y: float) -> tuple[int, int] | None:
-        """An allowed cell that (x, y) is in, or None: the robot may not stand there.
+    def standing_cell(self, x: float, y: float, mask: Mask | None = None) -> tuple[int, int] | None:
+        """An allowed cell that (x, y) is in, or None: the robot may not stand there. `mask`: the twin's own, or another to ask.
 
         On the edge between two cells it is in both, and one allowed cell is enough (grid.py).
         """
+        mask = mask or self.mask
         u, v = self.grid.to_cells(x, y)
         cells = {(math.floor(u + du), math.floor(v + dv)) for du in (0.0, -EDGE, EDGE) for dv in (0.0, -EDGE, EDGE)}
         for c, r in sorted(cells, key=lambda cell: cell != (math.floor(u), math.floor(v))):
-            if self.mask.at(c, r):
+            if mask.at(c, r):
                 return c, r
         return None
 
     def may_stand(self, x: float, y: float) -> bool:
-        """The follower's own look, at every step: is the robot's centre in an allowed cell?"""
-        return self.standing_cell(x, y) is not None
+        """The follower's own look, at every step: is the robot's centre in an allowed cell?
+
+        One step more is let through: out of the keep of a Blocked path tag
+        that was put on the robot. It is on a cell the map allows, and it
+        takes the robot no nearer to any tag whose keep it is in.
+        """
+        if self.standing_cell(x, y) is not None:
+            return True
+        if not self.tags or self.standing_cell(x, y, self.grid.open_mask(params.ROBOT_RADIUS_M)) is None:
+            return False
+        here = (self.pose.x, self.pose.y)
+        return all(math.dist((x, y), tag) >= min(params.BLOCKED_KEEP_M, math.dist(here, tag)) - EDGE for tag in self.tags)
+
+    def _start(self) -> tuple[list[Point], tuple[int, int]] | None:
+        """Where a walk begins: the robot's place, and the allowed cell it is in.
+
+        With a Blocked path tag put on the robot it stands in a closed cell:
+        then the way out comes first, [its place, a place outside the keep],
+        and the cell is that one's. None when it cannot move at all.
+        """
+        here = (self.pose.x, self.pose.y)
+        cell = self.standing_cell(*here)
+        if cell is not None:
+            return [here], cell
+        out = self._way_out(here)
+        return None if out is None else ([here, out[0]], out[1])
+
+    def _way_out(self, here: Point) -> tuple[Point, tuple[int, int]] | None:
+        """From inside the keep of a Blocked path tag: the nearest allowed cell's centre the robot may walk straight to, and that cell.
+
+        Straight to it means: over cells the map allows; at no point nearer
+        to a tag whose keep it stands in than it is now (the distance to a
+        point along a straight line only grows when it grows at the start);
+        and never inside the keep of any other tag.
+        """
+        if not self.tags:
+            return None
+        open_mask = self.grid.open_mask(params.ROBOT_RADIUS_M)
+        if self.standing_cell(*here, open_mask) is None:
+            return None
+        within = [tag for tag in self.tags if math.dist(here, tag) < params.BLOCKED_KEEP_M]
+        others = [tag for tag in self.tags if tag not in within]
+        c0, r0 = self.grid.cell(*here)
+        n = math.ceil(WAY_OUT_M / self.grid.res)
+        top, left = max(r0 - n, 0), max(c0 - n, 0)
+        rows, cols = np.nonzero(self.mask.ok[top + 1 : r0 + n + 2, left + 1 : c0 + n + 2])
+        xs = self.grid.origin_x + (cols + left + 0.5) * self.grid.res
+        ys = self.grid.origin_y + (self.grid.height - (rows + top) - 0.5) * self.grid.res
+        for i in np.argsort((xs - here[0]) ** 2 + (ys - here[1]) ** 2)[:WAY_OUT_TRIES].tolist():
+            to = (float(xs[i]), float(ys[i]))
+            if any((to[0] - here[0]) * (here[0] - tx) + (to[1] - here[1]) * (here[1] - ty) < 0 for tx, ty in within):
+                continue  # it would first go nearer to a tag it stands on
+            if any(_off_line(tag, here, to) < params.BLOCKED_KEEP_M for tag in others):
+                continue
+            if planner.sight(self.grid, open_mask, here, to):
+                return to, (int(cols[i]) + left, int(rows[i]) + top)
+        return None
+
+    def _tags_keep_from(self, c: int, r: int, area: int | None) -> bool:
+        """Is it the Blocked path tags that keep the robot from cell (c, r)? Without them it could stand there, and with `area` also walk there."""
+        if not self.tags:
+            return False
+        open_mask = self.grid.open_mask(params.ROBOT_RADIUS_M)
+        if not open_mask.at(c, r):
+            return False
+        if area is None:
+            return True
+        here = self.standing_cell(self.pose.x, self.pose.y, open_mask)
+        return here is not None and open_mask.area_at(*here) == open_mask.area_at(c, r)
 
     def _aim(self, x: float, y: float, area: int | None) -> tuple[float, float, bool] | tuple[str, dict | None]:
         """Where a click may send the robot: (x, y, snapped), or (why not, the nearest place that would do)."""
@@ -160,8 +300,10 @@ class Twin:
             return near[0], near[1], True
         if not self.grid.inside(c, r):
             reason = "out_of_map"
-        else:  # floor that is too near to something, or in another area, is "unreachable"
+        else:  # floor that is too near to something, or in another area, is "unreachable"; behind a Blocked path tag it is "blocked"
             reason = {0: "unknown", 2: "occupied"}.get(int(self.grid.cells[r, c]), "unreachable")
+            if reason == "unreachable" and self._tags_keep_from(c, r, area):
+                reason = "blocked"
         return reason, None if near is None else {"x": round(near[0], 3), "y": round(near[1], 3)}
 
     def _rejected(self, what: str, id: int | None, x: float, y: float, reason: str, nearest: dict | None) -> dict:
@@ -170,32 +312,30 @@ class Twin:
 
     # --- commands, from any tab ---
 
-    def goto(self, x, y, id: int | None = None) -> dict:
-        """Walk to (x, y). Answers the "path" message, or "rejected": then a walk under way goes on."""
-        x, y = round(_number(x, "x"), 3), round(_number(y, "y"), 3)  # the millimetre the messages carry
-        if id is None:
-            self._own_ids += 1
-            id = self._own_ids
-        if self.grid is None:
-            return self._rejected("goto", id, x, y, "no_map", None)
-        aim = self._aim(x, y, self.area) if self.area else ("unreachable", None)
+    def _route(self, x: float, y: float) -> tuple[planner.Route, Point, bool] | tuple[str, dict | None]:
+        """A walk from where the robot is to (x, y): (the route, the goal, was it snapped), or (why not, the nearest place that would do)."""
+        start = self._start()
+        if start is None:  # no allowed cell under it: a map with none, or a tag put on it and no way out
+            caught = bool(self.tags) and self.standing_cell(self.pose.x, self.pose.y, self.grid.open_mask(params.ROBOT_RADIUS_M)) is not None
+            return ("blocked" if caught else "unreachable"), None
+        points, cell = start
+        aim = self._aim(x, y, self.mask.area_at(*cell))
         if len(aim) == 2:
-            return self._rejected("goto", id, x, y, *aim)
+            return aim
         goal, snapped = (aim[0], aim[1]), aim[2]
-        start = (self.pose.x, self.pose.y)
-        cell = self.standing_cell(*start)
         # Comfort first, then the robot's own radius.
-        route = planner.plan(self.grid, start, cell, goal, (params.COMFORT_CLEARANCE_M, params.ROBOT_RADIUS_M)) if cell else None
+        route = planner.plan(self.grid, points[-1], cell, goal, (params.COMFORT_CLEARANCE_M, params.ROBOT_RADIUS_M))
         if route is None:  # the goal is in the robot's area, so this is not expected
-            return self._rejected("goto", id, x, y, "unreachable", None)
-        if self.follower is not None:
-            self.outbox.append({"t": "stopped", "reason": "replaced"})
+            return "unreachable", None
+        if len(points) == 2:  # first out of the tag's keep, then the route from there
+            route = planner.Route([points[0]] + route.points, route.clearance, route.length + math.dist(points[0], points[1]))
+        return route, goal, snapped
+
+    def _walk(self, route: planner.Route, goal: Point, snapped: bool, id: int) -> None:
+        """Start walking this route: the follower, the "path" message, the mode."""
         self.follower = Follower(route.points)
         self.goal, self.path_id = goal, id
         self.mode = "walking" if self.follower.command(self.pose, params.STEP_S)[0] > 0 else "turning"
-        self._watched = self.sockets > 0
-        if round(self._dbm) <= params.SIGNAL_STOP_DBM:  # it starts where the signal is gone: no drop to stop for
-            self._link_armed = False
         metres, turning = self.follower.left(self.pose)
         self.path = {
             "t": "path", "id": id, "points": [[round(px, 3), round(py, 3)] for px, py in route.points],
@@ -203,11 +343,49 @@ class Twin:
             "snapped": snapped, "goal": {"x": round(goal[0], 3), "y": round(goal[1], 3)},
         }  # fmt: skip
         self.outbox.append(self.path)
+
+    def goto(self, x, y, id: int | None = None) -> dict:
+        """Walk to (x, y). Answers the "path" message, or "rejected": then a walk under way goes on."""
+        x, y = round(_number(x, "x"), 3), round(_number(y, "y"), 3)  # the millimetre the messages carry
+        self._used = True
+        if id is None:
+            self._own_ids += 1
+            id = self._own_ids
+        if self.grid is None:
+            return self._rejected("goto", id, x, y, "no_map", None)
+        self._find_blocked(walk=False)
+        answer = self._route(x, y)
+        if len(answer) == 2:
+            self._check_walk()  # the walk under way goes on: with the tags of now
+            return self._rejected("goto", id, x, y, *answer)
+        route, goal, snapped = answer
+        if self.follower is not None:
+            self.outbox.append({"t": "stopped", "reason": "replaced"})
+        self._walk(route, goal, snapped, id)
+        self._watched = self.sockets > 0
+        if round(self._dbm) <= params.SIGNAL_STOP_DBM:  # it starts where the signal is gone: no drop to stop for
+            self._link_armed = False
         self._say("twin.goto", {"id": id, "x": self.path["goal"]["x"], "y": self.path["goal"]["y"], "snapped": snapped, "length_m": self.path["length_m"], "clearance": route.clearance})
         return self.path
 
-    def stop(self, reason: str = "operator") -> dict:
-        """Speed zero now, the path gone. Every tab hears it when a walk ended, or when the operator asked."""
+    def _replan(self) -> None:
+        """A Blocked path tag lies on the walk under way: another way to the same goal, or a stop where it is. The log says which."""
+        id = self.path_id
+        answer = self._route(*self.goal)
+        if len(answer) == 2:
+            self.stop("blocked", by="tag")
+            return
+        route, goal, snapped = answer
+        self.outbox.append({"t": "stopped", "reason": "replaced"})  # as for a new goal: the page then shows the new path
+        self._walk(route, goal, snapped, id)
+        self._say("twin.replanned", {"id": id, "x": self.path["goal"]["x"], "y": self.path["goal"]["y"], "snapped": snapped, "length_m": self.path["length_m"], "clearance": route.clearance, "because": "blocked_tag"})
+
+    def stop(self, reason: str = "operator", by: str | None = None) -> dict:
+        """Speed zero now, the path gone. Every tab hears it when a walk ended, or when the operator asked.
+
+        `by`: what blocked it, when the log should say ("tag": a Blocked path tag with no way round).
+        """
+        self._used = True
         walking = self.follower is not None
         self.follower = self.goal = self.path_id = self.path = None
         self.v = self.w = 0.0
@@ -219,7 +397,7 @@ class Twin:
         if reason == "arrived":
             self._say("twin.arrived", place | {"odometer_m": round(self.odometer, 2)})
         elif reason == "blocked":
-            self._say("twin.blocked", place)
+            self._say("twin.blocked", place | ({"by": by} if by else {}))
         elif reason != "replaced":
             self._say("twin.stopped", {"reason": reason} | place)
         return message
@@ -227,10 +405,13 @@ class Twin:
     def teleport(self, x, y, yaw=0.0) -> dict | None:
         """Put the robot at (x, y), or on the nearest allowed cell within the snap distance. None, or "rejected"."""
         x, y, yaw = _number(x, "x"), _number(y, "y"), wrap(_number(yaw, "yaw"))
+        self._used = True
         if self.grid is None:
             return self._rejected("teleport", None, x, y, "no_map", None)
+        self._find_blocked(walk=False)
         aim = self._aim(x, y, None)
         if len(aim) == 2:
+            self._check_walk()
             return self._rejected("teleport", None, x, y, *aim)
         if self.follower is not None:  # the walk ends where it was: the operator did it
             self.outbox.append({"t": "stopped", "reason": "operator"})
@@ -244,7 +425,7 @@ class Twin:
             self.walkable_rev += 1
         # Put down somewhere else: the signal of that place at once, nothing to smooth from.
         self._find_access_point()
-        self._dbm, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
+        self._dbm, self._walls = signal.measure(self._walls_between, self._ap, (self.pose.x, self.pose.y))
         self._say("twin.teleport", {"x": round(aim[0], 3), "y": round(aim[1], 3), "yaw": round(yaw, 3), "snapped": aim[2]})
         return None
 
@@ -252,6 +433,7 @@ class Twin:
         """Simulated time runs this many times faster. False when it is not one of 1, 2, 4, 8."""
         if isinstance(value, bool) or value not in params.SCALES:
             return False
+        self._used = True
         self.scale = int(value)
         return True
 
@@ -259,6 +441,7 @@ class Twin:
 
     def socket_opened(self) -> None:
         self.sockets += 1
+        self._used = True
         self._alone_since = None
         if self.follower is not None:
             self._watched = True
@@ -289,6 +472,7 @@ class Twin:
         if self.follower is not None and self._watched and self.sockets == 0 and self._alone_since is not None and now - self._alone_since >= params.SILENCE_STOP_S:
             self.stop("silent")
         self._find_access_point()
+        self._find_blocked()
         self._owed += passed * self.scale
         steps = int(self._owed / params.STEP_S + 1e-9)
         self._owed -= steps * params.STEP_S
@@ -311,14 +495,17 @@ class Twin:
                 self.mode = "walking" if v > 0 else "turning"
                 if self.follower.done(to):
                     self.stop("arrived")
-        self.battery.use(self.v, dt)
+        # The battery counts from the first page or command: a medbot left running with nobody at the
+        # panel must not show a half-empty pack to the first one who opens it.
+        if self._used:
+            self.battery.use(self.v, dt)
         self.steps += 1
         if not self._battery_low_said and self.battery.pct <= params.BATTERY_LOW_PCT:
             self._battery_low_said = True
             self._say("battery.low", {"pct": round(self.battery.pct, 1), "used_wh": round(self.battery.used_wh, 2)})
 
         # The signal, smoothed over simulated time: behind furniture the count of walls changes every few centimetres.
-        now, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
+        now, self._walls = signal.measure(self._walls_between, self._ap, (self.pose.x, self.pose.y))
         self._dbm += (now - self._dbm) * SMOOTHING
         rssi = round(self._dbm)
         if rssi >= params.SIGNAL_LOW_DBM:

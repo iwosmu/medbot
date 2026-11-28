@@ -54,6 +54,7 @@ class PanelContext:
     shutdown: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
     emit: Callable[[str, dict], None] = _no_event  # append to the mission log; a no-op until incidents sets it
     access_point: Callable[[], tuple[float, float] | None] = _no_access_point  # where the Access point tag is; None until incidents sets it
+    blocked: Callable[[], list[tuple[float, float]]] = list  # where the Blocked path tags in force are; none until incidents sets it
 
 
 def scratch_data_dir() -> Path:

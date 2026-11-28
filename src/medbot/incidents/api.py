@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from .folder import Hold, adopt_old, mission_name
 from .store import LABELS, STATUSES, TYPES, Store, Taken, utc_now
 from .wifi import Probe
 
@@ -28,6 +28,10 @@ MAX_TEXT = 2000  # a note, an outcome
 MAX_METRES = 1_000_000.0  # no map is this large: a place beyond it is a mistake
 MAX_LIMIT = 1000
 NEW = ("type", "x", "y", "z", "name", "note")  # what POST takes
+# The kinds the simulated Cerber writes (twin/sim.py). Each line of them says "source": "sim" since
+# 2026-11-28; the export says it for the older ones too, so no file taken away reads as a measurement.
+SIMULATED = ("twin.", "battery.low", "signal.low")
+ABOUT = 'Events whose data has "source": "sim" are of the simulated Cerber (the twin): where it walked, its battery and its signal are a model. Nothing in them was measured on the robot.'
 CHANGE = ("name", "type", "note", "x", "y", "z", "status", "outcome")  # what PATCH takes
 
 
@@ -65,8 +69,9 @@ def checked(body: dict, allowed: tuple[str, ...]) -> dict:
             if not isinstance(v, str) or v not in STATUSES:
                 raise wrong(f"'status' must be one of {one_of(STATUSES)}")
         elif key in ("x", "y", "z"):
-            # bool is a number to Python, and JSON as Python reads it has NaN and Infinity.
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > MAX_METRES:
+            # bool is a number to Python, and JSON as Python reads it has NaN and Infinity: both fail the
+            # comparison. Compared, not converted: a whole number of 400 digits is too large for a float.
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not -MAX_METRES <= v <= MAX_METRES:
                 raise wrong(f"'{key}' must be a number, in metres")
             v = float(v)
         elif key == "name":
@@ -85,6 +90,13 @@ def checked(body: dict, allowed: tuple[str, ...]) -> dict:
     return out
 
 
+def marked(event: dict) -> dict:
+    """An event as the export gives it: a line of the simulation says so, also one written before the twin did."""
+    if event["kind"].startswith(SIMULATED) and "source" not in event["data"]:
+        return event | {"data": event["data"] | {"source": "sim"}}
+    return event
+
+
 def whole(request: Request, name: str, default: int, least: int, most: int | None = None) -> int:
     """A whole number from the address (?after=41). Raises 422."""
     raw = request.query_params.get(name)
@@ -96,9 +108,17 @@ def whole(request: Request, name: str, default: int, least: int, most: int | Non
 
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
-    store = Store(ctx.data_dir)
+    """Add the incidents and the mission log to the app. Raises folder.InUse when another medbot has the data folder."""
+    # One writer for a data folder, from here to the server's end. Taken now, so medbot stops before it serves anything.
+    hold = Hold(ctx.data_dir)
+    hold.take()
+    moved = adopt_old(ctx.data_dir)
+    if moved:
+        log.warning("%s", moved)
+    # Each map has its own mission: the tags of one place never show on the map of another.
+    store = Store(ctx.data_dir / mission_name(ctx.floor_map["name"] if ctx.floor_map else None))
     probe = Probe()
-    app.state.incidents, app.state.wifi = store, probe  # for tests, as app.state.panel is
+    app.state.incidents, app.state.wifi, app.state.data_folder = store, probe, hold  # for tests, as app.state.panel is
 
     def emit(kind: str, data: dict) -> None:
         """ctx.emit: the store's append_event for the twin. A log that cannot be written must not stop the twin's ticker."""
@@ -109,13 +129,16 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
 
     ctx.emit = emit
     ctx.access_point = store.access_point
+    ctx.blocked = store.blocked
 
     async def begin() -> None:
+        hold.take()  # again when the same app is started a second time (a test does that)
         emit("mission.started", {"map": ctx.floor_map["name"] if ctx.floor_map else None, "incidents": len(store.list_incidents())})
         probe.start()
 
     async def end() -> None:
         probe.stop()
+        hold.release()
 
     ctx.startup.append(begin)
     ctx.shutdown.append(end)
@@ -181,7 +204,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         ctx.guard(request)
         events, last = store.events_after(0)
         now = utc_now()
-        body = {"schema": "medbot.mission/1", "exported_at": now, "last": last, "incidents": store.list_incidents(), "events": events}
+        body = {"schema": "medbot.mission/1", "exported_at": now, "last": last, "about": ABOUT, "incidents": store.list_incidents(), "events": [marked(e) for e in events]}
         name = f"medbot-mission-{now.replace('-', '').replace(':', '')}.json"
         return Response(
             json.dumps(body, ensure_ascii=False, indent=1),

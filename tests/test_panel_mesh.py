@@ -207,7 +207,16 @@ def test_medbot_refuses_to_start_with_a_wrong_model(map_file, tmp_path):
     harmless = ["--host", "127.0.0.1", "--no-auto-mode", "--no-video", "--port", "18474"]
     cmd = [sys.executable, "-m", "medbot", "--map", str(map_file), "--data-dir", str(tmp_path / "missions"), *harmless]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, cwd=ROOT)
-    assert r.returncode != 0 and "The two files are not from the same run" in r.stderr and "room.mesh.json" in r.stderr
+    # One plain line after the usage, as for a wrong map and a wrong cloud: no traceback.
+    assert r.returncode == 2 and "Traceback" not in r.stderr and r.stderr.count("room.mesh.json") == 1
+    assert ": error: " in r.stderr.splitlines()[-1] and "The two files are not from the same run" in r.stderr.splitlines()[-1]
+    # A model whose GLB is not there, and one whose facts no float can hold, stop it the same way.
+    (map_file.parent / "room.mesh.glb").unlink()
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, cwd=ROOT)
+    assert r.returncode == 2 and "Traceback" not in r.stderr and "cannot read the GLB file" in r.stderr.splitlines()[-1]
+    (map_file.parent / "room.mesh.json").write_text('{"schema": "medbot.mesh/1", "min": [0, 0, 1' + "0" * 400 + '], "max": [1, 1, 1]}')
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, cwd=ROOT)
+    assert r.returncode == 2 and "Traceback" not in r.stderr and "'min' must be [x, y, z] in metres" in r.stderr.splitlines()[-1]
 
 
 # --- the file the script writes -------------------------------------------------------------

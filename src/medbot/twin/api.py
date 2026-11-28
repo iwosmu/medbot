@@ -28,9 +28,17 @@ log = logging.getLogger("medbot.twin")
 MAX_FRAME_BYTES = 4096  # inbound frames stay under this, CONTRACTS.md §4
 WAITING_MESSAGES = 256  # a tab that has this many unsent is not reading: its socket is closed, the page opens a new one
 TOO_SLOW = 1013  # the close code for that ("try again later")
+MAX_ID = 2**53  # a path's id comes back in the answer: a browser's JSON holds whole numbers up to this
 INVALID = {"t": "rejected", "id": None, "reason": "invalid", "nearest": None}  # a frame that is not one of ours, as /ws/drive answers it
 # As the map routes: no other page may embed the walkable cells.
 PRIVATE = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+
+
+def path_id(id) -> int | None:
+    """The id a goto may carry: none, or a whole number a browser can read back. Raises ValueError."""
+    if id is not None and (isinstance(id, bool) or not isinstance(id, int) or abs(id) > MAX_ID):
+        raise ValueError("'id' must be a whole number")
+    return id
 
 
 class Tab:
@@ -137,10 +145,7 @@ class Hub:
             if kind == "ping":  # it keeps proxies from closing the socket; nothing counts them
                 return
             if kind == "goto":
-                id = msg.get("id")
-                if id is not None and (isinstance(id, bool) or not isinstance(id, int)):
-                    raise ValueError("id")
-                answer = self.twin.goto(msg["x"], msg["y"], id)
+                answer = self.twin.goto(msg["x"], msg["y"], path_id(msg.get("id")))
                 if answer["t"] == "rejected":  # only the tab that asked hears a no
                     self._send(tab, answer)
             elif kind == "stop":
@@ -168,8 +173,8 @@ class Hub:
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
-    # ctx.emit and ctx.access_point are looked up at each call: incidents may set them after this.
-    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point())
+    # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
+    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked())
     hub = Hub(twin)
     app.state.twin_hub = hub
     ctx.startup.append(hub.start)
@@ -198,11 +203,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         """{x, y} -> the "path" message, or "rejected"."""
         ctx.guard(request)
         data = await numbers(request)
-        id = data.get("id")
-        if id is not None and (isinstance(id, bool) or not isinstance(id, int)):
-            raise HTTPException(422, "'id' must be a whole number")
         try:
-            answer = twin.goto(data.get("x"), data.get("y"), id)
+            answer = twin.goto(data.get("x"), data.get("y"), path_id(data.get("id")))
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)

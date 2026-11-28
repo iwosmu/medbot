@@ -52,7 +52,10 @@ def load_mesh(map_file: Path) -> dict | None:
         return isinstance(v, int) and not isinstance(v, bool)
 
     def is_number(v) -> bool:
-        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        try:
+            return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        except OverflowError:  # a whole number too large for a float
+            return False
 
     # The viewer fits the camera to these two.
     for key in ("min", "max"):

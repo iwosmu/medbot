@@ -44,7 +44,7 @@ def free_port(kind=socket.SOCK_DGRAM) -> int:
         return s.getsockname()[1]
 
 
-def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot():
+def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot(tmp_path):
     """medbot dies without a word: its own dead-man cannot run. The watchdog must stop the robot."""
     controller = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     controller.bind(("127.0.0.1", 0))
@@ -53,8 +53,9 @@ def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot():
     dog = subprocess.Popen([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"),
                             "--listen", f"127.0.0.1:{relay_port}", "--controller", f"127.0.0.1:{controller.getsockname()[1]}",
                             "--timeout-ms", "500"])  # fmt: skip
+    # Its own data folder: this medbot starts for real, and with none it wrote "mission.started" into the operator's log at every run.
     bot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay_port}",
-                            "--port", str(page_port), "--no-video"], env={**os.environ, "PYTHONUNBUFFERED": "1"})  # fmt: skip
+                            "--port", str(page_port), "--no-video", "--data-dir", str(tmp_path)], env={**os.environ, "PYTHONUNBUFFERED": "1"})  # fmt: skip
     try:
         for _ in range(100):
             try:
