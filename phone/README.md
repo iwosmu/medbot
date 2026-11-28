@@ -380,7 +380,7 @@ Hotspot off: the cable then carries a link-local network (the phone
 `169.254.x.x` on `en2`, the Mac `169.254.y.y`), whose addresses nobody
 can type ahead. Seen on 2026-11-28: with the box empty and nothing
 remembered, the app found "medbot 47860" at once and medbot heard it from
-`169.254.134.234` at 30 a second. The name goes by IPv4 (medbot listens on
+the phone's link-local address at 30 a second. The name goes by IPv4 (medbot listens on
 IPv4), and a scan goes to the announced scan port.
 
 Connect adds the hotspot's client addresses (`172.20.10.2` to `.14`) by
@@ -683,8 +683,8 @@ robot.
 - **Over the cable** (2026-11-28, 20:25): Connect with the old wifi address in
   the box sent nothing to the laptop on the cable. Personal Hotspot was not
   serving it, so the cable had only its link-local network. At 21:01 the
-  app, given the Mac's link-local address, was heard by medbot from
-  `169.254.134.234` at 30 a second; at 21:06 it found medbot by
+  app, given the Mac's link-local address, was heard by medbot from the
+  phone's link-local address at 30 a second; at 21:06 it found medbot by
   `--announce` with nothing typed.
 
 ## Known limits
