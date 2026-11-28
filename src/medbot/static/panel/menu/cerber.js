@@ -19,8 +19,11 @@ const mark = (word) => h("span", { class: "mark" + (word === "measured" ? " mark
 export function createHeader() {
   const lamp = h("i", { class: "lamp" });
   const line = h("span");
+  // The way back to the drive page: Cerber's camera and the keys. The panel itself never drives.
+  const away = h("a", { class: "link head__away", href: "/", text: "Drive page", title: "Cerber's camera and the keys" });
   const head = h("header", { class: "head" },
     h("h1", { text: "Cerber" }),
+    away,
     h("p", { class: "head__status" }, lamp, line));
 
   function show() {

@@ -1,20 +1,41 @@
 // The panel: makes the menu, the scene and the robot, and wires what the
 // operator does on the floor to the api. Everything else the three parts do
 // themselves, from `state` and its events (docs/panel/CONTRACTS.md §6).
+//
+// It is a simulation and a viewer: a click walks the twin, never Cerber.
 
-import { on, emit } from "./state.js";
+import { state, on, emit } from "./state.js";
 import * as api from "./api.js";
 import { createMenu } from "./menu/index.js";
 import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
 
+const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
+
 createMenu(document.getElementById("menu"));
 const scene = createScene(document.getElementById("scene"));
-scene.setRobot(createRobot());
+// Still when it stands: a model that breathes would have the scene draw the whole space for ever.
+scene.setRobot(createRobot({ breathe: false }));
 
-on("floor-click", ({ x, y }) => api.goto(x, y));
+let asked = null; // the last click on the floor: { x, y, at }
+on("floor-click", ({ x, y }) => {
+  asked = { x, y, at: performance.now() };
+  api.goto(x, y);
+});
 on("pin-move", ({ id, x, y }) => api.updateIncident(id, { x, y }));
 on("pin-click", ({ id }) => api.select(id));
+
+// A click where Cerber cannot stand, with a free place close by: the twin walks to that place
+// instead. The operator is told, so the goal mark beside the click is no surprise.
+on("path", (path) => {
+  if (!path || !path.snapped || !path.goal || !asked || performance.now() - asked.at > ASKED_MS) return;
+  const moved = Math.hypot(path.goal.x - asked.x, path.goal.y - asked.y);
+  asked = null;
+  emit("say", { text: "Cerber cannot stand there. It walks to the nearest free place, " + moved.toFixed(1) + " m from your click.", kind: "info" });
+});
+
+// For the browser's console and for browser checks, as window.medbotMap is on the drive page.
+window.medbotPanel = { state, api, scene };
 
 // The listeners are in place before anything loads, so none of them misses the first events.
 api.start().catch((e) => {

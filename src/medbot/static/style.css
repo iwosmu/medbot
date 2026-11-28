@@ -13,6 +13,8 @@ h1 { font-size: 18px; margin: 0 6px 0 0; }
 .pill { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
 .pill.ok { color: var(--ok); border-color: var(--ok); }
 .pill.bad { color: var(--bad); border-color: var(--bad); }
+.away { margin-left: auto; font-size: 12px; color: var(--muted); text-decoration: none; }
+.away:hover, .away:focus-visible { color: var(--text); text-decoration: underline; }
 
 main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; padding: 16px; }
 @media (max-width: 800px) { main { grid-template-columns: 1fr; padding: 10px; } }
