@@ -67,10 +67,18 @@ BATTERY_STANDING_W = 63.0
 BATTERY_WALKING_W_PER_MPS = 70.0
 BATTERY_LOW_PCT = 20.0  # "battery.low" goes to the log once, here. CONTRACTS.md §4
 
-# --- signal (a model, CONTRACTS.md §4: rssi = -38 - 20 log10(max(d, 1)) - 5 walls) ---
+# --- signal (a model; it differs from CONTRACTS.md §4's formula in three ways, see signal.py) ---
 
 SIGNAL_AT_1M_DBM = -38.0  # an assumption of the contract, not a measurement
 SIGNAL_PER_WALL_DB = 5.0  # the same
+# A run of in-the-way cells is a wall only when the line is inside it for this long. Decided by the
+# coordinator 2026-11-28, after the real map: chair legs and specks of the scan are not walls.
+SIGNAL_WALL_MIN_M = 0.10
+# The signal the page gets is smoothed over this much simulated time: behind furniture the count of
+# walls changes every few centimetres of a walk. Decided the same day.
+SIGNAL_SMOOTH_S = 1.0
 SIGNAL_BARS_ABOVE_DBM = (-85, -75, -65, -55)  # 1, 2, 3 and 4 bars above these
 SIGNAL_LOW_DBM = -75  # "signal.low" goes to the log once for each drop under this
 SIGNAL_STOP_DBM = -88  # when the signal falls to this or lower the twin stops with "link", as #2 does to the real robot
+# After a "link" stop the next one waits until the signal has been above this again. Decided the same day.
+SIGNAL_LINK_REARM_DBM = -75

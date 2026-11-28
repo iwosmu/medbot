@@ -26,6 +26,7 @@ from .grid import Grid, Mask
 log = logging.getLogger("medbot.twin")
 
 ROBOT = {"radius": params.ROBOT_RADIUS_M, "length": params.ROBOT_LENGTH_M, "width": params.ROBOT_WIDTH_M, "v_max": params.V_MAX_MPS, "w_max": params.W_MAX_RADPS}
+SMOOTHING = 1.0 - math.exp(-params.STEP_S / params.SIGNAL_SMOOTH_S)  # how much of the way to the new signal one step goes
 # A place counts as inside a cell from this far outside it, in cells: the sums that put the robot on a
 # cell's edge may leave it a hair to either side. Far below anything the proof's checker could see.
 EDGE = 1e-9
@@ -91,9 +92,9 @@ class Twin:
         self._watched = False  # did a socket see this walk?
         self._battery_low_said = False
         self._signal_low_said = False
-        self._link_gone = False  # is the signal at the stop level now? The stop is for the drop, not for being there
+        self._link_armed = True  # a "link" stop is for a drop: after one, not again until the signal was good again
         self._ap = self.home
-        self._dbm, self._walls = signal.measure(self.grid, self._ap, self.home)
+        self._dbm, self._walls = signal.measure(self.grid, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
 
     # --- the log and the access point: other packages' code, so nothing of theirs may stop the twin ---
 
@@ -193,6 +194,8 @@ class Twin:
         self.goal, self.path_id = goal, id
         self.mode = "walking" if self.follower.command(self.pose, params.STEP_S)[0] > 0 else "turning"
         self._watched = self.sockets > 0
+        if round(self._dbm) <= params.SIGNAL_STOP_DBM:  # it starts where the signal is gone: no drop to stop for
+            self._link_armed = False
         metres, turning = self.follower.left(self.pose)
         self.path = {
             "t": "path", "id": id, "points": [[round(px, 3), round(py, 3)] for px, py in route.points],
@@ -239,8 +242,9 @@ class Twin:
         if area != self.area:  # another connected area: the page draws the walkable cells again
             self.area = area
             self.walkable_rev += 1
+        # Put down somewhere else: the signal of that place at once, nothing to smooth from.
+        self._find_access_point()
         self._dbm, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
-        self._link_gone = round(self._dbm) <= params.SIGNAL_STOP_DBM  # put down where there is no signal: no drop to stop for
         self._say("twin.teleport", {"x": round(aim[0], 3), "y": round(aim[1], 3), "yaw": round(yaw, 3), "snapped": aim[2]})
         return None
 
@@ -313,19 +317,24 @@ class Twin:
             self._battery_low_said = True
             self._say("battery.low", {"pct": round(self.battery.pct, 1), "used_wh": round(self.battery.used_wh, 2)})
 
-        self._dbm, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
+        # The signal, smoothed over simulated time: behind furniture the count of walls changes every few centimetres.
+        now, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
+        self._dbm += (now - self._dbm) * SMOOTHING
         rssi = round(self._dbm)
         if rssi >= params.SIGNAL_LOW_DBM:
             self._signal_low_said = False
         elif not self._signal_low_said:  # once for each drop
             self._signal_low_said = True
             self._say("signal.low", {"rssi": rssi, "walls": self._walls, "x": round(self.pose.x, 3), "y": round(self.pose.y, 3)})
-        # The link is gone: stop, as #2 does to the real robot. Once for each drop, as "signal.low": a walk
-        # the operator starts from in there is let go on, else the twin could never be walked out again.
-        gone = rssi <= params.SIGNAL_STOP_DBM
-        if gone and not self._link_gone and self.follower is not None:
-            self.stop("link")
-        self._link_gone = gone
+        # The link is gone: stop, as #2 does to the real robot. Once for each drop: a walk the operator
+        # starts from in there is let go on, else the twin could never be walked out again. The next
+        # stop waits until the signal was good again, so one dead place stops a walk once.
+        if rssi > params.SIGNAL_LINK_REARM_DBM:
+            self._link_armed = True
+        elif rssi <= params.SIGNAL_STOP_DBM and self._link_armed:
+            self._link_armed = False
+            if self.follower is not None:
+                self.stop("link")
 
     # --- messages ---
 
@@ -335,9 +344,6 @@ class Twin:
     def state(self) -> dict:
         """A new "state" message: where the twin is now."""
         self.seq += 1
-        if self.follower is None:  # nothing moved it, but the access point's tag may have
-            self._find_access_point()
-            self._dbm, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
         return {
             "t": "state", "seq": self.seq, "ts": round(self.time, 2),
             "pose": {"x": _r(self.pose.x, 3), "y": _r(self.pose.y, 3), "yaw": _r(self.pose.yaw, 4)},

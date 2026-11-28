@@ -378,9 +378,31 @@ def test_walls_are_runs_of_cells_in_the_way_on_the_straight_line():
     assert signal.walls_between(grid, (0.0, -0.5), (5.0, -0.5)) == 2  # that wall and the closet's
     assert signal.walls_between(grid, (-1.5, 3.15), (3.0, 3.15)) == 2  # the pillar counts as one, the wall as one
     assert signal.walls_between(grid, (5.4, 3.0), (5.4, 4.2)) == 0  # cells not seen are not walls
-    assert signal.walls_between(grid, (0.0, 0.0), (0.0, 0.0)) == 0 and signal.walls_between(grid, (2.05, 3.0), (2.05, 3.0)) == 1
+    assert signal.walls_between(grid, (0.0, 0.0), (0.0, 0.0)) == 0 and signal.walls_between(grid, (2.05, 3.0), (2.05, 3.0)) == 0  # a point crosses nothing
     assert signal.walls_between(grid, (-0.5, 0.0), (-0.5, 30.0)) == 1 and signal.walls_between(grid, (-9.0, 3.6), (9.0, 3.6)) == 3  # off the map there is nothing more
     assert signal.measure(None, (0.0, 0.0), (10.0, 0.0)) == (pytest.approx(-58), 0)  # no map: no walls
+
+
+def test_a_run_is_a_wall_from_10_cm_on():
+    """Chair legs and specks of the scan are not walls: the line must be inside a run for 10 cm or more."""
+    assert params.SIGNAL_WALL_MIN_M == 0.10
+    cells = np.ones((40, 200), dtype=np.uint8)  # 10 x 2 m in 5 cm cells, the line along its middle
+    cells[:, 20] = 2  # 5 cm thick, at x 1.0
+    cells[18:22, 60] = 2  # a chair leg, at x 3.0
+    cells[:, 100:102] = 2  # 10 cm thick, at x 5.0
+    cells[:, 140:143] = 2  # 15 cm thick, at x 7.0
+    grid = Grid.from_map(a_map(cells))
+    y = 1.0125
+    assert signal.walls_between(grid, (0.5, y), (2.0, y)) == 0 and signal.walls_between(grid, (2.0, y), (4.0, y)) == 0  # too thin, both
+    assert signal.walls_between(grid, (4.0, y), (6.0, y)) == 1 and signal.walls_between(grid, (6.0, y), (8.0, y)) == 1
+    assert signal.walls_between(grid, (0.5, y), (9.5, y)) == 2
+    assert signal.walls_between(grid, (0.5, y), (9.5, y), at_least=0.0) == 4  # the contract's own text: every run
+    assert signal.walls_between(grid, (0.5, y), (9.5, y), at_least=0.15) == 1 and signal.walls_between(grid, (0.5, y), (9.5, y), at_least=0.2) == 0
+    # However a 10 cm wall lies under the looks, it is one: lines that start at 40 different places.
+    assert {signal.walls_between(grid, (4.0 + i * 0.00317, y), (6.0 + i * 0.0021, y)) for i in range(40)} == {1}
+    # A thin wall crossed at a slant is a longer run: the 5 cm one, crossed 20 degrees off its face, is 14.6 cm of line.
+    slant = (0.6 + 1.8 * math.cos(math.radians(70)), 0.1 + 1.8 * math.sin(math.radians(70)))
+    assert signal.walls_between(grid, (0.6, 0.1), slant) == 1 and signal.walls_between(grid, (0.6, 0.1), (slant[0], 0.1)) == 0
 
 
 def test_the_twins_signal_is_from_the_access_point_to_the_robot():
@@ -388,7 +410,7 @@ def test_the_twins_signal_is_from_the_access_point_to_the_robot():
     assert twin.state()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "source": "sim"}
     twin.teleport(3.0, 4.0, 0.0)  # behind the wall between the rooms (to (4, 3) the line goes through the door)
     far = math.hypot(3.0 - twin.home[0], 4.0 - twin.home[1])
-    assert twin.state()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"} and round(-38 - 20 * math.log10(far) - 5) == -57
+    assert twin.state()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"} and round(-38 - 20 * math.log10(far) - 5) == -57  # at once: it was put there
     twin.teleport(4.95, -0.45, 0.0)
     assert twin.state()["signal"]["walls"] == 2 and twin.state()["signal"]["rssi"] == round(-38 - 20 * math.log10(math.hypot(4.95 - twin.home[0], -0.45 - twin.home[1])) - 10)
     # With a tag, from the tag. It may move, come and go, and its code may fail: the twin goes on.
@@ -400,17 +422,46 @@ def test_the_twins_signal_is_from_the_access_point_to_the_robot():
         return tag["at"]
 
     twin = Twin(house(), access_point=access_point)
-    run(twin, 0.1)
-    assert twin.state()["signal"]["walls"] == 1 and twin.state()["signal"]["rssi"] < -50
+    now = run(twin, 10.0)
+    assert twin.state()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"}
     tag["at"] = (0.5, 0.5)
-    assert twin.state()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "source": "sim"}  # at the next state, with no walk needed
+    now = run(twin, 10.0, now)
+    assert twin.state()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "source": "sim"}
     for gone in (None, "broken", "nonsense", (1.0,), (float("nan"), 2.0)):
         tag["at"] = (3.0, 4.0)
-        run(twin, 0.1)
+        now = run(twin, 0.1, now)
         assert twin._ap == (3.0, 4.0)
         tag["at"] = gone
-        run(twin, 0.1)
+        now = run(twin, 10.0, now)
         assert twin.state()["signal"]["rssi"] == -38 and twin._ap == twin.home, gone
+
+
+def test_the_signal_on_the_page_is_smoothed_over_a_second_of_simulated_time():
+    """Behind furniture the count of walls changes every few centimetres: the page gets the signal low-passed, 1 s."""
+    assert params.SIGNAL_SMOOTH_S == 1.0
+    tag = {"at": (0.0, 0.0)}
+    twin = Twin(house(), access_point=lambda: tag["at"])
+    twin.teleport(0.0, 0.0, 0.0)
+    assert twin.state()["signal"]["rssi"] == -38  # the first one is taken as it is
+    now = run(twin, 1.0)
+    tag["at"] = (3.0, 4.0)  # -38 - 20 log10(5) - 5 for the wall: -56.98 from now on
+    seen = []
+    for _ in range(100):
+        now = run(twin, 0.05, now)
+        seen.append((twin._dbm, twin.state()["signal"]))
+    assert seen[0][1]["walls"] == 1 and seen[0][1]["rssi"] == -39  # the walls are those of now; the strength has only begun to move
+    step = -38 + (-56.98 + 38) * (1 - math.exp(-1))  # after one time constant: 63 % of the way
+    assert seen[19][0] == pytest.approx(step, abs=0.01) and seen[19][1] == {"rssi": -50, "bars": 4, "walls": 1, "source": "sim"}  # the bars are of the smoothed number
+    assert seen[39][0] == pytest.approx(-38 + (-56.98 + 38) * (1 - math.exp(-2)), abs=0.01)
+    assert [s[0] for s in seen] == sorted((s[0] for s in seen), reverse=True) and seen[-1][1] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"}
+    # In simulated time: 8 times faster it is there in an eighth of the clock.
+    tag["at"] = (0.0, 0.0)
+    twin.set_scale(8)
+    run(twin, 0.25, now)  # 2 s of simulated time
+    assert twin._dbm == pytest.approx(-56.98 + (56.98 - 38) * (1 - math.exp(-2)), abs=0.02)
+    # A teleport is not a walk: the signal of the new place at once.
+    twin.teleport(3.0, 4.0, 0.0)
+    assert twin.state()["signal"]["rssi"] == round(-38 - 20 * math.log10(5.0) - 5)
 
 
 def test_signal_low_is_said_once_for_each_drop_under_minus_75():
@@ -419,34 +470,37 @@ def test_signal_low_is_said_once_for_each_drop_under_minus_75():
     twin = Twin(house(), emit=log, access_point=lambda: tag["at"])
     now = run(twin, 1.0)
     assert log.events == []
-    tag["at"] = (80.0, 0.0)  # -38 - 20 log10(80) = -76, and the walls on the way
-    now = run(twin, 1.0, now)
-    assert log.kinds() == ["signal.low"] and log.events[0][1]["rssi"] < -75 and twin.state()["signal"]["bars"] <= 1
+    tag["at"] = (200.0, 0.0)  # -38 - 20 log10(200) = -84, and the walls on the way
+    now = run(twin, 0.5, now)
+    assert log.events == [] and twin.state()["signal"]["rssi"] > -75  # the smoothed signal is not there yet
+    now = run(twin, 5.0, now)
+    assert log.kinds() == ["signal.low"] and -80 < log.events[0][1]["rssi"] < -75 and twin.state()["signal"]["bars"] <= 1  # said when the smoothed number went under -75
     now = run(twin, 5.0, now)
     assert log.kinds() == ["signal.low"]  # still low: said once
     tag["at"] = (0.0, 0.0)
-    now = run(twin, 1.0, now)
-    tag["at"] = (-80.0, 0.0)
-    run(twin, 1.0, now)
+    now = run(twin, 5.0, now)
+    tag["at"] = (-200.0, 0.0)
+    run(twin, 5.0, now)
     assert log.kinds() == ["signal.low", "signal.low"]  # it came back and dropped again: a second drop
 
 
-def test_at_minus_88_the_twin_stops_with_link():
-    """An access point 298 m west of an open floor: walking east, the signal reaches -88 on the way."""
+def a_drop_to_minus_88():
+    """An access point 297 m west of an open floor: walking east, the signal reaches -88 on the way. The twin after that."""
     cells = np.ones((80, 240), dtype=np.uint8)
     m = a_map(cells, 0.05, (-1.0, -2.0))  # 12 x 4 m, nothing in it
     log = Log()
-    twin = Twin(m, emit=log, access_point=lambda: (-297.0, 0.0))
+    tag = {"at": (-297.0, 0.0)}
+    twin = Twin(m, emit=log, access_point=lambda: tag["at"])
+    now = run(twin, 0.1)
     twin.teleport(0.0, 0.0, 0.0)
     twin.set_scale(8)
     assert twin.state()["signal"]["rssi"] == -87  # 297 m: -87.46
-    path = twin.goto(10.0, 0.0)
-    assert path["t"] == "path"
+    assert twin.goto(10.0, 0.0)["t"] == "path"
     twin.outbox.clear()
-    now = run(twin, 6.0)
-    # -87.5 is at 298.54 m: it stopped at the first step past that, and the page shows -88.
+    now = run(twin, 6.0, now)
+    # -87.5 is at 298.54 m. The smoothed signal is a second behind, 0.3 m of walking: it stopped there, and the page shows -88.
     assert twin.follower is None and twin.mode == "idle" and twin.v == 0 and twin.outbox == [{"t": "stopped", "reason": "link"}]
-    assert 1.54 < twin.pose.x < 1.54 + 0.3 * STEP + 1e-6 and twin.state()["signal"]["rssi"] == -88 and twin.state()["signal"]["bars"] == 0
+    assert 1.54 + 0.25 < twin.pose.x < 1.54 + 0.35 and twin.state()["signal"]["rssi"] == -88 and twin.state()["signal"]["bars"] == 0
     assert ("twin.stopped", {"reason": "link", "x": round(twin.pose.x, 3), "y": 0.0}) in log.events and "twin.arrived" not in log.kinds()
     # It does not start again by itself.
     pose = twin.pose
@@ -458,30 +512,49 @@ def test_at_minus_88_the_twin_stops_with_link():
     now = run(twin, 6.0, now)
     assert (twin.pose.x, twin.pose.y) == pytest.approx((3.0, 0.0), abs=1e-9) and twin.outbox == [{"t": "stopped", "reason": "arrived"}]
     assert twin.state()["signal"]["rssi"] == -88 and [e for e in log.events if e[1].get("reason") == "link"] == [("twin.stopped", {"reason": "link", "x": round(pose.x, 3), "y": 0.0})]
-    # Back to where the signal is, and out again: a second drop, a second stop.
+    return twin, tag, log, now
+
+
+def test_at_minus_88_the_twin_stops_with_link():
+    twin, _, log, _ = a_drop_to_minus_88()
+    assert twin.follower is None and log.kinds().count("twin.stopped") == 1 and params.SIGNAL_STOP_DBM == -88
+
+
+def test_the_link_stop_waits_until_the_signal_was_above_minus_75_again():
+    """One dead place stops a walk once, however often the signal crosses -88 in it."""
+    assert params.SIGNAL_LINK_REARM_DBM == -75
+    twin, tag, log, now = a_drop_to_minus_88()
+    stops = lambda: sum(1 for e in log.events if e[1].get("reason") == "link")  # noqa: E731
+    # Back to -87 and out to -88 again, three times: no second stop, the signal was never good in between.
+    for _ in range(3):
+        twin.goto(0.5, 0.0)
+        now = run(twin, 6.0, now)
+        assert (twin.pose.x, twin.pose.y) == pytest.approx((0.5, 0.0), abs=1e-9) and twin.state()["signal"]["rssi"] == -87
+        twin.goto(3.0, 0.0)
+        now = run(twin, 6.0, now)
+        assert (twin.pose.x, twin.pose.y) == pytest.approx((3.0, 0.0), abs=1e-9) and twin.state()["signal"]["rssi"] == -88
+    assert stops() == 1
+    # At -75 it is not yet good again; above it is.
+    for near, armed in ((-67.8, False), (-60.0, True)):  # 73.8 m is -75.4; 63 m is -74
+        tag["at"] = (near, 0.0)
+        now = run(twin, 2.0, now)
+        assert (twin.state()["signal"]["rssi"] > -75) == armed == twin._link_armed, near
+    # Now a drop stops the walk again: here the tag is taken far away during it.
     twin.goto(0.5, 0.0)
-    now = run(twin, 6.0, now)
-    assert (twin.pose.x, twin.pose.y) == pytest.approx((0.5, 0.0), abs=1e-9) and twin.state()["signal"]["rssi"] == -87
-    twin.goto(10.0, 0.0)
+    now = run(twin, 0.5, now)
+    tag["at"] = (-400.0, 0.0)  # -90
     twin.outbox.clear()
-    now = run(twin, 6.0, now)
-    assert twin.outbox == [{"t": "stopped", "reason": "link"}] and twin.pose.x == pytest.approx(pose.x, abs=0.3 * STEP)
-    # A twin put down where there is no signal has no drop behind it: it may walk.
+    now = run(twin, 2.0, now)
+    assert twin.outbox == [{"t": "stopped", "reason": "link"}] and twin.follower is None and stops() == 2
+    # A twin put down where there is no signal has no drop behind it: its walk goes on, also when it starts at once.
+    tag["at"] = (0.0, 0.0)
+    now = run(twin, 2.0, now)
+    tag["at"] = (-500.0, 0.0)
     twin.teleport(5.0, 0.0, 0.0)
     twin.goto(6.0, 0.0)
     twin.outbox.clear()
-    now = run(twin, 2.0, now)
-    assert (twin.pose.x, twin.pose.y) == pytest.approx((6.0, 0.0), abs=1e-9) and twin.outbox == [{"t": "stopped", "reason": "arrived"}]
-    # And the access point's tag moved away during a walk is a drop as well.
-    tag = {"at": (0.0, 0.0)}
-    twin = Twin(m, access_point=lambda: tag["at"])
-    twin.teleport(0.0, 0.0, 0.0)
-    twin.goto(10.0, 0.0)
-    now = run(twin, 3.0)
-    tag["at"] = (-500.0, 0.0)
-    twin.outbox.clear()
-    run(twin, 0.1, now)
-    assert twin.outbox == [{"t": "stopped", "reason": "link"}] and twin.follower is None
+    run(twin, 2.0, now)
+    assert (twin.pose.x, twin.pose.y) == pytest.approx((6.0, 0.0), abs=1e-9) and twin.outbox == [{"t": "stopped", "reason": "arrived"}] and stops() == 2
 
 
 def test_a_mission_log_that_fails_does_not_stop_the_twin():

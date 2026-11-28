@@ -302,7 +302,8 @@ def test_the_access_point_and_the_log_are_the_contexts(house_file):
         ctx.access_point = lambda: (3.0, 4.0)  # the Access point tag, behind the wall
         log = Log()
         ctx.emit = log
-        assert client.get("/api/twin/state").json()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"}
+        made.state.twin_hub.twin.set_scale(8)  # the signal is smoothed over simulated time: do not wait long for it
+        wait_for(lambda: client.get("/api/twin/state").json()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"})
         client.post("/api/twin/stop")
         assert log.kinds() == ["twin.stopped"]
 
