@@ -154,6 +154,9 @@ export function createScene(container) {
       buttons[name].hidden = !there[name];
       buttons[name].setAttribute("aria-pressed", String(offer && name === pressed));
     }
+    // With no clean model the scan's surface is the map's model, and is called so, as it was before there was a clean one.
+    buttons.solid.textContent = there.clean ? "Scan" : "Model";
+    buttons.solid.title = there.clean ? "The scan as a surface" : "The space as solid surfaces";
   }
 
   // --- the map, the mask, the cloud, the model ------------------------------------
