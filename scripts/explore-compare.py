@@ -29,6 +29,7 @@ from medbot.nav.explore import FLOOR, GrowingMap, Mission
 from medbot.nav.explore_sim import World, run
 from medbot.nav.floor import FloorMap
 from medbot.nav.pose import Pose2D
+from medbot.space import load_space
 
 RES = 0.1
 
@@ -61,6 +62,7 @@ def seen_fraction_of_floor(world: World, floor: np.ndarray, grid: GrowingMap) ->
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--space", type=Path, default=None, help="a unified space folder (e.g. spaces/space-v1)")
     p.add_argument("--map", type=Path, default=None, help="a map_server YAML file to use as the hidden world")
     p.add_argument("--start", default=None, metavar="X,Y", help="start position in metres (required with --map)")
     p.add_argument("--res", type=float, default=RES, help="growing map cell size in metres")
@@ -70,7 +72,12 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
 
-    if a.map is not None:
+    if a.space is not None:
+        sp = load_space(a.space)
+        home = tuple(float(v) for v in a.start.split(",")) if a.start else (sp.start.x, sp.start.y)
+        base_world = World.from_space(sp)
+        label = f"{sp.name} (closed), {base_world.walls.shape[1] * base_world.resolution:.1f} m x {base_world.walls.shape[0] * base_world.resolution:.1f} m"
+    elif a.map is not None:
         if a.start is None:
             p.error("--start X,Y is required with --map")
         sx, sy = (float(v) for v in a.start.split(","))

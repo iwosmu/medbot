@@ -69,8 +69,10 @@ def test_nothing_set_up_says_off_for_each_and_unknown_for_the_controller():
     states = {i["id"]: i["state"] for i in s["links"]}
     assert states == {"controller": "unknown", "watchdog": "off", "camera": "off", "phone": "off", "odometry": "off", "scan": "off", "internet": "off"}
     for i in s["links"]:
-        assert set(i) == {"id", "name", "end", "state", "word", "number", "detail", "todo", "since_s"}
+        expected = {"id", "name", "end", "state", "word", "number", "detail", "todo", "since_s"} | ({"source"} if i["id"] == "camera" else set())
+        assert set(i) == expected
         assert i["state"] != "up" and i["word"] and i["detail"]
+    assert s["by"]["camera"]["source"] == "none"
     assert s["by"]["controller"]["word"] == "sent, no answer expected"  # medbot sends; nothing comes back: never green
     assert s["first"] is None  # nothing is down: "off" and "unknown" are not alarms
 
@@ -371,3 +373,46 @@ def test_a_late_link_is_named_when_nothing_is_down():
         assert s["first"]["id"] == "phone" and s["by"]["phone"]["state"] == "stale"
     finally:
         phone.sock.close()
+
+
+# --- camera source in /api/links (simulated view vs real camera) ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("rtsp://127.0.0.1:8554/fake", "stand-in"),
+        ("rtsp://127.0.1.1:8554/test", "stand-in"),
+        ("rtsp://localhost:8554/fake", "stand-in"),
+        ("rtsp://[::1]:8554/fake", "stand-in"),
+        ("rtsp://192.168.2.1:8554/test", "robot"),
+        ("rtsp://100.64.1.5:8554/test", "robot"),
+        ("rtsp://cerber.local:8554/test", "robot"),
+    ],
+)
+def test_camera_source_distinguishes_stand_in_and_robot(url, expected):
+    v = FakeVideo(ok=True, streaming=True, viewers=1, lost=0)
+    v.camera_url = url
+    cam = one(made(video=v, video_on=True), "camera")
+    assert cam["source"] == expected
+
+
+def test_camera_source_is_none_without_video_and_robot_when_url_missing():
+    v = FakeVideo(ok=True, streaming=False, viewers=0, lost=None)
+    assert one(made(video=v, video_on=False), "camera")["source"] == "none"
+    assert one(made(video=v, video_on=True), "camera")["source"] == "robot"
+
+
+def test_camera_source_over_http_api_links():
+    app = create_app(command_link(), "rtsp://127.0.0.1:8554/fake", 8000, spawn_video=False)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        by = {i["id"]: i for i in client.get("/api/links", headers=HOST).json()["links"]}
+        assert by["camera"]["state"] == "off" and by["camera"]["source"] == "none"
+        app.state.links.video_on = True
+        app.state.links.video = FakeVideo(ok=True, streaming=False, viewers=0, lost=None)
+        app.state.links.video.camera_url = "rtsp://127.0.0.1:8554/fake"
+        by = {i["id"]: i for i in client.get("/api/links", headers=HOST).json()["links"]}
+        assert by["camera"]["source"] == "stand-in"
+        app.state.links.video.camera_url = "rtsp://192.168.2.1:8554/test"
+        by = {i["id"]: i for i in client.get("/api/links", headers=HOST).json()["links"]}
+        assert by["camera"]["source"] == "robot"
