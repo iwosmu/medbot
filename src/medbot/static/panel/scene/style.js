@@ -7,7 +7,8 @@
 
 export const STYLE = `
 .scene-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
-.scene-labels { position: absolute; inset: 0; pointer-events: none; }
+/* A layer of its own: the pins' z-index (CSS2DRenderer sets one on each) orders them among themselves, and never puts one over the view buttons. */
+.scene-labels { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
 .scene-note { position: absolute; left: 0; right: 0; top: 45%; margin: 0; text-align: center; color: var(--text-2); pointer-events: none; }
 
 /* 3D, Top, Fit: one small quiet group in the corner. */

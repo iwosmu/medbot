@@ -313,11 +313,18 @@ export function createScene(container) {
     const at = e.buttons ? null : pickFloor(e.clientX, e.clientY);
     canvas.style.cursor = e.buttons ? "grabbing" : at && floor.walkableAt(at.x, at.y) === 2 ? "pointer" : "default";
   };
+  // The wheel over a pin or its name is the camera's too: the pins lie over the canvas, and on a map
+  // with many tags the zoom would stop wherever the pointer met one.
+  const onPinWheel = (e) => {
+    e.preventDefault();
+    canvas.dispatchEvent(new WheelEvent("wheel", e));
+  };
   canvas.addEventListener("pointerdown", onDown);
   canvas.addEventListener("pointerup", onUp);
   canvas.addEventListener("pointercancel", onCancel);
   canvas.addEventListener("pointermove", onMove);
   canvas.addEventListener("webglcontextrestored", requestRender);
+  labelLayer.addEventListener("wheel", onPinWheel, { passive: false });
 
   // --- what the scene listens to -------------------------------------------------------------
   const showPath = () => { marks.setPath(state.path, state.layers.path); requestRender(); };
@@ -366,6 +373,7 @@ export function createScene(container) {
       canvas.removeEventListener("pointercancel", onCancel);
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("webglcontextrestored", requestRender);
+      labelLayer.removeEventListener("wheel", onPinWheel);
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
       rig.dispose();
