@@ -105,6 +105,14 @@ def header(body: bytes, session: str = SESSION, **more) -> dict:
     return {"v": 1, "t": "scan", "session": session, "bytes": len(body)} | more
 
 
+async def idle(rig: Rig, seconds: float = 120) -> None:
+    for _ in range(int(seconds * 20)):
+        if not rig.scan.busy:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"still {rig.scan.state}")
+
+
 def files(tmp: Path) -> list[str]:
     return sorted(str(p.relative_to(tmp)) for p in tmp.rglob("*") if p.is_file())
 
@@ -282,7 +290,11 @@ async def test_a_scan_becomes_the_current_map(tmp_path, room_scan):
         assert 4.5 < done["width_m"] < 7 and 4 < done["height_m"] < 7  # the 5 x 4 m room, squared by the walls, with the floor past the door
         name = done["name"]
         assert name.startswith("scan-")
-        assert files(tmp_path) == sorted([f"data/scans/{name}.ply", f"maps/{name}.png", f"maps/{name}.yaml", f"maps/{name}.cloud.json", f"maps/{name}.points.bin"])
+        assert rig.scan.state == "modelling" and rig.scan.busy  # the clean model comes after the answer
+        await idle(rig)
+        assert rig.scan.last["model"]["made"] is True, rig.scan.last
+        assert files(tmp_path) == sorted([f"data/scans/{name}.ply", f"maps/{name}.png", f"maps/{name}.yaml", f"maps/{name}.cloud.json",
+                                          f"maps/{name}.points.bin", f"maps/{name}.model.json"])  # fmt: skip
         # The phone is placed on the new map by itself, and the old map's alignment is gone.
         assert rig.phone.tracker.place is not None and rig.phone.tracker.place.place == PLACE.lower()
         assert rig.phone.tracker.alignment is None
@@ -303,6 +315,18 @@ async def test_a_scan_the_script_cannot_use_is_failed_and_medbot_goes_on(tmp_pat
         said = await send(rig.port, header(flat), flat)
         assert said[-1]["t"] == "failed" and "too few" in said[-1]["why"], said
         assert not rig.scan.busy and rig.scan.state == "idle"
+
+
+async def test_a_model_that_fails_leaves_the_map_current(tmp_path, room_scan):
+    broken = tmp_path / "broken.py"
+    broken.write_text("import sys\nprint('scan-to-model: no walls found', file=sys.stderr)\nsys.exit(1)\n")
+    async with Rig(tmp_path, model_script=broken) as rig:
+        rig.heard()
+        said = await send(rig.port, header(room_scan), room_scan)
+        assert said[-1]["t"] == "done"
+        await idle(rig)
+        assert rig.scan.last["model"] == {"made": False, "why": "no walls found", "seconds": rig.scan.last["model"]["seconds"]}
+        assert rig.scan.current.version == 1 and rig.scan.state == "idle"
 
 
 async def test_a_script_that_hangs_is_stopped(tmp_path, room_scan):

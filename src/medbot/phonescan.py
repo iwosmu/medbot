@@ -25,6 +25,11 @@ The wire, "medbot phone scan v1", JSON lines then the bytes:
     laptop -> {"v":1,"t":"done","map":{"name","version","width_m","height_m","cloud"}}\n
               or {"v":1,"t":"failed","why":"..."}\n
 
+After the map, the job also writes the clean model beside it
+(scripts/scan-to-model.py, <name>.model.json); the phone does not wait for
+that. Not the mesh (scripts/scan-to-mesh.py): it needs the points' normals,
+which the app's PLY does not have, and open3d.
+
 The new map is the "current map" (CurrentMap): the drive page asks
 /api/scan, sees its version go up, and draws it with no restart. The phone
 is placed on it from its medbot_place. The panel and its twin keep the map
@@ -68,6 +73,7 @@ UPLOAD_S = 900.0  # the whole upload: 300 MB at 2.7 Mbit/s
 JOB_S = 300.0  # scan-to-map.py must be done in this
 CHUNK = 1 << 20
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scan-to-map.py"
+MODEL_SCRIPT = SCRIPT.with_name("scan-to-model.py")  # the clean model for the panel (docs/mapping.md, section 7)
 
 # --- the PLY check -------------------------------------------------------------
 
@@ -231,14 +237,15 @@ class PhoneScan:
 
     def __init__(
         self, sock: socket.socket, phone: PhonePose, scans_dir: Path, maps_dir: Path, *,
-        script: Path = SCRIPT, clock: Callable[[], float] = time.monotonic,
+        script: Path = SCRIPT, model_script: Path | None = MODEL_SCRIPT, clock: Callable[[], float] = time.monotonic,
         header_s: float = HEADER_S, read_s: float = READ_S, upload_s: float = UPLOAD_S, job_s: float = JOB_S, max_bytes: int = MAX_BYTES,
     ) -> None:  # fmt: skip
         self.sock, self.phone, self.scans_dir, self.maps_dir, self.script, self.clock = sock, phone, scans_dir, maps_dir, script, clock
+        self.model_script = model_script if model_script is not None and model_script.is_file() else None
         self.header_s, self.read_s, self.upload_s, self.job_s, self.max_bytes = header_s, read_s, upload_s, job_s, max_bytes
         self.address = "%s:%d" % sock.getsockname()[:2]
         self.current = CurrentMap()
-        self.state = "idle"  # idle | receiving | checking | making
+        self.state = "idle"  # idle | receiving | checking | making | modelling
         self.got = self.expected = 0
         self.last: dict | None = None  # the newest upload's end: {"t": "done"|"failed"|"refused", ..., "at": unix s}
         self.refused = 0
@@ -255,8 +262,10 @@ class PhoneScan:
             self._server = None
         else:
             self.sock.close()
-        for job in list(self._jobs):
+        jobs = list(self._jobs)
+        for job in jobs:
             job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)  # their scripts are killed and reaped before the loop ends
 
     def sender_session(self, ip: str) -> str | None:
         """The session this address sends poses in, if a valid pose came from it in the last LIVE_S; else None."""
@@ -361,10 +370,7 @@ class PhoneScan:
             log.info("scan from %s: %s, %d points, %d bytes", ip, ply, facts["points"], size)
             await _say(writer, {"t": "received", "bytes": size, "points": facts["points"]})
             self.state = "making"
-            job = asyncio.create_task(self._make(ply, name, facts))
-            self._jobs.add(job)
-            job.add_done_callback(self._jobs.discard)
-            return job
+            return self._spawn(self._make(ply, name, facts))
         except BaseException as e:
             if part is not None:
                 with contextlib.suppress(OSError):
@@ -391,12 +397,20 @@ class PhoneScan:
     # --- the map job ---
 
     async def _make(self, ply: Path, name: str, facts: dict) -> dict:
-        """scripts/scan-to-map.py --cloud into maps_dir/<name>, then make it the current map. Never raises."""
+        """scripts/scan-to-map.py --cloud into maps_dir/<name>, then make it the current map. Never raises.
+
+        After the map: scripts/scan-to-model.py, the clean model beside it, as a second step
+        (_model). The phone and the page do not wait for it; the next upload does."""
         started = self.clock()
+        modelling = False
         try:
-            result = await self._run_script(ply, name)
+            result = await self._map(ply, name)
             if result["t"] == "done":
                 result["map"]["seconds"] = round(self.clock() - started, 2)
+                if self.model_script is not None:
+                    modelling = True
+                    self.state = "modelling"
+                    self._spawn(self._model(ply, self.maps_dir / f"{name}.yaml"))
             return result
         except asyncio.CancelledError:
             raise
@@ -404,16 +418,20 @@ class PhoneScan:
             log.exception("making the map from %s failed", ply)
             return self._end({"t": "failed", "why": f"{type(e).__name__}: {e}"})
         finally:
-            self.state, self.busy = "idle", False
+            if not modelling:
+                self.state, self.busy = "idle", False
 
-    async def _run_script(self, ply: Path, name: str) -> dict:
-        if not self.script.is_file():
-            return self._end({"t": "failed", "why": f"no {self.script.name} beside medbot"})
-        self.maps_dir.mkdir(parents=True, exist_ok=True)
-        out = self.maps_dir / name
+    def _spawn(self, work) -> asyncio.Task:
+        job = asyncio.create_task(work)
+        self._jobs.add(job)
+        job.add_done_callback(self._jobs.discard)
+        return job
+
+    async def _run(self, script: Path, *args: str) -> tuple[int, str, str] | None:
+        """Run a script of this repository with this Python. None when it took longer than job_s (it is killed)."""
         # -I: no PYTHONPATH, no user site, not the script's folder on the path. The scan is an argument, read as numbers.
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", str(self.script), str(ply), "--cloud", "-o", str(out),
+            sys.executable, "-I", str(script), *args,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )  # fmt: skip
         try:
@@ -421,15 +439,30 @@ class PhoneScan:
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
-            return self._end({"t": "failed", "why": f"making the map took more than {self.job_s:.0f} s"})
+            return None
         except asyncio.CancelledError:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
+            await proc.wait()
             raise
-        if proc.returncode != 0:
-            words = (stderr or stdout).decode("utf-8", "replace").strip().splitlines()
-            why = (words[-1] if words else f"exit {proc.returncode}").removeprefix("scan-to-map: ")
-            return self._end({"t": "failed", "why": why[:300]})
+        return proc.returncode, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
+
+    @staticmethod
+    def _why(code: int, stdout: str, stderr: str, prefix: str) -> str:
+        words = (stderr or stdout).strip().splitlines()
+        return (words[-1] if words else f"exit {code}").removeprefix(prefix)[:300]
+
+    async def _map(self, ply: Path, name: str) -> dict:
+        if not self.script.is_file():
+            return self._end({"t": "failed", "why": f"no {self.script.name} beside medbot"})
+        self.maps_dir.mkdir(parents=True, exist_ok=True)
+        out = self.maps_dir / name
+        ran = await self._run(self.script, str(ply), "--cloud", "-o", str(out))
+        if ran is None:
+            return self._end({"t": "failed", "why": f"making the map took more than {self.job_s:.0f} s"})
+        code, stdout, stderr = ran
+        if code != 0:
+            return self._end({"t": "failed", "why": self._why(code, stdout, stderr, "scan-to-map: ")})
         yml = out.with_suffix(".yaml")
         try:
             floor_map = self.current.use(yml)
@@ -439,13 +472,36 @@ class PhoneScan:
         self.phone.tracker.place = read_place_frame(yml)
         self.phone.tracker.alignment = None
         log.info("map %s made from the phone's scan: %.1f x %.1f m, version %d", yml, width_m(floor_map), height_m(floor_map), self.current.version)
-        report = stdout.decode("utf-8", "replace").strip().splitlines()
+        report = stdout.strip().splitlines()
         return self._end({
             "t": "done",
             "map": {"name": floor_map["name"], "version": self.current.version, "width_m": width_m(floor_map), "height_m": height_m(floor_map),
                     "cloud": self.current.cloud is not None},
             "note": next((line[11:].strip() for line in report if line.startswith("note")), None),
         })  # fmt: skip
+
+    async def _model(self, ply: Path, yml: Path) -> None:
+        """scripts/scan-to-model.py: <name>.model.json beside the map, for the panel after a restart. Never raises."""
+        started = self.clock()
+        try:
+            ran = await self._run(self.model_script, str(ply), "--map", str(yml))
+            if ran is None:
+                model = {"made": False, "why": f"took more than {self.job_s:.0f} s"}
+            elif ran[0] != 0:
+                model = {"made": False, "why": self._why(*ran, "scan-to-model: ")}
+            else:
+                model = {"made": True}
+            model["seconds"] = round(self.clock() - started, 2)
+            log.info("model beside %s: %s", yml, model)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.exception("making the model beside %s failed", yml)
+            model = {"made": False, "why": f"{type(e).__name__}: {e}"}
+        finally:
+            self.state, self.busy = "idle", False
+        if self.last is not None and self.last.get("t") == "done":
+            self.last["model"] = model
 
     def _end(self, result: dict) -> dict:
         self.last = result | {"at": round(time.time(), 3)}
