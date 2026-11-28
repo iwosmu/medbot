@@ -351,7 +351,59 @@ receiver must add the offset of the mount.
 | `mediamtx-phone.yml` | A MediaMTX config that takes the phone's picture. |
 | `receiver.py` | The laptop side: check, count, print, save. |
 
-Room for what comes later (none of it is built):
+## Design, not built: audio both ways for the voice interview (issue #6)
 
-- **Audio for the voice interview (issue #6):** its own module; it does not
-  touch the AR session.
+The interview runs on the laptop (speech to text, the model, text to
+speech). The phone is the robot's ear and mouth: its microphone goes to the
+laptop, and the laptop's voice comes out of its speaker.
+
+**Transport: two more paths on the same MediaMTX, RTSP as for the camera.**
+
+| Direction | Path | Who publishes | Who reads |
+|---|---|---|---|
+| casualty to laptop | `phone-mic` | the app (ANNOUNCE, RECORD) | the interview app, from MediaMTX (RTSP or WebRTC) |
+| laptop to casualty | `phone-speaker` | the interview app (for example with ffmpeg) | the app (DESCRIBE, SETUP, PLAY) |
+
+- The reasons are the camera's: no third-party code, no internet, one server
+  the laptop runs already. `RTSPPublisher` gains an audio media line; a
+  small `RTSPReader` (the same connection code, the PLAY side) is new.
+- Codec: **Opus**, 16 kHz mono, 20 ms packets, about 24 kbit/s
+  (RTP per RFC 7587). iOS codes and decodes Opus itself (`AVAudioConverter`
+  with `kAudioFormatOpus`), and MediaMTX passes Opus on to WebRTC with no
+  recoding. If a tool on the laptop cannot read Opus, G.711 (PCMA) is the
+  fallback: every tool reads it, at 64 kbit/s and telephone quality.
+- Its own module, `MedbotPhone/Audio/`. It does not touch the AR session:
+  ARKit has `providesAudioData`, but then the audio would stop and restart
+  with every origin reset.
+
+**On the phone.** One `AVAudioEngine`. `AVAudioSession` category
+`.playAndRecord`, mode `.voiceChat`, options `.defaultToSpeaker`. Voice
+processing on the input node (`setVoiceProcessingEnabled(true)`): the
+phone's own echo canceller, so the laptop does not hear its own voice back
+and interview itself. A tap on the input gives 20 ms buffers to the Opus
+coder and the publisher; the reader's packets go through a jitter buffer of
+about 60 ms to an `AVAudioPlayerNode`.
+
+**New in the app:** the microphone permission (`NSMicrophoneUsageDescription`),
+one switch "Voice link", a level meter for each direction, and "the laptop is
+speaking" on the screen. The screen must show plainly when the microphone is
+live.
+
+**Open points, to settle on the real robot:**
+
+- **Half or full duplex.** The echo canceller is made for a phone at the
+  ear. With the speaker loud enough for a casualty a few metres off, next to
+  a walking robot, it may fail. The fallback is half duplex: the microphone
+  path is muted while the laptop speaks, and the interview app waits its turn.
+- **Loudness.** The phone's speaker may be too quiet over the robot's motors
+  and a fire alarm. A Bluetooth or wired speaker changes the audio route and
+  the echo path. Measure before choosing.
+- **The robot's own noise** in the microphone while it walks. The interview
+  may need the robot to stand still when it listens.
+- **Delay.** Target: under 300 ms each way on the wifi, so that turn-taking
+  feels normal. TCP holds it only on a good link (see the camera). If it does
+  not, audio is the first stream to move to RTP over UDP.
+- **Screen locked.** Audio could go on in the background (the `audio`
+  background mode); the pose cannot. Keep one rule: the app is in front.
+- **Privacy.** A casualty's voice is health data. Nothing is recorded on the
+  phone. What the laptop stores is the interview app's decision, and #12's.
