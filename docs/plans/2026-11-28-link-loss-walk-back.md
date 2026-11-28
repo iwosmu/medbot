@@ -796,6 +796,8 @@ Nothing is installed on the robot without the user's go-ahead. Leave the vendor'
 - [ ] **B8: A real dead spot. (#11)** Walk the robot to where the wifi ends in our building. Must see: it walks back only as far as it needs, stops, and the page asks. "Look for connection" only if B7's turn is under 0.05 rad/s (3 degrees a second), once, with a clear floor ahead.
 - [ ] **B9: Start at boot. (#2)** A systemd unit, only after B5 passed. `--walk-back` goes into it only after B7.
 
+- [ ] **B10: The walk back by leg odometry. (#11, #14)** Only after B6 and B7 by the velocity record. The steps are in onboard/README.md ("To check on Cerber"): the bridge's rates and latency, the odometry's scale walking forwards and backwards at 0.15 and 0.3 m/s against a tape, its yaw after a turn on the spot (and the IMU's), what `/leg_odom2` does at sit, stand-up and power-up (a reset to 0? its z lying down?), then the walk back with `--odom-link` against the tape mark, straight and on a curve, and the bridge pulled in the middle of one.
+
 **If the Jetson cannot be used after all** (B2 shows it cannot reach the controller, or its Python is too old): the staged version. `uv run scripts/staged-link-loss.py` and `uv run medbot --relay 127.0.0.1:43990`; the loss is staged past a tape line (`--edge`) or with Enter. #2 cannot be closed that way.
 
 ## Open after this plan
@@ -803,6 +805,25 @@ Nothing is installed on the robot without the user's go-ahead. Leave the vendor'
 - In the shared space (issue #32, 2026-11-28): `scripts/fake-robot.py --floor --space spaces/space-v1` puts the floor in the space's closed map, with the twin's signal model for the link. At the twin's -88 dBm the link is never lost in space-v1 (-77 dBm at worst); with `--lost-dbm -50` the walk back works there, in simulation only. Which dBm the real link is lost at is open (Part B).
 
 - The walk back stops as soon as the link is back, so the robot stands right at the edge of the coverage. If B7 shows the link flapping there, let it walk back about 1 s more.
-- The record is by time, not by position. A map position (#1) or leg odometry would make the way back exact. Not in this plan. The leg odometry is ROS on the Jetson; the watchdog runs on the motion computer. A small node on the Jetson could send the pose over UDP; the record would hold poses and the walk back would steer to them.
+- The record is by time, not by position. A map position (#1) would make the way back exact in the building's frame. **The leg odometry is built (2026-11-29, `--odom-link`, see "The walk back by leg odometry" below); it has not run on Cerber.**
 - What the passer-by's control shows while the link is lost (#8).
 - Signal strength on the robot's computer as a better early warning than the ack count (after B2).
+
+## The walk back by leg odometry (`--odom-link`, 2026-11-29, issues #11, #14)
+
+**Why.** On Cerber (B6, 2026-11-28) the walk back went 3.34 m after 2.47 m forward: the watchdog replays the velocities it was asked for, and backwards the robot covers 1.14-1.20 times the ground asked. `--back-gain 1.25` is a patch measured on one floor at one speed. The robot measures its own movement: `/leg_odom2` (odom → base_link, about 80 Hz) and `/imu/data`, ROS 2 on the Jetson (192.168.5.100). The watchdog runs on the motion computer (192.168.2.1, Python 3.8, no ROS).
+
+**What was built.**
+
+| Part | What |
+|---|---|
+| `onboard/odom_bridge.py` | On the Jetson, in the ROS 2 environment. Subscribes only. Sends the pose to the watchdog on the inner network: UDP 43992, 56 bytes, magic `MBWDodom` v1 (flags, seq, stamp, x, y, z, yaw), 25 a second, only when the odometry sent something new. `--yaw imu` for the IMU's yaw in the odom frame. `medbot-odom-bridge.service`, not installed. |
+| watchdog `--odom-link` | Off by default (needs `--walk-back`). With fresh odometry each record step also holds the measured pose where it ended (the path, in step with the record). The walk back steers along the path to where the record began, never past it (2 cm, or as soon as it is past), in legs of measured ground with the listens, at most `--back-mps` of measured ground; the gain is measured, `--back-gain` is not used. |
+| Fallback | Odometry stale (> 300 ms, ASSUMED), silent > 1 s, jumping (0.2 m + 1 m/s or 0.5 rad + 2 rad/s between readings, ASSUMED) or restarted while the record was made: the velocity record's walk back, exactly as without `--odom-link`. Mid-walk too: the rest by the velocity record. No progress for 6 s in a leg: it ends there and waits. |
+| Dropped record | medbot's stand/sit passed on, or z lower than at the record's start by 0.15 m (ASSUMED): the robot lay down or got up. |
+| Log | "the walk back by odometry: ..." or "the walk back by the velocity record: <why>", and at the end of each leg the gain it measured. |
+| Simulation | `medbot.sim.Floor` keeps a leg odometry (true movement; `odom_scale`, `odom_yaw_drift`, `odom_noise`), `SimRun(odom_hz=, odom_delay_s=)` feeds it; `scripts/walk-back-odom.py` prints where each walk back ends for robots with a back gain and a lag, by the velocity record (watchdog gain 1.0 and 1.25) and by odometry; `scripts/fake-robot.py --floor --odom` and the panel's link-loss card ("By leg odometry") show it live. |
+
+**Guessed, to be measured (B10):** the odometry's scale and yaw while walking, its latency (300 ms stale limit), what it does at stand-up and power-up (frame reset, z), and whether the bridge reaches the motion computer from inside the ROS container. The simulated odometry measures the body's true movement; the real one slips.
+
+**Not seen run.** Per the task's rules nothing was run here (no tests, no simulation runs): the code was checked by reading and `py_compile`. `scripts/walk-back-odom.py` is there to show the numbers; its table is not in this document yet.
