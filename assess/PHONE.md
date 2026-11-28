@@ -100,11 +100,11 @@ takes through the login check. The video is the test clip from
 | Plain HTTP on 8899 | 400 |
 | The certificate, checked against itself (`curl --cacert`), for the network address and for 127.0.0.1 | valid |
 | **WHIP from ffmpeg** (H.264, certificate checked, `Authorization: Bearer phone:<password>`) | path `phone` ready, H.264 1280×720 |
-| **WHIP from MediaMTX's publish page** in headless Chromium (fake camera fed with the test clip, HTTPS, basic login) | `isSecureContext` true, POST 201, path ready, AV1 + Opus |
+| **WHIP from MediaMTX's publish page** in headless Chromium (fake camera fed with the test clip, HTTPS, basic login; the test script told the browser to ignore certificate errors, gave it the login, and granted the camera) | `isSecureContext` true, POST 201, path ready, AV1 + Opus |
 | Read back over the API (`/v3/paths/get/phone`) | `ready: true`, the tracks above |
 | Read back over RTSP (`ffprobe rtsp://127.0.0.1:8564/phone`) | H.264 1280×720; AV1 for the browser's stream |
 | Read back over WHEP (MediaMTX's reader page in a second browser) | video 1280×720, playing, time moving |
-| `assess find` on the RTSP stream, 20 s | a person in 38 of 40 frames (ffmpeg's stream), 20 of 20 (browser's stream) |
+| `assess find` on the RTSP stream | a person in 38 of 40 sampled frames (ffmpeg's stream, 20 s), 20 of 20 (browser's stream, run with `--max-seconds 15`) |
 | RTSP publish from the network address with the password (`PHONE_BENCH_APP=1`) | path ready, H.264 1280×720; without the password 401 |
 | The password set from the environment (`MTX_AUTHINTERNALUSERS_1_PASS`) | works; the value in the file is then ignored |
 
@@ -113,8 +113,13 @@ Limits of this proof:
 - The publisher and the server were the same machine. The video itself
   went over the loopback address (ICE picked `127.0.0.1:8199`). A phone
   uses the network address; that leg was not exercised by another device.
-- Chromium is not Safari. The page, the login and the HTTPS check are the
-  same; the camera permission and the codec are not.
+- Chromium is not Safari, and this Chromium was helped. The test script
+  told it to ignore certificate errors, typed the login for it, and
+  granted the camera with no prompt. So **no browser has checked this
+  certificate**, and no person has gone through the warning, the login
+  box and the camera prompt. curl and ffmpeg did check the certificate.
+  Whether Safari gives the camera after a hand-accepted warning is the
+  main open question.
 - ffmpeg 9 refuses a self-signed certificate and has no working option to
   trust one for WHIP. `SSL_CERT_FILE=certs/server.crt` in its environment
   does it.

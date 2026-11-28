@@ -37,8 +37,8 @@ class AnthropicProvider:
         try:
             # The key comes from the environment (ANTHROPIC_API_KEY) or an `ant auth login` profile.
             self._client = anthropic.Anthropic()
-        except anthropic.AnthropicError as e:
-            raise ProviderError(f"no Anthropic credentials: {e}") from e
+        except Exception as e:  # no key, a broken profile: say it, do not crash
+            raise ProviderError(f"no Anthropic client: {type(e).__name__}: {e}") from e
 
     def answer(self, *, system: str, prompt: str, images: list[LabelledImage], schema: dict) -> str:
         import anthropic
@@ -73,6 +73,8 @@ class AnthropicProvider:
             raise ProviderError(f"the Anthropic API answered {e.status_code}: {e.message}") from e
         except anthropic.APIConnectionError as e:
             raise ProviderError("no connection to the Anthropic API (the robot's wifi has no internet)") from e
+        except Exception as e:  # anything else, such as an argument this SDK version does not take
+            raise ProviderError(f"the Anthropic call failed: {type(e).__name__}: {e}") from e
         if response.stop_reason == "refusal":
             raise ProviderError("the model declined to answer this request")
         if response.stop_reason == "max_tokens":

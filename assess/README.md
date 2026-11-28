@@ -62,7 +62,7 @@ everyday test video, no robot and no phone:
 cd assess
 uv sync --extra local          # the detector and the local model's runtime (Apple Silicon)
 ./scripts/get-test-media.sh    # test video into media/, 110 MB, not committed
-uv run pytest                  # 56 tests
+uv run pytest                  # 58 tests
 ```
 
 The first run fetches the weights from Hugging Face into its cache: the
@@ -201,8 +201,11 @@ prompt is English; a Polish transcript was not tried).
 
 Licences were read from each model's Hugging Face card on 2026-11-28.
 Ultralytics YOLO, the usual first choice for detection, is AGPL-3.0; that
-is why it is not used. Other parts: PyAV (BSD-3, ships FFmpeg, LGPL),
-Transformers and PyTorch (Apache-2.0, BSD-3), Pydantic (MIT).
+is why it is not used. Other parts: Transformers (Apache-2.0), PyTorch
+(BSD-3), Pydantic (MIT), PyAV (BSD-3). PyAV's wheel carries its own FFmpeg.
+That build reports "LGPL version 3 or later" (`python -m av --version`)
+and is built with libx264 and libx265, which are GPL libraries. Nobody
+checked what that means for giving this to others; check it before you do.
 
 **Why local is the default.** The robot's wifi has no internet, so a cloud
 model cannot be reached during a mission without a second uplink. And
@@ -249,10 +252,13 @@ No numbers on accuracy: nobody labelled the frames.
 of them again with a transcript. The accepted answers are our own reading
 of the pictures, not a medical truth.
 
-| Model | Findings matching | Wrong with "high" confidence | Time per assessment | Memory |
+| Model | Findings matching | Wrong with "high" confidence | Time per assessment | Peak memory |
 |---|---|---|---|---|
-| Qwen3.5 9B 4-bit | 36 of 36 | 0 | 15 to 19 s | 8.9 GB |
-| Gemma 4 12B 4-bit | 35 of 36 | 1 | 17 to 20 s | 8.9 GB |
+| Qwen3.5 9B 4-bit | 36 of 36 | 0 | 15 to 19 s | 7.8 GB |
+| Gemma 4 12B 4-bit | 35 of 36 | 1 | 17 to 21 s | 8.5 GB |
+
+Peak memory is what MLX reported for one assessment, each model alone in
+its own process.
 
 Read these numbers with care:
 
@@ -280,6 +286,10 @@ Read these numbers with care:
 - **Breathing is almost always `cannot_tell`.** The model sees four still
   pictures seconds apart. It cannot see a chest move. A real answer needs
   video analysis, which is not built.
+- **"Breathing seen: yes" has a weak check.** The code asks only for two
+  pictures from different moments. They can be from different camera
+  angles, where nothing can be compared. No model said "yes" here, so
+  this path was seen only in tests.
 - **The pictures a finding names are the model's own claim.** The code
   checks that the ids exist, not that the picture shows what the finding
   says. Seen: "bleeding: yes" from the transcript, with all four pictures

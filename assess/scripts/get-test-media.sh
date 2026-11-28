@@ -15,7 +15,7 @@ fetch() {  # name, url, sha256
         return
     fi
     echo "fetching $1"
-    curl -fL --progress-bar -A "medbot-assess-test-media/0.1" -o "$file" "$2"
+    curl -fL --progress-bar -A "test-media-fetch/0.1" -o "$file" "$2"
     echo "$3  $file" | shasum -a 256 -c --status || { echo "$1: wrong checksum" >&2; exit 1; }
 }
 
