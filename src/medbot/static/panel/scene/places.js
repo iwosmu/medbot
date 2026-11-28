@@ -24,7 +24,7 @@ const FRAGMENT = /* glsl */ `
   }`;
 const ROUTE_TONE = { aed: ["--place-route-aed", "#00804A"], bleed: ["--place-route-bleed", "#C8102E"], exit: ["--place-route-exit", "#1D1D1F"] };
 
-export function createPlaceSigns({ placeLabels, requestRender }) {
+export function createPlaceSigns({ placeLabels, requestRender, drawRoutes = true }) { // drawRoutes false: scene/fx/paths.js draws them, alive
   const object = new Group();
   const signs = new Map(); // id -> { el, at, place }
 
@@ -99,7 +99,7 @@ export function createPlaceSigns({ placeLabels, requestRender }) {
     for (const r of lines) {
       const a = near && near[r.key];
       const points = a && a.place && a.by === "path" && a.path && a.path.length > 1 ? a.path : null;
-      r.group.visible = !!(points && on_ && state.nearestShown === r.key);
+      r.group.visible = !!(drawRoutes && points && on_ && state.nearestShown === r.key);
       if (points && points !== r.points) {
         r.points = points;
         r.line.geometry.dispose();

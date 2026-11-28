@@ -40,8 +40,10 @@ const VERTEX = /* glsl */ `
   varying vec3 vNormal;
   varying vec2 vShadeUv;
   varying float vHeight;
+  varying vec3 vWorld;
   void main() {
     vColour = color;
+    vWorld = position;
     vNormal = normal;
     vHeight = position.y;
     vShadeUv = (position.xz - uShadeBox.xy) * uShadeBox.zw;
@@ -55,6 +57,9 @@ const FRAGMENT = /* glsl */ `
   varying vec3 vNormal;
   varying vec2 vShadeUv;
   varying float vHeight;
+  varying vec3 vWorld;
+  uniform vec4 uFire;        // a fire drill's fire (drill/, scene/fx/drill.js): where, in three's frame, and how bright; w 0: none
+  uniform vec3 uFireColour;
   void main() {
     vec3 n = normalize(vNormal);
     float up = step(0.5, n.y);
@@ -66,7 +71,15 @@ const FRAGMENT = /* glsl */ `
     // The floor (at height 0) carries the drawn shadows, the ground under it the dark around the building.
     if (vHeight < -0.001) light *= texture2D(uShade, vShadeUv).g;
     else if (up > 0.5 && vHeight < 0.001) light *= texture2D(uShade, vShadeUv).r;
-    gl_FragColor = vec4(vColour * light, 1.0);
+    vec3 colour = vColour * light;
+    // The fire's warm light on the walls and the floor near it: brighter close by and on what faces it.
+    if (uFire.w > 0.0) {
+      vec3 to = uFire.xyz - vWorld;
+      float r = length(to);
+      float face = mix(max(0.2, dot(n, to / max(r, 1e-3))), 1.0, up * 0.6);
+      colour = mix(colour, uFireColour, clamp(uFire.w * face / (1.0 + 0.45 * r * r), 0.0, 0.7));
+    }
+    gl_FragColor = vec4(colour, 1.0);
   }`;
 
 // A blur of a picture of floats, in place: three passes of a box, which is nearly a Gaussian.
@@ -104,7 +117,7 @@ export function createModel() {
     thingSide: mix(line, ink, 0.04),
     ground: rgbOf("--stage", "#FAFAFA"),
   };
-  const uniforms = { uShade: { value: null }, uShadeBox: { value: new Vector4(0, 0, 1, 1) }, uSun: { value: SUN } };
+  const uniforms = { uShade: { value: null }, uShadeBox: { value: new Vector4(0, 0, 1, 1) }, uSun: { value: SUN }, uFire: { value: new Vector4(0, 0, 0, 0) }, uFireColour: { value: new Vector3(1, 0.55, 0.22) } };
   // Both sides: every solid is closed, so the far side of a face is never seen. It only makes the winding not matter.
   const material = new ShaderMaterial({ vertexShader: VERTEX, fragmentShader: FRAGMENT, uniforms, side: DoubleSide });
   const object = new Mesh(new BufferGeometry(), material);
@@ -244,6 +257,9 @@ export function createModel() {
     get loaded() { return !!model; },
     get drawn() { return object.visible ? triangles : 0; }, // how many triangles the last show() asked for
     get facts() { return model; },
+
+    // A fire drill's light (scene/fx/drill.js): map (x, y), height z, brightness k (0: none).
+    setFire(x, y, z, k) { uniforms.uFire.value.set(x, z, -y, k); },
 
     // The model as /api/map/model gives it. Throws when it cannot be built.
     load(next) {
