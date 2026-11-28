@@ -179,6 +179,7 @@ class Watchdog:
         # The last record_s of movement, oldest first: (vx, vy, yaw), what the robot can have
         # walked in each RECORD_STEP_S (backwards with the gain), not what it was asked.
         self.record = collections.deque(maxlen=int(round(record_s / RECORD_STEP_S)))
+        self.recorded_at = collections.deque(maxlen=self.record.maxlen)  # when each sample was taken: for the log
         self.sampled_at = None
         self.speed = (0.0, 0.0, 0.0)  # the robot's speed as the record sees it: follows the command with ramp_s
         self.modelled_at = None
@@ -384,6 +385,11 @@ class Watchdog:
             self.leg = 0
 
     def _lose_the_link(self, now):
+        ground = sum(math.hypot(vx, vy) for vx, vy, _ in self.record) * RECORD_STEP_S
+        turn = sum(yaw for _, _, yaw in self.record) * RECORD_STEP_S
+        oldest = now - self.recorded_at[0] if len(self.recorded_at) == len(self.record) and self.record else 0.0
+        log("the record: %.2f m of ground, %.0f deg of turn (wire sign), %d steps, the oldest %.1f s ago"
+            % (ground, math.degrees(turn), len(self.record), oldest))
         self._to(BACK)
         self.lost_at = now
         self.stepped_at = None
@@ -420,6 +426,8 @@ class Watchdog:
                 if not self.record:
                     break
                 self.step_back = self.record.pop()
+                if self.recorded_at:
+                    self.recorded_at.pop()
                 self.part_left = 1.0
             rate = back_rate(self.step_back, self.back_mps, self.back_yaw)
             part = min(self.part_left, rate * time_left)
@@ -474,6 +482,7 @@ class Watchdog:
         self.sampled_at = on_grid(self.sampled_at, now)
         if max(abs(v) for v in step) >= STILL:
             self.record.append(step)
+            self.recorded_at.append(now)
 
     def _sample(self, now):
         """Add what the robot does now to the record. Standing still is not recorded."""
@@ -488,6 +497,7 @@ class Watchdog:
             # someone may turn or move the robot with the vendor's pad: the old way back is void.
             if self.record and now - self.stood_at >= self.rest_s and self.heard_at is not None and now - self.heard_at <= HEARD_S:
                 self.record.clear()
+                self.recorded_at.clear()
             if max(abs(v) for v in self.speed) < STILL:
                 self.sampled_at = None
                 self.since_sample = [0.0, 0.0, 0.0, 0.0]
