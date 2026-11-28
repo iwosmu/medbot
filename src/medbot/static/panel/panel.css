@@ -178,6 +178,7 @@ button { cursor: pointer; }
   border-radius: 50%;
   background: var(--warn);
 }
+.doing .mode { margin-top: 4px; }
 .doing .reading__more { margin-top: 2px; }
 
 /* --- Stop and the time scale: they stay in sight while the rest scrolls -------------- */

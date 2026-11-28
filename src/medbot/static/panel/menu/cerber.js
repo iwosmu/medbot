@@ -1,9 +1,11 @@
-// The top of the menu: who Cerber is talking to, how full its battery is,
-// how good its signal, what it does and where, and the two controls: Stop
-// and how fast simulated time runs.
+// The top of the menu: whether the simulation runs, how full the simulated
+// battery is, how good the simulated signal, what the simulated Cerber does
+// and where, and the two controls: Stop and how fast simulated time runs.
 //
 // Every number the twin makes up carries the word "simulated"; the laptop's
-// own wifi, read from macOS, says "measured" (CONTRACTS.md §6).
+// own wifi, read from macOS, says "measured" (CONTRACTS.md §6). The word
+// comes from the number's own "source", so a made-up one (the mock's wifi)
+// can never read as measured.
 
 import { state, on } from "../state.js";
 import * as api from "../api.js";
@@ -12,7 +14,17 @@ import { num, place, MODES } from "./words.js";
 
 const SCALES = [1, 2, 4, 8];
 
-const mark = (word) => h("span", { class: "mark" + (word === "measured" ? " mark--real" : ""), text: word });
+// The small word beside a number: "measured" only for what says so itself, "simulated" for everything else.
+function mark(source = "sim") {
+  const node = h("span", { class: "mark" });
+  node.say = (from) => {
+    const real = from === "measured";
+    node.classList.toggle("mark--real", real);
+    put(node, real ? "measured" : "simulated");
+  };
+  node.say(source);
+  return node;
+}
 
 // --- the header: one name, one quiet line -------------------------------------------
 
@@ -26,9 +38,14 @@ export function createHeader() {
     away,
     h("p", { class: "head__status" }, lamp, line));
 
+  // The lamp is this page's socket to the simulation, and says only that. Whether the real Cerber is
+  // switched on, where it is and how its link is, nothing here knows.
+  const status = head.querySelector(".head__status");
+  status.title = "The simulation in medbot answers this page. Nothing here knows where the real Cerber is.";
+
   function show() {
     lamp.classList.toggle("is-on", state.online);
-    put(line, (state.online ? "Online" : "Offline") + " · " + (state.map ? state.map.name : "no map"));
+    put(line, (state.online ? "Simulation running" : "Simulation not connected") + " · " + (state.map ? state.map.name : "no map"));
   }
   on("online", show);
   on("map", show);
@@ -44,8 +61,9 @@ export function createReadings() {
   const fill = h("i");
   const bar = h("div", { class: "bar", role: "img", "aria-label": "Battery" }, fill);
   const used = h("p", { class: "reading__more", text: " " });
+  const batteryMark = mark(), signalMark = mark(), wifiMark = mark(), doingMark = mark();
   const battery = h("div", { class: "reading battery" },
-    h("p", { class: "reading__name" }, "Battery", mark("simulated")),
+    h("p", { class: "reading__name" }, "Battery", batteryMark),
     h("p", { class: "battery__value" }, pct, h("span", { class: "battery__unit", text: "%" })),
     bar, used);
 
@@ -55,16 +73,17 @@ export function createReadings() {
   const walls = h("p", { class: "reading__more", text: " " });
   const wifi = h("p", { class: "reading__more wifi", hidden: true });
   const wifiText = h("span");
-  wifi.append(wifiText, mark("measured"));
+  wifi.append(wifiText, wifiMark);
   const signal = h("div", { class: "reading signal" },
-    h("p", { class: "reading__name" }, "Signal", mark("simulated")),
+    h("p", { class: "reading__name" }, "Signal", signalMark),
     h("p", { class: "signal__value" }, bars, dbm),
     walls, wifi);
 
-  // State: what it does, in a word; where it is; how far it has walked.
-  const mode = h("p", { class: "mode", text: "Waiting for Cerber" });
+  // Movement: what the twin does, in a word; where it is; how far it has walked. All of it is the
+  // simulation's, and marked so as the battery and the signal are: "Walking" must not read as Cerber walking.
+  const mode = h("p", { class: "mode", text: "Waiting for the simulation" });
   const where = h("p", { class: "reading__more", text: " " });
-  const doing = h("div", { class: "reading doing" }, mode, where);
+  const doing = h("div", { class: "reading doing" }, h("p", { class: "reading__name" }, "Movement", doingMark), mode, where);
 
   function showTwin() {
     const t = state.twin;
@@ -80,7 +99,13 @@ export function createReadings() {
     bars.dataset.bars = String(s.bars);
     bars.setAttribute("aria-label", s.bars + " of 4 bars");
     put(dbm, num(s.rssi, 0) + " dBm");
-    put(walls, s.walls === 0 ? "no walls crossed" : s.walls === 1 ? "1 wall crossed" : s.walls + " walls crossed");
+    // The map knows what is in the way, not what is a wall: more than the model counts are said as what they are.
+    const counted = s.walls_counted ?? s.walls;
+    put(walls, s.walls === 0 ? "no walls crossed"
+      : s.walls > counted ? s.walls + " things on the line, counted as " + counted + " walls"
+      : s.walls === 1 ? "1 wall crossed" : s.walls + " walls crossed");
+    batteryMark.say(b.source);
+    signalMark.say(s.source);
 
     put(mode, MODES[t.mode] || t.mode);
     mode.dataset.mode = t.mode;
@@ -90,7 +115,9 @@ export function createReadings() {
   function showWifi() {
     const w = state.wifi;
     wifi.hidden = !w;
-    if (w) put(wifiText, "Laptop wifi " + num(w.rssi, 0) + " dBm");
+    if (!w) return;
+    put(wifiText, "Laptop wifi " + num(w.rssi, 0) + " dBm");
+    wifiMark.say(w.source);
   }
 
   // Until the twin has spoken the numbers are dashes, and drawn quietly.
