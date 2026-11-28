@@ -40,7 +40,7 @@ def test_the_log_says_which_lines_are_of_the_simulation():
         {"kind": "signal.low", "data": {"rssi": -76} | sim},
     ])  # fmt: skip
     assert [line["text"] for line in lines] == [
-        "Simulated Cerber sent to 3.2, −1.5", "Simulated Cerber arrived", "Simulated Cerber stopped: simulated signal too weak", "Simulated Cerber stopped",
+        "Simulated Cerber sent to 3.2, −1.5", "Simulated Cerber arrived", "Simulated Cerber stopped: simulated link gone", "Simulated Cerber stopped",
         "Simulated Cerber cannot reach 9.0, 9.0", "Simulated Cerber cannot stand at 9.0, 9.0", "Simulated Cerber put at 1.0, 2.0", "Simulated Cerber is blocked",
         "Simulated battery under 20 %", "Simulated signal is weak",
     ]  # fmt: skip
@@ -57,7 +57,7 @@ def test_an_old_line_of_the_twin_is_simulated_too_and_the_operators_own_lines_ar
         {"kind": "incident.updated", "data": {"id": "k3f9", "type": "fire", "name": "Fire 1", "changed": {"status": "confirmed"}, "was": {"status": "open"}}},
     ])  # fmt: skip
     assert [(line["text"], line["sim"]) for line in lines] == [
-        ("Simulated signal is weak", True), ("Simulated Cerber stopped: simulated signal too weak", True), ("Battery under 20 %", False),
+        ("Simulated signal is weak", True), ("Simulated Cerber stopped: simulated link gone", True), ("Battery under 20 %", False),
         ("Mission started", False), ("Fire 1 placed", False), ("Fire 1 confirmed", False),
     ]  # fmt: skip
 
@@ -80,7 +80,7 @@ def test_why_the_twin_stopped_or_refused_in_the_one_line():
     said = words("return { link: w.stoppedWords('link'), silent: w.stoppedWords('silent'), blocked: w.stoppedWords('blocked'), asked: w.stoppedWords('operator'), "
                  "go: w.rejectedWords('occupied'), put: w.rejectedWords('occupied', true), tag: w.rejectedWords('blocked'), new_one: w.rejectedWords('something new', true) };")  # fmt: skip
     assert said == {
-        "link": "The simulated Cerber stopped: its simulated signal is too weak.", "silent": "The simulated Cerber stopped: no page was watching.",
+        "link": "The simulated Cerber stopped: its simulated link is gone.", "silent": "The simulated Cerber stopped: no page was watching.",
         "blocked": "The simulated Cerber stopped: the way is blocked.", "asked": None,
         "go": "Cerber cannot reach that place: something is in the way.", "put": "Cerber cannot stand there: something is in the way.",
         "tag": "Cerber cannot reach that place: a Blocked path tag is in the way.", "new_one": "Cerber cannot stand there.",
@@ -127,7 +127,7 @@ def test_the_search_says_each_step_and_says_it_is_simulated():
         "Simulated Cerber goes back to report, to −2.7, 0.4 (simulated signal −66 dBm)",
         "Simulated Cerber reports from where it stands (simulated signal −61 dBm)",
         "Simulated Cerber goes back to report, to 0.0, 0.0 (its start)",
-        "Injured person reported, 5 s after the find",
+        "Simulated injured person reported, 5 s after the find",
         "Simulated search done in 71 s: person found and reported",
         "Simulated search done in 82 s: nobody found",
         "Simulated search stopped by the operator",
@@ -139,7 +139,7 @@ def test_the_search_says_each_step_and_says_it_is_simulated():
 
 def test_the_search_block_reads_the_twins_report():
     out = words("""
-      const report = { phase: "walking", seconds: 12.4, points: [[0, 0], [1, 1], [2, 2]], next: 1, covered: 0.95, report_dbm: -70,
+      const report = { area: "room", phase: "walking", seconds: 12.4, points: [[0, 0], [1, 1], [2, 2]], next: 1, covered: 0.95, report_dbm: -70,
                        find: null, reported: null, report_to: null };
       const found = { ...report, phase: "returning", find: { x: -6.2, y: -1.1, radius: 0.56, how: "depth", seen: 11 },
                       report_to: { x: -2.7, y: 0.4, dbm: -66.3, why: "signal", metres: 4.1 } };
@@ -148,14 +148,14 @@ def test_the_search_block_reads_the_twins_report():
               w.searchWords({ ...report, phase: "stopped", reason: "operator" }), w.searchRefusedWords("no_map"), w.searchRefusedWords("what")];
     """)
     ready, walking, facing, returning, done, stopped, no_map, other = out
-    assert ready["title"] == "Ready" and ready["button"] == "Search this room"
-    assert walking["line"] == "Viewpoint 2 of 3 · 95 % of the floor in view · 12 s" and walking["progress"] == 1 / 3 and walking["button"] is None
-    assert facing["title"] == "Person seen: turning to it" and facing["button"] is None
+    assert ready["title"] == "Ready" and ready["start"] is True
+    assert walking["line"] == "Viewpoint 2 of 3 · 95 % of the floor in view · 12 s" and walking["progress"] == 1 / 3 and walking["start"] is False
+    assert facing["title"] == "Person seen: turning to it" and facing["start"] is False
     assert returning["title"] == "Person found: going back to report"
-    assert returning["find"] == "Person at −6.2, −1.1 m, within 0.6 m · range from depth"
+    assert returning["find"] == "Simulated person at −6.2, −1.1 m, within 0.6 m · range from depth"
     assert returning["line"].startswith("To −2.7, 0.4, the nearest place with −66 dBm")
     assert returning["report"] == "Held on the robot until the simulated signal is −70 dBm or better"
-    assert done["title"] == "Person found and reported" and done["report"] == "Reported as an Injured person at 71 s" and done["button"] == "Search again"
+    assert done["title"] == "Person found and reported" and done["report"] == "Reported as a simulated Injured person at 71 s" and done["start"] is True
     assert stopped["title"] == "Search stopped" and stopped["line"] == "Stopped by the operator · after 12 s"
     assert no_map == "There is no map to search." and other == "The search could not start."
 
@@ -188,3 +188,28 @@ def test_a_new_map_from_the_phone_has_its_own_line():
     assert [(line["text"], line["sim"]) for line in lines] == [
         ("New map from the phone: scan-20261128-210147", False), ("Simulated Cerber stopped: a new map came", True),
     ]  # fmt: skip
+
+
+def test_explore_and_recovery_lines_and_refusals():
+    sim = {"source": "sim"}
+    lines = tell([
+        {"kind": "search.started", "data": {"area": "building", "strategy": "gain", "budget_s": 600} | sim},
+        {"kind": "search.paused", "data": {"area": "building", "why": "link"} | sim},
+        {"kind": "search.resumed", "data": {"area": "building", "walked_back": False} | sim},
+        {"kind": "search.resumed", "data": {"area": "building", "walked_back": True} | sim},
+        {"kind": "recovery.state", "data": {"state": "back", "leg": 2, "reason": "walking back"} | sim},
+        {"kind": "recovery.bumped", "data": {"x": 1.2, "y": 0.4, "state": "back"} | sim},
+    ])
+    assert [line["text"] for line in lines] == [
+        "Simulated exploration of the building started (most new floor a second, 600 s)",
+        "Simulated exploration paused: the simulated link is gone, the watchdog has Cerber",
+        "Simulated exploration goes on",
+        "Simulated exploration: Cerber was walked back, it goes back to report",
+        "Simulated Cerber link-loss: back (leg 2) · walking back",
+        "Simulated Cerber walk back stopped by a wall at 1.2, 0.4",
+    ]
+    assert all(line["sim"] for line in lines)
+    assert lines[1]["warn"] is True
+    refused = words("return { rec: w.rejectedWords('recovery'), link: w.rejectedWords('link'), srec: w.searchRefusedWords('recovery'), slink: w.searchRefusedWords('link') };")
+    assert "watchdog" in refused["rec"] and "link is down" in refused["link"]
+    assert "watchdog" in refused["srec"] and "link is down" in refused["slink"]
