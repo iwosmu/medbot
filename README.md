@@ -86,6 +86,11 @@ Cerber on 2026-11-26.
   or "From the phone" when the phone is placed and fixed on the robot). `/api/pose` has a
   `robot` block. See [docs/position.md](docs/position.md). Tried with a real 10-minute
   recording played at its pace; not against the live robot.
+- **Places (exits, ways in, AED, Stop the bleed kit).** With `--map`, the panel's Places
+  layer puts exits, ways in and emergency equipment on the map, kept in
+  `<map stem>.places.json`, and says the nearest AED, Stop the bleed kit and exit by path
+  from a person tag or the robot. See [docs/places.md](docs/places.md). Seen in the laptop
+  browser against the stand-in robot; not on Cerber.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags

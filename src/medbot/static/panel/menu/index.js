@@ -10,6 +10,7 @@
 //   connections     what is connected now, as a small picture (GET /api/links)   links.js
 //   tags            the chips to drag onto the map, and the name box    tags.js
 //   incidents       the list, the filters, the one open for editing    incidents.js
+//   places          AEDs, bleed kits, exits: add, the list, the nearest; high up, as they matter in a rescue    places.js
 //   layers          what the scene draws                               layers.js
 //   mission log     the events as sentences, and Export                log.js
 //   one line        what the page has to say                           messages.js
@@ -24,6 +25,7 @@ import { createWalk } from "./walk.js";
 import { createSearch } from "./search.js";
 import { createLinks, createLinksBar } from "./links.js";
 import { createIncidents } from "./incidents.js";
+import { createPlaces } from "./places.js";
 import { createLayers } from "./layers.js";
 import { createLog } from "./log.js";
 import { createMessages } from "./messages.js";
@@ -37,6 +39,7 @@ export function createMenu(root) {
     createWalk(),
     createSearch(),
     createControls(),
+    createPlaces(),
     createLinks(),
     createTags(),
     createIncidents(),
