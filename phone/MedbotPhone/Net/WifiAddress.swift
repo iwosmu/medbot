@@ -42,12 +42,12 @@ nonisolated func cableAddresses() -> [String] {
   return (2...14).filter { !own.contains(UInt8($0)) }.map { "172.20.10.\($0)" }
 }
 
-/// Every IPv4 interface and its address, "en0=192.168.1.20 bridge100=172.20.10.1", for the log.
-nonisolated func interfaceList() -> String {
+/// Every IPv4 interface of this phone and its address, lo0 left out.
+nonisolated func phoneInterfaces() -> [(name: String, address: String)] {
   var list: UnsafeMutablePointer<ifaddrs>?
-  guard getifaddrs(&list) == 0, let first = list else { return "" }
+  guard getifaddrs(&list) == 0, let first = list else { return [] }
   defer { freeifaddrs(list) }
-  var words: [String] = []
+  var found: [(name: String, address: String)] = []
   for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
     let interface = entry.pointee
     guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
@@ -56,7 +56,22 @@ nonisolated func interfaceList() -> String {
     else { continue }
     let name = String(cString: interface.ifa_name)
     guard name != "lo0" else { continue }
-    words.append(name + "=" + String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
+    found.append((name, String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)))
   }
-  return words.joined(separator: " ")
+  return found
+}
+
+/// "en0=192.168.1.20 en2=169.254.3.4", for the log.
+nonisolated func interfaceList() -> String {
+  phoneInterfaces().map { $0.name + "=" + $0.address }.joined(separator: " ")
+}
+
+/// The interfaces that are the USB cable (or the hotspot), e.g. ["en2"]; see Routes.isCable.
+nonisolated func cableInterfaces() -> [String] {
+  phoneInterfaces().filter { Routes.isCable(interface: $0.name, address: $0.address) }.map(\.name)
+}
+
+/// This phone has a Tailscale address: a laptop's Tailscale address can be tried.
+nonisolated func phoneHasTailnet() -> Bool {
+  phoneInterfaces().contains { Wire.isTailnet($0.address) }
 }

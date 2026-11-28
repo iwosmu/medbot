@@ -192,6 +192,9 @@ nonisolated final class UDPLink: Sendable {
   private func connect(to endpoint: NWEndpoint, on interface: NWInterface? = nil) {
     let parameters = NWParameters.udp
     parameters.requiredInterface = interface
+    // medbot found on one interface (LaptopFinder): stay on it, so the cable's
+    // link is the cable's even when the wifi also reaches the laptop.
+    if interface == nil, case .service(_, _, _, let scoped?) = endpoint { parameters.requiredInterface = scoped }
     if peerToPeer {
       parameters.includePeerToPeer = true
       parameters.prohibitedInterfaceTypes = [.cellular]
@@ -324,7 +327,7 @@ nonisolated final class UDPLink: Sendable {
   static func name(of endpoint: NWEndpoint) -> String {
     switch endpoint {
     case .hostPort(let host, _): "\(host)"
-    case .service(let name, _, _, _): name
+    case .service(let name, _, _, let interface): interface.map { "\(name) on \($0.name)" } ?? name
     default: "\(endpoint)"
     }
   }

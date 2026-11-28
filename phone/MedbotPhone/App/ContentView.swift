@@ -16,17 +16,48 @@ struct ContentView: View {
         // No picture while stopped: the AR session, and so the camera, is off.
         Color.black.opacity(0.75).ignoresSafeArea()
       }
-      HStack(alignment: .top, spacing: 0) {
-        GuidePanel(model: model)
-        Spacer(minLength: 8)
-        SidePanel(model: model)
+      VStack(spacing: 0) {
+        FullBanner(fill: model.scanFill)
+        HStack(alignment: .top, spacing: 0) {
+          GuidePanel(model: model)
+          Spacer(minLength: 8)
+          SidePanel(model: model)
+        }
+        .padding(.vertical, 8)
       }
-      .padding(.vertical, 8)
     }
     .preferredColorScheme(.dark)
+    // A scan that fills up must be felt, not only seen: the phone is in a hand, the eyes on the room.
+    .sensoryFeedback(trigger: model.scanFill) { _, fill in
+      switch fill {
+      case .full: .error
+      case .nearly: .warning
+      case .room: nil
+      }
+    }
     .onAppear { model.opened() }
     .onChange(of: scenePhase) { _, phase in
       model.scenePhaseChanged(to: phase)
+    }
+  }
+}
+
+/// Across the whole screen when the scan is nearly full (amber) or full (red):
+/// what to do, in words nobody can miss.
+private struct FullBanner: View {
+  let fill: AppModel.ScanFill
+
+  var body: some View {
+    if fill != .room {
+      Label(fill == .full ? AppModel.fullWords : AppModel.nearlyWords, systemImage: fill == .full ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+        .font(.title3.bold())
+        .foregroundStyle(fill == .full ? Color.white : .black)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(fill == .full ? Color.red : .orange)
+        .accessibilityAddTraits(.isHeader)
     }
   }
 }
@@ -151,6 +182,9 @@ private struct GuidePanel: View {
         Button("New place here…") { confirmNewPlace = true }
       case .savePlace where model.savedPlace != nil:
         Button("Load saved place") { model.loadPlace() }
+      case .continueScan:
+        Button("Send what is scanned") { model.sendScan() }
+          .disabled(!model.canSendScans)
       case .send, .scanMore, .sending:
         if next != .scanMore {
           Button("Scan more") { model.toggleScan() }
@@ -180,6 +214,7 @@ private struct GuidePanel: View {
     case .send: "Send scan to laptop"
     case .sending: "Sending…"
     case .scanMore: "Scan more"
+    case .continueScan: "Start a new scan here"
     }
   }
 
@@ -194,21 +229,21 @@ private struct GuidePanel: View {
     case .startScan: "viewfinder"
     case .stopScan: "stop.fill"
     case .send, .sending: "arrow.up.circle.fill"
-    case .scanMore: "plus.viewfinder"
+    case .scanMore, .continueScan: "plus.viewfinder"
     }
   }
 
   private var nextTint: Color {
     switch model.next {
     case .stopScan: .red
-    case .startScan, .start: .green
+    case .startScan, .start, .continueScan: .green
     default: .accentColor
     }
   }
 
   private var nextEnabled: Bool {
     switch model.next {
-    case .start, .startScan, .stopScan, .scanMore: true
+    case .start, .startScan, .stopScan, .scanMore, .continueScan: true
     case .savePlace(let can): can
     case .send(let can): can
     default: false
@@ -341,7 +376,7 @@ private struct ScanTips: View {
     "Glass and mirrors fool the depth sensor: walk past them, do not scan into them.",
     "Lights on. Aim at walls with things on them, not at blank walls.",
     "Watch the map on the right: fill the grey gaps before you leave a room.",
-    "One scan holds a floor of about 800 m² (6 M points); the app warns before it is full.",
+    "One scan holds a floor of about 4,000 m²; when it is full, Start a new scan here: Send joins them.",
   ]
 
   var body: some View {
@@ -627,7 +662,7 @@ private struct StatusRows: View {
     let scan = model.scan
     if scan.points == 0 { return scan.isOn ? "On. No points yet: it needs good tracking." : "Off" }
     var words = "\(scan.points.formatted()) points" + (scan.isOn ? ", collecting" : "")
-    if scan.isFull { words += ". Full: Stop scan, send it, then Clear scan for the next part." }
+    if scan.isFull { words += ". " + AppModel.fullWords }
     if scan.place == nil {
       words += ". Press Save this place, or the map and the robot's pose will not share a frame."
     }

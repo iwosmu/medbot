@@ -132,8 +132,8 @@ print("front untrusted", front(boxAhead, confidence: 0))
 // PointCloud: thinning. The PLY file is ScanDisk's (Tests/ScanSample).
 var cloud = PointCloud()
 cloud.add([0.001, 0.001, 0.001])
-cloud.add([0.015, 0.019, 0.004])  // the same 2 cm cube: not added
-cloud.add([0.021, 0.001, 0.001])  // the next cube along x
+cloud.add([0.035, 0.039, 0.004])  // the same 4 cm cube: not added
+cloud.add([0.041, 0.001, 0.001])  // the next cube along x
 cloud.add([-0.001, 0.001, 0.001])  // the cube on the other side of zero
 cloud.add([1.5, -2.25, 3.125])
 cloud.add([.nan, 0, 0])  // not added
