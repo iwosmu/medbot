@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>medbot · the Cerber model</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/panel/tokens.css">
+  <!-- The robot package's own page: the model alone on a pale floor, to look at
+       the shape and the gait. Served at /static/panel/robot/demo.html. Nothing
+       here talks to the server or to a robot: the page moves the pose itself. -->
+  <script type="importmap">
+    {"imports": {"three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/"}}
+  </script>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: var(--stage); color: var(--text); font: 14px/1.4 var(--font); overflow: hidden; }
+    #view { position: absolute; inset: 0; }
+    #view canvas { display: block; }
+    #bar {
+      position: absolute; left: 50%; bottom: calc(var(--space) * 3); transform: translateX(-50%);
+      display: flex; gap: 2px; padding: 4px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+    }
+    #bar button {
+      font: inherit; color: var(--text); background: none; border: 0; border-radius: var(--radius-s);
+      padding: 6px 12px; cursor: pointer; white-space: nowrap; transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+    }
+    #bar button:hover { background: var(--surface-2); }
+    #bar button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-strong); }
+    #bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    #bar hr { width: 1px; margin: 4px 6px; border: 0; background: var(--line); }
+    #facts { position: absolute; left: calc(var(--space) * 2); top: calc(var(--space) * 2); margin: 0; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <div id="view"></div>
+  <p id="facts"></p>
+  <div id="bar" role="toolbar" aria-label="What the model does">
+    <button data-v="0" data-w="0" aria-pressed="true">Stand</button>
+    <button data-v="0.15" data-w="0" aria-pressed="false">0.15 m/s</button>
+    <button data-v="0.3" data-w="0" aria-pressed="false">0.3 m/s</button>
+    <button data-v="0" data-w="0.5" aria-pressed="false">Turn left</button>
+    <button data-v="0" data-w="-0.5" aria-pressed="false">Turn right</button>
+    <hr>
+    <button id="top" aria-pressed="false">Top view</button>
+  </div>
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { createRobot } from "./index.js";
+
+    const view = document.getElementById("view"), facts = document.getElementById("facts");
+    const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    renderer.setClearColor(token("--stage") || "#FAFAFA");
+    view.append(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    // The two lights the panel's scene has. These strengths are this page's: white shells stay just under white.
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xd7dbe2, 1.7));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+    sun.position.set(1.2, 3, 1.6);
+    scene.add(sun);
+
+    // A pale floor with a line every half metre, so that a sliding foot would be seen. The lines go with the robot in whole cells.
+    const CELL = 0.5, CELLS = 16;
+    const lines = [];
+    for (let i = -CELLS; i <= CELLS; i++) lines.push(i * CELL, 0, -CELLS * CELL, i * CELL, 0, CELLS * CELL, -CELLS * CELL, 0, i * CELL, CELLS * CELL, 0, i * CELL);
+    const grid = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(lines, 3)), new THREE.LineBasicMaterial({ color: token("--line") || "#E3E3E8" }));
+    scene.add(grid);
+
+    const robot = createRobot();
+    scene.add(robot.object);
+    let triangles = 0;
+    robot.object.traverse((o) => { if (o.isMesh) triangles += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; });
+
+    const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 100);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enablePan = false;
+    controls.minDistance = 0.6;
+    controls.maxDistance = 8;
+    controls.maxPolarAngle = Math.PI / 2 - 0.02;   // never from under the floor
+
+    // The pose: this page is the twin. Map frame: x right, y up the map, yaw counter-clockwise from +x.
+    const pose = { x: 0, y: 0, yaw: 0 };
+    let v = 0, w = 0, top = false;
+    const HEIGHT = 0.2;   // the camera looks at the trunk, or at the floor from above
+    const centre = () => new THREE.Vector3(pose.x, top ? 0 : HEIGHT, -pose.y);
+
+    function look() {
+      controls.target.copy(centre());
+      // Straight down, the map's +y up the screen; or from the front right, a little above.
+      if (top) camera.position.copy(controls.target).add(new THREE.Vector3(0, 3.2, 0));
+      else camera.position.copy(controls.target).add(new THREE.Vector3(1.45, 0.75, 1.55).applyAxisAngle(new THREE.Vector3(0, 1, 0), pose.yaw));
+      controls.update();
+    }
+
+    function setMotion(ahead, turn) {
+      v = ahead;
+      w = turn;
+      for (const b of document.querySelectorAll("#bar button[data-v]")) b.setAttribute("aria-pressed", String(+b.dataset.v === v && +b.dataset.w === w));
+    }
+    function setTop(on) {
+      top = on;
+      document.getElementById("top").setAttribute("aria-pressed", String(top));
+      look();
+    }
+    for (const b of document.querySelectorAll("#bar button[data-v]")) b.addEventListener("click", () => setMotion(+b.dataset.v, +b.dataset.w));
+    document.getElementById("top").addEventListener("click", () => setTop(!top));
+
+    // One step of the page's own twin, and of the model. The speed changes at once, as the twin's does: the easing is the model's.
+    let moves = true;
+    function step(dt) {
+      const before = centre();
+      pose.yaw += w * dt;
+      pose.x += v * Math.cos(pose.yaw) * dt;
+      pose.y += v * Math.sin(pose.yaw) * dt;
+      robot.setPose(pose.x, pose.y, pose.yaw);
+      robot.setMotion(v, w);
+      moves = robot.update(dt);
+      const moved = centre().sub(before);   // the camera goes along
+      camera.position.add(moved);
+      controls.target.add(moved);
+      grid.position.set(Math.round(pose.x / CELL) * CELL, 0, Math.round(-pose.y / CELL) * CELL);
+    }
+    function draw() {
+      controls.update();
+      renderer.render(scene, camera);
+      facts.textContent = triangles.toLocaleString("en") + " triangles · " + v.toFixed(2) + " m/s · " + w.toFixed(2) + " rad/s · " + (moves ? "moving" : "still");
+    }
+
+    function resize() {
+      renderer.setSize(view.clientWidth, view.clientHeight);
+      camera.aspect = view.clientWidth / view.clientHeight;
+      camera.updateProjectionMatrix();
+    }
+    new ResizeObserver(resize).observe(view);
+    resize();
+    look();
+
+    // ?hold=1 stops the page's own clock: a check then moves time itself, through window.demo.
+    const hold = new URLSearchParams(location.search).has("hold");
+    let last = 0;
+    function frame(now) {
+      if (!hold) step(last ? Math.min(0.1, (now - last) / 1000) : 0);
+      last = now;
+      draw();
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+
+    window.demo = { THREE, robot, pose, triangles, camera, controls, setMotion, setTop, step, draw, createRobot };
+  </script>
+</body>
+</html>
