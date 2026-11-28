@@ -1,0 +1,13 @@
+[Unit]
+Description=medbot: accept the guest wifi's sign-in page again within seconds (after the wifi moved to another access point)
+After=NetworkManager.service
+
+[Service]
+EnvironmentFile=/etc/default/medbot-guest-wifi
+Environment=PORTAL_ONLY=1 QUIET=1
+ExecStart=/bin/sh -c 'while true; do /bin/sh /usr/local/sbin/medbot-guest-wifi.sh "$PROFILE" || true; sleep 3; done'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
