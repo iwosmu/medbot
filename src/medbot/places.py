@@ -446,7 +446,7 @@ class Routes:
             cell = (int(rr[i]), int(cc[i]))
             q = self.floor.point(*cell)
             way = math.atan2(q[1] - p[1], q[0] - p[0])
-            if any(abs(math.remainder(way - w, math.tau)) < SIDE_RAD for w in ways):
+            if any(abs((way - w + math.pi) % math.tau - math.pi) < SIDE_RAD for w in ways):
                 continue  # this side has its nearest cell already
             if self._clear(p, cell):
                 out.append(cell)

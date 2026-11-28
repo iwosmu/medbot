@@ -98,7 +98,7 @@ class Frontiers:
                 m.detect_range = self.see_m  # Mission's gain counts what the camera sees from a stop
             self.rev += 1
         at = self._look_at
-        if at is None or math.dist((x, y), at[:2]) >= LOOK_MOVED_M or abs(math.remainder(yaw - at[2], math.tau)) >= LOOK_TURNED_RAD:
+        if at is None or math.dist((x, y), at[:2]) >= LOOK_MOVED_M or abs((yaw - at[2] + math.pi) % math.tau - math.pi) >= LOOK_TURNED_RAD:
             self._look_at = (x, y, yaw)
             scan = self.world.scan(pose, max_range=LIDAR_M)
             ahead = np.abs(scan.angles) <= self.half_fov

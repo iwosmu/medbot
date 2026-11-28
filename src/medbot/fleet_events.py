@@ -530,21 +530,18 @@ class FleetRecorder:
     def _local_trials(self, robot_id, limit, archived_ids=()):
         # Also look up any archived candidates outside the local top N. A late remote
         # insert must not overwrite the gateway's complete record of its own mission.
-        restrict = ""
-        params = [robot_id]
-        if archived_ids:
-            restrict = (
-                " AND mission_id IN (" + ",".join("?" for _ in archived_ids) + ")"
-            )
-            params.extend(archived_ids)
+        # The archived ids go in as one JSON list, so the query text never changes.
+        archived = json.dumps([str(i) for i in archived_ids])
+        params = [robot_id, 1 if archived_ids else 0, archived]
         with self._open() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                f"""
+                """
                 WITH selected AS (
                     SELECT mission_id, captured_at, json_extract(body, '$.kind') AS kind,
                            json_extract(body, '$.source_session') AS source_session
-                    FROM events WHERE json_extract(body, '$.robot_id') = ? {restrict}
+                    FROM events WHERE json_extract(body, '$.robot_id') = ?
+                    AND (? = 0 OR mission_id IN (SELECT value FROM json_each(?)))
                 )
                 SELECT mission_id, min(CASE WHEN kind = 'mission_started' THEN captured_at END) AS started_at,
                     max(captured_at) AS last_event_at, count(*) AS event_count,
