@@ -246,6 +246,9 @@ class RealWalk:
                 raise Refused(off)
             if self.state == "walking":
                 raise Refused("a walk is under way: stop it first")
+            # A new click replaces the old plan, also when the new one is refused:
+            # "Walk here" must never walk to a goal the operator clicked before.
+            self.forget_plan()
             pose = self.pose_now()
             self._depth()
             self._gap(pose)

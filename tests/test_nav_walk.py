@@ -195,6 +195,15 @@ def test_a_goal_without_room_is_refused(goal, says):
         plan(w, *goal)
 
 
+def test_a_refused_click_drops_the_plan_before_it():
+    # "Walk here" must never walk to a goal the operator clicked before.
+    w, _, _ = a_walk()
+    plan(w, 3.0, 2.0)
+    with pytest.raises(wk.Refused, match="goal blocked"):
+        plan(w, 5.8, 2.0)
+    assert w.plan is None and w.state == "idle"
+
+
 def test_a_path_longer_than_the_cap_is_refused():
     w, _, _ = a_walk(wk.WalkRules(allowed=True, max_plan_m=1.5, margin_per_m=0.0))
     with pytest.raises(wk.Refused, match="longer than the 1.5 m"):
