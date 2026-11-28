@@ -1,7 +1,8 @@
 """The mission log: one append-only JSONL file, and the incidents its events add up to.
 
-Every change is one event, one line of `mission.jsonl` under the data
-folder. Nothing in the file is ever rewritten. The incidents are not stored
+Every change is one event, one line of `mission.jsonl` in the mission's
+folder (folder.py: one for each map, under the data folder). Nothing in
+the file is ever rewritten. The incidents are not stored
 on their own: at the start the file is read and each event applied in
 order, with the same code that applies an event when it is written, so what
 is in memory and what a restart gives cannot differ.
@@ -56,8 +57,8 @@ class Store:
     'skipped' counts the lines of the file that could not be read.
     """
 
-    def __init__(self, data_dir: Path, now: Callable[[], str] = utc_now) -> None:
-        self.path = Path(data_dir) / FILE
+    def __init__(self, folder: Path, now: Callable[[], str] = utc_now) -> None:
+        self.path = Path(folder) / FILE
         self.skipped = 0
         self._now = now
         self._lock = threading.RLock()  # create() calls update() for the second access point

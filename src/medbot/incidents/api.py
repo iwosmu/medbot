@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from .folder import Hold, adopt_old, mission_name
 from .store import LABELS, STATUSES, TYPES, Store, Taken, utc_now
 from .wifi import Probe
 
@@ -96,9 +97,17 @@ def whole(request: Request, name: str, default: int, least: int, most: int | Non
 
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
-    store = Store(ctx.data_dir)
+    """Add the incidents and the mission log to the app. Raises folder.InUse when another medbot has the data folder."""
+    # One writer for a data folder, from here to the server's end. Taken now, so medbot stops before it serves anything.
+    hold = Hold(ctx.data_dir)
+    hold.take()
+    moved = adopt_old(ctx.data_dir)
+    if moved:
+        log.warning("%s", moved)
+    # Each map has its own mission: the tags of one place never show on the map of another.
+    store = Store(ctx.data_dir / mission_name(ctx.floor_map["name"] if ctx.floor_map else None))
     probe = Probe()
-    app.state.incidents, app.state.wifi = store, probe  # for tests, as app.state.panel is
+    app.state.incidents, app.state.wifi, app.state.data_folder = store, probe, hold  # for tests, as app.state.panel is
 
     def emit(kind: str, data: dict) -> None:
         """ctx.emit: the store's append_event for the twin. A log that cannot be written must not stop the twin's ticker."""
@@ -111,11 +120,13 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     ctx.access_point = store.access_point
 
     async def begin() -> None:
+        hold.take()  # again when the same app is started a second time (a test does that)
         emit("mission.started", {"map": ctx.floor_map["name"] if ctx.floor_map else None, "incidents": len(store.list_incidents())})
         probe.start()
 
     async def end() -> None:
         probe.stop()
+        hold.release()
 
     ctx.startup.append(begin)
     ctx.shutdown.append(end)

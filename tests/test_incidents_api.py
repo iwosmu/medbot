@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from medbot.app import create_app
+from medbot.incidents.folder import NO_MAP
 from medbot.incidents.store import FILE
 from medbot.lite3 import FullStick, Lite3Link
 
@@ -230,7 +231,7 @@ def test_a_restart_keeps_everything(tmp_path):
 def test_a_broken_last_line_does_not_stop_the_server(tmp_path):
     with TestClient(app(tmp_path), base_url=BASE) as client:
         fire = post(client, type="fire", x=1, y=2)
-    with open(tmp_path / FILE, "a") as f:
+    with open(tmp_path / NO_MAP / FILE, "a") as f:
         f.write('{"seq":3,"ts":"2026-11-28T15:00:03Z","kind":"incident.del')  # the laptop died here
     with TestClient(app(tmp_path), base_url=BASE) as client:
         assert client.get("/api/incidents").json() == {"incidents": [fire]}
@@ -312,7 +313,7 @@ def test_the_wifi_route(tmp_path):
         assert thread.is_alive() and thread.daemon
     assert not thread.is_alive()  # and the server's stop stops it
     # No reading is in the mission file: it is the laptop's, not the mission's.
-    assert "rssi" not in (tmp_path / FILE).read_text()
+    assert "rssi" not in (tmp_path / NO_MAP / FILE).read_text()
 
 
 def test_no_wifi_reading_before_the_first_answer(client):
