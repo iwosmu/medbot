@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
+from .links import Links, Network
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
@@ -262,6 +263,7 @@ def create_app(
     phone: PhonePose | None = None,
     robot: RobotOdom | None = None,
     walk_rules: WalkRules | None = None,
+    network: Network | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -308,6 +310,8 @@ def create_app(
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.driver = driver
+    # What is connected now (links.py): read from the states above, never measured twice. app.state.links.scan: phonescan.mount.
+    links = app.state.links = Links(link, driver, video, video_on=spawn_video, phone=phone, robot=robot, network=network)
 
     @app.middleware("http")
     async def no_framing(request: Request, call_next):
@@ -340,6 +344,12 @@ def create_app(
             "deadman_ms": round(driver.deadman_s * 1000),
             "camera": await video.status(),
         }
+
+    @app.get("/api/links")
+    async def links_now(request: Request) -> JSONResponse:
+        """Every link of the system, and whether it is up at this moment (links.py)."""
+        guard(request)
+        return JSONResponse(await links.snapshot(), headers={"Cache-Control": "no-store"})
 
     # --- the floor map ----------------------------------------------------------
 

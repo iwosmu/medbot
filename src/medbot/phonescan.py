@@ -524,6 +524,9 @@ def mount(app: FastAPI, ctx, scan: PhoneScan | None) -> None:
     ctx is the app's PanelContext (app.state.panel): its guard, and the startup and
     shutdown lists create_app's lifespan runs. Call this after create_app.
     """
+    links = getattr(app.state, "links", None)
+    if links is not None:
+        links.scan = scan  # /api/links: the scan listener
     if scan is not None:
         ctx.startup.append(scan.start)
         ctx.shutdown.append(scan.close)
