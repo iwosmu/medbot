@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
+from ..space import load_space
 from . import params
 from .sim import Twin
 
@@ -173,8 +174,20 @@ class Hub:
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
+    # The space beside the map (medbot.space): where the twin starts and where the wifi is. A bad file stops medbot here.
+    space = load_space(ctx.map_file) if ctx.map_file and ctx.floor_map else None
+    start = None if space is None else (space["start"]["x"], space["start"]["y"], space["start"]["yaw_deg"])
+    ap = None if space is None or space["access_point"] is None else (space["access_point"]["x"], space["access_point"]["y"])
     # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
-    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked())
+    twin = Twin(
+        ctx.floor_map,
+        now=time.monotonic(),
+        emit=lambda kind, data: ctx.emit(kind, data),
+        access_point=lambda: ctx.access_point(),
+        blocked=lambda: ctx.blocked(),
+        start=start,
+        access_point_at=ap,
+    )
     hub = Hub(twin)
     app.state.twin_hub = hub
     ctx.startup.append(hub.start)
@@ -228,6 +241,12 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
         return answer or state()
+
+    @app.get("/api/map/space")
+    async def map_space(request: Request) -> Response:
+        """{"space": <'<map stem>.space.json' as medbot.space reads it>} or {"space": null}."""
+        ctx.guard(request)
+        return Response(json.dumps({"space": space}), media_type="application/json", headers=PRIVATE)
 
     @app.get("/api/twin/walkable")
     async def twin_walkable(request: Request) -> Response:

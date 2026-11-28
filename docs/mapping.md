@@ -706,6 +706,40 @@ a 10 s orbit come in under 16.7 ms.
   The tests (`tests/test_scan_to_model.py`) check the room's four walls,
   its door, its cabinet and its floor against its known shape.
 
+## 8. One space for every simulation (issue #32)
+
+Every simulation (the panel's twin, explore and find a human, the walk
+back, the nav bench) starts from the same space: one folder made from one
+scan by one command.
+
+```bash
+uv run scripts/make-space.py scans/scan.ply --out spaces/space-v1   # about 1.5 min with the mesh; --no-mesh: 20 s
+uv run medbot --map spaces/space-v1/space-v1.yaml                   # the panel shows it; the twin starts in it
+```
+
+The folder holds the map, the cloud, the clean model and the mesh of
+sections 2 to 7, all named after the folder, and `space-v1.space.json`
+(`medbot.space`): what the map does not hold.
+
+| Key | What | Default |
+|---|---|---|
+| `start` | where Cerber stands at the start: x, y, yaw in degrees | the cell the twin starts on without it: the allowed cell nearest to map (0, 0), where the phone began the scan. `--start x,y,yaw` |
+| `access_point` | where the wifi is: the twin's signal model starts from it until an Access point tag on the panel says another place | the start. `--access-point x,y` |
+| `people` | test people, for the explore simulation (#30) | 3, spread as far apart as can be on floor the robot reaches from the start. `--people N`, or `--person x,y` as often as wanted |
+| `made_from` | the scan's name and SHA-256, when, the commit | |
+| `checked_against_building` | false until a person compared one door and one corner with the real building and set it by hand | false |
+
+`GET /api/map/space` gives the file as medbot read it, or `{"space": null}`.
+A bad file stops medbot at the start, as a bad map does. A map with no such
+file works as before.
+
+`spaces/` is not in git: the space shows a real place. Share it as a
+release asset, as the scan is.
+
+The first space, `space-v1`, from `scan-2026-11-28`: 25.1 × 23.05 m,
+211 m² of floor; the start at (-0.03, 0.03), the three people at
+(15.5, 4.1), (5.2, -11.0), (4.8, 8.9). Not checked against the building.
+
 ## Limits
 
 - **The panel shows a map sent from the phone after a restart only** (its
