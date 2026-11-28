@@ -44,6 +44,9 @@ above is all it does.
   walked back slower and for longer, over the same distance: at the 0.6 m/s
   limit, 10 s of record takes 20 s. The 0.6 m/s limit stays for medbot's own
   commands.
+- medbot pings every 50 ms while the watchdog is silent or walks the robot back
+  (every 200 ms otherwise), so the watchdog sees a returning link within about
+  0.1 s: a hiccup of up to about 2 s while walking does not start a walk back.
 - Then it waits for the person's answer and drops all driving until it
   comes. A key that is still held cannot send the robot back out.
   - "Stay in teleop": driving goes on.
