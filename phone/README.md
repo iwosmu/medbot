@@ -143,10 +143,14 @@ alignment by hand.
    Keep within 4 m of what you scan.
 3. Press **Save this place**. Do this before the export: only then is the
    scan's frame a frame that a later run can find again.
-4. Press **Stop scan**, then **Export scan (PLY)**. The share sheet opens:
+4. Press **Stop scan**, then **Send scan to laptop**. With medbot started with
+   `--phone-scan` (docs/mapping.md, "One button"), the laptop makes the map
+   and its page shows it at once. The line under the button says how far the
+   upload is, then "Map made: W × H m", or why the laptop refused. The scan
+   stays on the phone either way.
+5. Or by hand: **Export scan (PLY)**. The share sheet opens:
    AirDrop it to the laptop, or save it to Files and copy it over the cable.
-   Neither needs the internet.
-5. On the laptop (`scripts/scan-to-map.py` is on `main`):
+   Neither needs the internet. Then, on the laptop:
    ```bash
    uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply
    ```
@@ -513,6 +517,35 @@ swiftc -swift-version 6 -O -o /tmp/video-sample RTP.swift H264Encoder.swift RTSP
 /tmp/video-sample 127.0.0.1 8564 10        # host, port, seconds
 ```
 
+## The scan's wire: "medbot phone scan v1"
+
+**Send scan to laptop** opens one TCP connection to medbot's scan port: the
+pose port + 1 (47800 -> 47801), or the launch argument `-scanPort`. It tries
+the laptop addresses in turn, those whose acks come first, and uses the
+first that answers (4 s to connect). Like the poses, it never uses the
+mobile network for a plain address; a Tailscale address goes by its tunnel.
+The app's half is `Wire/ScanWire.swift` and `Net/ScanUpload.swift`; medbot's
+is `src/medbot/phonescan.py`.
+
+```
+phone  -> {"v":1,"t":"scan","session":"<uuid>","bytes":<n>}\n
+laptop -> {"v":1,"t":"go"}\n            or {"v":1,"t":"refused","why":"..."}\n, and the end
+phone  -> <n> bytes: the PLY file, as Export writes it
+laptop -> {"v":1,"t":"received","bytes":<n>,"points":<count>}\n
+laptop -> {"v":1,"t":"done","map":{"name","version","width_m","height_m","cloud","seconds"},"note":<text|null>}\n
+          or {"v":1,"t":"failed","why":"..."}\n
+```
+
+- `session` is the session the poses carry now: medbot takes a scan only from
+  the address and session it hears poses from.
+- A refusal "this address sends no pose" makes the app try its next address
+  (the poses may come by another path). Any other refusal ends the send.
+- The app waits 15 s for "go", 30 s for each 256 kB, 330 s for each of the
+  last two lines. It shows at most 300 characters of a reason, with no
+  control characters.
+- `tests/test_phonescan.py` compiles `ScanWire.swift` on the laptop and checks
+  that medbot takes its header and that it reads medbot's answers.
+
 ## Mount the phone on the robot
 
 - **Rigid.** The phone must not swing or slide against the robot's body. Any
@@ -613,6 +646,9 @@ robot.
   fine). A Tailscale address can use mobile data only
   through Tailscale, and only when Tailscale itself has a path (see above).
 - **UDP.** Datagrams can be lost or come out of order. Nothing is sent again.
+- **Send scan to laptop needs the pose stream**: streaming on, the laptop
+  hearing it, not over peer-to-peer (Bonjour) wifi. The scan port has no
+  field on the screen: it is the pose port + 1 unless `-scanPort` says another.
 - **At most 60 poses a second**, ARKit's frame rate. Rates that do not divide
   60 are met on average, with uneven spacing.
 - **Foreground only.** A locked phone or another app in front stops the stream.
@@ -630,9 +666,11 @@ robot.
 | `project.yml` | The Xcode project's source (xcodegen). |
 | `Config/` | Build settings. `Local.xcconfig` (signing) is ignored by git. |
 | `MedbotPhone/Wire/Wire.swift` | The wire format. Foundation only. |
+| `MedbotPhone/Wire/ScanWire.swift` | "medbot phone scan v1": the header the app sends, the answers it reads. Foundation only. |
 | `MedbotPhone/Wire/FrontCorridor.swift` | The nearest thing in the corridor ahead, above the floor. Foundation only. |
 | `MedbotPhone/Tracking/FrontDistance.swift` | Feeds an ARFrame's depth, intrinsics and pose to `FrontCorridor`. |
 | `MedbotPhone/Net/UDPLink.swift` | UDP sending that never blocks the caller. |
+| `MedbotPhone/Net/ScanUpload.swift` | Send scan to laptop: one TCP upload, each laptop address in turn, a time limit on every step. |
 | `MedbotPhone/Tracking/Tracking.swift` | The ARKit configuration; tracking state to words. |
 | `MedbotPhone/Tracking/PlaceStore.swift` | The saved place (ARWorldMap) on the phone's disk. |
 | `MedbotPhone/Tracking/PoseStreamer.swift` | ARKit frames in, datagrams out. Sessions, rate, reset. |
