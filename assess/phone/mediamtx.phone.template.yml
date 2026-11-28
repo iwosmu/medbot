@@ -1,0 +1,63 @@
+# MediaMTX for the phone-stream bench (issue #5). This is the repo's
+# mediamtx.yml plus what a phone needs to publish its camera:
+#
+#   1. the WebRTC listener is on every interface and speaks HTTPS
+#      (a phone's browser gives a page the camera only over HTTPS);
+#   2. a user "phone" that may publish to the path "phone" and nothing else;
+#   3. the path "phone".
+#
+# The ports are moved (8564, 8899, 9987, 8199) so that it runs next to
+# medbot's own MediaMTX on the same machine. scripts/phone-bench.sh fills in
+# the three @...@ values and starts it. Nothing private is in this file.
+
+logLevel: info
+
+rtsp: yes
+rtspTransports: [tcp]
+rtspAddress: @RTSP_BIND@:8564
+
+webrtc: yes
+webrtcAddress: :8899
+webrtcEncryption: yes
+webrtcServerKey: @KEY@
+webrtcServerCert: @CERT@
+webrtcLocalUDPAddress: :8199
+webrtcLocalTCPAddress: ""
+webrtcIPsFromInterfaces: yes
+
+api: yes
+apiAddress: 127.0.0.1:9987
+
+rtmp: no
+hls: no
+srt: no
+moq: no
+metrics: no
+pprof: no
+playback: no
+
+authMethod: internal
+authInternalUsers:
+  # This laptop: everything, as in mediamtx.yml.
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: publish
+      - action: read
+      - action: api
+  # The phone, from anywhere on the network: publish to "phone", nothing else.
+  - user: phone
+    pass: "@PASSWORD@"
+    ips: []
+    permissions:
+      - action: publish
+        path: phone
+
+paths:
+  # The phone's camera, published by the phone itself (WHIP).
+  phone:
+    source: publisher
+  # As in mediamtx.yml: the stand-in robot's test picture. The phone's user may not publish here.
+  fake:
+    source: publisher

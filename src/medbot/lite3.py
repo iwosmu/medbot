@@ -73,11 +73,15 @@ def command(vx: float, vy: float, yaw: float) -> list[bytes]:
 
 @dataclass(frozen=True)
 class FullStick:
-    """The speed a full stick (1.0) asks for. Slow on purpose."""
+    """The speed a full stick (1.0) asks for: the page's Speed slider at 100 %.
 
-    vx: float = 0.3
-    vy: float = 0.15
-    yaw: float = 0.5
+    The same numbers as the watchdog's clamps (onboard/medbot_watchdog.py).
+    Keep the two in step. The slider starts at 30 %.
+    """
+
+    vx: float = 0.6
+    vy: float = 0.3
+    yaw: float = 1.0
 
 
 def source_for(host: str, port: int) -> str:

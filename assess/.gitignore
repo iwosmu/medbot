@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# test video, fetched by scripts/get-test-media.sh
+media/
+# what the command line writes: JSON plus source images
+reports/
+# TLS key and certificate for the phone bench
+certs/

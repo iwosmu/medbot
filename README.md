@@ -40,6 +40,31 @@ Cerber on 2026-11-26.
   computer, medbot sends through it. It stops the robot when medbot goes
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
   Built and tested on the laptop; not yet on the robot.
+- **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
+  the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
+  See [docs/mapping.md](docs/mapping.md). Seen in Chrome and WebKit with the first real
+  scan, 2026-11-28.
+- **The phone on the map (`--phone-pose`).** `uv run medbot --map maps/room.yaml --phone-pose 47800`
+  listens for the pose that our iPhone app (`phone/`, issue #7) sends, and shows it on the
+  map with a heading, a trail and the tracking state. On a map made from a scan of our own
+  app the phone places itself ("placed by itself from the saved place"); on any other map
+  the operator sets where the phone is once ("The phone is here"). medbot answers the phone
+  once a second, so the app can say whether the laptop hears it. See
+  [docs/position.md](docs/position.md). Seen with the real iPhone on 2026-11-28, carried by
+  hand: 30 poses a second over Tailscale, a 147 m walk that ended 0.36 m from its start, a
+  room scan of 1.1 million points made into a map with no options, and after a restart of
+  the app the phone found the saved place and stood within about 0.15 m of where it was.
+  Not tried: the phone fixed to the walking robot. The app is on the branch
+  `iwosmu/phone-app`, not on `main` yet.
+- **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
+  floor map and a follower that drives through the same `Driver` as the page; any teleop
+  action ends its walk. `src/medbot/localize/` corrects the position with printed tags
+  seen by the camera. `uv run python -m medbot.nav.bench` walks the stand-in robot on a
+  map. Nothing on the page starts a walk. See [docs/autonomy.md](docs/autonomy.md) and
+  [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
+- **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
+  person in video and assesses their state with Gemini, or with a local model when there
+  is no internet. See [assess/README.md](assess/README.md).
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
@@ -53,8 +78,13 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 16 tests, no robot needed
+uv run pytest                 # 373 tests, about 2 minutes, no robot needed
 ```
+
+If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
+run `uv self update`. It was tried with uv 0.11.30. With that setting uv takes a package
+version only after it has been public for 7 days. `get-mediamtx.sh` checks the download
+against a pinned SHA-256 and refuses a file that does not match.
 
 ## Run with Cerber
 
@@ -82,9 +112,18 @@ space. The first time, put the robot on a stand with its legs free.
 | A / D | turn left / right |
 | Space | stop |
 
-Full stick is 0.3 m/s forward, 0.15 m/s sideways, 0.5 rad/s turning. The
-Speed slider sets 20 % to 100 % of that. Change full stick with `--vx`,
-`--vy`, `--yaw`. All options: `uv run medbot --help`.
+Full stick is 0.6 m/s forward, 0.3 m/s sideways, 1.0 rad/s turning. The
+Speed slider sets 10 % to 100 % of that, in steps of 10. It starts at 30 %:
+0.18 m/s forward. The page shows the speed it sends for the keys held, in
+m/s or rad/s; with no key held it shows forward.
+
+Above 50 % is not tried on the robot yet. Cerber has walked at up to
+0.30 m/s only, and that is now 50 %. The page says so when the slider is
+above 50 %. Try the higher speeds in an open space, a step at a time.
+
+Change full stick with `--vx`, `--vy`, `--yaw`. The watchdog on the robot
+clamps at the same three numbers unless you change its options, so a larger
+full stick does nothing through it. All options: `uv run medbot --help`.
 
 To take the robot back by hand, switch the vendor's app to manual mode.
 
@@ -115,8 +154,11 @@ From robot-bridge's first run, still open:
   many times a second. Check on the stand that quick taps do not upset it.
 - "Stop sent" means the datagrams left this laptop. UDP cannot tell whether
   the robot got them.
-- The robot's wifi and SSH login still have the vendor's defaults. Anyone in
-  range can join and send commands.
+- The robot's wifi and SSH login still have the vendor's defaults, and the controller's
+  UDP port is open on every interface of the robot. Anyone in range can join and drive it,
+  around medbot and the watchdog ([docs/security.md](docs/security.md)).
+- Whether the map's left and right match the real space. Compare one door or corner.
+- Which end of the scan is up is not detected; the positive end is taken (`--up` sets it).
 
 Not built: Safari was not tried with medbot (robot-bridge's Safari fix is
 copied in); the robot's own reports (who holds the pad) are not read.
@@ -133,8 +175,23 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
+| `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
+| `src/medbot/static/map.js` | The floor map on the page. |
+| `docs/mapping.md` | How to scan, make the map and show it. |
+| `src/medbot/phonepose.py` | Listens for the phone's pose and puts it in the map's frame. |
+| `scripts/fake-phone.py` | A stand-in for the iPhone app: sends poses in the same format. |
+| `docs/position.md` | How to see the phone on the map. |
+| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run. |
+| `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
+| `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
+| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
+| `onboard/medbot_reports.py` | A relay for the robot's own reports. Not installed. |
+| `assess/` | Find a person in video and assess their state. |
+| `tests/room.py` | A generated room as a point cloud, for the map tests. |
 | `onboard/` | The watchdog for the robot's own computer. |
 | `docs/PLAN.md` | The master plan. |
+| `docs/security.md` | Threat model, what listens where, scans, fixes, what is open. |
+| `.github/workflows/security.yml` | Tests, dependency audit, secrets scan and static analysis on every PR and push to `main`. |
 
 Built from parts of `robot-bridge` (Cerber's command format, the MediaMTX
 setup, the page's video code), rewritten smaller for one robot and one laptop.

@@ -142,3 +142,23 @@ def test_status_and_endpoints(relay):
         assert client.post("/api/recovery/probe", json={"vx": 1, "vy": 0, "seconds": 500}).status_code == 400
         assert client.post("/api/recovery/probe", json={"vx": 1}).status_code == 400
         assert client.post("/api/recovery/resume").json()["sent"] is True
+
+
+def test_the_autopilot_does_not_drive_into_silence_either(relay):
+    d = Driver(relay.link)
+    token = d.engage(lambda why: None)
+    assert d.auto_command(token, 0.5, 0, 0) is False  # no ack ever came
+    assert "does not answer" in relay.link.last_error
+    assert relay.answer(DRIVE) == []
+
+
+def test_the_autopilot_drives_while_the_watchdog_answers_and_not_while_it_waits(relay):
+    d = Driver(relay.link)
+    relay.link.ping()
+    relay.answer(DRIVE)
+    token = d.engage(lambda why: None)
+    assert d.auto_command(token, 0.5, 0, 0) is True
+    relay.answer(WAIT)  # the watchdog walked back and asks the person
+    assert d.auto_command(token, 0.5, 0, 0) is False
+    assert not d.moving
+    assert "waits for your answer" in relay.link.last_error

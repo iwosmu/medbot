@@ -3,7 +3,7 @@
 
 It is a relay. medbot sends its commands here, not to the motion controller.
 The watchdog checks each one and passes it on. When the robot walks and
-nothing comes from medbot for --timeout-ms, the watchdog stops the robot
+no velocity comes from medbot for --timeout-ms, the watchdog stops the robot
 itself: three zero velocities, then the manual-mode frame. So a lost wifi
 link, a crashed laptop or a killed medbot cannot leave the robot walking.
 
@@ -117,7 +117,8 @@ class Watchdog:
         self.probe_until = None
         self.probe_lost = False  # the link went silent during this look
         self.client = None
-        self.heard_at = None  # last datagram from the client
+        self.heard_at = None  # last datagram from the client: holds its place as the one client
+        self.velocity_at = None  # last velocity passed on: the silence timeout counts from this, so pings cannot hold a walk
         self.axes = {VX: 0.0, VY: 0.0, YAW: 0.0}  # the velocities last passed on
         self.count = 0
         self.stops = 0  # stops the watchdog sent by itself
@@ -169,9 +170,12 @@ class Watchdog:
             limit = self.limits[code]
             value = max(-limit, min(limit, value))
             self.axes[code] = value
+            self.velocity_at = self.clock()
             return VELOCITY.pack(code, 8, 1, value)
         if len(data) == SIMPLE.size:
             code, _, kind = SIMPLE.unpack(data)
+            if code == STAND_SIT and self.moving:
+                return None  # medbot refuses it while walking too; a toggle mid-walk could drop the robot
             if code in PASS_SIMPLE and kind == 0:
                 if code == HEARTBEAT:
                     self.beat = SIMPLE.unpack(data)[1]
@@ -227,8 +231,8 @@ class Watchdog:
     def tick(self):
         now = self.clock()
         if self.state == DRIVE:
-            if self.moving and self.heard_at is not None and now - self.heard_at > self.timeout_s:
-                self.stop("nothing from %s for %.0f ms while walking" % (self.client, (now - self.heard_at) * 1000))
+            if self.moving and self.velocity_at is not None and now - self.velocity_at > self.timeout_s:
+                self.stop("no velocity from %s for %.0f ms while walking" % (self.client, (now - self.velocity_at) * 1000))
                 if self.walk_back and self.record:
                     self._lose_the_link(now)
             self._sample(now)

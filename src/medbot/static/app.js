@@ -24,7 +24,8 @@ function pill(el, text, kind) { el.textContent = text; el.className = "pill " + 
 // --- the drive socket ----------------------------------------------------------
 
 function connect() {
-  const mine = new WebSocket(`ws://${location.host}/ws/drive`);
+  // wss when the page itself came over TLS; today medbot serves http on 127.0.0.1 only (docs/security.md).
+  const mine = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/drive`);
   ws = mine;
   mine.onmessage = (e) => {
     const m = JSON.parse(e.data);
@@ -124,11 +125,22 @@ $("#stop").addEventListener("pointerup", (e) => e.currentTarget.blur());
 
 // --- speed and state -----------------------------------------------------------------
 
+// Shows the speed the robot gets for the moves held now, each axis in use.
+// With nothing held it shows forward.
 function drawSpeed() {
-  const part = Number($("#speed").value) / 100;
-  $("#speed-value").textContent = fullStick ? `${(fullStick.vx * part).toFixed(2)} m/s` : `${Math.round(part * 100)} %`;
+  const percent = Number($("#speed").value);
+  $("#speed-note").hidden = percent <= 50; // above 50 % is faster than Cerber has walked
+  let [vx, vy, yaw] = [0, 0, 0];
+  for (const m of held) { const [x, y, w] = MOVES[m]; vx += x; vy += y; yaw += w; }
+  if (!vx && !vy && !yaw) vx = 1;
+  const at = (stick, full, unit) => (stick ? [`${(Math.min(1, Math.abs(stick)) * full * percent / 100).toFixed(2)} ${unit}`] : []);
+  const text = fullStick
+    ? [...at(vx, fullStick.vx, "m/s"), ...at(vy, fullStick.vy, "m/s"), ...at(yaw, fullStick.yaw, "rad/s")].join(" · ")
+    : `${percent} %`;
+  if ($("#speed-value").textContent !== text) $("#speed-value").textContent = text;
 }
 $("#speed").addEventListener("input", drawSpeed);
+setInterval(drawSpeed, 100); // the moves held change the axis shown
 
 function draw() { for (const b of document.querySelectorAll("#pad [data-move]")) b.disabled = !driving(); mark(); }
 
