@@ -23,6 +23,30 @@ laptop: medbot ──UDP 43990──► robot computer: watchdog ──UDP 43893
 - Never sends stand/sit by itself.
 - One client at a time.
 
+## Walking back after a lost link (`--walk-back`, issue #11)
+
+Off unless the watchdog is started with `--walk-back`. Without it, everything
+above is all it does.
+
+- It remembers the last 10 s of movement (`--record-s`), one sample every 0.1 s.
+- The link is lost while walking: the stop, as above. Then 2 s more of
+  silence (`--pause-ms`). If medbot comes back in that time, driving goes on.
+- Still silent: it walks back the way the robot came, the record backwards
+  with every sign flipped. It stops **as soon as the link is back**: medbot
+  heard 3 times within 1 s. If the link never returns, it stops when the
+  record is used up. So 10 s is the most it ever walks back.
+- Then it waits for the person's answer and drops all driving until it
+  comes. A key that is still held cannot send the robot back out.
+  - "Stay in teleop": driving goes on.
+  - "Look for connection": it walks in the direction the person chose, for
+    the time they chose (at most `--probe-max-s`, 10 s). Link found: driving
+    goes on. No link at the end: it walks the same way back and waits again.
+- A command from the person ends a "look for connection" at once.
+- Every ack tells medbot which of these the watchdog is doing.
+
+The watchdog cannot tell a dead spot from a dead laptop. With `--walk-back`
+a crashed laptop also makes the robot walk back, for up to 10 s.
+
 ## Try it on the laptop
 
 ```bash
@@ -33,7 +57,8 @@ uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1
 
 Tests: `python3 -m unittest onboard/test_watchdog.py` (also on the robot), and
 `uv run pytest tests/test_watchdog.py`. The second one kills medbot with
-`kill -9` while walking and checks that the watchdog's stop arrives.
+`kill -9` while walking and checks that the watchdog's stop arrives, and with
+`--walk-back` that the stop comes first and the walk back after the pause.
 
 ## Put it on the robot (not done yet)
 

@@ -59,6 +59,9 @@ DRIVE, BACK, WAIT, PROBE = 0, 1, 2, 3
 PING = b"MBWDping"
 # medbot -> watchdog: the person's answer "stay in teleop".
 RESUME = b"MBWDresu"
+# medbot -> watchdog: the answer "look for connection": magic, vx, vy, yaw (wire sign), seconds.
+PROBE_CMD = struct.Struct("<8sdddd")
+PROBE_MAGIC = b"MBWDprob"
 # watchdog -> medbot: magic, version, moving flag, state, datagram counter.
 ACK = struct.Struct("<4sBBHI")
 ACK_MAGIC = b"MBWD"
@@ -111,6 +114,10 @@ class Watchdog:
         self.todo = 0  # samples still to walk back
         self.stepped_at = None  # the watchdog's own last velocity
         self.arrivals = collections.deque()  # when the client was heard since the link was lost
+        self.probe = None  # looking for connection: the (vx, vy, yaw) to walk with
+        self.probe_until = None
+        self.probe_lost = False  # the link went silent during this look
+        self.probe_samples = 0
         self.client = None
         self.heard_at = None  # last datagram from the client
         self.axes = {VX: 0.0, VY: 0.0, YAW: 0.0}  # the velocities last passed on
@@ -192,6 +199,13 @@ class Watchdog:
             else:
                 self.stop("the link is back")
                 self.state = WAIT
+        if self.state == PROBE:
+            if len(data) in (VELOCITY.size, SIMPLE.size):
+                self.stop("the person takes over")
+                self.state = DRIVE
+            elif self.probe_lost and self._link_is_back(now):
+                self.stop("found the link")
+                self.state = DRIVE
         if data == PING:
             pass
         elif self.state == DRIVE:
@@ -203,6 +217,8 @@ class Watchdog:
         elif self.state == WAIT and data == RESUME:
             log("the person stays in teleop")
             self.state = DRIVE
+        elif self.state == WAIT and self._start_probe(data, now):
+            pass
         else:
             self.dropped += 1  # nothing drives the robot until the person answers
         try:
@@ -220,6 +236,44 @@ class Watchdog:
             self._sample(now)
         elif self.state == BACK:
             self._walk_back(now)
+        elif self.state == PROBE:
+            self._look(now)
+
+    def _start_probe(self, data, now):
+        """The answer "look for connection". False: not one, or a broken one."""
+        if not self.walk_back or len(data) != PROBE_CMD.size:
+            return False
+        magic, vx, vy, yaw, seconds = PROBE_CMD.unpack(data)
+        if magic != PROBE_MAGIC or not all(math.isfinite(v) for v in (vx, vy, yaw, seconds)) or seconds <= 0:
+            return False
+        speeds = tuple(max(-self.limits[c], min(self.limits[c], v)) for c, v in ((VX, vx), (VY, vy), (YAW, yaw)))
+        if not any(speeds):
+            return False
+        seconds = min(seconds, self.probe_max_s)
+        log("looking for connection for %.1f s at" % seconds, speeds)
+        self.state = PROBE
+        self.probe = speeds
+        self.probe_until = now + seconds
+        self.probe_lost = False
+        self.probe_samples = 0
+        self.stepped_at = None
+        return True
+
+    def _look(self, now):
+        if not self.probe_lost and now - self.heard_at > self.timeout_s:
+            self.probe_lost = True
+            self.arrivals.clear()
+        if now >= self.probe_until - 1e-6:
+            if self.probe_lost:
+                self.stop("no link where the robot looked: walking back")
+                self._lose_the_link(now, self.probe_samples)
+            else:
+                self.stop("the time to look is up, the link never went")
+                self.state = DRIVE
+        elif self.stepped_at is None or now - self.stepped_at >= RECORD_STEP_S - 1e-6:
+            self._drive(*self.probe)
+            self.record.append(self.probe)
+            self.probe_samples += 1
 
     def _lose_the_link(self, now, samples):
         self.state = BACK
@@ -270,9 +324,14 @@ def main(argv=None):
     p.add_argument("--max-vx", type=float, default=0.6, help="m/s, forward and back")
     p.add_argument("--max-vy", type=float, default=0.3, help="m/s, sideways")
     p.add_argument("--max-yaw", type=float, default=1.0, help="rad/s")
+    p.add_argument("--walk-back", action="store_true", help="after a lost link, walk back the way the robot came until the link returns")
+    p.add_argument("--record-s", type=float, default=10.0, help="how much movement to remember: the most the robot ever walks back")
+    p.add_argument("--pause-ms", type=int, default=2000, help="silence after the stop before the walk back starts")
+    p.add_argument("--probe-max-s", type=float, default=10.0, help="the longest 'look for connection' the watchdog accepts")
     a = p.parse_args(argv)
 
-    dog = Watchdog(host_port(a.listen), host_port(a.controller), a.timeout_ms / 1000.0, (a.max_vx, a.max_vy, a.max_yaw))
+    dog = Watchdog(host_port(a.listen), host_port(a.controller), a.timeout_ms / 1000.0, (a.max_vx, a.max_vy, a.max_yaw),
+                   walk_back=a.walk_back, record_s=a.record_s, pause_s=a.pause_ms / 1000.0, probe_max_s=min(a.probe_max_s, a.record_s))
     running = [True]
 
     def finish(signum, _frame):

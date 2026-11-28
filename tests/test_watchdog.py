@@ -98,3 +98,49 @@ def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot():
         dog.send_signal(signal.SIGTERM)
         dog.wait(3)
         controller.close()
+
+
+def test_kill_9_with_walk_back_the_stop_comes_first_then_the_walk_back():
+    """The laptop dies: the watchdog cannot tell that from a dead spot. Stop first, wait, then walk back."""
+    controller = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    controller.bind(("127.0.0.1", 0))
+    controller.settimeout(0.05)
+    relay_port, page_port = free_port(), free_port(socket.SOCK_STREAM)
+    dog = subprocess.Popen([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"),
+                            "--listen", f"127.0.0.1:{relay_port}", "--controller", f"127.0.0.1:{controller.getsockname()[1]}",
+                            "--timeout-ms", "500", "--walk-back", "--pause-ms", "300"])  # fmt: skip
+    bot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay_port}",
+                            "--port", str(page_port), "--no-video"], env={**os.environ, "PYTHONUNBUFFERED": "1"})  # fmt: skip
+    stop = wd.stop_frames()
+    try:
+        for _ in range(100):
+            try:
+                ws = ws_client.connect(f"ws://127.0.0.1:{page_port}/ws/drive", legacy=True)
+                break
+            except OSError:
+                time.sleep(0.1)
+        assert json.loads(ws.recv())["t"] == "hello"
+        for _ in range(5):
+            ws.send(json.dumps({"t": "cmd", "vx": 0.5, "vy": 0, "yaw": 0}))
+            time.sleep(0.1)
+        bot.send_signal(signal.SIGKILL)
+        killed = time.monotonic()
+        got = []  # (when, frame)
+        while time.monotonic() - killed < 4.0:
+            try:
+                got.append((time.monotonic(), controller.recv(64)))
+            except TimeoutError:
+                continue
+        frames = [f for _, f in got]
+        back = wd.VELOCITY.pack(wd.VX, 8, 1, -0.15)
+        first_stop = next(i for i in range(len(frames)) if frames[i:i + len(stop)] == stop)
+        first_back = frames.index(back)
+        assert got[first_stop + len(stop) - 1][0] - killed < 0.8  # the stop first, as without --walk-back
+        assert first_back > first_stop
+        assert got[first_back][0] - got[first_stop + len(stop) - 1][0] >= 0.25  # nothing during the pause
+        assert frames[-len(stop):] == stop  # and it ends standing
+    finally:
+        bot.kill()
+        dog.send_signal(signal.SIGTERM)
+        dog.wait(3)
+        controller.close()

@@ -276,5 +276,71 @@ class WalkBackTest(Rig):
         self.assertEqual(self.dog.client, ("10.0.0.3", 6000))
 
 
+def probe(vx=0.0, vy=0.0, yaw=0.0, seconds=2.0):
+    return wd.PROBE_CMD.pack(b"MBWDprob", vx, vy, yaw, seconds)
+
+
+class ProbeTest(Rig):
+    def wait_for_an_answer(self):
+        self.walk(1.0, vx=0.2)
+        self.silence(2.0)
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.WAIT)
+        self.out()
+
+    def test_no_link_at_the_end_it_comes_back(self):
+        self.wait_for_an_answer()
+        self.step(probe(vx=0.2, seconds=2.0))
+        self.silence(2.0)
+        fwd = triples(self.out())
+        self.assertEqual(set(fwd), {(0.2, 0.0, 0.0), (0.0, 0.0, 0.0)})  # the walk, then the stop
+        self.silence(4.0)
+        back = [t for t in triples(self.out()) if t != (0.0, 0.0, 0.0)]
+        self.assertEqual(set(back), {(-0.2, 0.0, 0.0)})
+        self.assertEqual(len(back), len([t for t in fwd if t != (0.0, 0.0, 0.0)]))
+        self.assertTrue(19 <= len(back) <= 21)
+        self.assertEqual(self.dog.state, wd.WAIT)
+
+    def test_finding_the_link_ends_it(self):
+        self.wait_for_an_answer()
+        self.step(probe(vx=0.2, seconds=5.0))
+        self.silence(1.0)
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.DRIVE)
+        self.assertEqual(self.out()[-len(wd.stop_frames()):], wd.stop_frames())
+
+    def test_time_up_with_the_link_never_lost(self):
+        self.wait_for_an_answer()
+        self.step(probe(vx=0.2, seconds=1.0))
+        self.pings(15)
+        self.assertEqual(self.dog.state, wd.DRIVE)
+        self.silence(3.0)
+        self.assertEqual([t for t in triples(self.out()) if t[0] < 0], [], "no walk back")
+
+    def test_the_person_takes_over(self):
+        self.wait_for_an_answer()
+        self.step(probe(vx=0.2, seconds=5.0))
+        self.out()
+        self.walk(0.1, yaw=0.3)
+        self.assertEqual(self.dog.state, wd.DRIVE)
+        self.assertEqual(triples(self.out())[-1], (0.0, 0.0, 0.3))
+
+    def test_clamped(self):
+        self.wait_for_an_answer()
+        self.step(probe(vx=5.0, seconds=60.0))
+        self.assertEqual(triples(self.out())[0], (0.6, 0.0, 0.0))
+        self.silence(11.0)
+        self.assertNotEqual(self.dog.state, wd.PROBE)
+
+    def test_broken_or_out_of_place_is_dropped(self):
+        self.step(probe(vx=0.2))  # in DRIVE
+        self.assertEqual(self.out(), [])
+        self.wait_for_an_answer()
+        for bad in (probe(vx=float("nan")), probe(), probe(vx=0.2, seconds=0.0), probe(vx=0.2, seconds=-1.0)):
+            self.step(bad)
+        self.assertEqual(self.out(), [])
+        self.assertEqual(self.dog.state, wd.WAIT)
+
+
 if __name__ == "__main__":
     unittest.main()
