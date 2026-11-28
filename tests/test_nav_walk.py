@@ -340,3 +340,72 @@ def test_the_bench_walks_the_stand_in_through_the_routes(tmp_path):
     d = results["diverge"]
     assert d["outcome"] == "lost pose" and d["reason"].startswith("the phone and the odometry disagree by") and d["moved_after_the_end_m"] < 0.02
     assert results["off"]["outcome"] == "refused" and "--allow-walk" in results["off"]["reason"]
+
+
+# --- a new map from the phone, another saved place ----------------------------------------
+
+
+def test_after_a_scan_a_new_map_refuses_plan_and_start_and_stops_a_walk(tmp_path):
+    """phonescan.py makes a new map while medbot runs and places the phone on it. The walk's floor and the
+    panel are still the old map's: the walk must not plan on one frame with poses in another."""
+    from medbot import phonescan
+    from test_twin_proof import house, write_map
+
+    old = write_map(tmp_path, house(), "old")
+    current = phonescan.CurrentMap()  # as __main__ wires it: walk.map_now = lambda: scan.current.file
+    w, clock, log = a_walk()
+    w.map_file, w.map_now = old, lambda: current.file
+    assert w.why_off() is None and plan(w, 3.0, 2.0)["id"] == 1  # no scan yet: the --map one is in use
+
+    new = write_map(tmp_path, house(), "new")
+    current.use(new)
+    says = f"a new map came from the phone: restart medbot with --map {new}"
+    assert w.why_off() == says and w.snapshot()["why_off"] == says
+    with pytest.raises(wk.Refused, match="a new map came from the phone"):
+        w.start(1, object())
+    with pytest.raises(wk.Refused, match="a new map came from the phone"):
+        plan(w, 3.0, 2.0)
+    assert log[-1][0] == "walk.refused"
+    walking(w, clock, None)
+    w.owner_heard = 1e9
+    assert w.check() == (says, Outcome.LOST_POSE)
+
+    # Restarted with --map of the new map: the same file is not a new map.
+    w.map_file = new
+    assert w.why_off() is None and w.check() is None
+
+
+def test_a_pose_in_another_saved_place_than_the_map_refuses_and_stops():
+    from types import SimpleNamespace
+
+    here, there = "3f2504e0-4f89-41d3-9a0c-0305e82c3301", "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+    w, clock, _ = a_walk()
+    w.map_place = here
+    w.phone = SimpleNamespace(tracker=SimpleNamespace(pose=SimpleNamespace(place=here)))
+    assert plan(w, 3.0, 2.0)["id"] == 1
+    w.phone.tracker.pose.place = None  # a pose that names no place: the tracker decides, as before
+    assert w.other_place() is None
+    w.phone.tracker.pose.place = there
+    with pytest.raises(wk.Refused, match=r"another saved place \(9b1deb4d\) than the map the walk plans on \(3f2504e0\)"):
+        plan(w, 3.0, 2.0)
+    w.phone.tracker.pose.place = here
+    plan(w, 3.0, 2.0)
+    w.phone.tracker.pose.place = there
+    with pytest.raises(wk.Refused, match="another saved place"):
+        w.start(2, object())
+    walking(w, clock, None)
+    w.owner_heard = 1e9
+    why, outcome = w.check()
+    assert "another saved place" in why and outcome == Outcome.LOST_POSE
+
+
+def test_medbot_gives_the_walk_its_map_and_the_maps_saved_place(tmp_path):
+    from test_twin_proof import house, write_map
+
+    place = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
+    yml = write_map(tmp_path, house())
+    yml.write_text(yml.read_text() + f"medbot_place:\n  frame: arkit_world\n  saved_place: true\n  place: {place}\n")
+    link = Lite3Link("127.0.0.1", 9, auto_mode=True)
+    app = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=yml, data_dir=tmp_path / "m", walk_rules=wk.WalkRules(allowed=True))
+    w = app.state.walk
+    assert w.map_file == yml and w.map_place == place and w.map_now is None

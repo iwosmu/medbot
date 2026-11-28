@@ -437,3 +437,23 @@ def test_the_apps_scan_wire_and_medbots_agree(tmp_path):
         "nil",
         "nil",
     ]
+
+
+async def test_after_a_scan_a_real_walk_refuses_until_medbot_restarts_with_the_new_map(tmp_path, room_scan):
+    """The phone's poses are in the new map's frame after a scan; the walk's floor is the --map one. Wired as __main__ wires it."""
+    import numpy as np
+
+    from medbot.nav.floor import FloorMap
+    from medbot.nav.walk import RealWalk, WalkRules
+
+    async with Rig(tmp_path) as rig:
+        floor = FloorMap(np.ones((80, 120), dtype=bool), np.zeros((80, 120), dtype=bool), 0.05, (0.0, 0.0), "old")
+        walk = RealWalk(None, floor, rig.phone, None, WalkRules(allowed=True), map_file=tmp_path / "maps" / "old.yaml")
+        walk.map_now = lambda: rig.scan.current.file
+        assert walk.why_off() is None
+        rig.heard()
+        said = await send(rig.port, header(room_scan), room_scan)
+        assert said[-1]["t"] == "done", said
+        new = tmp_path / "maps" / f"{said[-1]['map']['name']}.yaml"
+        assert walk.why_off() == f"a new map came from the phone: restart medbot with --map {new}"
+        await idle(rig)

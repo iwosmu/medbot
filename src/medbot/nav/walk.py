@@ -29,6 +29,11 @@ slows and stops it):
     When it is placed at the start, the walk stops when the two are more than --walk-gap-m
     apart (default 0.5 m), when one of them says the robot walked less than half of what the
     other says over the last metre, or when the odometry stops being fresh and placed.
+  * The walk plans on the map medbot started with (--map). When a new map comes from the
+    phone's scan (phonescan.py), the phone's poses are in the new map's frame while the panel
+    still shows the old one: no plan, no start, and a walk under way stops, until medbot is
+    restarted with --map of the new map. A walk also refuses and stops when the phone's pose
+    names another saved place than that map's medbot_place.
   * Every plan, refusal, start and end goes to the mission log with "source": "real".
 
 Nothing here was tried on the robot. The bench (python -m medbot.nav.bench_walk) walks the
@@ -41,6 +46,8 @@ import asyncio
 import math
 import time
 from collections import deque
+from collections.abc import Callable
+from pathlib import Path
 from dataclasses import dataclass, field
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -171,8 +178,13 @@ class RealWalk:
 
     def __init__(self, driver: Driver, floor: FloorMap | None, phone=None, odom=None, rules: WalkRules = WalkRules(), *,
                  emit=lambda kind, data: None, mount: PhoneMount = PhoneMount(), planner: GridPlanner | None = None,
-                 floor_why: str | None = None, clock=time.monotonic) -> None:  # fmt: skip
+                 floor_why: str | None = None, clock=time.monotonic, map_file: Path | None = None,
+                 map_place: str | None = None, map_now: Callable[[], Path | None] | None = None) -> None:  # fmt: skip
         self.driver, self.floor, self.odom, self.rules, self.emit, self.clock = driver, floor, odom, rules, emit, clock
+        self.phone = phone
+        # The map the floor was built from, its saved place's id (its medbot_place), and the map in
+        # use now (phonescan's newest, or None while no scan came): see new_map() and other_place().
+        self.map_file, self.map_place, self.map_now = map_file, map_place, map_now
         self.source = PlacedPhone(phone, mount) if phone is not None else None
         self.planner = planner or GridPlanner()
         self.floor_why = floor_why
@@ -197,13 +209,33 @@ class RealWalk:
             return self.floor_why or "no map: start medbot with --map"
         if self.source is None:
             return "no phone: start medbot with --phone-pose (a real walk follows the phone placed on the map)"
-        return None
+        return self.new_map()
+
+    def new_map(self) -> str | None:
+        """Why not, when the map in use now is not the one the floor was built from: after a phone scan
+        the phone is placed on the new map, and the floor (and the panel) are still the old one's."""
+        now = self.map_now() if self.map_now is not None else None
+        if now is None or (self.map_file is not None and Path(now).resolve() == Path(self.map_file).resolve()):
+            return None
+        return f"a new map came from the phone: restart medbot with --map {now}"
+
+    def other_place(self) -> str | None:
+        """Why not, when the phone's newest pose names another saved place than the map's."""
+        pose = getattr(getattr(self.phone, "tracker", None), "pose", None)
+        place = getattr(pose, "place", None)
+        if not self.map_place or not place or place == self.map_place:
+            return None
+        return (f"the phone is in another saved place ({place[:8]}) than the map the walk plans on ({self.map_place[:8]}): "
+                "load this map's place in the app, or restart medbot with the map of the place the phone is in")  # fmt: skip
 
     def pose_now(self) -> Pose2D:
         """The robot's place on the map from the phone, or Refused with why not."""
         sample = self.source.latest()
         if sample is None:
             raise Refused(self.source.why_not or "no pose from the phone")
+        place = self.other_place()
+        if place:
+            raise Refused(place)
         age = self.clock() - sample.at
         if age > self.source.max_age_s:
             raise Refused(f"the phone's pose is {age:.1f} s old")
@@ -344,6 +376,9 @@ class RealWalk:
     def check(self) -> tuple[str, Outcome] | None:
         """The checks the follower cannot make. A reason to stop, or None."""
         now = self.clock()
+        moved = self.new_map() or self.other_place()
+        if moved:
+            return moved, Outcome.LOST_POSE
         if now - self.owner_heard > self.rules.owner_quiet_s:
             return f"the page that started the walk said nothing for {self.rules.owner_quiet_s:.0f} s", Outcome.CANCELLED
         sample = self.source.latest()
