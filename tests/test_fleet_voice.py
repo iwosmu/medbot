@@ -54,6 +54,7 @@ def test_voice_interprets_workspace_and_verified_simulation_without_acting(
         assert client.post(base, json=turn | {"role": "Volunteer"}).status_code == 403
         assert not calls
         assert client.post(base, json=turn).json() == {"intent": "tab:events"}
+        assert not {"interview","approach","tab:encounter","question:help"} & calls[-1]["choices"].keys()
         assert not any(k.startswith("motion:") for k in calls[-1]["choices"])
         assert "site:cerber-03" in calls[-1]["choices"]
         enrolled_medic.connect(client, "cerber-02")
@@ -99,6 +100,7 @@ def test_workspace_microphone_needs_session_and_consent_without_robot_access(
         enrolled_medic.login(client)
         assert client.post(base, content=b"fake").status_code in {400, 403}
         assert not calls
-        response = client.post(base + "?drill_consent=true", content=b"fake")
+        audio = bytes(96_000)  # Two seconds of 24 kHz mono PCM exceeds the generic HTTP body limit.
+        response = client.post(base + "?drill_consent=true", content=audio)
         assert response.status_code == expected
-        assert calls == ([b"fake"] if expected == 200 else [])
+        assert calls == ([audio] if expected == 200 else [])

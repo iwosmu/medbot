@@ -45,6 +45,30 @@ ORDER BY captured_at, source_session, source_seq
 
 ## Configure and verify ClickHouse
 
+### Set up from a Cloud admin key
+
+On a Mac, download the key export to `~/Downloads/clickhouse-api-key-admin.txt` and open **Connect MedBot ClickHouse.command** in the checkout. From any supported project terminal you can also run:
+
+```sh
+python3 scripts/check_fleet_clickhouse.py --admin-key "$HOME/Downloads/clickhouse-api-key-admin.txt"
+```
+
+The helper lists Cloud organizations and existing services using HTTPS. It selects a service named `medbot` or the only service available. If there are multiple choices, specify `--service <id>` and, if needed, `--organization <id>`. An organization without a service must first create one in ClickHouse Cloud, where the team can choose its credit or billing settings.
+
+On the selected service, setup creates `medbot.medbot_fleet_events` and a dedicated SQL user. The gateway receives only `SELECT` and `INSERT` on that table. Setup uses ClickHouse's official CLI to run SQL with the admin key. The CLI can bind that key to the selected service's Query API if needed. Existing endpoint roles and IP restrictions apply. The helper uses an installed `clickhousectl` or temporarily downloads version 0.6.0 and verifies its release checksum. Its resumable SQL login is kept in an owner-only, Git-ignored file. The application receives that login in its private `.env` only after the exporter inserts and reads back a setup event over the service's direct HTTPS endpoint. The direct endpoint must allow the gateway's IP. [ClickHouse Query API and permissions](https://github.com/ClickHouse/clickhousectl/blob/v0.6.0/docs/reference/query-api.md)
+
+With clickhousectl v0.6, a new Query API endpoint gets the `sql_console_admin` role. An existing endpoint keeps its roles. If it is read-only or refuses a setup statement, use an existing SQL administrator to run the same setup directly on the service:
+
+```sh
+python3 scripts/check_fleet_clickhouse.py --admin-key "$HOME/Downloads/clickhouse-api-key-admin.txt" --sql-admin default
+```
+
+Use the name of your service SQL administrator in place of `default` if appropriate. Enter the existing SQL password at the hidden prompt. This path requires privileges to create the database, table and user and to grant `SELECT` and `INSERT` on the telemetry table. Only the dedicated gateway login is saved. Both setup paths reuse the same generated login on retry. [ClickHouse database users and permissions](https://clickhouse.com/docs/products/cloud/guides/security/cloud-access-management/manage-database-users) · [Official example of granting an app table access](https://github.com/ClickHouse/examples/tree/main/applications/report-history)
+
+The [official ClickHouse MCP](https://github.com/ClickHouse/mcp-clickhouse) supports interactive schema inspection and read-only queries. For a read-only agent, use ClickHouse Cloud's OAuth MCP or a separately scoped SQL reader. MedBot sends small telemetry batches through HTTP with acknowledged async inserts so replay can resume after loss of connectivity. [Agent connectivity rule](https://github.com/ClickHouse/agent-skills/blob/main/skills/clickhouse-best-practices/rules/agent-connect-mcp.md) · [Small insert batches rule](https://github.com/ClickHouse/agent-skills/blob/main/skills/clickhouse-best-practices/rules/insert-async-small-batches.md)
+
+### Use existing SQL credentials or local Docker
+
 For ClickHouse Cloud, open your service, choose **Connect → HTTPS**, and copy its HTTPS endpoint. Run this command from the MedBot checkout. Enter the endpoint, database, username and hidden password. [ClickHouse connection guide](https://clickhouse.com/docs/integrations/language-clients/python/index#basic-usage)
 
 ```sh
@@ -58,6 +82,8 @@ python3 scripts/check_fleet_clickhouse.py --local
 ```
 
 Both options run the actual MedBot exporter against a disposable SQLite file. The verifier creates the telemetry table if configured to do so, inserts one synthetic event with robot ID `setup-check`, and reads the same event UUID back from ClickHouse. A successful verification saves the connection for the preview, which loads it on the next launch with `--services`. Use the command without flags to repeat the check against the configured service. Each check leaves one labelled test event in ClickHouse. The test does not read any existing mission history.
+
+The partner verifier performs a separate read-only query on the configured table. It counts setup and mission events ingested in the previous 24 hours. An idle Cloud service can take longer to wake, so this check retries a transient timeout or a temporary HTTP response once, with an 80-second total limit. Trial history and mission metrics still fall back to the local spool within their short dashboard deadlines. A timed-out dashboard read can start one background Cloud wakeup query before the next refresh. The exporter retains unacknowledged batches with their original event IDs.
 
 ## Optional drill clips
 
@@ -100,3 +126,12 @@ The primary station reads the robot odometry and phone pose receivers already se
 Every 250 ms the gateway checks the native receivers. A change of receiver state emits `tracking_waiting`, `tracking_unplaced`, `tracking_lying`, `tracking_limited`, `tracking_stale`, or `tracking_available`. A fresh, placed sample emits `position_estimated`, at most once per second per source during continuous tracking. `source` distinguishes `robot_odometry` and `phone_arkit`. `duration_ms` is the age since the sensor update arrived at the gateway. Robot height, phone session and device identity stay local. The robot-scoped overview exposes fresh estimates in `native_tracking`; the timeline stores coordinates only with `MEDBOT_RECORD_POSITION=1`. A stale source retains its state and age and supplies no current coordinates. File and command input may carry replayed observations; freshness refers to arrival at the gateway.
 
 The station forwards successful new incident creates, edits and deletions from its append-only incident store as `incident_created`, `incident_updated` and `incident_deleted`. The source is `incident_store` and the correlation ID is the generated tag ID. The case name, type, notes, outcome and coordinates stay in the station log. Events from older runs and digital twin motion are excluded from this feed. The native nav follower currently runs in the standalone bench. Where a follower uses a fleet-managed driver, `navigation_engaged`, `navigation_commanded`, `navigation_write_failed`, `navigation_released` and `navigation_cancelled` capture the driver token lifecycle. The normalized sticks report a successful local transport write. The offline `nav.track` tool processes recordings separately.
+
+### Evidence in the mission review
+
+`T1.operational_metrics` summarizes committed events for the selected robot and mission. `C1.operational_metrics` is computed independently from a parameterized ClickHouse query using `FINAL`. A partial archive can give different results while the gateway replays pending events. The ClickHouse response identifies whether its query succeeded. Each metric counts only observations present in its named source.
+
+- `start_to_first_robot_verification_ms` and `start_to_first_medic_approved_handoff_ms` measure elapsed gateway time from the recorded start. Approval requires a persisted `handoff_reviewed` event. Either elapsed time is null if a required event is absent or out of order.
+- `control` distinguishes joystick commands, navigation writes, rejections, drive timeouts and failed navigation writes. `simulated_map` counts accepted goals, rejected goals, arrivals and stops. Command counts alone cannot establish that a physical robot moved.
+- `position_traces` has separate entries for measured station samples, native tracking estimates and simulator samples. Each gives the sample count, the number with stored XY and the time between the first and last sample when at least two exist. `coordinate_span_xy_m` gives the numerical range along each map axis for at least two XY samples from one source and gateway session. It is null for multiple sources, insufficient samples or withheld coordinates. This span describes the recorded footprint. It cannot establish actual distance walked or continuous coverage.
+- `mission_notes_saved` counts committed notes. Saving a generated note and its `mission_note_saved` event uses one SQLite transaction. Retrying the same note creates one logical event. ClickHouse receives the event type, fixed `gemini_note` source, scoped IDs, sequence and timestamp. The note text, camera bytes and speech stay out of the event.

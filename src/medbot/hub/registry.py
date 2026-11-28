@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import inspect
 import re
+import tomllib
 from dataclasses import dataclass
 from importlib.metadata import EntryPoint, entry_points
+from pathlib import Path
 from typing import Any
 
 from .api import GROUP, Plugin, PluginContext
@@ -43,8 +45,31 @@ class Entry:
         return self.plugin is not None and self.error is None
 
 
+class _SourceBuiltin(EntryPoint):
+    """An entry from this checkout's own package manifest in a source-only preview."""
+
+
+def _distribution_name(point):
+    if isinstance(point, _SourceBuiltin):
+        return BUILTIN_DIST
+    return getattr(getattr(point, "dist", None), "name", None)
+
+
 def discover() -> list[EntryPoint]:
-    return list(entry_points(group=GROUP))
+    points = list(entry_points(group=GROUP))
+    if any(_distribution_name(point) == BUILTIN_DIST for point in points):
+        return points
+    manifest = Path(__file__).resolve().parents[3] / "pyproject.toml"
+    if manifest.is_file():
+        with manifest.open("rb") as source:
+            project = tomllib.load(source).get("project", {})
+        if project.get("name") == BUILTIN_DIST:
+            points.extend(
+                _SourceBuiltin(name, value, GROUP)
+                for name, value in project.get("entry-points", {}).get(GROUP, {}).items()
+                if value.startswith("medbot.hub.builtin.")
+            )
+    return points
 
 
 def _short(e: BaseException) -> str:
@@ -107,10 +132,9 @@ def load(points: list[EntryPoint], enabled) -> list[Entry]:
     """Import each entry point and check its manifest. enabled(name, builtin) -> bool. Never raises."""
     entries: list[Entry] = []
     names: set[str] = set()
-    dist_of = lambda ep: getattr(getattr(ep, "dist", None), "name", None)  # noqa: E731
     # Built-ins first: a plugin from elsewhere cannot take a built-in's name.
-    for ep in sorted(points, key=lambda ep: (dist_of(ep) != BUILTIN_DIST, ep.name)):
-        dist = dist_of(ep)
+    for ep in sorted(points, key=lambda ep: (_distribution_name(ep) != BUILTIN_DIST, ep.name)):
+        dist = _distribution_name(ep)
         entry = Entry(ep.name, ep.value, dist, builtin=dist == BUILTIN_DIST)
         entries.append(entry)
         entry.enabled = bool(enabled(ep.name, entry.builtin))

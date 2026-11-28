@@ -1,50 +1,101 @@
-"""Pinned public venue examples. These coordinates are fixtures, never a live GPS fix."""
+"""Registered public venues for fleet research. Their map pins are independent of odometry."""
 
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
+from .fleet_calendar import DELTA_ADDRESS, DELTA_CAMPUS, DELTA_FACTS
 from .lite3 import FullStick
+
+
+@dataclass(frozen=True)
+class PublicPlace:
+    venue: str
+    latitude: float
+    longitude: float
+    address: str
+    visitor_url: str
+    coordinate_source: str
+    point_description: str
+
+
+# The CODE campus directions link gives the public pin for the Delta address.
+# The two Berlin.de venue pages publish ADR_LOCATION in their "Show on map" link.
+DELTA = PublicPlace(
+    DELTA_CAMPUS,
+    52.4799051,
+    13.4394434,
+    DELTA_ADDRESS,
+    DELTA_FACTS,
+    "https://code.berlin/en/university/directions/",
+    "shared campus address pin",
+)
+FUTURIUM = PublicPlace(
+    "Futurium",
+    52.5241,
+    13.3743,
+    "Alexanderufer 2, 10117 Berlin",
+    "https://futurium.de/en/accessibility",
+    "https://www.berlin.de/en/tickets/search/venues/alexanderufer-2-4bbe8042-7ee3-42d1-865e-713f7a8b4b8d/",
+    "museum address pin",
+)
+TEMPELHOFER_FELD = PublicPlace(
+    "Tempelhofer Feld",
+    52.4826,
+    13.4064,
+    "Columbiadamm 124, 10965 Berlin",
+    "https://www.tempelhoferfeld.de/en/service-infos/plan-your-visit/",
+    "https://www.berlin.de/en/tickets/search/venues/tempelhofer-feld-haupteingang-76cda0ee-04a0-41cc-a626-68bca813c7b6/",
+    "Columbiadamm public entrance pin",
+)
+PUBLIC_PLACES = (DELTA, FUTURIUM, TEMPELHOFER_FELD)
 
 
 @dataclass(frozen=True)
 class Site:
     robot_id: str
     name: str
-    location: str
-    latitude: float
-    longitude: float
+    place: PublicPlace
     scene: str
     simulated: bool
 
+    @property
+    def location(self):
+        return self.place.venue
+
+    @property
+    def latitude(self):
+        return self.place.latitude
+
+    @property
+    def longitude(self):
+        return self.place.longitude
+
     def public(self):
-        return {**asdict(self), "location_source": "Demo coordinates", "city": "Berlin"}
+        return {
+            "robot_id": self.robot_id,
+            "name": self.name,
+            "location": self.location,
+            "latitude": self.latitude,
+            "longitude": self.longitude,
+            "simulated": self.simulated,
+            "scene": self.scene,
+            "location_source": "Registered campus pin"
+            if self.place is DELTA
+            else "Registered public venue pin",
+            "city": "Berlin",
+            "public_address": self.place.address,
+            "visitor_url": self.place.visitor_url,
+            "coordinate_source": self.place.coordinate_source,
+        }
 
 
 SITES = {
     site.robot_id: site
     for site in (
-        Site(
-            "cerber", "Cerber 01", "Tempelhofer Feld", 52.473, 13.403, "overview", False
-        ),
-        Site(
-            "cerber-02",
-            "Cerber 02",
-            "Lustgarten",
-            52.519,
-            13.399,
-            "east-corridor",
-            True,
-        ),
-        Site(
-            "cerber-03",
-            "Cerber 03",
-            "Park am Gleisdreieck",
-            52.499,
-            13.375,
-            "south-corridor",
-            True,
-        ),
+        Site("cerber", "Cerber 01", DELTA, "overview", False),
+        Site("cerber-02", "Cerber 02", FUTURIUM, "east-corridor", True),
+        Site("cerber-03", "Cerber 03", TEMPELHOFER_FELD, "south-corridor", True),
     )
 }
 

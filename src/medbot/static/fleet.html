@@ -49,7 +49,19 @@
             </div>
             <span id="scene-name"></span>
           </div>
-          <fleet-scene id="scene"></fleet-scene>
+          <div class="map-stage">
+            <fleet-scene id="scene"></fleet-scene>
+            <section id="camera-dock" aria-label="Robot camera" hidden>
+              <div class="camera-tools">
+                <button type="button" id="camera-open" hidden>Open station camera</button>
+                <button type="button" id="camera-file" hidden>Open local video</button>
+                <input type="file" id="camera-recording" accept="video/*" hidden />
+                <button type="button" id="camera-close" hidden>Close camera</button>
+              </div>
+              <div id="camera-screen"></div>
+              <small id="camera-status" role="status"></small>
+            </section>
+          </div>
           <div class="scene-footer">
             <div>
               <strong id="coordinates"></strong
@@ -75,7 +87,6 @@
           >
             Control
           </button>
-          <button type="button" role="tab" aria-selected="false" aria-controls="encounter" id="tab-encounter" tabindex="-1">Patient drill</button>
           <button
             type="button"
             role="tab"
@@ -104,7 +115,7 @@
             id="tab-voice"
             tabindex="-1"
           >
-            Voice drill
+            Voice commands
           </button>
           <button
             type="button"
@@ -144,7 +155,8 @@
               </form>
               <div id="granted" hidden>
                 <button type="button" class="action" id="map-stop" hidden>Stop simulated walk</button>
-                <a class="action" href="/console" id="console-link">Open robot console ↗</a
+                <a class="action" href="/panel?site=cerber&amp;view=station" id="call-link" hidden>Camera and patient call ↗</a>
+                <a class="action" href="/console" id="console-link">Open drive console ↗</a
                 ><button type="button" class="action" id="sim-connect" hidden>
                   Connect simulator controls
                 </button>
@@ -183,15 +195,32 @@
             <div>
               <p class="overline">Tavily</p>
               <h2>Public venue references</h2>
-              <p>
-                Official visitor maps, organizer calendars for today in Berlin and recent public notices for
-                <strong class="where">the selected site</strong>. Open the organizer’s listing to check the scheduled event date and location.
-              </p>
+              <p>Look up visitor access, organizer schedules and recent public notices near the selected mission location.</p>
             </div>
-            <button id="lookup" class="action">Refresh sources</button>
           </div>
+          <div class="form-stack">
+            <label for="venue-mode">Location to research</label>
+            <select id="venue-mode">
+              <option value="default">Current station fix or assigned pin</option>
+              <option value="manual_pin">Enter public coordinates</option>
+            </select>
+            <div id="venue-inputs" hidden>
+              <label for="venue-lat">Latitude<input id="venue-lat" type="number" min="-90" max="90" step="any" inputmode="decimal" /></label>
+              <label for="venue-lon">Longitude<input id="venue-lon" type="number" min="-180" max="180" step="any" inputmode="decimal" /></label>
+            </div>
+            <button id="venue-reset" type="button" hidden>Clear coordinates and use station location</button>
+            <p id="venue-location" class="coordinate-readout" aria-live="polite"></p>
+            <label class="check"><input id="venue-consent" type="checkbox" /><span>Share this public location with the external lookup services and Tavily to research it for this mission.</span></label>
+            <button id="lookup" type="button" class="action" disabled>Research this location</button>
+          </div>
+          <a id="venue-visitor" target="_blank" rel="noopener noreferrer" hidden>Assigned venue visitor guide</a>
           <p class="notice" id="research-status" role="status"></p>
-          <small id="research-time"></small>
+          <section class="shared-handoff" aria-labelledby="research-heading">
+            <h3 id="research-heading">Saved mission research</h3>
+            <p id="research-context"></p>
+            <div id="research-summary"></div>
+            <small id="research-time"></small>
+          </section>
           <section id="venue-schedule" class="shared-handoff" aria-label="Dated organizer schedule" hidden></section>
           <ol id="sources" class="sources"></ol>
         </section>
@@ -200,7 +229,7 @@
             <div>
               <p class="overline">Gemini</p>
               <h2>Logistics handoff</h2>
-              <p>Combine recent mission events and venue references with a staged observation.</p>
+              <p>Combine the mission log and published venue information with your observations.</p>
             </div>
           </div>
           <article class="shared-handoff" aria-labelledby="approved-title">
@@ -209,20 +238,26 @@
             <div id="approved-result"></div>
           </article>
           <form id="brief-form" class="form-stack">
-            <label for="observation">Exercise observation <small>(optional)</small></label
+            <label for="observation">Medic observation <small>(optional)</small></label
             ><textarea
               id="observation"
               rows="2"
               maxlength="400"
-              placeholder="What did you observe in this exercise?"
+              placeholder="Describe a landmark, access condition or equipment need you observed."
             ></textarea>
             <label for="frame"
-              >Staged scene photo <small>(actor, mannequin or equipment · JPEG up to 1 MB)</small></label
-            ><input id="frame" type="file" accept="image/jpeg" />
+              >Scene photo <small>(optional · JPEG up to 1 MB)</small></label
+            ><input id="frame" type="file" accept="image/jpeg" disabled aria-describedby="frame-access" />
+            <small id="frame-access">Verify this robot to attach a scene photo.</small>
+            <button type="button" id="capture-frame" hidden>Use current video frame</button>
+            <figure id="frame-selection" hidden>
+              <img id="selected-frame" alt="Selected frame for the medic handoff" />
+              <figcaption id="frame-origin"></figcaption>
+              <button type="button" id="discard-frame">Remove frame</button>
+            </figure>
             <label class="check"
               ><input type="checkbox" id="brief-consent" required /><span
-                >I agree to send these exercise inputs to Gemini. They contain no patient
-                information.</span
+                >Share the selected evidence with Gemini. The notes and image contain no identifying patient information.</span
               ></label
             >
             <button class="action" id="build-brief">Generate handoff</button>
@@ -232,67 +267,54 @@
           <button id="approve-brief" type="button" class="action" hidden>
             Approve for this mission
           </button>
-        </section>
-        <section id="encounter" class="panel" role="tabpanel" aria-labelledby="tab-encounter" hidden>
-          <div class="section-head">
-            <div><p class="overline">Simulation</p><h2>Patient encounters</h2></div>
-            <button type="button" id="drill-unlock">Verify this robot</button>
-          </div>
-          <p id="drill-scope">Verify a simulated robot to see the people in its training scene.</p>
-          <div id="drill-work" hidden>
-            <div class="drill-grid">
-              <div class="form-stack">
-                <label for="drill-person">Person in this scene</label>
-                <select id="drill-person"></select>
-                <p id="drill-distance"></p>
-                <label class="check"><input type="checkbox" id="drill-audio" /><span>Speak the exercise questions and answers through Gradium.</span></label>
-                <label class="check"><input type="checkbox" id="drill-consent" /><span>Share the simulated camera recording and fictional dialogue with Gemini for this drill.</span></label>
-                <div class="voice-actions">
-                  <button type="button" class="action" id="drill-start">Approach and interview</button>
-                  <button type="button" id="drill-cancel" hidden>Cancel interview</button>
+          <section id="mission-notebook" class="shared-handoff" aria-labelledby="notebook-title">
+            <h3 id="notebook-title">Mission notebook</h3>
+            <p id="notebook-locked">Verify this robot to open its mission notes.</p>
+            <div id="notebook-work" hidden>
+              <fieldset id="notebook-inputs" class="form-stack" disabled>
+                <legend class="sr-only">Gemini mission note</legend>
+                <label for="note-objective">Mission objective</label>
+                <input id="note-objective" type="text" maxlength="240" placeholder="What does the team want to achieve?" />
+                <div id="note-call" hidden>
+                  <button type="button" id="note-load-turns">Read latest finalized call turns</button>
+                  <div id="note-turn-picker" hidden>
+                    <label for="note-turn">Choose a turn from the station call</label>
+                    <select id="note-turn"></select>
+                    <button type="button" id="note-use-turn">Replace conversation draft with this turn</button>
+                  </div>
                 </div>
-              </div>
-              <figure class="drill-camera">
-                <canvas id="drill-camera" width="640" height="360" aria-label="Simulated robot camera aimed at the selected exercise participant"></canvas>
-                <figcaption id="drill-camera-label">Simulated robot camera</figcaption>
-              </figure>
+                <label for="note-conversation">Outcome of your conversation</label>
+                <textarea id="note-conversation" rows="2" maxlength="400" placeholder="Record what the person or team confirmed. Omit identifying details."></textarea>
+                <label class="check"><input type="checkbox" id="note-frame" disabled /><span id="note-frame-label">Attach a frame selected above to the next note</span></label>
+                <label class="check"><input type="checkbox" id="note-consent" /><span>Share the selected non-identifying evidence with Gemini for mission notes.</span></label>
+                <button type="button" class="action" id="note-save" disabled>Save a mission note</button>
+                <label class="check"><input type="checkbox" id="note-periodic" disabled /><span>Generate a note about every two minutes while I’m viewing this robot’s workspace.</span></label>
+                <small>Automatic notes use saved conversation outcomes, venue research and telemetry. Save your written changes to include them.</small>
+              </fieldset>
+              <p id="note-status" class="notice" role="status"></p>
+              <small id="note-count"></small>
+              <ol id="mission-notes" aria-label="Saved mission notes"></ol>
             </div>
-            <p class="notice" id="drill-status" role="status"></p>
-            <h3>Conversation</h3><div id="drill-turns"></div>
-            <h3>Medic review</h3><div id="drill-report" aria-live="polite"></div>
-            <div class="voice-actions">
-              <button type="button" id="drill-generate">Generate camera report</button>
-              <button type="button" id="drill-crew" hidden>Request an exercise crew</button>
-              <button type="button" id="drill-observe" hidden>Continue observation</button>
-            </div>
-            <section id="after-action" class="shared-handoff">
-              <h3>After-action review</h3>
-              <p>Finish this robot’s drill to have Gemini review the recorded mission and suggest improvements for the next run.</p>
-              <button type="button" id="drill-finish">Finish drill and generate review</button>
-              <div id="drill-after-result"></div>
-              <details id="drill-history" hidden><summary>Previous exercises</summary><div id="drill-history-list"></div></details>
-            </section>
-          </div>
+          </section>
         </section>
         <section id="voice" class="panel" role="tabpanel" aria-labelledby="tab-voice" hidden>
           <p class="overline">Gradium · Gemini</p>
           <h2>Talk to the workspace</h2>
           <p>
-            Speak or type one request. Review movement and patient questions before applying them.
+            Speak or type one workspace command. Confirm any proposed movement in the simulator.
           </p>
           <button id="voice-access" type="button" class="plain">Verify robot access</button>
           <fieldset id="voice-inputs" class="form-stack" disabled>
-            <legend class="sr-only">Exercise speech</legend>
-            <label for="role">Exercise role</label
+            <legend class="sr-only">Voice commands</legend>
+            <label for="role">Operator role</label
             ><select id="role">
               <option>Medic</option>
               <option>Volunteer</option>
-              <option>Patient actor</option>
             </select>
             <p id="role-help"></p>
             <label class="check"
               ><input type="checkbox" id="voice-consent" /><span
-                >Everyone speaking agrees to send this exercise audio and read-backs to Gradium, and command text to Gemini for interpretation.</span
+                >Share my command audio with Gradium and command text with Gemini for interpretation.</span
               ></label
             >
             <button type="button" id="capture" class="action" disabled>Record command</button>
@@ -304,8 +326,7 @@
               placeholder="Move the robot to the right"
             ></textarea>
             <div class="voice-actions">
-              <button type="button" id="speak" disabled>Play AI read-back</button
-              ><button type="button" id="patient-prompt" hidden>Speak audio check prompt</button
+              <button type="button" id="speak" disabled>Read command aloud</button
               ><button type="button" id="preview-intent">Interpret request</button>
             </div>
             <div id="candidate" hidden>
@@ -326,6 +347,17 @@
           <p class="mission-code">Mission ID <code id="mission-id"></code></p>
           <p id="export-status"></p>
           <ol id="event-list" class="event-list"></ol>
+          <section id="after-action" class="shared-handoff" aria-labelledby="review-title">
+            <h3 id="review-title">After-action review</h3>
+            <p id="review-scope">Verify this robot to review its mission.</p>
+            <div id="review-work" hidden>
+              <label class="check"><input type="checkbox" id="review-consent" /><span>Share the recorded mission evidence with Gemini for review.</span></label>
+              <button type="button" id="review-finish" disabled>Finish mission and generate review</button>
+              <p id="review-status" class="notice" role="status"></p>
+              <div id="review-result"></div>
+              <details id="review-history" hidden><summary>Previous missions</summary><div id="review-history-list"></div></details>
+            </div>
+          </section>
           <h3 class="trials-title" id="trials-heading">Recent trials</h3>
           <p class="notice" id="trials-status" role="status"></p>
           <div id="trials-list" role="region" aria-labelledby="trials-heading" tabindex="0"></div>

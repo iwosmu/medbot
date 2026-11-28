@@ -59,9 +59,10 @@ class FakeClient:
         class Models:
             def generate_content(self, **kwargs):
                 outer.calls.append(kwargs)
-                if isinstance(outer.result, BaseException):
-                    raise outer.result
-                return outer.result
+                result = outer.result.pop(0) if isinstance(outer.result, list) else outer.result
+                if isinstance(result, BaseException):
+                    raise result
+                return result
 
             def list(self, **kwargs):
                 if isinstance(outer.listed, BaseException):
@@ -198,6 +199,26 @@ def api_error(code: int, status: str, message: str):
     return cls(code, {"error": {"code": code, "status": status, "message": message}})
 
 
+@pytest.mark.parametrize(("code", "status"), [(404, "NOT_FOUND"), (503, "UNAVAILABLE")])
+def test_default_falls_back_once_and_records_working_model(env, evidence, code, status):
+    ok = response(json.dumps(answer()))
+    provider, client = provider_with(env, [api_error(code, status, "model unavailable"), ok, ok])
+    report = assess(evidence, None, provider)
+    assert report.model.name == provider.model == gemini.FALLBACK_MODEL
+    assert ask(provider)
+    assert [c["model"] for c in client.calls] == [gemini.DEFAULT_MODEL, gemini.FALLBACK_MODEL, gemini.FALLBACK_MODEL]
+    assert client.calls[0]["contents"] == client.calls[1]["contents"]
+    assert 0 < client.calls[1]["config"].http_options.timeout <= provider.timeout_s * 1000
+
+
+@pytest.mark.parametrize("model", [gemini.DEFAULT_MODEL, gemini.FALLBACK_MODEL, "pinned-choice"])
+def test_explicit_model_preserves_the_operator_choice(env, model):
+    provider, client = provider_with(env, api_error(404, "NOT_FOUND", "missing"), model=model)
+    with pytest.raises(ProviderError):
+        ask(provider)
+    assert [c["model"] for c in client.calls] == [model]
+
+
 @pytest.mark.parametrize(
     ("error", "says"),
     [
@@ -215,9 +236,11 @@ def api_error(code: int, status: str, message: str):
     ],
 )
 def test_an_error_from_the_api_the_network_or_the_sdk_becomes_a_clear_provider_error(env, error, says):
-    provider, _ = provider_with(env, error)
+    provider, client = provider_with(env, error)
     with pytest.raises(ProviderError) as e:
         ask(provider)
+    assert len(client.calls) == (2 if getattr(error, "code", None) in (404, 503) else 1)
+    assert provider.model == gemini.DEFAULT_MODEL
     assert says in str(e.value)
     assert provider.last_stats == {}
 

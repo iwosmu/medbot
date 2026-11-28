@@ -138,6 +138,14 @@ class NativeTelemetry:
                 log.exception("native telemetry read failed")
             await asyncio.sleep(POLL_S)
 
+    def use_store(self, store):
+        if store is self.store:
+            return
+        while self._read_log():
+            pass
+        self.store = store
+        _, self._seq = store.events_after(0, 0)
+
     def start(self):
         _, self._seq = self.store.events_after(
             0, 0

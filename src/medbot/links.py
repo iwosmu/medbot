@@ -31,6 +31,7 @@ import sys
 import time
 from typing import Callable
 
+from .fleet_sites import SimulatedLink
 from .lite3 import ACK_FRESH_S, Lite3Link, source_for
 
 STATES = ("up", "stale", "down", "off", "unknown")
@@ -154,6 +155,10 @@ class Links:
         self._since: dict[str, tuple[str, float]] = {}
 
     async def snapshot(self) -> dict:
+        if isinstance(self.lite3, SimulatedLink):
+            return {"at": round(self.wall(), 3), "first": None, "links": [
+                link(key, key.capitalize(), "simulation", "off", detail="Offline in the station preview.") for key in ORDER
+            ]}
         got = {
             "controller": self.controller(),
             "watchdog": self.watchdog(),

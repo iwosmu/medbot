@@ -189,6 +189,11 @@ async def verify(settings, *, transport=None, startup_seconds=15):
                         "param_event": event,
                         "param_mission": mission,
                         "wait_end_of_query": 1,
+                        **(
+                            {"select_sequential_consistency": 1}
+                            if urlsplit(url).hostname.endswith(".clickhouse.cloud")
+                            else {}
+                        ),
                     },
                     content=(
                         f"SELECT toString(event_id) AS id FROM {TABLE} FINAL "
@@ -219,7 +224,28 @@ def main():
         action="store_true",
         help="Start this project's local Docker Compose service and verify it.",
     )
+    modes.add_argument(
+        "--admin-key",
+        type=Path,
+        metavar="FILE",
+        help="Set up MedBot on an existing service using a ClickHouse Cloud key export.",
+    )
+    parser.add_argument(
+        "--service", help="Existing ClickHouse Cloud service ID or exact name."
+    )
+    parser.add_argument(
+        "--organization", help="ClickHouse Cloud organization ID or exact name."
+    )
+    parser.add_argument(
+        "--sql-admin",
+        metavar="USER",
+        help="Use this service SQL administrator for setup; its password is prompted and never saved.",
+    )
     args = parser.parse_args()
+    if (args.service or args.organization or args.sql_admin) and not args.admin_key:
+        parser.error(
+            "--service, --organization and --sql-admin are used with --admin-key"
+        )
     sys.path.insert(0, str(ROOT / "src"))
     try:
         import httpx
@@ -240,7 +266,17 @@ def main():
         ) from None
     settings = read_settings(PRIVATE)
     try:
-        if args.cloud:
+        if args.admin_key:
+            from provision_clickhouse import configure
+
+            settings = configure(
+                args.admin_key.expanduser(),
+                PRIVATE,
+                service=args.service,
+                organization=args.organization,
+                sql_admin=args.sql_admin,
+            )
+        elif args.cloud:
             settings.update(
                 CLICKHOUSE_URL=checked_url(
                     input("ClickHouse Cloud HTTPS URL from Connect → HTTPS: ").strip()
@@ -255,12 +291,14 @@ def main():
             raise ValueError(
                 "ClickHouse is not configured. Use --cloud for a Cloud service or --local for Docker Compose."
             )
-        event = asyncio.run(verify(settings, startup_seconds=60 if args.local else 15))
-        if args.cloud or args.local:
+        event = asyncio.run(
+            verify(settings, startup_seconds=60 if args.local or args.admin_key else 15)
+        )
+        if args.cloud or args.local or args.admin_key:
             save_settings(PRIVATE, settings)
     except httpx.HTTPStatusError as exc:
         raise SystemExit(
-            f"ClickHouse readback failed (HTTP {exc.response.status_code}). Check SELECT privileges."
+            f"ClickHouse setup request to {exc.request.url.host} returned HTTP {exc.response.status_code}. Check endpoint reachability and access."
         ) from None
     except (httpx.HTTPError, OSError, UnicodeError, KeyError, TypeError):
         raise SystemExit(

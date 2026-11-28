@@ -13,7 +13,8 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
+from urllib.parse import urlsplit
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 
@@ -38,6 +39,7 @@ KINDS = frozenset(
         "reference_returned",
         "handoff_ready",
         "handoff_reviewed",
+        "mission_note_saved",
         "camera_drill_captured",
         "drill_encounter_reported",
         "drill_crew_requested",
@@ -121,6 +123,89 @@ def _number(n: object) -> bool:
     return type(n) in (int, float) and -1e20 <= n <= 1e20 and math.isfinite(n)
 
 
+def _elapsed_ms(start, end):
+    if not (start and end):
+        return None
+    diff = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+    return round(diff.total_seconds() * 1000) if diff.total_seconds() >= 0 else None
+
+
+def _operational_metrics(counts, first, last, coordinates):
+    """Use the same definitions for a SQLite snapshot and one ClickHouse response."""
+
+    def since_start(kind):
+        return _elapsed_ms(first.get("mission_started"), first.get(kind))
+
+    traces = {}
+    for name, kind in (
+        ("measured", "position_observed"),
+        ("estimated", "position_estimated"),
+        ("simulated", "simulated_position"),
+    ):
+        n = counts.get(kind, 0)
+        xy, streams, span_x, span_y = coordinates.get(kind, (None, None, None, None))
+        traces[name] = {
+            "samples": n,
+            "samples_with_xy": xy if n else 0,
+            "coordinate_span_xy_m": (
+                [round(float(span_x), 3), round(float(span_y), 3)]
+                if xy is not None
+                and xy >= 2
+                and streams == 1
+                and _number(span_x)
+                and _number(span_y)
+                else None
+            ),
+            "sample_window_ms": _elapsed_ms(first.get(kind), last.get(kind))
+            if n >= 2
+            else None,
+        }
+    return {
+        "start_to_first_robot_verification_ms": since_start("robot_verified"),
+        "start_to_first_medic_approved_handoff_ms": since_start("handoff_reviewed"),
+        "control": {
+            "joystick_commands": counts.get("drive_commanded", 0),
+            "navigation_writes": counts.get("navigation_commanded", 0),
+            "drive_rejections": counts.get("drive_rejected", 0),
+            "drive_timeouts": counts.get("drive_timeout", 0),
+            "navigation_write_failures": counts.get("navigation_write_failed", 0),
+        },
+        "position_traces": traces,
+        "simulated_map": {
+            "goals_accepted": counts.get("simulated_goal", 0),
+            "goals_rejected": counts.get("simulated_goal_rejected", 0),
+            "arrivals": counts.get("simulated_arrived", 0),
+            "stops": counts.get("simulated_stopped", 0),
+        },
+        "mission_notes_saved": counts.get("mission_note_saved", 0),
+    }
+
+
+def _temporary_cloud_error(error):
+    return isinstance(error, (TimeoutError, httpx.TimeoutException)) or (
+        isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (408, 429, 502, 503, 504)
+    )
+
+
+async def read_clickhouse_when_ready(client, url, *, params, content):
+    """Allow an idle service to wake. Only SELECTs may use this bounded retry."""
+    if not content.lstrip().upper().startswith(b"SELECT "):
+        raise ValueError("The ClickHouse wakeup read must be a SELECT")
+    async with asyncio.timeout(80):
+        for attempt in range(2):
+            try:
+                response = await client.post(
+                    url, params={**params, "readonly": 1}, content=content,
+                    timeout=httpx.Timeout(38, connect=6, write=5, pool=5),
+                )
+                response.raise_for_status()
+                return response
+            except (httpx.TimeoutException, httpx.HTTPStatusError) as error:
+                if attempt or not _temporary_cloud_error(error):
+                    raise
+                await asyncio.sleep(1)
+
+
 class FleetRecorder:
     def __init__(
         self,
@@ -148,6 +233,8 @@ class FleetRecorder:
         self._live = False
         self._writer = self._uploader = None
         self._http = None
+        self._cloud_wakeup = None
+        self._next_wakeup = 0
         self._initialized = False
         self._dropped = self._exported = 0
         self._storage_error = self._upload_error = None
@@ -203,7 +290,7 @@ class FleetRecorder:
             self._http = httpx.AsyncClient(
                 auth=self._auth,
                 transport=self._transport,
-                timeout=10,
+                timeout=httpx.Timeout(40, connect=6, write=10, pool=5),
                 follow_redirects=False,
                 trust_env=False,
             )
@@ -232,6 +319,7 @@ class FleetRecorder:
         valid = (
             self._live
             and kind in KINDS
+            and kind != "mission_note_saved"  # saved atomically with its private note
             and all(_label(s) for s in (mission_id, robot_id, source))
             and (correlation_id is None or _label(correlation_id))
             and (duration_ms is None or (_number(duration_ms) and duration_ms >= 0))
@@ -300,21 +388,54 @@ class FleetRecorder:
             "upload_error": self._upload_error,
         }
 
+    def store_note_event(self, db, mission_id: str, robot_id: str, note_id: int):
+        """Called in the transaction that persists the generated note. No note content leaves it."""
+        if not (
+            _label(mission_id)
+            and _label(robot_id)
+            and type(note_id) is int
+            and note_id > 0
+        ):
+            raise ValueError("Invalid mission note telemetry identity")
+        # Multiple calls or an interrupted note revision refer to the same logical event.
+        event_id = uuid5(
+            NAMESPACE_URL, f"medbot:mission-note/{mission_id}/{robot_id}/{note_id}"
+        )
+        row = {
+            "event_id": str(event_id),
+            "mission_id": mission_id,
+            "robot_id": robot_id,
+            "source": "gemini_note",
+            "source_session": self._session,
+            "source_seq": next(self._seq),
+            "kind": "mission_note_saved",
+            "captured_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+        }
+        self._insert_rows(db, [row])
+
+    def wake_exporter(self):
+        """Call on the gateway loop after a synchronous local note transaction commits."""
+        self._wake.set()
+
+    @staticmethod
+    def _insert_rows(conn, rows):
+        conn.executemany(
+            "INSERT OR IGNORE INTO events(event_id, mission_id, captured_at, body)"
+            " VALUES (?, ?, ?, ?)",
+            [
+                (
+                    r["event_id"],
+                    r["mission_id"],
+                    r["captured_at"],
+                    json.dumps(r, separators=(",", ":")),
+                )
+                for r in rows
+            ],
+        )
+
     def _store(self, rows):
         with self._open() as conn:
-            conn.executemany(
-                "INSERT OR IGNORE INTO events(event_id, mission_id, captured_at, body)"
-                " VALUES (?, ?, ?, ?)",
-                [
-                    (
-                        r["event_id"],
-                        r["mission_id"],
-                        r["captured_at"],
-                        json.dumps(r, separators=(",", ":")),
-                    )
-                    for r in rows
-                ],
-            )
+            self._insert_rows(conn, rows)
 
     async def _write_loop(self):
         while True:
@@ -348,6 +469,24 @@ class FleetRecorder:
                 [(n,) for n, _ in rows],
             )
 
+    def _wake_cold_service(self, error):
+        if not _temporary_cloud_error(error) or not (urlsplit(self._url).hostname or "").endswith(".clickhouse.cloud"):
+            return
+        now = asyncio.get_running_loop().time()
+        if now < self._next_wakeup or (self._cloud_wakeup and not self._cloud_wakeup.done()):
+            return
+        self._next_wakeup = now + 90
+        self._cloud_wakeup = asyncio.create_task(self._warm_archive())
+
+    async def _warm_archive(self):
+        # Fast dashboard reads already fell back to the local spool. Keep one read alive for the next refresh.
+        try:
+            await read_clickhouse_when_ready(
+                self._http, self._url, params={"database": self._database}, content=b"SELECT 1"
+            )
+        except (httpx.HTTPError, TimeoutError):
+            pass
+
     async def _query(self, sql, data=b""):
         res = await self._http.post(
             self._url,
@@ -355,7 +494,7 @@ class FleetRecorder:
                 "database": self._database,
                 "query": sql,
                 "wait_end_of_query": 1,
-                "wait_for_async_insert": 1,
+                **({"async_insert": 1, "wait_for_async_insert": 1} if data else {}),
             },
             content=data,
         )
@@ -474,18 +613,34 @@ class FleetRecorder:
     def _drill_counts(self, mission_id, robot_id):
         with self._open() as conn:
             rows = conn.execute(
-                """SELECT json_extract(body, '$.kind'), COUNT(*), MIN(captured_at), MAX(captured_at),
-                   SUM(exported) FROM events WHERE mission_id=? AND json_extract(body, '$.robot_id')=?
-                   GROUP BY json_extract(body, '$.kind') ORDER BY 1""",
+                """WITH scoped AS (
+                       SELECT json_extract(body,'$.kind') AS kind, captured_at, exported,
+                           json_extract(body,'$.x') AS x, json_extract(body,'$.y') AS y,
+                           json_extract(body,'$.source') || '/' || json_extract(body,'$.source_session') AS stream
+                       FROM events WHERE mission_id=? AND json_extract(body,'$.robot_id')=?
+                   )
+                   SELECT kind, COUNT(*), MIN(captured_at), MAX(captured_at), SUM(exported),
+                       COUNT(*) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL),
+                       COUNT(DISTINCT stream) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL),
+                       MAX(x) FILTER (WHERE y IS NOT NULL) - MIN(x) FILTER (WHERE y IS NOT NULL),
+                       MAX(y) FILTER (WHERE x IS NOT NULL) - MIN(y) FILTER (WHERE x IS NOT NULL)
+                   FROM scoped GROUP BY kind ORDER BY kind""",
                 (mission_id, robot_id),
             ).fetchall()
+        counts = {kind: n for kind, n, *_ in rows}
+        first = {kind: begin for kind, _, begin, *_ in rows}
+        last = {kind: end for kind, _, _, end, *_ in rows}
+        coordinates = {r[0]: r[5:] for r in rows}
         return {
             "database": "local SQLite",
             "captured_times": "UTC",
-            "counts": {kind: n for kind, n, *_ in rows},
-            "first_seen": {kind: first for kind, _, first, _, _ in rows},
-            "last_seen": {kind: last for kind, _, _, last, _ in rows},
-            "exported_rows": sum(sent for *_, sent in rows),
+            "counts": counts,
+            "first_seen": first,
+            "last_seen": last,
+            "exported_rows": sum(r[4] for r in rows),
+            "operational_metrics": _operational_metrics(
+                counts, first, last, coordinates
+            ),
         }
 
     async def drill_metrics(self, mission_id, robot_id):
@@ -508,8 +663,14 @@ class FleetRecorder:
                         "wait_end_of_query": 1,
                     },
                     content=(
-                        f"SELECT kind, count() AS n FROM {TABLE} FINAL WHERE "
-                        "mission_id={mission:String} AND robot_id={robot:String} GROUP BY kind FORMAT JSON"
+                        "SELECT kind, count() AS n, min(captured_at) AS first_seen, max(captured_at) AS last_seen, "
+                        "countIf(isNotNull(x) AND isNotNull(y)) AS n_xy, "
+                        "uniqExactIf(tuple(source, source_session), isNotNull(x) AND isNotNull(y)) AS n_streams, "
+                        "maxIf(x, isNotNull(y)) - minIf(x, isNotNull(y)) AS span_x, "
+                        "maxIf(y, isNotNull(x)) - minIf(y, isNotNull(x)) AS span_y "
+                        f"FROM {TABLE} FINAL WHERE "
+                        "mission_id={mission:String} AND robot_id={robot:String} GROUP BY kind "
+                        "LIMIT 256 SETTINGS max_execution_time=1 FORMAT JSON"
                     ).encode(),
                 )
                 res.raise_for_status()
@@ -523,28 +684,41 @@ class FleetRecorder:
                     "database": "ClickHouse",
                     "status": "queried",
                     "counts": counts,
+                    "operational_metrics": _operational_metrics(
+                        counts,
+                        {r["kind"]: r.get("first_seen") for r in rows},
+                        {r["kind"]: r.get("last_seen") for r in rows},
+                        {
+                            r["kind"]: (
+                                int(r["n_xy"]),
+                                int(r["n_streams"]),
+                                r.get("span_x"),
+                                r.get("span_y"),
+                            )
+                            for r in rows
+                            if "n_xy" in r and "n_streams" in r
+                        },
+                    ),
                 }
-        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+            self._wake_cold_service(error)
             return ledger, {"database": "ClickHouse", "status": "query unavailable"}
 
     def _local_trials(self, robot_id, limit, archived_ids=()):
         # Also look up any archived candidates outside the local top N. A late remote
         # insert must not overwrite the gateway's complete record of its own mission.
-        restrict = ""
-        params = [robot_id]
-        if archived_ids:
-            restrict = (
-                " AND mission_id IN (" + ",".join("?" for _ in archived_ids) + ")"
-            )
-            params.extend(archived_ids)
+        # The archived ids go in as one bound JSON parameter (json_each), so the query is one literal: no SQL
+        # is built from strings (the CI semgrep check, sqlalchemy-execute-raw-query). None: no restriction.
+        archived = json.dumps([str(m) for m in archived_ids]) if archived_ids else None
         with self._open() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                f"""
+                """
                 WITH selected AS (
                     SELECT mission_id, captured_at, json_extract(body, '$.kind') AS kind,
                            json_extract(body, '$.source_session') AS source_session
-                    FROM events WHERE json_extract(body, '$.robot_id') = ? {restrict}
+                    FROM events WHERE json_extract(body, '$.robot_id') = ?
+                        AND (? IS NULL OR mission_id IN (SELECT value FROM json_each(?)))
                 )
                 SELECT mission_id, min(CASE WHEN kind = 'mission_started' THEN captured_at END) AS started_at,
                     max(captured_at) AS last_event_at, count(*) AS event_count,
@@ -560,7 +734,7 @@ class FleetRecorder:
                          ELSE 'unknown' END AS status
                 FROM selected GROUP BY mission_id ORDER BY last_event_at DESC, mission_id LIMIT ?
             """,
-                [*params, self._session, self._live, limit],
+                [robot_id, archived, archived, self._session, self._live, limit],
             ).fetchall()
         return [self._trial_row(row, robot_id, "local") for row in rows]
 
@@ -645,7 +819,8 @@ class FleetRecorder:
             KeyError,
             TypeError,
             ValueError,
-        ):
+        ) as error:
+            self._wake_cold_service(error)
             return []  # A private or unreachable archive must leave offline missions usable.
 
     async def trials(self, robot_id: str, limit: int = 10) -> list[dict]:
@@ -689,5 +864,8 @@ class FleetRecorder:
         await asyncio.gather(
             *(t for t in (self._writer, self._uploader) if t), return_exceptions=True
         )
+        if self._cloud_wakeup:
+            self._cloud_wakeup.cancel()
+            await asyncio.gather(self._cloud_wakeup, return_exceptions=True)
         if self._http:
             await self._http.aclose()

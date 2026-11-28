@@ -17,6 +17,7 @@ async def test_verifier_requires_remote_readback_of_inserted_uuid(matched, tmp_p
 
     def serve(req):
         if req.url.params.get("query", "").startswith("INSERT INTO"):
+            assert req.url.params["async_insert"] == req.url.params["wait_for_async_insert"] == "1"
             captured.append(json.loads(req.content))
         elif req.content.startswith(b"SELECT"):
             assert len(captured) == 1

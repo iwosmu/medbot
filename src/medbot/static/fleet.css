@@ -370,6 +370,12 @@
   border: 0;
   padding: 0;
 }
+.fleet-app #venue-inputs:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.7rem;
+}
+.fleet-app #venue-inputs input { display: block; width: 100%; }
 .fleet-app .form-stack button,
 .fleet-app .form-stack select {
   justify-self: start;
@@ -623,24 +629,31 @@
 .fleet-app #approve-brief {
   margin-top: 0.6rem;
 }
-.fleet-app .drill-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-  align-items: start;
-  gap: 1.4rem;
+/* The camera occupies the lower-right corner of the map. */
+.fleet-app .map-stage { position: relative; }
+.fleet-app #camera-dock {
+  position: absolute;
+  right: .65rem;
+  bottom: .65rem;
+  width: max-content;
+  max-width: min(19rem, 65%);
+  padding: .4rem;
+  background: var(--paper, white);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
 }
-.fleet-app .drill-camera { margin: 1rem 0; }
-.fleet-app .drill-camera canvas, .fleet-app #drill-report video, .fleet-app #drill-report img {
-  width: 100%;
-  max-width: 640px;
-  aspect-ratio: 16 / 9;
-  object-fit: contain;
-  background: #263835;
-  border-radius: .55rem;
-}
-.fleet-app .drill-camera figcaption, .fleet-app #drill-report small { color: var(--muted); font-size: .83rem; }
-.fleet-app #drill-turns p { margin: .4rem 0; }
-.fleet-app #drill-turns strong { display: inline-block; margin-right: .4rem; }
-.fleet-app #drill-report details, .fleet-app #drill-history { margin: .6rem 0; }
-.fleet-app #drill-work h3 { margin-top: 1.2rem; }
-@media (max-width: 700px) { .fleet-app .drill-grid { grid-template-columns: 1fr; gap: .25rem; } }
+.fleet-app .camera-tools { display: flex; flex-wrap: wrap; gap: .35rem; }
+.fleet-app #camera-dock button { font-size: .8rem; padding: .3rem .5rem; }
+.fleet-app #camera-dock video { display: block; margin-top: .35rem; width: 100%; max-height: 10rem; background: #151b1d; }
+.fleet-app #camera-status:not(:empty) { display: block; font-size: .75rem; padding-top: .25rem; }
+.fleet-app #frame-selection { margin: 0; }
+.fleet-app #selected-frame { max-width: min(20rem, 100%); max-height: 12rem; }
+.fleet-app #frame-selection figcaption { font-size: .8rem; }
+.fleet-app #after-action { margin: 1.5rem 0; }
+.fleet-app #review-history { margin-top: .8rem; }
+
+.fleet-app #mission-notes { padding-left: 1.4rem; }
+.fleet-app #mission-notes > li { margin: 1rem 0; overflow-wrap: anywhere; }
+.fleet-app #mission-notes small { display: block; color: var(--muted); }
+.fleet-app #mission-notes details { margin-top: .4rem; }
+.fleet-app #notebook-inputs { margin-top: 1rem; }

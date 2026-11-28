@@ -64,8 +64,9 @@ class Tab:
 class Hub:
     """The twin, its ticker and its tabs."""
 
-    def __init__(self, twin: Twin, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, twin: Twin, clock: Callable[[], float] = time.monotonic, *, search_enabled: bool = True):
         self.twin = twin
+        self.search_enabled = search_enabled
         self.clock = clock  # a test may put its own here
         self.tabs: set[Tab] = set()
         self.ticks = 0
@@ -185,7 +186,7 @@ class Hub:
             kind = msg.get("t")
             if kind == "ping":  # it keeps proxies from closing the socket; nothing counts them
                 return
-            if kind in {"goto", "stop", "teleport", "scale"} and not control:
+            if kind in {"goto", "stop", "teleport", "scale", "search"} and not control:
                 self._send(tab, {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": refusal, "nearest": None})
                 return
             if kind == "goto":
@@ -194,7 +195,7 @@ class Hub:
                     self._send(tab, answer)
             elif kind == "stop":
                 self.twin.stop()
-            elif kind == "search":  # Search this room (search.py); a no goes to the tab that asked
+            elif kind == "search" and self.search_enabled:  # Search this room (search.py); a no goes to the tab that asked
                 answer = self.twin.search_start()
                 if answer["t"] == "rejected":
                     self._send(tab, answer)
@@ -249,28 +250,30 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     # The space beside the map (medbot.space): the twin walks in its closed map (the true world: no open corridor
     # ends, no strip the scan missed between rooms), starts at its start, and takes its access point. The page still
     # draws the map as scanned. A bad space file stops medbot here, as a bad map does.
-    space = find_space(ctx.map_file) if ctx.map_file and ctx.floor_map else None
-    start = None if space is None else space.start.as_tuple()
-    ap = None if space is None else space.access_point
-    world = ctx.floor_map
-    if space is not None and space.closed_map is not None:
-        from ..app import load_map  # here: medbot.app imports the panel, which imports this module
+    def load_world():
+        space = find_space(ctx.map_file) if ctx.map_file and ctx.floor_map else None
+        start = None if space is None else space.start.as_tuple()
+        ap = None if space is None else space.access_point
+        world = ctx.floor_map
+        if space is not None and space.closed_map is not None:
+            from ..app import load_map  # here: medbot.app imports the panel, which imports this module
 
-        world = load_map(space.closed_map)
-        if (world["width"], world["height"], world["resolution"], world["origin"][:2]) != (ctx.floor_map["width"], ctx.floor_map["height"], ctx.floor_map["resolution"], ctx.floor_map["origin"][:2]):
-            raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")
-    # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
-    twin = Twin(
-        world,
-        now=time.monotonic(),
-        emit=lambda kind, data: ctx.emit(kind, data),
-        access_point=lambda: ctx.access_point(),
-        blocked=lambda: ctx.blocked(),
-        start=start,
-        access_point_at=ap,
-        people=lambda: ctx.sim_people(),
-        report=lambda find: ctx.report_find(find),
-    )
+            world = load_map(space.closed_map)
+            if (world["width"], world["height"], world["resolution"], world["origin"][:2]) != (ctx.floor_map["width"], ctx.floor_map["height"], ctx.floor_map["resolution"], ctx.floor_map["origin"][:2]):
+                raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")
+        return space, Twin(
+            world,
+            now=time.monotonic(),
+            emit=lambda kind, data: ctx.emit(kind, data),
+            access_point=lambda: ctx.access_point(),
+            blocked=lambda: ctx.blocked(),
+            start=start,
+            access_point_at=ap,
+            people=lambda: ctx.sim_people(),
+            report=lambda find: ctx.report_find(find),
+        )
+
+    space, twin = load_world()
     hub = Hub(twin)
     hub.map = {"map": ctx.map_version, "model": ctx.model_rev}
     app.state.twin_hub = hub
@@ -279,8 +282,13 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
 
     def new_map() -> None:
         """A scan from the phone made a new map (medbot.phonescan): a new twin on it, with no restart."""
-        new = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked(),
-                   people=lambda: ctx.sim_people(), report=lambda find: ctx.report_find(find))  # fmt: skip
+        nonlocal space
+        try:
+            space, new = load_world()
+        except (OSError, ValueError):
+            space = None
+            hub.replace(Twin(None), ctx.map_version, ctx.model_rev)
+            raise
         hub.replace(new, ctx.map_version, ctx.model_rev)
 
     ctx.on_map.append(new_map)
@@ -309,6 +317,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         """{x, y} -> the "path" message, or "rejected"."""
         ctx.guard(request)
         data = await numbers(request)
+        ctx.guard(request)  # verification may have changed while the body was arriving
         try:
             answer = hub.twin.goto(data.get("x"), data.get("y"), path_id(data.get("id")))
         except ValueError as e:
@@ -327,7 +336,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_search(request: Request) -> dict:
         """Search this room with the simulated Cerber: the "search" message (its plan), or "rejected"."""
         ctx.guard(request)
-        answer = twin.search_start()
+        answer = hub.twin.search_start()
         hub.flush(state=True)
         return answer
 
@@ -336,6 +345,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         """{x, y, yaw} -> the state as GET /api/twin/state gives it, or "rejected"."""
         ctx.guard(request)
         data = await numbers(request)
+        ctx.guard(request)  # verification may have changed while the body was arriving
         try:
             answer = hub.twin.teleport(data.get("x"), data.get("y"), data.get("yaw", 0.0))
         except ValueError as e:

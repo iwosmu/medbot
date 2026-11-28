@@ -13,11 +13,9 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from mcp.server.transport_security import TransportSecuritySettings
 
 from .core import Hub
 from .faces.http import build_api
-from .faces.mcp import build_mcp
 
 log = logging.getLogger("medbot.hub")
 PAGE = Path(__file__).parent / "page"
@@ -31,20 +29,35 @@ def mount_hub(app: FastAPI, ctx, *, phone=None, port: int, points=None) -> Hub |
         services = {"phone": phone, "floor_map": ctx.floor_map, "store": getattr(app.state, "incidents", None), "cloud": cloud}
         hub = Hub(ctx.data_dir, services=services, points=points)
         api = build_api(hub, ctx.trusted)
-        mcp = build_mcp(hub, port=port)
-        hosts = [f"127.0.0.1:{port}", f"localhost:{port}"]
-        security = TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=[f"http://{h}" for h in hosts])
-        mcp_app = mcp.streamable_http_app(streamable_http_path="/", transport_security=security)
     except Exception as e:
         log.error("the hub is off: %s: %s", type(e).__name__, e)
         return None
     app.mount("/api/v1", api)
-    app.mount("/mcp", mcp_app)
+    mcp = None
+    try:
+        from mcp.server.transport_security import TransportSecuritySettings
+        from .faces.mcp import build_mcp
+
+        mcp = build_mcp(hub, port=port)
+        hosts = [f"127.0.0.1:{port}", f"localhost:{port}"]
+        security = TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=[f"http://{h}" for h in hosts])
+        mcp_app = mcp.streamable_http_app(streamable_http_path="/", transport_security=security)
+        app.mount("/mcp", mcp_app)
+    except (ImportError, TypeError) as exc:
+        mcp = None
+        log.warning("Hub HTTP ready, MCP unavailable: %s", exc)
     app.state.hub = hub
+
+    def use_map():
+        cloud = bool(ctx.map_file and ctx.map_file.with_name(ctx.map_file.stem + ".cloud.json").exists())
+        hub.use_map(app.state.incidents, ctx.floor_map, cloud)
+
+    ctx.on_map.append(use_map)
     stack = AsyncExitStack()
 
     async def begin() -> None:
-        await stack.enter_async_context(mcp.session_manager.run())  # a mounted app's own lifespan never runs
+        if mcp is not None:
+            await stack.enter_async_context(mcp.session_manager.run())  # a mounted app's own lifespan never runs
         # No event at start: the mission log is the panel's too, and a start is not something that happened in the mission.
         log.info("hub: %s", ", ".join(f"{e['name']} {e['state']}" for e in hub.describe()))
         for e in hub.describe(check=False):

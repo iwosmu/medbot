@@ -6,7 +6,6 @@ from functools import partial
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import Response
 
-from .fleet_encounters import mount_encounters
 from .fleet_sites import SITES
 from .twin.api import PRIVATE, Hub, path_id
 from .twin.sim import Twin
@@ -27,7 +26,7 @@ class SiteHub(Hub):
         self.owner = None
         self.last_sample = 0.0
         self.finished = finished
-        super().__init__(Twin(floor, emit=self.record, preferred_start=preferred_start))
+        super().__init__(Twin(floor, emit=self.record, preferred_start=preferred_start), search_enabled=False)
 
     def sample(self):
         twin = self.twin
@@ -159,7 +158,6 @@ def mount_site_twins(app: FastAPI, fleet, site_floor):
             hub.check_owner()
 
     fleet.stop_finished_walk = stop_finished_walk
-    mount_encounters(app, fleet, checked)
     base = "/api/fleet/{robot_id}/twin"
 
     @app.get(base + "/state")

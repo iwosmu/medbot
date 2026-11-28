@@ -210,3 +210,222 @@ async def test_trials_merge_archive_by_mission_without_double_counting(tmp_path)
         assert len(history) == 1 and history[0]["status"] == "ended"
     finally:
         await rec.stop()
+
+
+async def test_note_event_is_atomic_private_and_retried_once_logically(tmp_path):
+    accepted = []
+    delivered = asyncio.Event()
+
+    def serve(req):
+        if req.url.params.get("query", "").startswith("INSERT"):
+            accepted.extend(json.loads(line) for line in req.content.splitlines())
+            delivered.set()
+        return httpx.Response(200)
+
+    rec = FleetRecorder(
+        tmp_path / "notes.sqlite",
+        clickhouse_url="https://fake.invalid",
+        transport=httpx.MockTransport(serve),
+    )
+    await rec.start()
+    try:
+        with pytest.raises(RuntimeError, match="rolled back"), rec._open() as db:
+            rec.store_note_event(db, "mission-1", "cerber", 1)
+            raise RuntimeError("rolled back")
+        assert await rec.timeline("mission-1") == []
+        with rec._open() as db:
+            for _ in range(2):
+                rec.store_note_event(db, "mission-1", "cerber", 1)
+        rec.wake_exporter()
+        await asyncio.wait_for(delivered.wait(), 3)
+        assert len(accepted) == 1
+        assert accepted[0]["kind"] == "mission_note_saved"
+        assert accepted[0]["source"] == "gemini_note"
+        assert set(accepted[0]) == {
+            "kind",
+            "source",
+            "event_id",
+            "captured_at",
+            "source_session",
+            "source_seq",
+            "mission_id",
+            "robot_id",
+        }
+        with pytest.raises(ValueError, match="identity"), rec._open() as db:
+            rec.store_note_event(db, "mission-1", "cerber", "a patient note")
+        assert not rec.record(
+            "mission-1",
+            "cerber",
+            "mission_note_saved",
+            correlation_id="entered-by-hand",
+        )
+    finally:
+        await rec.stop()
+
+
+async def test_scoped_operational_metrics_distinguish_pose_sources_and_missing_handoff(
+    tmp_path,
+):
+    reply = []
+
+    def clickhouse(request):
+        if request.content.startswith(b"SELECT"):
+            assert (
+                request.url.params["param_mission"] == "m1"
+                and request.url.params["param_robot"] == "r1"
+            )
+            assert b"FINAL" in request.content and b"GROUP BY kind" in request.content
+            assert b"uniqExactIf(tuple(source, source_session)" in request.content
+            assert (
+                b"LIMIT 256" in request.content
+                and b"max_execution_time=1" in request.content
+            )
+            return httpx.Response(200, json={"data": reply})
+        return httpx.Response(200)
+
+    rec = FleetRecorder(
+        tmp_path / "measures",
+        clickhouse_url="https://fake.invalid",
+        transport=httpx.MockTransport(clickhouse),
+    )
+    await rec.start()
+    try:
+        for t, kind, fields in (
+            (0, "mission_started", {}),
+            (2, "robot_verified", {}),
+            (2, "drive_commanded", {}),
+            (4, "drive_rejected", {}),
+            (10, "position_observed", {}),
+            (12, "position_observed", {}),
+            (14, "position_estimated", {"source": "a", "x": 1, "y": 2}),
+            (15, "position_estimated", {"source": "b", "x": -4, "y": 9}),
+            (17, "simulated_goal", {}),
+            (17, "simulated_position", {"x": 2, "y": 3}),
+            (19, "simulated_position", {"x": -1, "y": 4}),
+            (20, "simulated_arrived", {}),
+            (21, "handoff_ready", {}),
+        ):
+            # Deterministic clock on the records; use one session for this fixture.
+            row = {
+                "event_id": f"id-{kind}-{t}",
+                "mission_id": "m1",
+                "robot_id": "r1",
+                "captured_at": f"2026-11-28 11:00:{t:02d}.000",
+                "source": "fixture",
+                "source_session": "session",
+                "kind": kind,
+            }
+            rec._store([{**row, **fields}])
+        rec.record("m1", "another", "handoff_reviewed")
+        rec.record("another", "r1", "handoff_reviewed")
+        # The remote archive can observe a subset of the local spool.
+        reply.append(
+            {
+                "kind": "simulated_position",
+                "n": "2",
+                "n_xy": "2",
+                "n_streams": "1",
+                "span_x": 3.0,
+                "span_y": 1.0,
+                "first_seen": "2026-11-28 11:00:17.000",
+                "last_seen": "2026-11-28 11:00:19.000",
+            }
+        )
+        local, cloud = await rec.drill_metrics("m1", "r1")
+        m = local["operational_metrics"]
+        assert m["start_to_first_robot_verification_ms"] == 2000
+        assert m["start_to_first_medic_approved_handoff_ms"] is None
+        assert (
+            m["control"]["drive_rejections"] == m["control"]["joystick_commands"] == 1
+        )
+        assert (
+            m["simulated_map"]["goals_accepted"] == m["simulated_map"]["arrivals"] == 1
+        )
+        measured, estimated, simulated = (
+            m["position_traces"][k] for k in ("measured", "estimated", "simulated")
+        )
+        assert measured == {
+            "samples": 2,
+            "samples_with_xy": 0,
+            "coordinate_span_xy_m": None,
+            "sample_window_ms": 2000,
+        }
+        assert (
+            estimated["coordinate_span_xy_m"] is None
+            and estimated["samples_with_xy"] == 2
+        )
+        assert simulated == {
+            "samples": 2,
+            "samples_with_xy": 2,
+            "coordinate_span_xy_m": [3.0, 1.0],
+            "sample_window_ms": 2000,
+        }
+        assert cloud["operational_metrics"]["position_traces"]["simulated"] == simulated
+        assert (
+            cloud["operational_metrics"]["start_to_first_robot_verification_ms"] is None
+        )
+        rec._store(
+            [
+                {
+                    **row,
+                    "event_id": "approved",
+                    "kind": "handoff_reviewed",
+                    "captured_at": "2026-11-28 11:00:24.005",
+                }
+            ]
+        )
+        local, _ = await rec.drill_metrics("m1", "r1")
+        assert (
+            local["operational_metrics"]["start_to_first_medic_approved_handoff_ms"]
+            == 24005
+        )
+    finally:
+        await rec.stop()
+
+
+async def test_archive_stays_responsive_and_one_read_wakes_an_idle_cloud(tmp_path):
+    started, release = asyncio.Event(), asyncio.Event()
+    wakeups = 0
+
+    async def cloud(request):
+        nonlocal wakeups
+        if request.content == b"SELECT 1":
+            assert request.url.params["readonly"] == "1"
+            wakeups += 1
+            started.set()
+            await release.wait()
+            return httpx.Response(200, text="1")
+        assert request.content.lstrip().startswith(b"SELECT")
+        return httpx.Response(503)
+
+    archive = FleetRecorder(tmp_path / "spool", clickhouse_url="https://example.clickhouse.cloud:8443",
+                            create_table=False, transport=httpx.MockTransport(cloud))
+    await archive.start()
+    try:
+        await archive.trials("cerber")
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await archive.trials("cerber")
+        assert wakeups == 1
+    finally:
+        release.set()
+        await archive.stop()
+
+
+async def test_cold_read_retries_a_timeout_and_rejects_writes():
+    from medbot.fleet_events import read_clickhouse_when_ready
+
+    calls = []
+    async def cloud(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("cold service")
+        return httpx.Response(200, text="1")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(cloud)) as client:
+        url = "https://example.clickhouse.cloud"
+        response = await read_clickhouse_when_ready(client, url, params={}, content=b"SELECT 1")
+        assert response.text == "1" and len(calls) == 2
+        assert all(req.url.params["readonly"] == "1" for req in calls)
+        with pytest.raises(ValueError):
+            await read_clickhouse_when_ready(client, url, params={}, content=b"INSERT INTO t VALUES (1)")
+        assert len(calls) == 2

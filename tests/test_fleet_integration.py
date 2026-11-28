@@ -11,14 +11,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from test_nav_walk import Phone, room
 
-from medbot import fleet_partners
+from medbot import fleet_geography, fleet_partners
 from medbot.app import create_app
 from medbot.fleet import PRIMARY
 from medbot.fleet_events import FleetRecorder
 from medbot.fleet_sites import SITES, SimulatedLink
 from medbot.nav.walk import WalkRules
-from test_nav_walk import Phone, room
 
 BASE = "http://127.0.0.1:8000"
 SOCKET = "ws://127.0.0.1:8000"
@@ -220,7 +220,7 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
 
     async def search(venue, *, public_pin):
         assert venue == SITES[SIM].location
-        assert public_pin == (SITES[SIM].latitude, SITES[SIM].longitude)
+        assert public_pin == (round(SITES[SIM].latitude, 3), round(SITES[SIM].longitude, 3))
         return {"sources": [source], "venue": venue}
 
     async def generate(venue, observations, sources, *, image_jpeg=None):
@@ -374,10 +374,11 @@ def test_native_exercise_panel_separates_observation_from_control(enrolled_medic
             assert client.get(path).status_code == 401
         denied_socket(client, "/ws/twin")
         enrolled_medic.login(client)
-        for path in ("/panel", "/api/twin/state", "/api/map", "/api/pose", "/api/incidents", "/api/events"):
+        for path in ("/panel", "/api/twin/state", "/api/map", "/api/pose"):
             assert client.get(path).status_code == 200
-        note = client.post("/api/incidents", json={"type": "note", "x": 1, "y": 1})
-        assert note.status_code == 201
+        for path in ("/api/incidents", "/api/events", "/api/links", "/api/search", "/api/voice", "/voice/operator/transcript"):
+            assert client.get(path).status_code == 403
+        assert client.post("/api/incidents", json={"type": "note", "x": 1, "y": 1}).status_code == 403
         with client.websocket_connect(SOCKET + "/ws/twin") as observer:
             assert observer.receive_json()["t"] == "hello"
             assert observer.receive_json()["t"] == "state"
@@ -397,3 +398,160 @@ def test_native_exercise_panel_separates_observation_from_control(enrolled_medic
                 receive_message(observer, set())
             assert closed.value.code == 4403
         assert link.commands == []
+
+
+def test_location_research_follows_moving_station_fix_and_stores_coarse_provenance(
+    enrolled_medic, tmp_path, monkeypatch
+):
+    from medbot.fleet_pose import GPS_PATH
+
+    token = secrets.token_urlsafe(32)
+    monkeypatch.setenv("MEDBOT_STATION_POSE_TOKEN", token)
+    searches = []
+
+    async def search(venue, *, city="Berlin", public_pin):
+        searches.append((venue, city, public_pin))
+        return {
+            "venue": venue,
+            "sources": [
+                {
+                    "id": "S1",
+                    "url": "https://example.org/public-visit",
+                    "title": "Visitor information",
+                    "category": "maps",
+                    "snippet": "Please check with the public reception desk.",
+                },
+            ],
+        }
+
+    monkeypatch.setattr(fleet_partners, "search_venue", search)
+    db = tmp_path / "gps-research.sqlite"
+    endpoint = f"/api/fleet/{PRIMARY}/research"
+    with assembled(enrolled_medic, db) as (app, client, link):
+        assert client.post(endpoint).status_code == 401 and not searches
+        enrolled_medic.login(client)
+        fleet = app.state.fleet
+        mission = fleet.missions[PRIMARY]
+        assigned = client.post(endpoint).json()
+        assert assigned["venue"] == SITES[PRIMARY].location
+        assert assigned["location_context"]["origin"] == "assigned_pin"
+        assert assigned["location_context"]["distance_m"] == 0
+
+        # Independent protected station messages move the fix between two public sites.
+        for robot_id in (SIM, WRONG):
+            site = SITES[robot_id]
+            fix = {
+                "mission_id": mission,
+                "measured_at": datetime.now(UTC).isoformat(),
+                "latitude": site.latitude + 0.00010,
+                "longitude": site.longitude + 0.00001,
+                "accuracy_m": 8.5,
+            }
+            assert (
+                client.post(
+                    GPS_PATH, headers={"Authorization": f"Bearer {token}"}, json=fix
+                ).status_code
+                == 202
+            )
+            research = client.post(endpoint)
+            assert research.status_code == 200, research.text
+            payload = research.json()
+            location = payload["location_context"]
+            safe_pin = (round(fix["latitude"], 3), round(fix["longitude"], 3))
+            assert searches[-1] == (site.location, "Berlin", safe_pin)
+            assert (
+                location["origin"] == "station_gps"
+                and location["venue"] == site.location
+            )
+            assert location["distance_m"] == 11 and location["accuracy_m"] == 8.5
+            assert (location["latitude"], location["longitude"]) == safe_pin
+            assert location["source_url"] == site.public()["coordinate_source"]
+            assert payload["summary"]["source_ids"] == ["S1"]
+            assert (
+                client.get(f"/api/fleet/{PRIMARY}/overview").json()["research"]
+                == payload
+            )
+            with sqlite3.connect(db) as conn:
+                evidence = FleetRecorder.venue_research_at_finish(
+                    conn, mission, PRIMARY
+                )
+                assert evidence["R0"]["summary"] == payload["summary"]
+                assert evidence["R1"]["lookup_source_id"] == "S1"
+                assert evidence["R1"]["url"] == "https://example.org/public-visit"
+                assert evidence["R0"]["location"]["observed_at"] == fix["measured_at"]
+                assert evidence["R0"]["location"]["latitude"] == safe_pin[0]
+                assert (
+                    evidence["R0"]["location"]["source_url"] == location["source_url"]
+                )
+                assert (
+                    FleetRecorder.venue_research_at_finish(conn, mission, SIM)["R0"][
+                        "status"
+                    ]
+                    == "no_saved_lookup"
+                )
+        assert not link.commands
+
+
+def test_manual_research_uses_only_coordinates_and_keeps_previous_evidence_on_failure(
+    enrolled_medic, tmp_path, monkeypatch
+):
+    calls = []
+    candidates = [
+        {"title": "Museum courtyard", "pageid": 81, "lat": 40.0002, "lon": 10.0002}
+    ]
+
+    async def nearby(lat, lon):
+        assert (lat, lon) == (40, 10)
+        return candidates
+
+    async def search(venue, *, public_pin, city):
+        calls.append((venue, public_pin, city))
+        return {"venue": venue, "sources": []}
+
+    monkeypatch.setattr(fleet_geography, "_nearby", nearby)
+    monkeypatch.setattr(fleet_partners, "search_venue", search)
+    fix = {"latitude": 40.00017, "longitude": 10.00013}
+    db = tmp_path / "manual-research.sqlite"
+    with assembled(enrolled_medic, db) as (app, client, link):
+        enrolled_medic.login(client)
+        endpoint = f"/api/fleet/{SIM}/research"
+        assert (
+            client.post(endpoint, json={**fix, "venue": "The Delta Campus"}).status_code
+            == 422
+        )
+        assert not calls
+        response = client.post(endpoint, json=fix)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert calls == [("Museum courtyard", (40, 10), "")]
+        place = payload["location_context"]
+        assert place["origin"] == "manual_pin" and place["method"] == "nearby_landmark"
+        assert place["city"] is None and place["confidence"] == "research_lead"
+        candidates.append(
+            {"title": "Another museum", "pageid": 82, "lat": 40.00025, "lon": 10.0002}
+        )
+        ambiguous = client.post(endpoint, json=fix)
+        assert (
+            ambiguous.status_code == 422
+            and "Another museum" in ambiguous.json()["detail"]
+        )
+        candidates.clear()
+        assert client.post(endpoint, json=fix).status_code == 422
+
+        async def offline(*_coords):
+            raise httpx.ConnectError("offline")
+
+        monkeypatch.setattr(fleet_geography, "_nearby", offline)
+        assert client.post(endpoint, json=fix).status_code == 503
+        assert len(calls) == 1 and not link.commands
+        assert client.get(f"/api/fleet/{SIM}/overview").json()["research"] == payload
+        with sqlite3.connect(db) as conn:
+            stored = FleetRecorder.venue_research_at_finish(
+                conn, app.state.fleet.missions[SIM], SIM
+            )["R0"]
+        assert stored["location"]["confidence"] == "research_lead"
+        assert stored["location"]["source_url"] == "https://en.wikipedia.org/?curid=81"
+        assert (
+            stored["summary"] == payload["summary"]
+            and stored["summary"]["source_ids"] == []
+        )

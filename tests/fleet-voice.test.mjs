@@ -86,7 +86,7 @@ test("only complete allowlisted volunteer turns propose simulated motion", () =>
   const medic = { ...rehearsal, role: "Medic", words: "Show activity" };
   assert.equal(confirmVoiceAction(proposeVoiceAction(medic), medic).tab, "events");
   const actor = { ...rehearsal, role: "Patient actor", words: "forward" };
-  assert.equal(confirmVoiceAction(proposeVoiceAction(actor), actor).type, "reply");
+  assert.equal(proposeVoiceAction(actor), null);
   assert.equal(proposeVoiceAction({ ...actor, consented: false }), null);
 });
 
@@ -120,10 +120,10 @@ test("spoken aliases select a single bounded proposal and respect the active rob
     proposeVoiceAction({ ...locked, words: "look at today's review" }, "review").type,
     "review",
   );
-  assert.equal(proposeVoiceAction({ ...current, words: "Ask if they need help" }).topic, "help");
+  assert.equal(proposeVoiceAction({ ...current, words: "Ask if they need help" }, "question:help"), null);
   assert.equal(
-    proposeVoiceAction({ ...current, words: "Go to the nearest person" }).type,
-    "approach",
+    proposeVoiceAction({ ...current, words: "Go to the nearest person" }, "approach"),
+    null,
   );
   assert.equal(
     proposeVoiceAction({ ...current, words: "Slide a touch toward starboard" }, "motion:right")

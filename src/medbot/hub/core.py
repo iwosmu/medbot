@@ -53,7 +53,8 @@ class Hub:
         self.services["hub"] = self
         self.software = software_version()
         self._store = self.services.get("store")
-        if not self.config.mission_id:
+        self._mission_from_map = not self.config.mission_id
+        if self._mission_from_map:
             # One mission for each map (incidents/folder.py): the folder of the log the panel writes names it.
             folder = getattr(self._store, "path", None)
             self.config.mission_id = folder.parent.name if folder is not None else "m-" + self.data_dir.name
@@ -212,6 +213,15 @@ class Hub:
             log.error("cannot write access.token_used: %s", e)
 
     # --- events ---------------------------------------------------------------
+
+    def use_map(self, store, floor_map, cloud):
+        self._store = store
+        self.services.update(store=store, floor_map=floor_map, cloud=cloud)
+        if self._mission_from_map:
+            self.config.mission_id = store.path.parent.name
+            for entry in self.entries:
+                if entry.ctx:
+                    entry.ctx.mission_id = self.config.mission_id
 
     def store(self):
         if self._store is None:
