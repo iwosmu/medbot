@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .lite3 import Lite3Link
+from .phonepose import PhonePose, add_routes as add_pose_routes
 from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
@@ -191,7 +192,8 @@ def load_map(path: Path) -> dict:
 
 
 def create_app(
-    link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None
+    link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
+    phone: PhonePose | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -214,9 +216,13 @@ def create_app(
         driver.start()
         if spawn_video:
             video.start()
+        if phone:
+            await phone.start()  # listens for the phone's pose; sends nothing
         try:
             yield
         finally:
+            if phone:
+                phone.close()
             await driver.close()  # a stop goes out if the robot was moving
             await video.close()
 
@@ -271,6 +277,8 @@ def create_app(
     async def map_image(request: Request) -> FileResponse:
         # Not under /static: these routes have the guard.
         return FileResponse(the_map(request)["file"], media_type="image/png", headers=private)
+
+    add_pose_routes(app, guard, phone)  # the phone's position on the map: /api/pose
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:
