@@ -22,6 +22,7 @@ from .nav.walk import WalkRules
 from .search.real import SearchRules
 from .panel.mesh import load_mesh
 from .places import Places
+from .areas import Areas
 from .phonepose import PhonePose, listen
 from . import phonescan
 from .announce import SERVICE, Announcer
@@ -87,6 +88,7 @@ def main() -> None:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
             load_cloud(a.map)  # and so does a bad point cloud beside it
             load_mesh(a.map)  # and a bad solid model
+            Areas.load(a.map)  # and a bad areas file (rooms: docs/places.md)
         except ValueError as e:
             p.error(str(e))
         try:

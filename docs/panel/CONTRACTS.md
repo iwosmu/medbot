@@ -634,3 +634,36 @@ real walk does: `planned_on` and `guessed` say when this one did not.
 **Mission log.** `place.added`, `place.changed`, `place.removed`, each
 with `{id, kind, label, name, x, y, source, by: "operator"}`.
 `place.changed` adds `changed` and `was` (only the fields that changed).
+
+## 9. The floor from the plan, not scanned
+
+`src/medbot/panel/planfloor.py`, behind the guard. Information only.
+
+| Route | Answer |
+|---|---|
+| `GET /api/map/plan-floor` | `{"plan_floor": null}` with no space, no guessed map or nothing guessed; else `{"plan_floor": {width, height, resolution, origin: [x, y], cells: "/api/map/plan-floor/cells", version, scanned_m2, known_m2, guessed_m2}}` |
+| `GET /api/map/plan-floor/cells` | gzip, one byte for each cell of the map, the top row first: 1 from the plan and not scanned, else 0. 404 with none |
+
+The grid is the scanned map's. `scanned_m2`: floor cells of the scan;
+`known_m2`: floor cells of the closed map; both from the pictures. The page
+writes `state.planFloor` and `layers.planFloor` (only with a plan floor).
+
+## 10. Areas (rooms and zones)
+
+`<map stem>.areas.json`: `{"schema": "medbot.areas/1", "areas": [{id, name,
+code, kind, polygon: [[x, y], …], label?: [x, y], note, source, facts}]}`.
+Other top-level keys are kept. `src/medbot/areas.py`: `Areas.load`, `.all()`,
+`.get(id)`, `.at(x, y)` (the smallest area holding the point, an edge is
+in), `.named(text)`. A bad file stops medbot at the start.
+
+| Route | Answer |
+|---|---|
+| `GET /api/areas` | `{areas: [… the file's fields, label_at, area_m2, kind_label], kinds: [{kind, label}], editable: false, made_from?}` |
+
+Mission log: an event whose data has `x` and `y` (and no `area` of its own)
+gets `area`: the name of the area the point is in. The tags' own events too
+(`incident.created`, and `incident.updated` when it moves); `area` is not a
+field of the tag. An event that already has `area` keeps its own: the simulated search's
+`search.*` events use it for their scope (`room` or `building`), and the log does not say
+"in" for them. Read only in this version; the page writes `state.areas`,
+`areaKinds`, `areasMadeFrom`, `areaSelected` and `layers.areas` (only with areas).
