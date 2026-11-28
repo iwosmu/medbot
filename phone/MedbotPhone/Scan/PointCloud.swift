@@ -16,35 +16,20 @@ nonisolated struct PointCloud: Sendable {
   var count: Int { xyz.count / 3 }
   var isFull: Bool { count >= Self.maxPoints }
 
-  mutating func add(_ point: SIMD3<Float>) {
-    guard !isFull, point.x.isFinite, point.y.isFinite, point.z.isFinite else { return }
+  /// true: the point was added (its cube had none yet).
+  @discardableResult
+  mutating func add(_ point: SIMD3<Float>) -> Bool {
+    guard !isFull, point.x.isFinite, point.y.isFinite, point.z.isFinite else { return false }
     let cell = (point / Self.voxel).rounded(.down)
     // 21 bits for each axis: 20 km each way from the origin.
-    guard abs(cell.x) < 1_000_000, abs(cell.y) < 1_000_000, abs(cell.z) < 1_000_000 else { return }
+    guard abs(cell.x) < 1_000_000, abs(cell.y) < 1_000_000, abs(cell.z) < 1_000_000 else { return false }
     let key =
       UInt64(Int64(cell.x) + 1_048_576) << 42 | UInt64(Int64(cell.y) + 1_048_576) << 21
       | UInt64(Int64(cell.z) + 1_048_576)
-    guard taken.insert(key).inserted else { return }
+    guard taken.insert(key).inserted else { return false }
     xyz.append(point.x)
     xyz.append(point.y)
     xyz.append(point.z)
-  }
-
-  /// A binary PLY file: x y z as 32-bit floats, little-endian.
-  /// comments: one header line each; no line breaks in them.
-  func ply(comments: [String]) -> Data {
-    var header = "ply\nformat binary_little_endian 1.0\n"
-    for comment in comments {
-      header += "comment \(comment.replacing("\n", with: " ").replacing("\r", with: " "))\n"
-    }
-    header += "element vertex \(count)\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
-    var data = Data(header.utf8)
-    data.reserveCapacity(data.count + xyz.count * 4)
-    #if _endian(little)
-      xyz.withUnsafeBytes { data.append(contentsOf: $0) }
-    #else
-      for value in xyz { withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) } }
-    #endif
-    return data
+    return true
   }
 }

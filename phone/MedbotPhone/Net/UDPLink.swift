@@ -26,6 +26,8 @@ nonisolated final class UDPLink: Sendable {
     var reopens = 0
     /// The laptop address this link sends to, as typed (or the Bonjour name).
     var address = ""
+    /// The address it really goes to once ready, e.g. a Bonjour name's IPv4 address.
+    var remote: String?
     /// The phone's clock minus the last ack's "wall", in seconds, when it came:
     /// the trip laptop to phone plus the two clocks' difference.
     var ackAge: Double?
@@ -196,6 +198,11 @@ nonisolated final class UDPLink: Sendable {
     } else if case .hostPort(let host, _) = endpoint, Wire.isTailnet("\(host)") {
       // A Tailscale address: the packets must go into the Tailscale tunnel
       // (a utun interface), so pin no interface. Tailscale picks its path.
+    } else if case .service = endpoint {
+      // medbot announced itself (--announce). It listens on IPv4 only, and
+      // the name also resolves to IPv6 link-local addresses: ask for IPv4.
+      parameters.prohibitedInterfaceTypes = [.cellular]
+      if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options { ip.version = .v4 }
     } else {
       // Never the mobile network. Any other interface the system routes the
       // address to is fine: the wifi, or the phone's own Personal Hotspot
@@ -229,6 +236,9 @@ nonisolated final class UDPLink: Sendable {
         state.status.ready = true
         state.status.state = "ready"
         state.status.interface = state.connection?.currentPath?.availableInterfaces.first?.name
+        if case .hostPort(let host, _)? = state.connection?.currentPath?.remoteEndpoint {
+          state.status.remote = "\(host)".split(separator: "%").first.map(String.init)
+        }
         receiving = state.connection
         return false
       case .waiting(let error):
@@ -311,7 +321,7 @@ nonisolated final class UDPLink: Sendable {
     }
   }
 
-  private static func name(of endpoint: NWEndpoint) -> String {
+  static func name(of endpoint: NWEndpoint) -> String {
     switch endpoint {
     case .hostPort(let host, _): "\(host)"
     case .service(let name, _, _, _): name

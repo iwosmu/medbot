@@ -12,14 +12,56 @@ map. medbot shows the map next to the camera.
 **With our app (`phone/`), the better way.** The scan is in the same frame
 as the phone's pose. Then the phone's dot is on the map with no click.
 
-1. Start, wait for "Tracking well", press **Scan for the map**, walk the place.
-2. Press **Save this place**. Do it before the export or the send.
-3. Press **Stop scan**, then **Send scan to laptop**. medbot, started with
+The screen shows the steps **1 Connect, 2 Place, 3 Scan, 4 Send** and one
+big button for the next one. A line at the top says what the app is doing
+and, when something is wrong, what to do.
+
+1. **Connect.** The app tries, at the same time, the address in the box, the
+   addresses that answered before, the laptop's addresses over the cable
+   (the phone's Personal Hotspot, `172.20.10.2` to `.14`), and a medbot
+   that announces itself (`medbot ... --phone-pose 47800 --phone-scan 47801
+   --announce`, which also works over the bare USB cable). The first that
+   answers wins. With a saved place it starts in it.
+2. **Place.** Wait until it has found the saved place, or press **Save this
+   place** in the room where you start.
+3. **Scan.** Read the card below, press **Start scan**, walk the floor. A map
+   from above shows what is seen so far, with the floor area, the time, the
+   mesh blocks and the points. Warnings say when to slow down, turn slower,
+   switch the lights on or aim at a wall with detail.
+4. **Stop scan**, then **Send scan to laptop**. Stop scan saves the place
+   again, so the saved place covers the whole scan. medbot, started with
    `--phone-scan`, makes the map and the page shows it with no restart:
-   section 4, "One button". That is all.
-4. By hand instead: **Export scan (PLY)**, copy the file to the laptop, then
-   `uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply`. No options needed.
-5. In the app, **Load saved place** before each run. docs/position.md has the rest.
+   section 4, "One button".
+
+**A scan is never lost.** It is written to the phone every 5 s and at every
+stop. Connect, Stop, a new origin and closing the app do not throw it away.
+**Saved scans on this phone** lists every scan: send it again (to another
+laptop, as often as needed), share the PLY, or delete it (with a confirm).
+**Clear scan** begins a new, empty scan and keeps the old one unless you
+choose to delete it. A scan in a saved place goes on when a later session
+finds that place again. A failed send says what failed and keeps the scan.
+
+By hand instead: **Share** a saved scan (AirDrop, Files), then
+`uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply`. No options needed.
+
+### How to scan a floor well
+
+The app shows this card before a scan starts (`ScanTips` in
+`phone/MedbotPhone/App/ContentView.swift`; keep the two the same).
+
+1. Begin in the room where the place is saved; end there too, after a loop.
+2. Walk slowly, half your normal pace, and turn slowly.
+3. Hold the phone at chest height, tilted a little down: floor and wall feet in view.
+4. Go through each door slowly and straight; look back into the room from the door.
+5. Glass and mirrors fool the depth sensor: walk past them, do not scan into them.
+6. Lights on. Aim at walls with things on them, not at blank walls.
+7. Watch the map on the right: fill the grey gaps before you leave a room.
+8. One scan holds a floor of about 800 m² (6 M points); the app warns before it is full.
+
+Why 800 m²: the first real floor scan (2026-11-28) gave 1.69 M points for
+about 226 m² of floor in 2 minutes, so 6 M points is about 800 m². The
+app warns at 85 % and stops adding at 100 %.
+
 
 **With another app**, as for the first scan:
 
@@ -854,6 +896,33 @@ a 10 s orbit come in under 16.7 ms.
   floor is still open (issue #1). The first scan is one piece, 25 × 22 m.
 - **Memory.** The whole cloud is in memory: about 110 bytes for each point,
   150 with `--cloud`.
+- **A whole floor, measured on the laptop (2026-11-28)**, generated floors in
+  the app's PLY. `scan-to-map.py --cloud`: 3 M points (36 MB) 0.95 s and
+  0.54 GB; 6 M points (72 MB, the app's limit) 2.3 s and 1.0 GB; 12 M points
+  (144 MB) 6.1 s and 1.8 GB. The upload from the app's own code into medbot's
+  listener, map included, over loopback: 72 MB in 2.5 s, 144 MB in 5.9 s. Over
+  wifi at the 13 Mbit/s seen on 2026-11-28: about 45 s for 72 MB. medbot's
+  limits (300 MB, 15 min for the upload, 20 s with no data, 300 s for the
+  map) leave room for both. On the phone, 6 M points take about 320 MB of
+  memory (measured with the app's `PointCloud` and `Coverage` on the Mac).
+- **One scan holds about 6 M points.** Past that the app adds nothing and
+  says so; it warns at 85 %. A bigger floor: Stop scan, Clear scan, and scan
+  the rest in the same saved place. Under Saved scans, **Send the N scans of
+  one place as one map** joins them on the way into one PLY (one header, then
+  each scan's points) and medbot makes one map. The app refuses to join scans
+  of different saved places, or a scan not in a saved place: their frames
+  differ. Up to 300 MB together (medbot's limit), about 25 M points.
+- **How well joined scans line up is not measured.** Each scan's session
+  found the saved place again, so its frame is the place's frame, the same
+  rule the robot's pose relies on. Tested on the laptop only: a generated room
+  split in two scans makes the same map as the room in one scan. On a real
+  floor, how far apart two sessions' frames come out (a few centimetres, or
+  more on a long walk) is not measured: compare a wall seen in both scans on
+  the map before you trust the join.
+- **Vertical drift on a real floor scan.** The first floor scan's floor
+  points spread over about 30 cm of height (-0.95 to -0.65 m) in 2 minutes.
+  The map's cut (0.2 to 0.5 m above the floor) may then catch the floor at one
+  end and miss the wall feet at the other. Not measured further.
 
 ## Try it without a scan
 

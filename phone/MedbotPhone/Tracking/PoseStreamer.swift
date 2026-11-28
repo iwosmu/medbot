@@ -26,6 +26,15 @@ nonisolated struct StreamSnapshot: Sendable {
   var mapping = MappingQuality.nothing
   var failure: String?
   var interrupted = false
+  /// ARKit's mesh blocks (ARMeshAnchor) in this run: the parts of the world it has meshed.
+  var meshBlocks = 0
+  /// How fast the phone moves, in m/s, and turns, in degrees a second, smoothed over about half a second.
+  var speed: Float = 0
+  var turn: Float = 0
+  /// ARKit's light estimate in lumen (about 1000 in a lit room); nil: none.
+  var light: Float?
+  /// Where the camera looks, flat on the floor: x and z of its forward direction.
+  var forward: SIMD2<Float>?
   /// One per laptop address, in the order typed. Every pose goes to all.
   var links: [UDPLink.Status] = []
   /// The link to show when one is enough: the first one heard for this
@@ -62,6 +71,9 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     var floorY: Float?
     var place = Place.none
     var snapshot = StreamSnapshot()
+    /// The last frame's time, position and look, for speed and turn.
+    var lastMotion: (ts: TimeInterval, position: SIMD3<Float>, look: SIMD2<Float>)?
+    var meshAnchors: Set<UUID> = []
   }
 
   private enum Place {
@@ -77,7 +89,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   let delegateQueue = DispatchQueue(label: "medbot.phone.arkit", qos: .userInteractive)
   private let state = Mutex(State())
   /// The point cloud for the floor map. Fed from here, with trusted frames only.
-  let scan = ScanCollector()
+  let scan: ScanCollector
   /// The camera picture to the laptop. Off until AppModel starts it.
   let video = VideoStreamer()
   private let device: String
@@ -88,6 +100,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   init(device: String, app: String) {
     self.device = device
     self.app = app
+    scan = ScanCollector(app: app, device: device)
   }
 
   var snapshot: StreamSnapshot {
@@ -114,6 +127,29 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       return state.links
     }
     old.forEach { $0.close() }
+  }
+
+  /// More addresses to send to, e.g. medbot found by its announcement. Not
+  /// while stopped, and not an address already sent to.
+  func addLinks(_ endpoints: [NWEndpoint]) {
+    state.withLock { state in
+      guard !state.links.isEmpty else { return }
+      let have = Set(state.links.map(\.status.address))
+      for endpoint in endpoints where !have.contains(UDPLink.name(of: endpoint)) {
+        state.links.append(UDPLink(endpoint: endpoint, peerToPeer: false))
+      }
+    }
+  }
+
+  /// Keeps the links to these addresses and closes the others: the guesses
+  /// that did not answer once one address did.
+  func keepLinks(_ keep: Set<String>) {
+    let gone = state.withLock { state in
+      let gone = state.links.filter { !keep.contains($0.status.address) }
+      state.links.removeAll { !keep.contains($0.status.address) }
+      return gone
+    }
+    gone.forEach { $0.close() }
   }
 
   func stop() {
@@ -154,6 +190,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       guard !state.links.isEmpty, state.session == session else { return }
       state.place = .found
       state.placeID = id
+      scan.placeSaved(in: session, id: id)
       state.snapshot.place = id
       state.snapshot.map = .relocalized
       state.snapshot.lookingForPlace = false
@@ -172,14 +209,15 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   }
 
   private func newSession(_ state: inout State, place: Place, id: UUID?) {
-    scan.clear()  // its points are in the old origin's frame
+    state.session = UUID()
+    // Its points are in the old origin's frame: the scan goes on only in the same saved place.
+    scan.newSession(state.session, place: id)
     state.place = place
     state.placeID = id
     state.snapshot.place = nil
     state.snapshot.map = .none
     state.snapshot.lookingForPlace = place == .looking
     state.snapshot.mapping = .nothing
-    state.session = UUID()
     state.seq = 0
     state.nextDue = 0
     // ARFrame.timestamp and systemUptime are the same clock. A frame taken
@@ -192,6 +230,11 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     state.snapshot.front = nil
     state.snapshot.frontIsObstacle = false
     // The new run forgets its anchors (Tracking.freshStart), the floor too.
+    state.meshAnchors = []
+    state.snapshot.meshBlocks = 0
+    state.lastMotion = nil
+    state.snapshot.speed = 0
+    state.snapshot.turn = 0
     state.floorY = nil
     state.snapshot.floorY = nil
     state.snapshot.failure = nil
@@ -210,6 +253,9 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     let wall = Date().timeIntervalSince1970 - age  // the phone's clock when the frame was taken
 
     let position = SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
+    // The camera looks along its -z.
+    let look = SIMD2(-transform.columns.2.x, -transform.columns.2.z)
+    let light = frame.lightEstimate.map { Float($0.ambientIntensity) }
 
     // 1. Is a pose due for this frame? ARKit gives 60 frames a second.
     let now: (session: UUID, corridor: FrontCorridor, floorY: Float?, track: TrackState, map: MapState, isDue: Bool, isLooking: Bool)? = state.withLock { state in
@@ -231,6 +277,22 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.snapshot.place = map == .relocalized ? state.placeID : nil
       state.snapshot.lookingForPlace = state.place == .looking
       state.snapshot.mapping = mapping
+      if let last = state.lastMotion, ts > last.ts, ts - last.ts < 0.5 {
+        let dt = Float(ts - last.ts)
+        let speed = simd_distance(position, last.position) / dt
+        var turn: Float = 0
+        if simd_length(look) > 0.2, simd_length(last.look) > 0.2 {
+          let cosine = simd_dot(simd_normalize(look), simd_normalize(last.look))
+          turn = acos(min(1, max(-1, cosine))) * 180 / .pi / dt
+        }
+        // About half a second at 60 frames a second.
+        let k: Float = min(1, dt / 0.5)
+        state.snapshot.speed += (speed - state.snapshot.speed) * k
+        state.snapshot.turn += (turn - state.snapshot.turn) * k
+      }
+      state.lastMotion = (ts, position, look)
+      state.snapshot.forward = simd_length(look) > 0.2 ? simd_normalize(look) : state.snapshot.forward
+      state.snapshot.light = light
       state.snapshot.position = position
       let interval = 1.0 / Double(state.rate)
       let isDue = ts + 0.004 >= state.nextDue
@@ -290,8 +352,23 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   }
 
   // The floor, for the front corridor: the lowest plane ARKit calls floor.
-  func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { floorSeen(in: anchors) }
+  func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
+    floorSeen(in: anchors)
+    meshes(added: anchors, removed: [])
+  }
   func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { floorSeen(in: anchors) }
+  func session(_ session: ARSession, didRemove anchors: [ARAnchor]) { meshes(added: [], removed: anchors) }
+
+  private func meshes(added: [ARAnchor], removed: [ARAnchor]) {
+    let new = added.compactMap { ($0 as? ARMeshAnchor)?.identifier }
+    let gone = removed.compactMap { ($0 as? ARMeshAnchor)?.identifier }
+    guard !new.isEmpty || !gone.isEmpty else { return }
+    state.withLock { state in
+      state.meshAnchors.formUnion(new)
+      state.meshAnchors.subtract(gone)
+      state.snapshot.meshBlocks = state.meshAnchors.count
+    }
+  }
 
   private func floorSeen(in anchors: [ARAnchor]) {
     var lowest: Float?

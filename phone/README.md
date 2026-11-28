@@ -70,10 +70,13 @@ account the app stops opening after 7 days: build and install again.
    ipconfig getifaddr en0                 # the laptop's wifi address
    python3 phone/receiver.py              # from the repo root; port 47800
    ```
-2. Open **Medbot Phone**. Type the laptop's address. The port is 47800. Both
-   are remembered.
-3. Press **Start**. The first time, allow **Camera** and **Local Network**.
-   Without Local Network iOS lets nothing out, and Network shows "waiting".
+2. Open **Medbot Phone**. Type the laptop's address, or tap one under the box
+   that answered before, or plug the phone into the laptop with Personal
+   Hotspot on and type nothing. The port is 47800. Both are remembered.
+3. Press **Connect**. It tries every address at once (the box, the ones that
+   answered before, and over the cable `172.20.10.2` to `.14`); the first
+   that answers wins and is put in the box. The first time, allow **Camera**
+   and **Local Network**. Without Local Network iOS lets nothing out.
 4. Move the phone slowly until Tracking says "Tracking well".
 5. **Reset origin here** makes the place and heading of the phone at that
    moment the new origin (a new `session`). It also leaves the saved place.
@@ -87,9 +90,15 @@ letters `The laptop hears me: N/s` (green) or what is wrong (red, orange).
 Whether the laptop hears the phone is known from the laptop's `ack` (see
 the wire format). The row **This phone** shows the phone's own wifi address.
 
-The screen shows: the tracking state in plain words, the poses really sent
-per second, how long ago the last send error was, the network state, and the
-camera picture, and the distance to the nearest thing ahead. The screen stays awake while the app streams.
+**The screen.** At the top, one state line in a colour: what the app does
+now and, when something is wrong, the one thing to do. Below it the steps
+**1 Connect, 2 Place, 3 Scan, 4 Send**, the done ones ticked, and one big
+button for the next step. Smaller buttons below it (Stop, Scan more, Clear
+scan). The right side shows, while there is a scan, the floor seen so far
+from above with the phone and its look, and the numbers; else what the phone
+is connected to. Settings and the raw numbers (tracking, rate, sessions,
+links, the front distance, the camera picture) are behind **Details and
+settings**. The screen stays awake while the app streams.
 
 `receiver.py` prints one line a second:
 
@@ -137,18 +146,21 @@ The app collects the LiDAR's points in the same frame as the pose. A floor
 map made from them and the pose sent later then share one frame: no
 alignment by hand.
 
-1. Press Start, wait for "Tracking well", press **Scan for the map**.
+The card "How to scan a floor well" (docs/mapping.md) shows before a scan.
+
+1. Connect, wait for "Tracking well", press **Start scan**.
 2. Walk the place slowly. Point the phone at the floor and the lower part of
    the walls (the map is made from what is 0.2 to 0.5 m above the floor).
    Keep within 4 m of what you scan.
-3. Press **Save this place**. Do this before the export: only then is the
-   scan's frame a frame that a later run can find again.
+3. **Save this place** before the scan (the guide asks for it): only then is
+   the scan's frame a frame that a later run can find again. **Stop scan**
+   saves the place again, in the same frame, so it covers the whole scan.
 4. Press **Stop scan**, then **Send scan to laptop**. With medbot started with
    `--phone-scan` (docs/mapping.md, "One button"), the laptop makes the map
    and its page shows it at once. The line under the button says how far the
    upload is, then "Map made: W × H m", or why the laptop refused. The scan
    stays on the phone either way.
-5. Or by hand: **Export scan (PLY)**. The share sheet opens:
+5. Or by hand: **Share** under Saved scans. The share sheet opens:
    AirDrop it to the laptop, or save it to Files and copy it over the cable.
    Neither needs the internet. Then, on the laptop:
    ```bash
@@ -170,9 +182,17 @@ the saved place's id. No colour.
 How the points are chosen: every 0.15 s one depth picture, every second
 pixel each way, high confidence only, nearer than 4 m, and only while
 tracking is normal. At most one point is kept in each 2 cm cube, and at most
-6 million points (about 72 MB); then the scan is full. The points are in the
-phone's memory only: a new origin (Start, Reset origin here, Load saved
-place) clears them, and so does closing the app. Stop does not.
+6 million points (about 72 MB); then the scan is full (a warning at 85 %).
+
+**Saved scans.** Every 5 s, and at every stop, the scan's new points are
+appended to `Documents/Scans/<id>.xyz` (raw little-endian floats) and its
+facts to `<id>.json` (`ScanDisk`). A PLY is made from the two when the scan
+is sent or shared, so a big scan is never copied whole in memory, and the
+upload reads the file in 256 KB slices. A new origin or a new start ends the
+scan in hand and keeps it; a scan in a saved place goes on when a new session
+finds that same place. **Saved scans on this phone** lists them: Send (again,
+to any laptop that hears the phone), Share, Delete (with a confirm). **Clear
+scan** begins a new scan; the old one stays unless you choose to delete it.
 
 ### The camera picture to the laptop (issue #5)
 
@@ -350,6 +370,25 @@ Before this, the app tied a plain address to the wifi interface. Then the
 hotspot address was sent out on the wifi and never arrived. Now a plain
 address may use any interface but the mobile network.
 
+**With no address at all: medbot `--announce`.** Started with
+`--phone-pose 47800 --announce`, medbot announces `_medbot-laptop._udp`
+(Bonjour, through `dns-sd` on macOS) with its pose port and `scan=<port>`.
+Connect looks for it on every link at once, beside the addresses it knows;
+with nothing else to try, Connect waits up to 15 s for it and starts as soon
+as it is found. This finds the laptop over the USB cable even with Personal
+Hotspot off: the cable then carries a link-local network (the phone
+`169.254.x.x` on `en2`, the Mac `169.254.y.y`), whose addresses nobody
+can type ahead. Seen on 2026-11-28: with the box empty and nothing
+remembered, the app found "medbot 47860" at once and medbot heard it from
+`169.254.134.234` at 30 a second. The name goes by IPv4 (medbot listens on
+IPv4), and a scan goes to the announced scan port.
+
+Connect adds the hotspot's client addresses (`172.20.10.2` to `.14`) by
+itself, only when this phone has a `172.20.10.x` interface, so nothing goes
+to those addresses over the wifi. The ones that do not answer are closed once
+one does. Each start logs the phone's interfaces (`interfaces ...` in the
+state log).
+
 ### What the app does when something goes wrong
 
 - **Tracking limited or lost:** the pose still goes out, with `track` saying so.
@@ -504,8 +543,10 @@ A receiver must not rely on more than the format above.
 `tests/test_phone_wire.py` (`uv run pytest`). One of them compiles the app's
 encoder (`MedbotPhone/Wire/Wire.swift`) on the Mac and parses what it prints,
 so the two sides cannot drift apart unnoticed. The same test runs
-`FrontCorridor` on ray-cast depth pictures (floor, box, tilted phone), reads a PLY file that
-`PointCloud` wrote, and checks `RTPPacketizer`'s bytes.
+`FrontCorridor` on ray-cast depth pictures (floor, box, tilted phone), checks
+`PointCloud`'s thinning and `RTPPacketizer`'s bytes. `tests/test_phone_scandisk.py`
+compiles the saved scans (`ScanDisk`), checks their PLY with medbot's own check,
+and sends one with `ScanUpload` to a real medbot listener.
 
 The video path can be run on the Mac, with made-up pictures of the camera's
 size, against a MediaMTX:
@@ -633,7 +674,18 @@ robot.
   reload, and the phone was placed by itself. Two sends before that, to the
   laptop's new wifi address before the app was started with it, ended
   with "no answer while connecting" after 4 s each: Start with the right
-  address first; Start clears the scan, so scan after Start.
+  address first. (Start cleared the scan then; since then it never does.)
+- **The first floor scan with the saved scans** (2026-11-28, 20:22): 1.69 M
+  points in 2 minutes (about 226 m² of floor), 20 MB on the phone's disk,
+  saved through a Stop, a new start and two app restarts. Its saved facts said
+  0 m² at first: the area used ARKit's floor plane from a session not yet in
+  the scan's frame; it now uses the scan's own points.
+- **Over the cable** (2026-11-28, 20:25): Connect with the old wifi address in
+  the box sent nothing to the laptop on the cable. Personal Hotspot was not
+  serving it, so the cable had only its link-local network. At 21:01 the
+  app, given the Mac's link-local address, was heard by medbot from
+  `169.254.134.234` at 30 a second; at 21:06 it found medbot by
+  `--announce` with nothing typed.
 
 ## Known limits
 
@@ -654,8 +706,15 @@ robot.
   fine). A Tailscale address can use mobile data only
   through Tailscale, and only when Tailscale itself has a path (see above).
 - **UDP.** Datagrams can be lost or come out of order. Nothing is sent again.
-- **Send scan to laptop needs the pose stream**: streaming on, the laptop
-  hearing it, not over peer-to-peer (Bonjour) wifi. The scan port has no
+- **Send scan to laptop needs the pose stream**: connected, the laptop
+  hearing it, not over peer-to-peer (Bonjour) wifi. A saved scan can be sent
+  later, from any session the laptop hears.
+- **Landscape only.** The mount, the pose's `mount` and the camera picture
+  assume landscape right; the screen is not laid out for portrait.
+- **One scan holds 6 M points** (about 72 MB on disk, about 320 MB of memory
+  while scanning). Several scans of one saved place can be sent as one map
+  (Saved scans); how well their frames line up on a real floor is not
+  measured (docs/mapping.md, Limits). The scan port has no
   field on the screen: it is the pose port + 1 unless `-scanPort` says another.
 - **At most 60 poses a second**, ARKit's frame rate. Rates that do not divide
   60 are met on average, with uneven spacing.
@@ -683,16 +742,20 @@ robot.
 | `MedbotPhone/Tracking/PlaceStore.swift` | The saved place (ARWorldMap) on the phone's disk. |
 | `MedbotPhone/Tracking/PoseStreamer.swift` | ARKit frames in, datagrams out. Sessions, rate, reset. |
 | `MedbotPhone/Tracking/CameraPreview.swift` | The camera picture on the screen. |
-| `MedbotPhone/Scan/PointCloud.swift` | Thinned points and the PLY file. Foundation only. |
-| `MedbotPhone/Scan/ScanCollector.swift` | LiDAR depth to points in the world frame. |
+| `MedbotPhone/Scan/PointCloud.swift` | Thinned points. Foundation only. |
+| `MedbotPhone/Scan/Coverage.swift` | The scan from above in 20 cm cells: the map on the screen, the floor area. Foundation only. |
+| `MedbotPhone/Scan/ScanDisk.swift` | Saved scans on the phone's disk, and the PLY made from them. Foundation only. |
+| `MedbotPhone/Scan/ScanCollector.swift` | LiDAR depth to points in the world frame; retires a scan, never drops it. |
 | `MedbotPhone/Video/RTP.swift` | H.264 to RTP packets, and the SDP. Foundation only. |
 | `MedbotPhone/Video/H264Encoder.swift` | The hardware encoder (VideoToolbox). |
 | `MedbotPhone/Video/RTSPPublisher.swift` | ANNOUNCE, SETUP, RECORD to MediaMTX; reconnects. |
 | `MedbotPhone/Video/VideoStreamer.swift` | Pictures in, RTSP out. Knows nothing of ARKit. |
-| `MedbotPhone/Net/WifiAddress.swift` | The phone's own wifi address. |
+| `MedbotPhone/Net/LaptopFinder.swift` | Looks for medbot's own announcement (`medbot --announce`). |
+| `MedbotPhone/Net/WifiAddress.swift` | The phone's own wifi address; the laptop's possible addresses over the cable. |
 | `MedbotPhone/App/StateLog.swift` | The state lines in a file the laptop can fetch. |
 | `MedbotPhone/App/` | The app, its state, the one screen. |
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
+| `Tests/ScanSample/` | Saved scans, the coverage and a real upload, run on the Mac (`tests/test_phone_scandisk.py`). |
 | `Tests/VideoSample/` | Runs the video path on the Mac against a MediaMTX. |
 | `mediamtx-phone.yml` | A MediaMTX config that takes the phone's picture. |
 | `mac-bridge/` | The laptop's end of the Bonjour link: a Swift command-line tool. |
