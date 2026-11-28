@@ -26,6 +26,20 @@
     <section class="controls">
       <button id="stop" class="stop">STOP <kbd>Space</kbd></button>
 
+      <!-- Only with the watchdog (--relay): after a lost link the robot has walked back and asks. -->
+      <div class="asked" id="asked" role="group" aria-labelledby="asked-title" hidden>
+        <p id="asked-title"><strong>The robot lost the connection here and walked back.</strong> What now?</p>
+        <button id="asked-stay">Stay in teleop: I drive it somewhere else</button>
+        <p class="hint">Or let it look for connection. It walks <span id="asked-seconds"></span> s that way by itself, at the Speed set below.
+          If it finds no connection, it comes back. STOP ends it.</p>
+        <div class="ways">
+          <button data-look="forward">Forward</button>
+          <button data-look="back">Back</button>
+          <button data-look="left">Left</button>
+          <button data-look="right">Right</button>
+        </div>
+      </div>
+
       <!-- The robot moves only while a button or its key is held down. -->
       <div class="pad" id="pad" aria-label="Drive pad">
         <button data-move="left">Left <kbd>Q</kbd></button>

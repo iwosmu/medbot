@@ -89,3 +89,10 @@ button.held kbd, button.stop kbd { color: inherit; border-color: currentColor; }
 .said { min-height: 1.4em; margin: 0; }
 .said.error { color: var(--bad); }
 .hint { font-size: 13px; margin: 0; }
+
+/* After a lost link (--relay): the question from the watchdog. Above the pad, under STOP. */
+.asked { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; }
+.asked[hidden] { display: none; }
+.asked p { margin: 0; }
+.asked .ways { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.asked .ways button { padding: 12px 4px; }
