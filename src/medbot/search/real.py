@@ -177,6 +177,7 @@ class RealSearch:
         self.t0 = self.t_end = None
         self._ids = 0
         self._stops = 0
+        self._verified: Callable[[], bool] | None = None  # --fleet: the starting page's robot verification
 
     # --- what may happen now ------------------------------------------------------
 
@@ -229,7 +230,9 @@ class RealSearch:
         self._log("search.planned", {"id": self._ids, "viewpoints": len(plan.points), "covered": round(plan.covered, 3)})
         return self.plan
 
-    def start(self, plan_id, owner: object) -> None:
+    def start(self, plan_id, owner: object, *, verified: Callable[[], bool] | None = None) -> None:
+        """`verified` (--fleet): the robot verification of the page that started it. Each leg checks it before it
+        starts and the walk checks it while it walks (nav/walk.py); when it ends the search stops."""
         try:
             off = self.why_off()
             if off:
@@ -252,6 +255,7 @@ class RealSearch:
             self._log("search.refused", {"id": plan_id, "reason": str(e)})
             raise
         self.owner, self.state, self.halted, self.reason = owner, "searching", None, None
+        self._verified = verified
         self.finds, self.found, self.reported, self.return_to = locate.Finds(), None, None, None
         self.start_xy, self.last_link, self.link_at = (pose.x, pose.y), None, None
         self.i, self.legs, self.looks, self.skipped = 0, 0, 0, []
@@ -330,6 +334,9 @@ class RealSearch:
             if getattr(self.walk.driver, "stops", 0) != self._stops:
                 self.halted = "a stop came between two legs"
                 return False
+            if self._verified is not None and not self._verified():
+                self.halted = "Robot verification expired"
+                return False
             try:
                 pose = self.walk.pose_now()
             except Refused as e:
@@ -350,7 +357,13 @@ class RealSearch:
                     if getattr(self.walk.driver, "stops", 0) != self._stops:  # a stop while the leg was planned
                         self.halted = "a stop came between two legs"
                         return False
-                    self.walk.start(self.walk.plan["id"], self.owner)
+                    if self._verified is not None and not self._verified():
+                        self.halted = "Robot verification expired"
+                        return False
+                    if self._verified is None:
+                        self.walk.start(self.walk.plan["id"], self.owner)
+                    else:  # the walk checks it on each tick of the leg too (nav/walk.py RealWalk._run)
+                        self.walk.start(self.walk.plan["id"], self.owner, verified=self._verified)
                     started = True
                     break
                 except Refused as e:

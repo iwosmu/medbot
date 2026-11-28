@@ -1,0 +1,59 @@
+.fleet-login {
+  --login-pine: #123d33; --login-teal: #256557; --login-gold: #c28935;
+  box-sizing: border-box; margin: 0; min-height: 100svh; color: #1d352e;
+  background: radial-gradient(ellipse at 82% -35%, #d6e3d7 0%, transparent 62%), #f1f0e9;
+  font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.fleet-login * { box-sizing: border-box; }
+.fleet-login [hidden] { display: none !important; }
+.fleet-login .login-brand {
+  display: flex; align-items: center; gap: .6rem; margin: 0 auto;
+  max-width: 1440px; padding: 1.4rem clamp(1.2rem, 5vw, 5rem);
+  font-size: 1.3rem; font-weight: 750; line-height: 1.3; letter-spacing: -.04em;
+}
+.fleet-login .login-mark {
+  width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
+  background:
+    linear-gradient(#fff5ce, #fff5ce) center / 15px 4px no-repeat,
+    linear-gradient(#fff5ce, #fff5ce) center / 4px 15px no-repeat, var(--login-pine);
+}
+.fleet-login .login-product {
+  padding-left: .8rem; margin-left: .25rem; border-left: 1px solid #9ca99e;
+  color: #4b6055; font-size: .86rem; font-weight: 500; letter-spacing: .006em;
+}
+.fleet-login .login-main {
+  width: auto; max-width: none; min-height: calc(100svh - 80px);
+  display: grid; align-content: center; justify-items: center; padding: 1rem 1rem 6rem; margin: 0;
+}
+.fleet-login .login-card {
+  width: min(100%, 28rem); padding: clamp(1.6rem, 5vw, 2.6rem); border: 1px solid #c7d0c3;
+  border-radius: 18px; background: #fffef8; box-shadow: 0 18px 48px #233f3110;
+}
+.fleet-login .login-progress { display: flex; gap: 1rem; padding: 0; margin: 0 0 2rem; }
+.fleet-login .login-progress span {
+  flex: 1; padding: .5rem 0; border-top: 3px solid #d5dcd2;
+  font-size: .78rem; font-weight: 550; color: #58665d; letter-spacing: .015em;
+}
+.fleet-login .login-progress [aria-current="step"] { border-color: var(--login-gold); color: #273f32; }
+.fleet-login #login-title { font-size: clamp(1.9rem, 6vw, 2.45rem); color: var(--login-pine); font-weight: 680; letter-spacing: -.053em; line-height: 1.12; margin: 0; }
+.fleet-login #login-hint { margin: .65rem 0 1.7rem; font-size: .95rem; color: #536257; }
+.fleet-login fieldset { display: flex; flex-direction: column; min-width: 0; margin: 0; padding: 0; border: 0; }
+.fleet-login label { display: block; font-size: .875rem; font-weight: 650; color: #253d31; }
+.fleet-login input {
+  width: 100%; margin: .35rem 0 1.1rem; padding: .75rem .85rem;
+  min-height: 44px; background: #fff; color: #21372c; border: 1px solid #aab6aa; border-radius: 7px;
+  font: inherit; line-height: 1.3;
+}
+.fleet-login #code { letter-spacing: .2em; font-variant-numeric: tabular-nums; }
+.fleet-login button {
+  display: block; width: 100%; padding: .8rem 1rem; margin: .3rem 0 0; border-radius: 7px;
+  min-height: 44px; font: inherit; font-weight: 650; border: 1px solid var(--login-pine);
+  background: var(--login-pine); color: white; cursor: pointer;
+}
+.fleet-login button:hover { background: var(--login-teal); }
+.fleet-login :is(button,input):focus-visible { outline: 3px solid #97721f; outline-offset: 2px; }
+.fleet-login :disabled { opacity: .65; cursor: default; }
+.fleet-login .login-state { margin: .9rem 0 0; font-size: .9rem; color: #405f50; }
+.fleet-login .login-state:empty { margin: 0; }
+.fleet-login .login-state[data-error="true"], .fleet-login noscript { color: #87400d; }
+@media (max-height: 620px) { .fleet-login .login-main { padding-bottom: 1.5rem; } }

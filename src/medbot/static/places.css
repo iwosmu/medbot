@@ -91,6 +91,13 @@
 .place-group__name { margin: 0 0 4px; color: var(--text-2); font-size: 12px; font-weight: 600; }
 .incidents.places { margin-top: 0; }
 .place-row .place-sign { width: 22px; height: 22px; }
+/* An older answer: the planner was busy. The line stays, greyed, until the next answer. */
+.nearest__row--stale { opacity: .55; }
+.nearest__from { display: flex; align-items: baseline; gap: var(--space-2, 8px); }
+.nearest__from > span { flex: 1; min-width: 0; }
+.nearest__again { flex: none; }
+/* The places file cannot be read: said plainly where the list would be. */
+.empty--warn { color: var(--text); border-left: 3px solid var(--warn, #E07800); padding-left: var(--space-2, 8px); }
 .place-row__names { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .place-row__names .incident__name { flex: none; }
 /* From the plan or a scan, not yet seen by the operator: a quiet line, an orange dot (a fill) before it. */

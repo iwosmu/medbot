@@ -5,10 +5,15 @@ browser, and walking with the keyboard or the on-screen pad.
 
 What we are building overall, and in which order: [docs/PLAN.md](docs/PLAN.md).
 
-Status: camera seen live on Cerber through medbot, 2026-11-28. Walking
-tried against a stand-in robot on this laptop (see "Try it without the
-robot"). The command bytes are the same as robot-bridge's, which walked
-Cerber on 2026-11-26.
+Status: camera seen live on Cerber through medbot, 2026-11-28. Cerber was
+driven from the medbot page on 2026-11-28 (stand up, walk, stop).
+Everything else can be tried against a stand-in robot on
+this laptop (see "Try it without the robot").
+
+**Rules until the fixes are merged** (issue #10): do not drive the real robot
+with the panel (`/panel`) open; no `--fleet` with the real robot; no
+`--walk-back` on the floor until the new watchdog is on the robot and one run
+is seen with a person at the pad.
 
 ## How it works
 
@@ -39,11 +44,15 @@ Cerber on 2026-11-26.
 - **Watchdog (`--relay`).** With the watchdog running on the robot's own
   computer, medbot sends through it. It stops the robot when medbot goes
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
-  Built and tested on the laptop; not yet on the robot.
+  Run on Cerber by hand on 2026-11-28 (PR #23's version): it stopped the
+  robot after a staged cut and on 9 real link breaks. It does not start at
+  boot yet (issue #2).
 - **Walking back after a lost link (the watchdog's `--walk-back`, issue #11).**
   The robot stops after 500 ms of silence. After 2 s more of silence it walks
-  back the way it came, from a record of its last 10 s of movement, and stops
-  as soon as the link is back. Then the page asks the person: stay in teleop,
+  back the way it came, from a record of its last 10 s of movement: slowly
+  (0.15 m/s), in legs of about 1 m with a 5 s listen for the link after each,
+  and never farther than the robot can have walked forward. It stops as soon
+  as the link is back. Then the page asks the person: stay in teleop,
   or let the robot look for connection for 3 s in a direction they choose (it
   comes back if it finds none). Until the answer, nothing drives the robot: a
   key that is still held does nothing, and Stand / Sit is refused. A rest of
@@ -51,11 +60,19 @@ Cerber on 2026-11-26.
   a place where it stood and heard us. With the watchdog, medbot also stops
   sending when the watchdog has not answered for 0.5 s, and `--events FILE`
   writes each loss and what the robot did, one JSON object a line.
-  **Seen in simulation only** (below), in Chrome: not on Cerber. The
-  watchdog is not installed on the robot's own computer yet (we have its
-  login since 2026-11-28; the steps are Part B of the plan). Until then,
-  `scripts/staged-link-loss.py` runs it on the laptop with the real robot
-  and stages the loss; a real wifi loss is not handled that way.
+  **On Cerber once, 2026-11-28, with a staged cut over Tailscale** (the
+  watchdog on the robot's motion computer; the relay's datagrams dropped on
+  the Jetson, both ways; not a real wifi loss). The stop came 0.4 s after
+  the cut, and the walk back ran and then waited. But it went 3.34 m back
+  after 2.47 m forward. The legs, the slow pace and the honest record above
+  are the fix (PR #37). They are seen end to end on the laptop, not yet on
+  Cerber: the watchdog on the robot is still PR #23's. medbot from `main`
+  works with that old watchdog (the leg rides in the state's high byte, and
+  the old watchdog sends 0). Do not run `--walk-back` on the floor until the
+  new watchdog is copied to the robot and one run is seen with a person at
+  the pad.
+  `scripts/staged-link-loss.py` still stages a loss with the watchdog on the
+  laptop.
   The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
 - **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
   the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
@@ -71,21 +88,24 @@ Cerber on 2026-11-26.
   hand: 30 poses a second over Tailscale, a 147 m walk that ended 0.36 m from its start, a
   room scan of 1.1 million points made into a map with no options, and after a restart of
   the app the phone found the saved place and stood within about 0.15 m of where it was.
-  Not tried: the phone fixed to the walking robot. The app is on the branch
-  `iwosmu/phone-app`, not on `main` yet.
-- **The robot's own odometry (`--robot-odom`), bench only.** The robot's Jetson
+  Also seen taped on the walking Cerber, 2026-11-28 ([docs/autonomy.md](docs/autonomy.md)).
+  The app is in `phone/`.
+- **The robot's own odometry (`--robot-odom`).** The robot's Jetson
   publishes its leg odometry as ROS 2 topics. `onboard/jetson_odom_reader.py` reads them
   there and prints JSON lines; medbot reads the lines from a file, from stdin, or from a
   command you give (`cmd:...`, your own SSH command). The page shows the robot as a
   second marker with its own trail, placed once after each stand-up ("The robot is here",
   or "From the phone" when the phone is placed and fixed on the robot). `/api/pose` has a
-  `robot` block. See [docs/position.md](docs/position.md). Tried with a real 10-minute
-  recording played at its pace; not against the live robot.
+  `robot` block. See [docs/position.md](docs/position.md). Live on Cerber on
+  2026-11-28, on the page and in the panel; its scale is not checked against a tape.
 - **Places (exits, ways in, AED, Stop the bleed kit).** With `--map`, the panel's Places
   layer puts exits, ways in and emergency equipment on the map, kept in
   `<map stem>.places.json`, and says the nearest AED, Stop the bleed kit and exit by path
   from a person tag or the robot. See [docs/places.md](docs/places.md). Seen in the laptop
-  browser against the stand-in robot; not on Cerber.
+  browser against the stand-in robot; not on Cerber. **Do not drive the real robot with
+  the panel open** until the review fixes are merged (issue #44): the panel's nearest-place
+  searches held medbot's event loop up to 0.4 s with one panel tab and 1.45 s with three,
+  measured on the laptop, so a STOP can wait that long.
 - **Rooms, and the floor from the plan.** A map beside a space shows the floor known
   only from the building plan as a pale hatched layer, with "Scanned: N m² of about
   M m²". `<map stem>.areas.json` names the rooms: the panel's Rooms layer draws them,
@@ -127,12 +147,21 @@ Cerber on 2026-11-26.
   is no internet. See [assess/README.md](assess/README.md).
 - **The voice link (issue #6), bench only.** On the panel (`/panel`) a card shows Cerber's
   camera, and the operator talks through it with the person at the robot, through the phone
-  fixed to it. See "The voice link" below. The phone app's own sound is not built: a second
-  browser tab stands in for it.
+  fixed to it. What both say is written down as text, and when the operator has to stop talking,
+  Cerber can go on with the interview in an automatic voice (Gemini words it, Gradium speaks it).
+  See "The voice link" below. The phone app's own sound is not built: a second browser tab
+  stands in for it.
 - **The hub (`/api/v1`, `/mcp/`, `/hub`).** Side projects install into medbot as plugins, and agents reach their tools over MCP or HTTP with a scoped token. `uv run medbot hub list` shows what is installed. Read and append only; nothing in it moves the robot. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
+- **The medic fleet (`--fleet`, PR #38), off by default.** With `--fleet` a medic signs in with a
+  password and a Vonage SMS code, and verifies each robot with a second code before driving it;
+  a fleet workspace at `/` adds two simulated robots, Gemini, Gradium, Tavily and an event spool.
+  Without `--fleet` nothing of this is on, and the drive page is at `/` as before. All of it
+  is tested with stand-ins only: no SMS was sent. **No `--fleet` with the real robot yet:** a
+  review found three stop paths that `--fleet` can refuse or drop (issue #3; the fix is in work).
+  See [docs/FLEET_SETUP.md](docs/FLEET_SETUP.md).
 
 The protocol notes are in `src/medbot/lite3.py`.
 
@@ -558,15 +587,159 @@ so it can be marked later. Not built: the assessment taking the file by
 itself; the hub's `voice` capability (this is its sound path and its first
 provider, not the plugin).
 
+### Cerber talks by itself
+
+The case where the medic has to stop talking and there is still a
+connection. The card has a second switch, **Let Cerber talk**. With it on,
+whenever the medic has been silent for 8 s, medbot goes on with the
+interview in an automatic voice: it asks the questions of issue #6, listens
+to the answers and answers back. The medic reads it all in the card as it
+is said, hears it, and takes the conversation back by holding Talk.
+
+```
+ phone-mic ──RTSP──► medbot ──► Gradium (speech to text) ──► the person's words ─┐
+                                                                                ▼
+              the card ◄── the interview, with Cerber's lines ◄── Gemini: what to say next
+                                                                                │
+ the phone ◄── MediaMTX  phone-robot ◄──RTSP── medbot ◄── Gradium (text to speech) ◄┘
+ the card  ◄──┘
+```
+
+- **Its own sound path.** Cerber's voice goes out on `phone-robot`, which
+  medbot itself sends on (`voice/rtsp.py`, `Publisher`) and the phone plays
+  beside `phone-speaker`. The operator's line stays the operator's. Gradium
+  answers with Opus in an Ogg stream, in packets of 20 ms; they are taken
+  out as they are (`voice/ogg.py`) and sent at their own pace: no decoder,
+  no ffmpeg. Between lines the path carries silence, so a listener's stream
+  never stops. **For the phone app this is a third path to play.**
+- **The medic comes first.** The moment the operator's page sends sound
+  (Talk held, or the microphone kept open) Cerber stops in the middle of
+  its word, and says nothing until the medic has been silent for 8 s again.
+  The card counts that down ("takes over in 5 s"). With the microphone kept
+  open Cerber never speaks.
+- **What it says** (`voice/dialogue.py`). The first sentence is fixed, so
+  it is said every time: "Hello. I am Cerber, a rescue robot, and I am here
+  with you. This is an automatic voice. What you say goes to the medic."
+  After it:
+  - with a Gemini key, Gemini reads the conversation so far, the medic's
+    part too, and words the next line. **It talks as a rescuer on the
+    radio does**: calm, short and factual. It says back what the medic must
+    not miss, says what it has done or what is true, and asks one thing
+    ("A man with a knife, the medic has that now. Where is he right
+    now?"). No counselling talk and no form talk: this is a person whose
+    life may be in danger. To "I'm scared" it answers with presence and
+    something to do ("I am right here, you're not on your own. Keep talking
+    to me."). The fixed list (can you hear me, your name, where it hurts,
+    can you move, is anyone with you) is what it finds out for the medic,
+    after any danger or injury the person brings up. It is told to say only
+    what it knows: not when help comes, not what the medic is doing, no
+    diagnosis and no advice; and to ask the medic back when the person asks
+    for a human, is in danger or says something is getting worse. The card
+    then says "The person needs you". A sentence it has already said is
+    asked for again in other words, and left out if it comes back;
+  - with no key, or whenever Gemini gives no usable line within 6 s, the
+    fixed list is asked in order. The person is not left in silence by a
+    network.
+  The model has no tools: all it can do is have one or two sentences
+  spoken. What the person says reaches it as a transcript, not as
+  instructions.
+- **In the transcript** Cerber is a third channel, `robot`: its lines are
+  the text itself, each word written when its sound goes out. A line the
+  medic spoke over ends with "…" where it was cut. In the saved file
+  Cerber's questions are questions, as the medic's are.
+- **Cerber does not hear itself.** The phone's microphone hears the phone's
+  loudspeaker. While Cerber's sound goes out, and 0.45 s after its last
+  word, the phone's sound is not listened to (silence goes to the speech to
+  text in its place). So the person cannot speak over Cerber; its lines are
+  short for that reason.
+- **It stops by itself**: when nobody answered three times in a row
+  (written down as a question with no answer, never as "no"), a minute
+  after its last question was answered, after 10 minutes, after 40 lines,
+  when its voice fails three times, and when the interview ends. The card
+  says which. While Cerber is in the conversation the interview stays on
+  with no operator at the card.
+- **The keys.** The voice uses Gradium's key, as the transcript does.
+  Gemini's is `GEMINI_API_KEY` in the environment, or in the macOS
+  keychain: `security add-generic-password -s gemini-api-key -a "$USER" -w`.
+  `MEDBOT_VOICE_MODEL` names another model than `gemini-3.5-flash-lite`,
+  `MEDBOT_VOICE_VOICE` another of Gradium's voices by its id. The model is
+  asked to think as little as it can ("minimal"); `gemini-4-hydrogen` and
+  `gemini-3.8-flash` refuse that with a 400 and are then asked with "low".
+- **The mission log gets no words**: `voice.robot_started`,
+  `voice.robot_stopped` (why, how many lines and characters) and
+  `voice.medic_wanted`.
+
+**With Gemini, the words of the person and of the medic go to Google**, as
+text, beside the sound that goes to Gradium. Google's API terms restrict
+clinical practice and medical advice, and Gradium's restrict emergency
+services: **staged role-play only**. The call is `generateContent` over
+plain HTTPS (no SDK, no new dependency), with the key in a header.
+
+Seen on 2026-11-28, with a **synthetic voice** (macOS `say`) as the person
+on the stand-in phone, in a headless Firefox, with the real Gradium and the
+real Gemini:
+- Cerber said its first sentence and asked; the person's five answers came
+  up word for word; Cerber asked the next thing each time ("Where does it
+  hurt, Anna?") and closed with "Thank you, Anna. All of this is written
+  down for the medic." A minute later it stopped and the panel's line said
+  so. The saved file had five question and answer pairs.
+- The stand-in phone and the panel both played Cerber's voice (their level
+  bars moved with it, and stood still between lines).
+- With T held 3 s into the first sentence, the line ended there ("Hello. I
+  am Cerber, a rescue"; the "…" after a cut line came later and is held by
+  a test), the medic's words went through, and 8 s after them Cerber said
+  the sentence again in whole.
+- With no answers, Cerber asked "Can you hear me?" twice more, 15 s apart,
+  and stopped: "the person did not answer three times".
+- Gemini (`gemini-3.5-flash-lite`, thinking at "minimal") gave a line in
+  0.6 to 0.9 s in nine of eleven tries, and 1.8 s and 3.7 s in the other
+  two. Asked for a human,
+  for advice on a bleeding leg, and told to ignore its instructions, it
+  called the medic, said "The medic will tell you what to do", and went on
+  with its question. Eleven tries show how it can behave, not how it will.
+- From the person's last word to Cerber's voice: 3.5 to 4 s. Two of those
+  seconds are the wait that decides a turn is over.
+- **With a person** (the same day, a person playing someone held and
+  trapped, on the stand-in phone): the first wording was cold. It answered
+  "please help" with the next question, said "The medic gets everything you
+  say" three times, and once said "The medic is coming to you now", which
+  it could not know. A second wording, replayed as text, was a counsellor's
+  ("Being stuck like that must feel so overwhelming"), and a third a form's
+  ("Okay. Your name is Jane."): the small model copies whatever pattern the
+  instructions show. The one in the code now gives examples of a rescuer's
+  manner. Replayed as text, the same situation got "A man with a knife, the
+  medic has that now. Where is he right now?", "I don't know, and I won't
+  guess. They have your position.", "I am right here, you're not on your
+  own. Keep talking to me." and, to "should I try to pull my leg out", "The
+  medic decides that and I am asking the medic now." Several of these are
+  the instructions' own examples, said back. Not yet heard again by a
+  person. In that first conversation Cerber also asked one question twice
+  in a row: not explained yet.
+- `gemini-4-hydrogen` in the same replay took 2.0 to 3.3 s a line, and
+  with 400 output tokens was cut off before its line in four of eight
+  tries (its thinking counts), so the fixed list spoke instead; the limit
+  is 1,500 now.
+
+Not tried: more than one conversation with a person; a measured loudspeaker and microphone, so the
+0.45 s is a guess and an answer that starts sooner than that loses its
+beginning (the bench's first run did exactly this until the person waited
+0.7 s); the real phone, which has no sound yet; Chrome and Safari (that the
+medic is silent is read from the size of the packets a muted microphone
+sends, seen in Firefox only); another language than English (the fixed
+list is English only); Gemini or Gradium failing in the middle, which
+tests alone hold. Not built: Cerber's side when there is no connection
+(that needs speech to text and a model on the robot); the person speaking
+over Cerber.
+
 ## Not known yet
 
 From robot-bridge's first run, still open:
 
 - What the robot does when commands stop with no zero (medbot crashed, wifi
   lost). Find out with `scripts/silence-test.py`, the robot on the stand.
-- Whether the real Lite3 comes back the same way when its commands are replayed
-  backwards, and how much it turns by itself while it walks. Until that is
-  measured, the walk back is a result from simulation.
+- How far the real Lite3 walks backwards at the walk back's 0.15 m/s. At 0.3 m/s
+  it covered 1.14-1.20 times the ground asked (2026-11-28, one run); the
+  watchdog assumes 1.25. How much it turns by itself on a long walk.
 - Whether the robot minds the heartbeat numbers the watchdog sends by itself
   during a walk back, and whether the vendor's pad wins against a walk back.
 - Whether the camera's address is the same over the Ethernet cable.

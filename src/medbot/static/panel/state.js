@@ -50,6 +50,7 @@ export const state = {
   // only with areas. docs/places.md.
   areas: [], areaKinds: [], areasMadeFrom: "",
   areaSelected: null, // an area's id: its card is open in the menu, its outline drawn strong
+  placeError: null,    // GET /api/places' "error": the places file cannot be read; medbot started with no places
 };
 
 // The panel shows the real robot, not the twin: with its odometry (--robot-odom), or when real walks are allowed.

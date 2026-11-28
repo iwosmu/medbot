@@ -2,6 +2,8 @@
 //
 // An end has two WebRTC connections through medbot to MediaMTX: one to listen (WHEP) and one to
 // talk (WHIP). Either can be down while the other works, and each is tried again by itself.
+// A third one, "robot", listens to the robot's own voice (src/medbot/voice/robot.py): the phone
+// plays it beside the operator's whenever there is one, and the operator's page while the robot talks.
 //
 //   "operator"  the panel's card: hears the phone's microphone, talks into the phone's speaker
 //   "phone"     /voice/phone: a stand-in for the phone on the robot, in a tab of this laptop
@@ -32,12 +34,13 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
   let open = false;     // the operator keeps the microphone open
   let mic = null;       // MediaStream of this end's microphone; null when the browser gave none
   let sound = null;     // AudioContext, for the two levels
-  let player = null;    // the <audio> that plays the other end
+  let robot = !operator; // is the robot's voice asked for? The phone always asks; the operator's page while the robot talks
   let unmuteTimer = 0, ticker = 0;
   let numbers = "";     // the link in numbers, for the one who wants them
   const held = new Set(); // what holds Talk down: "button", "key"
   const links = {
-    listen: { pc: null, session: null, retryAt: 0, state: "off", level: null, got: -1, gotAt: 0 },
+    listen: { pc: null, session: null, retryAt: 0, state: "off", level: null, got: -1, gotAt: 0, player: null },
+    robot: { pc: null, session: null, retryAt: 0, state: "off", level: null, got: -1, gotAt: 0, player: null },
     talk: { pc: null, session: null, retryAt: 0, state: "off", level: null },
   };
 
@@ -47,14 +50,15 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
     const link = links[way];
     if (!on || link.pc || Date.now() < link.retryAt) return;
     if (way === "talk" && !mic) return;
+    if (way === "robot" && !robot) return;
     link.retryAt = Date.now() + RETRY_MS;
     const conn = new RTCPeerConnection();
     link.pc = conn;
     link.state = "starting";
-    if (way === "listen") {
+    if (way !== "talk") {
       link.got = -1; link.gotAt = Date.now();
       conn.addTransceiver("audio", { direction: "recvonly" });
-      conn.addEventListener("track", (e) => play(e.streams[0] || new MediaStream([e.track])));
+      conn.addEventListener("track", (e) => play(link, e.streams[0] || new MediaStream([e.track])));
     } else {
       conn.addTransceiver(mic.getAudioTracks()[0], { direction: "sendonly", streams: [mic] });
     }
@@ -69,7 +73,7 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
       await gathered(conn);
       const r = await fetch(`/voice/${end}/${way}`, { method: "POST", headers: { "Content-Type": "application/sdp" }, body: conn.localDescription.sdp });
       if (link.pc !== conn) return; // closed while the answer was on its way
-      // 404 on listen is the usual case: the other end does not send yet.
+      // 404 on listen is the usual case: the other end does not send yet. On robot: the robot is not talking.
       // 409 on talk: another page of the operator's is on the line already, and the line takes one.
       if (r.status !== 201) throw new Error(r.status === 404 ? "waiting" : r.status === 409 ? "taken" : "failed");
       link.session = r.headers.get("Location");
@@ -85,17 +89,18 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
     if (link.pc) link.pc.close();
     if (link.session) fetch(link.session, { method: "DELETE", keepalive: true }).catch(() => {});
     link.pc = null; link.session = null; link.state = state;
-    if (way === "listen") { link.level = null; if (player) player.srcObject = null; }
+    if (way !== "talk") { link.level = null; if (link.player) link.player.srcObject = null; }
   }
 
-  function play(stream) {
+  function play(link, stream) {
     // Made in script, as the drive page makes its <video>: Safari plays nothing otherwise.
-    if (!player) { player = document.createElement("audio"); player.autoplay = true; document.body.append(player); }
-    player.srcObject = stream;
-    player.muted = quiet();
-    player.play().catch(() => {});
-    links.listen.level = meterOf(stream);
+    if (!link.player) { link.player = document.createElement("audio"); link.player.autoplay = true; document.body.append(link.player); }
+    link.player.srcObject = stream;
+    link.player.muted = quiet();
+    link.player.play().catch(() => {});
+    link.level = meterOf(stream);
   }
+  const players = () => [links.listen.player, links.robot.player].filter(Boolean);
 
   // --- Talk -------------------------------------------------------------------------
 
@@ -107,10 +112,8 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
   function applyTalk() {
     if (mic) mic.getAudioTracks()[0].enabled = sending();
     clearTimeout(unmuteTimer);
-    if (player) {
-      if (quiet()) player.muted = true;
-      else if (player.muted) unmuteTimer = setTimeout(() => { if (player && !quiet()) player.muted = false; }, TAIL_MS);
-    }
+    if (quiet()) for (const player of players()) player.muted = true;
+    else if (players().some((player) => player.muted)) unmuteTimer = setTimeout(() => { if (!quiet()) for (const player of players()) player.muted = false; }, TAIL_MS);
     changed();
   }
 
@@ -135,24 +138,24 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
 
   async function look() {
     const parts = [];
-    for (const [way, label] of [["listen", "in"], ["talk", "out"]]) {
+    for (const [way, label] of [["listen", "in"], ["robot", "robot"], ["talk", "out"]]) {
       const conn = links[way].pc;
       if (!conn || links[way].state !== "on") continue;
       let rtp = null, codec = null, pair = null;
       const stats = await conn.getStats();
       stats.forEach((s) => {
-        if (s.type === (way === "listen" ? "inbound-rtp" : "outbound-rtp")) rtp = s;
+        if (s.type === (way === "talk" ? "outbound-rtp" : "inbound-rtp")) rtp = s;
         if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") pair = s;
       });
       if (rtp && rtp.codecId) codec = stats.get(rtp.codecId);
       const bits = [label + ":"];
       if (codec) bits.push(`${codec.mimeType.replace("audio/", "")} ${codec.clockRate} Hz`);
-      if (way === "listen" && rtp) {
+      if (way !== "talk" && rtp) {
         // A sender that is there sends all the time, silence too. So no new packet means the other end is gone or
         // was changed for another one, and the browser itself takes ten seconds and more to say so.
         const got = rtp.packetsReceived || 0;
-        if (got !== links.listen.got) { links.listen.got = got; links.listen.gotAt = Date.now(); }
-        else if (Date.now() - links.listen.gotAt > STALL_MS) { close("listen", "lost"); links.listen.retryAt = 0; changed(); continue; }
+        if (got !== links[way].got) { links[way].got = got; links[way].gotAt = Date.now(); }
+        else if (Date.now() - links[way].gotAt > STALL_MS) { close(way, "lost"); links[way].retryAt = 0; changed(); continue; }
         if (rtp.jitterBufferEmittedCount) bits.push(`held ${Math.round(1000 * rtp.jitterBufferDelay / rtp.jitterBufferEmittedCount)} ms`);
         bits.push(`lost ${rtp.packetsLost || 0} of ${(rtp.packetsReceived || 0) + (rtp.packetsLost || 0)}`);
       }
@@ -165,6 +168,7 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
   function tick() {
     if (!on) return;
     connect("listen");
+    connect("robot");
     connect("talk");
     look().catch(() => {}).then(changed);
   }
@@ -197,12 +201,12 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
     held.clear();
     clearInterval(ticker);
     clearTimeout(unmuteTimer);
-    close("listen"); close("talk");
+    close("listen"); close("robot"); close("talk");
     if (mic) mic.getTracks().forEach((t) => t.stop());
     mic = null;
     if (sound) sound.close().catch(() => {});
     sound = null; links.talk.level = null;
-    if (player) { player.remove(); player = null; }
+    for (const link of [links.listen, links.robot]) if (link.player) { link.player.remove(); link.player = null; }
     numbers = "";
     said("");
     changed();
@@ -223,14 +227,26 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
     release(what) { if (held.delete(what)) applyTalk(); },
     releaseAll() { if (held.size) { held.clear(); applyTalk(); } },
     setOpen(value) { open = !!value; held.clear(); applyTalk(); },
+    // Play the robot's own voice, or stop asking for it. The operator's page asks while the robot talks.
+    hearRobot(value) {
+      if (robot === !!value) return;
+      robot = !!value;
+      if (!robot) close("robot"); else if (on) { links.robot.retryAt = 0; connect("robot"); }
+      changed();
+    },
     // How loud each direction is right now, 0 to 1.
-    levels: () => ({ in: on && links.listen.level ? links.listen.level() : 0, out: links.talk.level && sending() ? links.talk.level() : 0 }),
+    levels: () => ({
+      in: on && links.listen.level ? links.listen.level() : 0,
+      robot: on && links.robot.level ? links.robot.level() : 0,
+      out: links.talk.level && sending() ? links.talk.level() : 0,
+    }),
     get on() { return on; },
     get open() { return open; },
     get mic() { return !!mic; },
     get holding() { return held.size > 0; },
     get hears() { return links.listen.state; },  // off, starting, on, waiting, lost, failed
     get heard() { return links.talk.state; },    // those, and: taken, no microphone
+    get robot() { return links.robot.state; },   // as hears; "waiting": the robot is not talking
     get sending() { return sending(); },
     get quiet() { return quiet(); },
     get numbers() { return numbers; },

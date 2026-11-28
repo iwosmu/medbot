@@ -39,16 +39,22 @@ class Refused(Exception):
     """The service will not transcribe now. The words are for the operator, and never hold the key."""
 
 
-def find_key() -> str | None:
-    """The Gradium key: from the environment, then from the macOS keychain. None when there is none."""
-    key = os.environ.get(KEY_ENV, "").strip()
+def closed_with(e: websockets.ConnectionClosed) -> str:
+    """Why the service closed a stream, in its own words when it gave any."""
+    return (e.rcvd.reason or str(e.rcvd.code)) if e.rcvd else "with no reason"
+
+
+def find_key(env: str = KEY_ENV, item: str = KEYCHAIN_ITEM) -> str | None:
+    """A service's key: from the environment, then from the macOS keychain. None when there is none.
+    With no arguments, Gradium's. The same search finds the key of the model that talks (dialogue.py)."""
+    key = os.environ.get(env, "").strip()
     if key:
         return key
     if sys.platform != "darwin":
         return None
     try:
         found = subprocess.run(
-            ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_ITEM, "-a", getpass.getuser(), "-w"],
+            ["/usr/bin/security", "find-generic-password", "-s", item, "-a", getpass.getuser(), "-w"],
             capture_output=True, text=True, timeout=5,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError):
@@ -71,7 +77,7 @@ class GradiumSession:
         try:
             await self._ws.send(json.dumps({"type": "audio", "audio": base64.b64encode(ogg).decode("ascii")}))
         except websockets.ConnectionClosed as e:
-            raise Refused(f"the service closed the stream: {e.reason or e.code}") from None
+            raise Refused(f"the service closed the stream: {closed_with(e)}") from None
 
     async def events(self) -> AsyncIterator[tuple]:
         try:
@@ -93,7 +99,7 @@ class GradiumSession:
                     continue  # a message this code does not know: the stream goes on
         except websockets.ConnectionClosed as e:
             # e.g. 1008 "Session produced no output for 120 seconds", or the session's longest time
-            raise Refused(f"the service closed the stream: {e.reason or e.code}") from None
+            raise Refused(f"the service closed the stream: {closed_with(e)}") from None
 
     async def close(self) -> None:
         try:

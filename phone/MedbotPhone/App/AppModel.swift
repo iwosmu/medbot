@@ -71,6 +71,21 @@ final class AppModel {
   /// The scan in hand from above, for the coverage map; once a second.
   private(set) var coverage = Coverage.Picture()
   private(set) var floorArea = 0.0
+  /// Scan guide (ScanGuide): where more scanning is needed. Worked out once
+  /// a second, off the main thread, from the coverage.
+  private(set) var guide = ScanGuide.Result()
+  private var guideBusy = false
+  /// Goes up at each skip: a result worked out before it is not shown.
+  private var guideGeneration = 0
+  /// Where the phone has been in the scan in hand, a spot each half metre:
+  /// the floor the walker can reach is found from there.
+  private var walked: [Coverage.Spot] = []
+  private var walkedScan: UUID?
+  /// "Go on from the saved scans of this place": how far the read of the
+  /// earlier scans is, 0 to 1; nil when none is being read.
+  private(set) var goOnRead: Double?
+  /// The saved scans whose coverage the scan in hand has (read, or kept from a full scan it goes on from).
+  private var goneOn: (scan: UUID, ids: Set<UUID>)?
   /// The pose port in use, for the scan port (ScanWire.port).
   private var posePort: UInt16 = Wire.defaultPort
 
@@ -347,7 +362,11 @@ final class AppModel {
     if !scan.isOn, scan.isFull {
       // "Start a new scan here": the full scan is kept and the new one goes on
       // from it, in the same place; Send joins them into one map.
+      let full = scan.id
       streamer.scan.startNew(continuing: true)
+      // The new scan keeps the full one's coverage, and so what that one had read.
+      let had = goneOn?.scan == full ? goneOn?.ids ?? [] : []
+      goneOn = (streamer.scan.status.id, had.union([full]))
       log("scan full: a new scan goes on from it")
     }
     streamer.scan.setOn(!scan.isOn)
@@ -485,6 +504,163 @@ final class AppModel {
       follows = info.follows
     }
     return ids
+  }
+
+  /// Scan guide: finds the open edges once a second on a background task.
+  /// One at a time: a second that comes while one runs is skipped.
+  private func updateGuide(_ seen: Coverage, _ new: StreamSnapshot) {
+    if walkedScan != scan.id {
+      // A scan that goes on from a full one keeps the full one's coverage, and its walk.
+      if scan.follows == nil || scan.follows != walkedScan { walked = [] }
+      walkedScan = scan.id
+    }
+    // The phone's position only when it can be trusted: before the saved place is found it is in another frame.
+    let trusted = isStreaming && new.track == .normal && !new.lookingForPlace
+    if scan.isOn, trusted, let p = new.position {
+      let spot = Coverage.Spot(x: p.x, z: p.z)
+      if walked.last.map({ hypot($0.x - spot.x, $0.z - spot.z) >= 0.5 }) ?? true { walked.append(spot) }
+    }
+    guard !guideBusy else { return }
+    guideBusy = true
+    let phone = trusted ? new.position.map { ScanGuide.Phone(position: $0, forward: new.forward) } : nil
+    let walked = walked
+    let skipped = skippedHere
+    let generation = guideGeneration
+    Task.detached(priority: .utility) { [weak self] in
+      let result = ScanGuide.find(seen, phone: phone, walked: walked, skipped: skipped)
+      await self?.guideFound(result, generation: generation)
+    }
+  }
+
+  private func guideFound(_ result: ScanGuide.Result, generation: Int) {
+    guideBusy = false
+    guard !coverage.isEmpty, generation == guideGeneration else { return }
+    guide = result
+  }
+
+  /// The scan guide's line: the read of the earlier scans, the saved place
+  /// not found yet, or what the guide says.
+  var guideWords: String? {
+    if let read = goOnRead { return "Reading the earlier scan: \(Int((read * 100).rounded())) %" }
+    if scan.isOn, snapshot.lookingForPlace, let place = scan.place, savedScans.contains(where: { $0.place == place && $0.id != scan.id }) {
+      return "The phone has not found the saved place yet: walk to where you saved it and look around."
+    }
+    return guide.words
+  }
+
+  /// Saved scans of the place the phone has found again whose coverage the
+  /// scan in hand does not have yet. Empty unless the pose is in that place's frame.
+  private var earlierScans: [ScanInfo] {
+    guard let place = scan.place, snapshot.map == .relocalized, snapshot.place == place else { return [] }
+    let done = goneOn?.scan == scan.id ? goneOn?.ids ?? [] : []
+    return savedScans.filter { $0.place == place && $0.id != scan.id && !done.contains($0.id) }
+  }
+
+  /// A scan that starts in a found saved place goes on from the saved scans of that place by itself.
+  private func considerGoingOn() {
+    guard scan.isOn, goOnRead == nil else { return }
+    let earlier = earlierScans
+    if !earlier.isEmpty { goOn(from: earlier) }
+  }
+
+  /// Why "Go on from this scan" cannot be pressed for this saved scan; nil: it can.
+  func whyNotGoOn(from info: ScanInfo) -> String? {
+    if info.id == scan.id { return "This is the scan in hand." }
+    guard info.place != nil else { return "Made without a saved place: its frame cannot be found again." }
+    guard isStreaming, snapshot.map == .relocalized, snapshot.place == info.place, scan.place == info.place else {
+      return "Load this scan's saved place, and let the phone find it first."
+    }
+    if goOnRead != nil { return "Reading an earlier scan now." }
+    if goneOn?.scan == scan.id, goneOn?.ids.contains(info.id) == true { return "The scan in hand already goes on from it." }
+    return nil
+  }
+
+  /// "Go on from this scan": the scan in hand takes what this one (and the full scans it goes on from) saw.
+  func goOn(fromSaved id: UUID) {
+    guard let info = savedScans.first(where: { $0.id == id }), whyNotGoOn(from: info) == nil else { return }
+    let ids = Set(chain(of: id))
+    goOn(from: savedScans.filter { ids.contains($0.id) })
+  }
+
+  /// Reads the saved scans' points from the disk on a background task, a
+  /// slice at a time, and adds what they saw to the scan in hand's coverage.
+  /// The scan in hand then goes on from the newest of them.
+  private func goOn(from scans: [ScanInfo]) {
+    guard goOnRead == nil, let newest = scans.max(by: { $0.started < $1.started }) else { return }
+    let target = scan.id
+    let ids = Set(scans.map(\.id))
+    goOnRead = 0
+    let disk = disk
+    log("go on from \(scans.count) saved scans of the place: reading")
+    Task { [weak self] in
+      let files = await disk.bodies(Array(ids))
+      let began = ProcessInfo.processInfo.systemUptime
+      let read: Result<Coverage, Error> = await Task.detached(priority: .utility) {
+        Result {
+          try ScanDisk.coverage(of: files) { done in
+            Task { @MainActor in if self?.goOnRead != nil { self?.goOnRead = done } }
+          }
+        }
+      }.value
+      guard let self else { return }
+      self.goOnRead = nil
+      let seconds = ProcessInfo.processInfo.systemUptime - began
+      // Marked done even when the read failed: it is not tried again for this scan.
+      let before = self.goneOn?.scan == target ? self.goneOn?.ids ?? [] : []
+      self.goneOn = (target, before.union(ids))
+      switch read {
+      case .success(let seen):
+        guard self.streamer.scan.goOn(with: seen, follows: newest.id, scan: target) else {
+          self.log("go on: the scan in hand changed during the read; not added")
+          return
+        }
+        self.scan = self.streamer.scan.status
+        self.log("go on: read \(files.reduce(0) { $0 + $1.points }) points of \(files.count) scans in \(String(format: "%.1f", seconds)) s, \(seen.cells.count) cells")
+        // The guide at once, not a second later: the arrow to the old scan's nearest open edge.
+        let merged = self.streamer.scan.coverage
+        self.coverage = merged.picture()
+        self.floorArea = merged.area()
+        self.guideBusy = false
+        self.guideGeneration += 1
+        self.updateGuide(merged, self.snapshot)
+      case .failure(let error):
+        self.notice = "The earlier scan could not be read: \(error.localizedDescription)"
+        self.log("go on failed: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Cells skipped ("I cannot go there") in the scan in hand, in the full
+  /// scans it goes on from, and in every saved scan of the same place.
+  var skippedHere: [Coverage.Spot] {
+    var spots = scan.skipped
+    var seen: Set<UUID> = [scan.id]
+    var before = scan.follows
+    while let id = before, !seen.contains(id), let info = savedScans.first(where: { $0.id == id }) {
+      spots += info.skipped ?? []
+      seen.insert(id)
+      before = info.follows
+    }
+    if let place = scan.place {
+      for info in savedScans where info.place == place && !seen.contains(info.id) { spots += info.skipped ?? [] }
+    }
+    return spots
+  }
+
+  /// "I cannot go there" (a locked door, a glass wall): the nearest open edge
+  /// is skipped, saved with the scan, and the guide moves to the next.
+  func skipNearest() {
+    guard let edge = guide.nearest else { return }
+    streamer.scan.skip(edge.cells.map(Coverage.middle))
+    scan = streamer.scan.status
+    guideGeneration += 1
+    guide.open.removeFirst()
+    guide.skipped.append(edge)
+    // The arrow pointed at the edge just skipped: none until the next second.
+    guide.toward = nil
+    guide.way = nil
+    log("guide skipped an edge of \(String(format: "%.1f", edge.length)) m")
+    writeScan()
   }
 
   /// How full the scan in hand is, for the banner and the haptic.
@@ -774,13 +950,16 @@ final class AppModel {
     guard everySecond else { return }
     rememberHeard(new)
     dropGuesses(new, now: now)
-    if scan.points > 0 {
-      let seen = streamer.scan.coverage
+    considerGoingOn()
+    let seen = streamer.scan.coverage
+    if !seen.cells.isEmpty {
       coverage = seen.picture()
       floorArea = seen.area()
+      updateGuide(seen, new)
     } else if !coverage.isEmpty {
       coverage = Coverage.Picture()
       floorArea = 0
+      guide = ScanGuide.Result()
     }
     secondsSinceWrite += 1
     if secondsSinceWrite >= Self.writeEvery { writeScan() }
@@ -795,6 +974,7 @@ final class AppModel {
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null")\(new.front != nil && !new.frontIsObstacle ? "clear" : "") floor=\(new.floorY.map { String(format: "%.2f", $0) } ?? "setting")"
         + " hearing=\(headline.hearing) links=[\(links.joined(separator: " "))]"
         + " interrupted=\(new.interrupted)"
+        + " guide=\(guide.open.count)open/\(guide.skipped.count)skipped/\(String(format: "%.0f", guide.milliseconds))ms"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s to \(videoHost ?? "-") enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
   }

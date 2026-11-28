@@ -1,8 +1,10 @@
-"""Opus packets into an Ogg stream (RFC 7845), without touching the sound.
+"""Opus packets into an Ogg stream (RFC 7845) and out of one, without touching the sound.
 
 The sound paths carry Opus, and the speech-to-text service takes Opus in an
 Ogg stream. So the packets are wrapped as they come: no decoder, no ffmpeg.
 One packet a page, so each page can go out the moment its packet arrives.
+The other way round, text to speech answers with an Ogg stream, and its
+packets are taken out as they are (OggPackets) to go onto a sound path.
 """
 
 from __future__ import annotations
@@ -81,3 +83,41 @@ class OggOpus:
     def page(self, packet: bytes, granule: int) -> bytes:
         """One packet as one page. 'granule': the samples of the stream up to this packet's end."""
         return self._page(packet, granule)
+
+
+class OggPackets:
+    """The Opus packets of an Ogg stream that comes in pieces: feed() gives the packets that are whole so far.
+
+    The stream's two first packets (what it is, its tags) are not sound and are left out. The checksums are not
+    looked at: the stream came over TLS a moment ago. A piece that is not Ogg raises ValueError.
+    """
+
+    def __init__(self) -> None:
+        self._data = b""
+        self._part = b""  # a packet that goes on in the next page
+        self._seen = 0
+
+    def feed(self, data: bytes) -> list[bytes]:
+        self._data += data
+        out: list[bytes] = []
+        while len(self._data) >= 27:
+            if self._data[:4] != b"OggS":
+                raise ValueError("not an Ogg page")
+            segments = self._data[26]
+            if len(self._data) < 27 + segments:
+                break
+            lacing = self._data[27 : 27 + segments]
+            end = 27 + segments + sum(lacing)
+            if len(self._data) < end:
+                break
+            at = 27 + segments
+            for size in lacing:
+                self._part += self._data[at : at + size]
+                at += size
+                if size < 255:  # a piece shorter than 255 bytes ends its packet
+                    self._seen += 1
+                    if self._seen > 2 and self._part:
+                        out.append(self._part)
+                    self._part = b""
+            self._data = self._data[end:]
+        return out

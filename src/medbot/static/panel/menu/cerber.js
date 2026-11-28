@@ -190,9 +190,10 @@ export function createControls() {
     h("i", { class: "stop__sign" }), h("span", { text: "Stop" }), h("kbd", { text: "Space" }));
 
   function stopNow() {
-    if (stop.disabled) return;
-    if (isReal()) api.stopWalk(); // the real walk's Stop: the twin is not shown
-    else api.stop();
+    // Every stop each time: the twin's, the real walk's, and POST /api/walk/stop, which always sends the
+    // real robot a stop. Never only one picked by isReal(): with --fleet state.walk can be empty while a
+    // real walk runs (another tab started it), and the stop would go to the twin alone.
+    api.stopAll();
     // The button answers the key as it answers a finger: the operator sees that Space was heard.
     stop.classList.add("is-hit");
     setTimeout(() => stop.classList.remove("is-hit"), 220);
@@ -251,21 +252,20 @@ export function createControls() {
   on("twin", showScale);
   showScale();
 
-  // With the real robot on the map, the twin's controls would stop and speed up a robot that is not shown.
-  // With real walks allowed, Stop and Space stop the real walk; the time scale stays the simulation's, and off.
+  // With the real robot on the map, the time scale would speed up a twin that is not shown: it is off.
+  // Stop is never off: Stop and Space stop the twin and a real walk and send the robot a stop (api.stopAll).
   const why = h("p", { class: "controls__why", hidden: true });
   let shown = null;
   function showReal() {
     const real = isReal(), walks = real && !!(state.walk && state.walk.allowed), key = real + "|" + walks;
     if (key === shown) return;
     shown = key;
-    stop.disabled = real && !walks;
-    stop.title = walks ? "Stops a real walk at once (also Space)" : "";
+    stop.title = "Stops the twin and a real walk, and sends the robot a stop (also Space)";
     choices.forEach((one) => { one.disabled = real; });
     scale.setAttribute("aria-disabled", String(real));
     why.hidden = !real;
-    put(why, walks ? "Stop and Space stop a real walk. The time scale belongs to the simulation."
-      : "Stop and the time scale belong to the simulation. Real walks are off: start medbot with --allow-walk. The Drive page walks the robot.");
+    put(why, walks ? "Stop and Space stop a real walk and send the robot a stop. The time scale belongs to the simulation."
+      : "Stop and Space also send the robot a stop. The time scale belongs to the simulation. Real walks are off: start medbot with --allow-walk. The Drive page walks the robot.");
   }
   on("odom", showReal);
   on("walk", showReal);

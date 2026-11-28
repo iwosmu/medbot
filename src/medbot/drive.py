@@ -14,7 +14,7 @@ import math
 import time
 
 from .events import Events
-from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, PROBE, WAIT, Lite3Link
+from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, LISTEN, PROBE, WAIT, Lite3Link
 
 log = logging.getLogger("medbot.drive")
 
@@ -40,9 +40,12 @@ BUSY = {
     BACK: "the robot is walking back",
     WAIT: "the robot waits for your answer",
     PROBE: "the robot is looking for connection",
+    LISTEN: "the robot listens for the link between two legs of its walk back",
 }
 # The watchdog's states, as they are written to the events and sent to the page.
-STATES = ("drive", "back", "wait", "probe")
+STATES = ("drive", "back", "wait", "probe", "listen")
+# The states in which the watchdog walks the robot by itself, or will again (a listen ends in a leg).
+OWN_WALK = (BACK, PROBE, LISTEN)
 # The fastest "look for connection", in m/s. In simulation a look comes back up to this speed
 # (scripts/walk-back-sweep.py); faster ones did not. The Speed slider goes to twice that.
 PROBE_MPS = 0.3
@@ -72,12 +75,20 @@ def _stick(v) -> float:
     return max(-1.0, min(1.0, f))
 
 
+def _notify(observer, *args, **kwargs) -> None:
+    if observer is not None:
+        try:
+            observer(*args, **kwargs)
+        except Exception:
+            log.exception("drive telemetry observer failed")
+
+
 class Driver:
     def __init__(self, link: Lite3Link, deadman_s: float = 0.3, tick_s: float = 0.05, events: Events | None = None):
         self.link = link
         self.events = events or Events()
         self._was_heard = False  # for the events: a normal start writes one link-heard and nothing else
-        self._was_state = DRIVE
+        self._was_state = (DRIVE, 0)
         self.deadman_s = deadman_s
         self.tick_s = tick_s
         self.owner: object | None = None  # the socket that drives
@@ -86,7 +97,11 @@ class Driver:
         self._last_cmd = 0.0
         self._posture_at: float | None = None
         self._task: asyncio.Task | None = None
+        self.on_deadman = None
+        self.on_relay_change = None
+        self.on_auto_event = None
         self._auto: tuple[object, object] | None = None  # (token, on_cancel) of the autopilot that drives
+        self._cancelled = False  # an autopilot was cancelled and on_auto_event has not heard yet
         self.stops = 0  # how many stops went out: a real search (search/real.py) sees one that came between two legs
 
     @property
@@ -105,6 +120,7 @@ class Driver:
             return None
         token = object()
         self._auto = (token, on_cancel)
+        _notify(self.on_auto_event, "navigation_engaged")
         return token
 
     def auto_command(self, token: object, vx, vy, yaw) -> bool:
@@ -119,10 +135,16 @@ class Driver:
                 self.applied = None
                 self.link_ok = self.link.stop()  # it may still reach the robot
             self.link.last_error = refused
+            self._tell_cancelled()
             return False
-        self.link_ok = self.link.send(_stick(vx), _stick(vy), _stick(yaw))
-        self.applied = (_stick(vx), _stick(vy), _stick(yaw)) if self.link_ok else None
+        sticks = (_stick(vx), _stick(vy), _stick(yaw))
+        self.link_ok = self.link.send(*sticks)
+        self.applied = sticks if self.link_ok else None
         self._last_cmd = time.monotonic()  # so the dead-man covers the autopilot too
+        if self.link_ok:
+            _notify(self.on_auto_event, "navigation_commanded", vx=sticks[0], vy=sticks[1], yaw=sticks[2])
+        else:
+            _notify(self.on_auto_event, "navigation_write_failed")
         return self.link_ok
 
     def release(self, token: object) -> bool:
@@ -132,6 +154,7 @@ class Driver:
         self._auto = None
         self.applied = None
         self.link_ok = self.link.stop()
+        _notify(self.on_auto_event, "navigation_released")
         return self.link_ok
 
     def _cancel_auto(self, why: str) -> bool:
@@ -144,7 +167,13 @@ class Driver:
             on_cancel(why)
         except Exception:  # the autopilot's own trouble must never keep the stop from going out
             log.exception("the autopilot's cancel callback failed (%s); the stop goes out anyway", why)
+        self._cancelled = True  # told by _tell_cancelled, after the stop or the command that ended it went out
         return True
+
+    def _tell_cancelled(self) -> None:
+        if self._cancelled:
+            self._cancelled = False
+            _notify(self.on_auto_event, "navigation_cancelled")
 
     @property
     def moving(self) -> bool:
@@ -159,6 +188,7 @@ class Driver:
         self._cancel_auto("medbot shuts down")
         if self.moving or self._robot_walks_by_itself():
             self.stop()
+        self._tell_cancelled()
         self.link.close()
 
     def take(self, who: object) -> bool:
@@ -173,11 +203,18 @@ class Driver:
             self._cancel_auto("the driving tab closed")
             if self.moving or self._robot_walks_by_itself():
                 self.stop()
+            self._tell_cancelled()
 
     def command(self, who: object, vx, vy, yaw) -> bool:
         """Sticks from the tab that drives. All zero is a stop."""
         if who is not self.owner:
             return False
+        try:
+            return self._command(vx, vy, yaw)
+        finally:
+            self._tell_cancelled()  # teleop took over: told after its command or stop went out
+
+    def _command(self, vx, vy, yaw) -> bool:
         try:
             sticks = (_stick(vx), _stick(vy), _stick(yaw))
         except ValueError:
@@ -216,7 +253,7 @@ class Driver:
         if not self.link.relay:
             return False
         self.link.heard  # reads the acks that came, so the state is the newest one
-        return self.link.robot_state in (BACK, PROBE)  # also a stale one: a stop into silence costs nothing
+        return self.link.robot_state in OWN_WALK  # also a stale one: a stop into silence costs nothing
 
     def _must_wait(self) -> None:
         if not (self.link.relay and self.link.heard_within(ACK_FRESH_S) and self.link.robot_state == WAIT):
@@ -247,6 +284,7 @@ class Driver:
         self._cancel_auto("stop")
         self.applied = None
         self.link_ok = self.link.stop()
+        self._tell_cancelled()
         return self.link_ok
 
     def stand_sit(self) -> bool:
@@ -268,13 +306,17 @@ class Driver:
         if heard != self._was_heard:
             self._was_heard = heard
             self.events.write("link-heard" if heard else "link-silent")
-        state = self.link.robot_state
-        if heard and state != self._was_state and state is not None and state < len(STATES):
-            self._was_state = state
-            self.events.write("robot-state", state=STATES[state])
+        state, leg = self.link.robot_state, self.link.robot_leg
+        if heard and (state, leg) != self._was_state and state is not None and state < len(STATES):
+            self._was_state = (state, leg)
+            if state in (BACK, LISTEN):
+                self.events.write("robot-state", state=STATES[state], leg=leg)  # leg 0: the pause before the first leg
+            else:
+                self.events.write("robot-state", state=STATES[state])
 
     async def _watch(self) -> None:
         next_ping = 0.0
+        relay_state = None
         while True:
             await asyncio.sleep(self.tick_s)
             try:
@@ -282,11 +324,17 @@ class Driver:
                 if self.moving and now - self._last_cmd > self.deadman_s:
                     self._cancel_auto("the dead-man: no command in time")
                     self.stop()
+                    _notify(self.on_deadman)  # after the stop went out; an observer that throws is logged
                 if self.link.relay:
                     self._note_the_link(self.link.heard)  # reads the acks now: an ack counts from when it is read
                     if not self.moving and now >= next_ping:
-                        settled = self.link.heard_within(ACK_DRIVE_S) and self.link.robot_state not in (BACK, PROBE)
+                        settled = self.link.heard_within(ACK_DRIVE_S) and self.link.robot_state not in OWN_WALK
                         next_ping = now + (PING_S if settled else PING_SILENT_S)
                         self.link.ping()  # so the page shows whether the robot side answers
+                    if self.on_relay_change is not None:  # telemetry only: changes no ping, stop or command
+                        heard = self.link.heard
+                        if heard != relay_state:
+                            relay_state = heard
+                            _notify(self.on_relay_change, "relay_heard" if heard else "relay_stale")
             except Exception:  # one bad tick must not end the dead-man for the rest of the run
                 log.exception("dead-man tick failed; it keeps watching")
