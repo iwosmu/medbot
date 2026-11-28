@@ -103,7 +103,7 @@ One term for one thing.
 
 | Capability | What it does | Provider today | Provider planned | State | Issue | Owner |
 |---|---|---|---|---|---|---|
-| `position` | Where the robot is on the map, with age and tracking state | `phonepose`: the iPhone's ARKit pose, placed on the map | + the robot's own odometry (another branch) | exists | #7 | `iwosmu` |
+| `position` | Where the robot is on the map, with age and tracking state | `phonepose`: the iPhone's ARKit pose, placed on the map | + the robot's own odometry (`--robot-odom`, on `main`, not yet behind the tool) | exists | #7 | `iwosmu` |
 | `map` | The floor map and what a cell is | `load_map`: map_server YAML + PNG, point cloud; the panel shows it in 3D (PR #24) | the same | exists | #1 | `iwosmu` |
 | `record` | The mission record: read events, append one | `incidents.Store`: append-only JSONL | + ClickHouse as the shared copy | partly: the log exists, the envelope does not | #18, #12 | `Kimoworwa` |
 | `incidents` | Tags on the map: fire, casualty, hazard | `incidents.Store` | the same, read from ClickHouse by the medic | exists | #12 | `iwosmu` |
@@ -207,11 +207,11 @@ A tool that raises at call time gives the caller an error and leaves the plugin 
 
 ### Enable and configure without code
 
-One file, `<data-dir>/hub.toml` (default `~/medbot-data/missions/hub.toml`):
+One file, `<data-dir>/hub.toml` (default `~/medbot-data/missions/hub.toml`). medbot only reads it; `medbot hub enable|disable` writes it:
 
 ```toml
 [hub]
-mission_id = "m-20261128-k3f9"     # made at the first start
+mission_id = "drill-3"              # optional; by default the panel's mission folder (one for each map) names the mission
 robot_id = "robot-a"               # a logical name, never a serial number
 run = "stand_in"                   # stand_in | staged_hardware | replay: written into every event
 enabled = ["research"]             # installed plugins that are not built in start disabled
@@ -240,7 +240,7 @@ Every tool below states its scope, its input and output, and the event it writes
 
 ### 6.1 `position` (built in, exists)
 
-Provider interface: `PhonePose.snapshot() -> dict` (`src/medbot/phonepose.py`). Planned second provider: the robot's odometry, behind the same tool.
+Provider interface: `PhonePose.snapshot() -> dict` (`src/medbot/phonepose.py`). Planned second provider: the robot's odometry (`--robot-odom`, `nav/odom.py`, on `main`), behind the same tool. Not wired to the hub yet.
 
 | Face | Name | Input | Output | Scope | Event |
 |---|---|---|---|---|---|
@@ -425,7 +425,7 @@ Everything that happens is one event. Start: #18's field list.
 | `schema` | `"medbot.event/1"` | The envelope's version. |
 | `event_id` | str | `ev_` + a 26-character ULID: unique, time-sorted, made on the laptop. The key for de-duplication. |
 | `seq` | int | The local log's line number. Local only. |
-| `mission_id` | str | From `hub.toml`. |
+| `mission_id` | str | From `hub.toml`, else the name of the panel's mission folder for the map. |
 | `robot_id` | str | A logical name (`robot-a`). |
 | `kind` | str | `<family>.<verb>`, e.g. `research.brief_made`. |
 | `actor` | `{role, id}` | `role`: station, medic, agent, staff, system. `id`: the token id (`tok_<id>`), pseudonymous. Never a name. |
@@ -607,7 +607,7 @@ Example values in code, tests and docs are placeholders (`<token>`, `<token id>`
 - The MCP tool list shows every enabled tool, also those the token may not call: an agent sees what exists, and a call without the scope is refused with the scope it needs.
 - `access.token_used` is written once per token and face for each medbot run. There is no event for a medbot start: the log is the panel's too.
 
-Coming on other branches, not depended on here: the robot's odometry as a position source; a restyled drive page; PR #23 (walk back after a lost link).
+Coming on other branches, not depended on here: a restyled drive page; PR #23 (walk back after a lost link). The robot's odometry is on `main` and not yet a provider of `position`.
 
 ## 14. Differences
 
