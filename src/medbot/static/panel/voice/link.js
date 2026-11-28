@@ -1,0 +1,238 @@
+// The voice link itself (issue #6): the connections and who is heard when. No page is built here.
+//
+// An end has two WebRTC connections through medbot to MediaMTX: one to listen (WHEP) and one to
+// talk (WHIP). Either can be down while the other works, and each is tried again by itself.
+//
+//   "operator"  the panel's card: hears the phone's microphone, talks into the phone's speaker
+//   "phone"     /voice/phone: a stand-in for the phone on the robot, in a tab of this laptop
+//
+// The operator's microphone is sent only while Talk is held, and what comes from the phone is
+// silent for that time: the phone's microphone hears its own speaker, and the operator would hear
+// their own voice come back. With the microphone kept open both directions are open at once; that
+// needs headphones here and an echo canceller on the phone.
+
+const RETRY_MS = 3000;
+const STALL_MS = 2500; // sound that is "on" but brings no packet for this long is dead: ask for it again
+const TAIL_MS = 300;   // after Talk is let go, the phone's sound stays silent this long: the end of the echo
+
+export function gathered(conn) {
+  if (conn.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((done) => {
+    conn.addEventListener("icegatheringstatechange", () => conn.iceGatheringState === "complete" && done());
+    setTimeout(done, 2000);
+  });
+}
+
+// `changed()` is called whenever something the page shows may be different; `said(text)` with a
+// sentence for the person when the microphone cannot be had ("" takes it back).
+export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
+  const operator = end === "operator";
+  const other = operator ? "the phone" : "the operator";
+  let on = false;
+  let open = false;     // the operator keeps the microphone open
+  let mic = null;       // MediaStream of this end's microphone; null when the browser gave none
+  let sound = null;     // AudioContext, for the two levels
+  let player = null;    // the <audio> that plays the other end
+  let unmuteTimer = 0, ticker = 0;
+  let numbers = "";     // the link in numbers, for the one who wants them
+  const held = new Set(); // what holds Talk down: "button", "key"
+  const links = {
+    listen: { pc: null, session: null, retryAt: 0, state: "off", level: null, got: -1, gotAt: 0 },
+    talk: { pc: null, session: null, retryAt: 0, state: "off", level: null },
+  };
+
+  // --- the two connections -------------------------------------------------------
+
+  async function connect(way) {
+    const link = links[way];
+    if (!on || link.pc || Date.now() < link.retryAt) return;
+    if (way === "talk" && !mic) return;
+    link.retryAt = Date.now() + RETRY_MS;
+    const conn = new RTCPeerConnection();
+    link.pc = conn;
+    link.state = "starting";
+    if (way === "listen") {
+      link.got = -1; link.gotAt = Date.now();
+      conn.addTransceiver("audio", { direction: "recvonly" });
+      conn.addEventListener("track", (e) => play(e.streams[0] || new MediaStream([e.track])));
+    } else {
+      conn.addTransceiver(mic.getAudioTracks()[0], { direction: "sendonly", streams: [mic] });
+    }
+    conn.addEventListener("connectionstatechange", () => {
+      if (link.pc !== conn) return;
+      if (conn.connectionState === "connected") link.state = "on";
+      if (["failed", "closed", "disconnected"].includes(conn.connectionState)) close(way, "lost");
+      changed();
+    });
+    try {
+      await conn.setLocalDescription(await conn.createOffer());
+      await gathered(conn);
+      const r = await fetch(`/voice/${end}/${way}`, { method: "POST", headers: { "Content-Type": "application/sdp" }, body: conn.localDescription.sdp });
+      if (link.pc !== conn) return; // closed while the answer was on its way
+      // 404 on listen is the usual case: the other end does not send yet.
+      // 409 on talk: another page of the operator's is on the line already, and the line takes one.
+      if (r.status !== 201) throw new Error(r.status === 404 ? "waiting" : r.status === 409 ? "taken" : "failed");
+      link.session = r.headers.get("Location");
+      await conn.setRemoteDescription({ type: "answer", sdp: await r.text() });
+    } catch (e) {
+      if (link.pc === conn) close(way, ["waiting", "taken"].includes(e.message) ? e.message : "failed");
+    }
+    changed();
+  }
+
+  function close(way, state = "off") {
+    const link = links[way];
+    if (link.pc) link.pc.close();
+    if (link.session) fetch(link.session, { method: "DELETE", keepalive: true }).catch(() => {});
+    link.pc = null; link.session = null; link.state = state;
+    if (way === "listen") { link.level = null; if (player) player.srcObject = null; }
+  }
+
+  function play(stream) {
+    // Made in script, as the drive page makes its <video>: Safari plays nothing otherwise.
+    if (!player) { player = document.createElement("audio"); player.autoplay = true; document.body.append(player); }
+    player.srcObject = stream;
+    player.muted = quiet();
+    player.play().catch(() => {});
+    links.listen.level = meterOf(stream);
+  }
+
+  // --- Talk -------------------------------------------------------------------------
+
+  // Is this end's microphone being sent right now?
+  function sending() { return on && !!mic && (!operator || open || held.size > 0); }
+  // Must the other end's sound be silent right now? Only while the operator holds Talk.
+  function quiet() { return operator && !open && held.size > 0; }
+
+  function applyTalk() {
+    if (mic) mic.getAudioTracks()[0].enabled = sending();
+    clearTimeout(unmuteTimer);
+    if (player) {
+      if (quiet()) player.muted = true;
+      else if (player.muted) unmuteTimer = setTimeout(() => { if (player && !quiet()) player.muted = false; }, TAIL_MS);
+    }
+    changed();
+  }
+
+  // --- how loud ----------------------------------------------------------------------
+
+  function meterOf(stream) {
+    if (!sound) return null;
+    const node = sound.createAnalyser();
+    node.fftSize = 1024;
+    sound.createMediaStreamSource(stream).connect(node); // not to the speakers: the <audio> plays it
+    const buf = new Float32Array(node.fftSize);
+    return () => {
+      node.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) sum += v * v;
+      const db = 10 * Math.log10(sum / buf.length + 1e-12);
+      return Math.max(0, Math.min(1, (db + 60) / 60)); // -60 dB and under is 0, full scale is 1
+    };
+  }
+
+  // --- once a second: try again what is down, and look at the numbers ------------------
+
+  async function look() {
+    const parts = [];
+    for (const [way, label] of [["listen", "in"], ["talk", "out"]]) {
+      const conn = links[way].pc;
+      if (!conn || links[way].state !== "on") continue;
+      let rtp = null, codec = null, pair = null;
+      const stats = await conn.getStats();
+      stats.forEach((s) => {
+        if (s.type === (way === "listen" ? "inbound-rtp" : "outbound-rtp")) rtp = s;
+        if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") pair = s;
+      });
+      if (rtp && rtp.codecId) codec = stats.get(rtp.codecId);
+      const bits = [label + ":"];
+      if (codec) bits.push(`${codec.mimeType.replace("audio/", "")} ${codec.clockRate} Hz`);
+      if (way === "listen" && rtp) {
+        // A sender that is there sends all the time, silence too. So no new packet means the other end is gone or
+        // was changed for another one, and the browser itself takes ten seconds and more to say so.
+        const got = rtp.packetsReceived || 0;
+        if (got !== links.listen.got) { links.listen.got = got; links.listen.gotAt = Date.now(); }
+        else if (Date.now() - links.listen.gotAt > STALL_MS) { close("listen", "lost"); links.listen.retryAt = 0; changed(); continue; }
+        if (rtp.jitterBufferEmittedCount) bits.push(`held ${Math.round(1000 * rtp.jitterBufferDelay / rtp.jitterBufferEmittedCount)} ms`);
+        bits.push(`lost ${rtp.packetsLost || 0} of ${(rtp.packetsReceived || 0) + (rtp.packetsLost || 0)}`);
+      }
+      if (pair && pair.currentRoundTripTime != null) bits.push(`there and back ${Math.round(1000 * pair.currentRoundTripTime)} ms`);
+      parts.push(bits.join(" "));
+    }
+    if (on) numbers = parts.join("  ·  ");
+  }
+
+  function tick() {
+    if (!on) return;
+    connect("listen");
+    connect("talk");
+    look().catch(() => {}).then(changed);
+  }
+
+  // --- what the page calls -------------------------------------------------------------
+
+  async function start() {
+    if (on) return;
+    on = true;
+    changed();
+    sound = new (window.AudioContext || window.webkitAudioContext)();
+    try {
+      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      mic.getAudioTracks()[0].enabled = false; // nothing is sent until applyTalk says so
+      links.talk.level = meterOf(mic);
+      said("");
+    } catch (e) {
+      mic = null;
+      links.talk.state = "no microphone";
+      said(`No microphone: ${e.message}. You can listen, but ${other} will not hear you.`);
+    }
+    if (!on) { stop(); return; } // ended while the browser was asking for the microphone
+    applyTalk();
+    ticker = setInterval(tick, 1000);
+    tick();
+  }
+
+  function stop() {
+    on = false;
+    held.clear();
+    clearInterval(ticker);
+    clearTimeout(unmuteTimer);
+    close("listen"); close("talk");
+    if (mic) mic.getTracks().forEach((t) => t.stop());
+    mic = null;
+    if (sound) sound.close().catch(() => {});
+    sound = null; links.talk.level = null;
+    if (player) { player.remove(); player = null; }
+    numbers = "";
+    said("");
+    changed();
+  }
+
+  // The way out when another page has the line (an old tab, or one that died): end that one and talk from here.
+  async function take() {
+    await fetch("/voice/operator/take", { method: "POST" }).catch(() => {});
+    links.talk.retryAt = 0;
+    connect("talk");
+  }
+
+  addEventListener("pagehide", () => { if (on) stop(); });
+
+  return {
+    start, end: stop, take,
+    hold(what) { if (on && mic && links.talk.state !== "taken") { held.add(what); applyTalk(); } },
+    release(what) { if (held.delete(what)) applyTalk(); },
+    releaseAll() { if (held.size) { held.clear(); applyTalk(); } },
+    setOpen(value) { open = !!value; held.clear(); applyTalk(); },
+    // How loud each direction is right now, 0 to 1.
+    levels: () => ({ in: on && links.listen.level ? links.listen.level() : 0, out: links.talk.level && sending() ? links.talk.level() : 0 }),
+    get on() { return on; },
+    get open() { return open; },
+    get mic() { return !!mic; },
+    get holding() { return held.size > 0; },
+    get hears() { return links.listen.state; },  // off, starting, on, waiting, lost, failed
+    get heard() { return links.talk.state; },    // those, and: taken, no microphone
+    get sending() { return sending(); },
+    get quiet() { return quiet(); },
+    get numbers() { return numbers; },
+  };
+}

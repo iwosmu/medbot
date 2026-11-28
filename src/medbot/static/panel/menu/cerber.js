@@ -1,18 +1,36 @@
-// The top of the menu: who Cerber is talking to, how full its battery is,
-// how good its signal, what it does and where, and the two controls: Stop
-// and how fast simulated time runs.
+// The top of the menu: whether the simulation runs, how full the simulated
+// battery is, how good the simulated signal, what the simulated Cerber does
+// and where, and the two controls: Stop and how fast simulated time runs.
 //
 // Every number the twin makes up carries the word "simulated"; the laptop's
-// own wifi, read from macOS, says "measured" (CONTRACTS.md §6).
+// own wifi, read from macOS, says "measured" (CONTRACTS.md §6). The word
+// comes from the number's own "source", so a made-up one (the mock's wifi)
+// can never read as measured.
+//
+// With the real robot's odometry (medbot --robot-odom, state.odom) the state
+// block is the real robot's: where it stands, how far it walked, "measured";
+// "The robot is here" and "From the phone" place it on the map. Stop and the
+// time scale are the twin's, so they are off then: the panel never drives.
 
-import { state, on } from "../state.js";
+import { state, on, isReal } from "../state.js";
 import * as api from "../api.js";
 import { h, put, typing } from "./dom.js";
 import { num, place, MODES } from "./words.js";
+import { odomWords } from "../odom.js";
 
 const SCALES = [1, 2, 4, 8];
 
-const mark = (word) => h("span", { class: "mark" + (word === "measured" ? " mark--real" : ""), text: word });
+// The small word beside a number: "measured" only for what says so itself, "simulated" for everything else.
+function mark(source = "sim") {
+  const node = h("span", { class: "mark" });
+  node.say = (from) => {
+    const real = from === "measured";
+    node.classList.toggle("mark--real", real);
+    put(node, real ? "measured" : "simulated");
+  };
+  node.say(source);
+  return node;
+}
 
 // --- the header: one name, one quiet line -------------------------------------------
 
@@ -26,9 +44,14 @@ export function createHeader() {
     away,
     h("p", { class: "head__status" }, lamp, line));
 
+  // The lamp is this page's socket to the simulation, and says only that. Whether the real Cerber is
+  // switched on, where it is and how its link is, nothing here knows.
+  const status = head.querySelector(".head__status");
+  status.title = "The simulation in medbot answers this page. Nothing here knows where the real Cerber is.";
+
   function show() {
     lamp.classList.toggle("is-on", state.online);
-    put(line, (state.online ? "Online" : "Offline") + " · " + (state.map ? state.map.name : "no map"));
+    put(line, (state.online ? "Simulation running" : "Simulation not connected") + " · " + (state.map ? state.map.name : "no map"));
   }
   on("online", show);
   on("map", show);
@@ -44,8 +67,9 @@ export function createReadings() {
   const fill = h("i");
   const bar = h("div", { class: "bar", role: "img", "aria-label": "Battery" }, fill);
   const used = h("p", { class: "reading__more", text: " " });
+  const batteryMark = mark(), signalMark = mark(), wifiMark = mark(), doingMark = mark();
   const battery = h("div", { class: "reading battery" },
-    h("p", { class: "reading__name" }, "Battery", mark("simulated")),
+    h("p", { class: "reading__name" }, "Battery", batteryMark),
     h("p", { class: "battery__value" }, pct, h("span", { class: "battery__unit", text: "%" })),
     bar, used);
 
@@ -55,16 +79,59 @@ export function createReadings() {
   const walls = h("p", { class: "reading__more", text: " " });
   const wifi = h("p", { class: "reading__more wifi", hidden: true });
   const wifiText = h("span");
-  wifi.append(wifiText, mark("measured"));
+  wifi.append(wifiText, wifiMark);
   const signal = h("div", { class: "reading signal" },
-    h("p", { class: "reading__name" }, "Signal", mark("simulated")),
+    h("p", { class: "reading__name" }, "Signal", signalMark),
     h("p", { class: "signal__value" }, bars, dbm),
     walls, wifi);
 
-  // State: what it does, in a word; where it is; how far it has walked.
-  const mode = h("p", { class: "mode", text: "Waiting for Cerber" });
+  // Movement: what the twin does, in a word; where it is; how far it has walked. All of it is the
+  // simulation's, and marked so as the battery and the signal are: "Walking" must not read as Cerber walking.
+  // With the real robot (state.odom) the block is the real robot's: "Real robot", "measured", why, and the placing.
+  const mode = h("p", { class: "mode", text: "Waiting for the simulation" });
   const where = h("p", { class: "reading__more", text: " " });
-  const doing = h("div", { class: "reading doing" }, mode, where);
+  const simName = h("p", { class: "reading__name" }, "Movement", doingMark);
+  const realName = h("p", { class: "reading__name", hidden: true }, "Real robot", mark("measured"));
+  const why = h("p", { class: "reading__more odom__why", hidden: true });
+  const here = h("button", { class: "button", type: "button", onclick: hereClick });
+  const fromPhone = h("button", { class: "button", type: "button", text: "From the phone", title: "Take the phone's place on the map: the phone fixed on the robot", onclick: () => api.placeRobotFromPhone() });
+  const placing = h("div", { class: "odom__place", hidden: true }, here, fromPhone);
+  const doing = h("div", { class: "reading doing" }, simName, realName, mode, where, why, placing);
+
+  function hereClick() {
+    if (state.placing) return api.setPlacing(null);
+    api.setPlacing({ at: null });
+  }
+
+  // 7 times a second while medbot reads the robot's odometry; not at all without it.
+  function showOdom() {
+    const o = state.odom, real = isReal();
+    realName.hidden = !real;
+    simName.hidden = real;
+    why.hidden = placing.hidden = !real;
+    if (!real) return;
+    if (!o) {
+      // Real walks without the odometry: the robot is where the phone on it says.
+      const w = state.walk, p = w.pose;
+      put(mode, p ? "Placed by the phone" : "No position");
+      mode.dataset.mode = p ? "odom-live" : "odom-wait";
+      put(where, p ? "at " + place(p.x, p.y) + " m · heading " + Math.round((((p.heading * 180) / Math.PI) % 360 + 360) % 360) + "°" : " ");
+      put(why, p ? "From the phone on the robot. No odometry to check it against (--robot-odom)." : "The phone: " + (w.pose_why || "no pose") + ".");
+      placing.hidden = true;
+      return;
+    }
+    const w = odomWords(o, performance.now());
+    put(mode, w.mode);
+    mode.dataset.mode = "odom-" + w.kind;
+    put(where, w.where || " ");
+    const p = state.placing;
+    put(why, p ? (p.at ? "Now click toward where the robot faces." : "Click the robot's place on the map. Esc cancels.") : w.why);
+    why.classList.toggle("is-ask", !!p);
+    placing.hidden = !(w.place || p);
+    put(here, p ? "Cancel" : o.pose ? "Place again" : "The robot is here");
+    here.classList.toggle("button--go", !p && !o.pose);
+    fromPhone.hidden = !!p || !o.phone;
+  }
 
   function showTwin() {
     const t = state.twin;
@@ -80,8 +147,15 @@ export function createReadings() {
     bars.dataset.bars = String(s.bars);
     bars.setAttribute("aria-label", s.bars + " of 4 bars");
     put(dbm, num(s.rssi, 0) + " dBm");
-    put(walls, s.walls === 0 ? "no walls crossed" : s.walls === 1 ? "1 wall crossed" : s.walls + " walls crossed");
+    // The map knows what is in the way, not what is a wall: more than the model counts are said as what they are.
+    const counted = s.walls_counted ?? s.walls;
+    put(walls, s.walls === 0 ? "no walls crossed"
+      : s.walls > counted ? s.walls + " things on the line, counted as " + counted + " walls"
+      : s.walls === 1 ? "1 wall crossed" : s.walls + " walls crossed");
+    batteryMark.say(b.source);
+    signalMark.say(s.source);
 
+    if (isReal()) return; // the state block is the real robot's
     put(mode, MODES[t.mode] || t.mode);
     mode.dataset.mode = t.mode;
     put(where, "at " + place(t.pose.x, t.pose.y) + " m · walked " + num(t.odometer_m) + " m");
@@ -90,15 +164,21 @@ export function createReadings() {
   function showWifi() {
     const w = state.wifi;
     wifi.hidden = !w;
-    if (w) put(wifiText, "Laptop wifi " + num(w.rssi, 0) + " dBm");
+    if (!w) return;
+    put(wifiText, "Laptop wifi " + num(w.rssi, 0) + " dBm");
+    wifiMark.say(w.source);
   }
 
   // Until the twin has spoken the numbers are dashes, and drawn quietly.
   const readings = h("section", { class: "readings is-waiting", "aria-label": "Cerber" }, battery, signal, doing);
   on("twin", showTwin);
   on("wifi", showWifi);
+  on("odom", showOdom);
+  on("placing", showOdom);
+  on("walk", showOdom);
   showTwin();
   showWifi();
+  showOdom();
   return readings;
 }
 
@@ -109,7 +189,9 @@ export function createControls() {
     h("i", { class: "stop__sign" }), h("span", { text: "Stop" }), h("kbd", { text: "Space" }));
 
   function stopNow() {
-    api.stop();
+    if (stop.disabled) return;
+    if (isReal()) api.stopWalk(); // the real walk's Stop: the twin is not shown
+    else api.stop();
     // The button answers the key as it answers a finger: the operator sees that Space was heard.
     stop.classList.add("is-hit");
     setTimeout(() => stop.classList.remove("is-hit"), 220);
@@ -168,5 +250,25 @@ export function createControls() {
   on("twin", showScale);
   showScale();
 
-  return h("div", { class: "controls" }, stop, scale);
+  // With the real robot on the map, the twin's controls would stop and speed up a robot that is not shown.
+  // With real walks allowed, Stop and Space stop the real walk; the time scale stays the simulation's, and off.
+  const why = h("p", { class: "controls__why", hidden: true });
+  let shown = null;
+  function showReal() {
+    const real = isReal(), walks = real && !!(state.walk && state.walk.allowed), key = real + "|" + walks;
+    if (key === shown) return;
+    shown = key;
+    stop.disabled = real && !walks;
+    stop.title = walks ? "Stops a real walk at once (also Space)" : "";
+    choices.forEach((one) => { one.disabled = real; });
+    scale.setAttribute("aria-disabled", String(real));
+    why.hidden = !real;
+    put(why, walks ? "Stop and Space stop a real walk. The time scale belongs to the simulation."
+      : "Stop and the time scale belong to the simulation. Real walks are off: start medbot with --allow-walk. The Drive page walks the robot.");
+  }
+  on("odom", showReal);
+  on("walk", showReal);
+  showReal();
+
+  return h("div", { class: "controls" }, stop, scale, why);
 }

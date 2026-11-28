@@ -35,30 +35,41 @@ function plain(name) {
 }
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
-// Why a click on the floor was refused (the twin's `rejected` message).
-export function rejectedWords(reason) {
+// Why a click on the floor was refused (the twin's `rejected` message). A
+// message with no id answers "put Cerber here" (a teleport): there the
+// words are about standing, not about reaching.
+export function rejectedWords(reason, put = false) {
+  const cannot = put ? "Cerber cannot stand there" : "Cerber cannot reach that place";
   return {
-    occupied: "Cerber cannot reach that place: something is in the way.",
-    unknown: "Cerber cannot reach that place: it has not been seen.",
-    unreachable: "Cerber cannot reach that place.",
+    occupied: cannot + ": something is in the way.",
+    unknown: cannot + ": it has not been seen.",
+    unreachable: put ? cannot + ": it is too close to something." : cannot + ".",
+    blocked: cannot + ": a Blocked path tag is in the way.",
     out_of_map: "That place is off the map.",
-    no_map: "There is no map to walk on.",
-  }[reason] || "Cerber cannot reach that place.";
+    no_map: put ? "There is no map to stand on." : "There is no map to walk on.",
+  }[reason] || cannot + ".";
 }
 
 // Why the twin stopped, when the operator did not ask for it. null: nothing to say.
+// It is the simulation that stopped, and its signal is a model: the line says so.
 export function stoppedWords(reason) {
   return {
-    blocked: "Cerber stopped: the way is blocked.",
-    silent: "Cerber stopped: no page was watching.",
-    link: "Cerber stopped: the signal is too weak.",
+    blocked: "The simulated Cerber stopped: the way is blocked.",
+    silent: "The simulated Cerber stopped: no page was watching.",
+    link: "The simulated Cerber stopped: its simulated signal is too weak.",
   }[reason] || null;
 }
 
-const STOPPED = { operator: "Cerber stopped", blocked: "Cerber stopped: way blocked", silent: "Cerber stopped: nobody watching", link: "Cerber stopped: signal too weak" };
+const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: "stopped: nobody watching", link: "stopped: simulated signal too weak" };
+const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
 const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low"]);
+// What only the simulation writes today. Each line says "source": "sim" since 2026-11-28; an older line
+// of these kinds has no source and is the simulation's all the same. A line that names another source
+// (one day: the robot's own battery) is not called simulated.
+const SIMULATED = /^(twin\.|battery\.low$|signal\.low$)/;
+export const isSimulated = (kind, data) => (data && data.source != null ? data.source === "sim" : SIMULATED.test(String(kind)));
 
 const isObject = (v) => !!v && typeof v === "object";
 
@@ -81,6 +92,8 @@ export function createTeller(labelOf = plain) {
   function sentence(kind, data) {
     const d = isObject(data) ? data : {};
     const known = d.id != null ? names.get(d.id) : undefined;
+    // The log is kept and taken away as a file: a line of the simulation says so in its own words.
+    const sim = isSimulated(kind, d), cerber = sim ? "Simulated Cerber" : "Cerber";
     switch (kind) {
       case "mission.started": return "Mission started";
       case "incident.created": return (d.name || "A tag") + " placed";
@@ -97,19 +110,25 @@ export function createTeller(labelOf = plain) {
         return who + " changed";
       }
       case "incident.deleted": return (d.name || known || "A tag") + " deleted";
-      case "twin.goto": return "Cerber sent to " + place(d.x, d.y);
-      case "twin.arrived": return "Cerber arrived";
-      case "twin.stopped": return STOPPED[d.reason] || "Cerber stopped";
-      case "twin.rejected": return "Cerber cannot reach " + place(d.x, d.y);
-      case "twin.blocked": return "Cerber is blocked";
-      case "twin.teleport": return "Cerber put at " + place(d.x, d.y);
-      case "battery.low": return "Battery under 20 %";
-      case "signal.low": return "Signal is weak";
+      case "twin.goto": return cerber + " sent to " + place(d.x, d.y);
+      case "twin.arrived": return cerber + " arrived";
+      case "twin.stopped": return cerber + " " + (STOPPED[d.reason] || "stopped");
+      case "twin.rejected": return cerber + (d.what === "teleport" ? " cannot stand at " : " cannot reach ") + place(d.x, d.y) + (d.reason === "blocked" ? ": blocked path" : "");
+      case "twin.blocked": return cerber + (d.by === "tag" ? " stopped at a blocked path: no way round" : " is blocked");
+      case "twin.replanned": return cerber + " goes another way: blocked path";
+      case "twin.teleport": return cerber + " put at " + place(d.x, d.y);
+      // A real walk (medbot --allow-walk): the robot itself moved. Each line says "source": "real".
+      case "walk.planned": return "Real Cerber: walk planned to " + place(d.x, d.y) + ", " + num(d.length_m) + " m";
+      case "walk.refused": return "Real Cerber: walk refused" + (d.reason ? ": " + d.reason : "");
+      case "walk.started": return "Real Cerber started walking, " + num(d.length_m) + " m" + (d.checked_by_odometry ? "" : ", no odometry to check against");
+      case "walk.ended": return "Real Cerber " + (WALK_ENDED[d.outcome] || "stopped") + (d.outcome !== "arrived" && d.reason ? ": " + d.reason : "") + (typeof d.walked_m === "number" ? ", walked " + num(d.walked_m, 2) + " m" : "");
+      case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
+      case "signal.low": return (sim ? "Simulated signal" : "Signal") + " is weak";
       default: return capital(plain(kind)) || "Something happened";
     }
   }
 
-  // {seq, time, text, warn} for one event.
+  // {seq, time, text, warn, sim} for one event.
   return function tell(event) {
     const d = isObject(event.data) ? event.data : {};
     if (event.kind === "incident.created" && d.id != null) names.set(d.id, d.name);
@@ -119,8 +138,9 @@ export function createTeller(labelOf = plain) {
       const renamed = changedIn(d).name || (isObject(d.changed) && d.name);
       if (renamed) names.set(d.id, renamed);
     }
-    const warn = WARN.has(event.kind) || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason));
-    return { seq: event.seq, time: clock(event.ts), text, warn };
+    const warn = WARN.has(event.kind) || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason))
+      || event.kind === "walk.refused" || (event.kind === "walk.ended" && d.outcome !== "arrived");
+    return { seq: event.seq, time: clock(event.ts), text, warn, sim: isSimulated(event.kind, d) };
   };
 }
 

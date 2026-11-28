@@ -6,8 +6,9 @@ bench, what is not verified, and what the first robot session must check.
 
 Status, 2026-11-28: everything below runs against a **stand-in robot** on
 this laptop. Nothing here has moved Cerber. No datagram from Cerber's
-controller and none from a real phone has been seen yet. The page has no
-"click a point" yet: that comes after this.
+controller and none from a real phone has been seen yet. The panel can now
+plan and start a walk to a clicked point, behind `--allow-walk` (below):
+it, too, ran only against the stand-in.
 
 ## What exists
 
@@ -96,6 +97,140 @@ the far east end. Both are "no path" at 0.46 m and get a path at 0.36 m
 the scan did not see.
 
 Nav2 is not used. `Planner` is the seam for it.
+
+## Click to walk in the panel (`--allow-walk`)
+
+Added 2026-11-28. **No real walk was made with it.** Everything in this
+section ran against the stand-in robot (`scripts/fake-robot.py`) on this
+laptop. Nothing reached Cerber: no SSH, no robot address.
+
+### The route
+
+1. Start medbot with the phone, the robot's odometry and the option:
+   `uv run medbot --phone-pose ... --robot-odom ... --allow-walk`. medbot
+   prints a notice that the panel can walk the REAL robot. Without
+   `--allow-walk` every walk route refuses and says how to switch it on.
+2. Place the robot on the map (part 1: "The robot is here" or "From the
+   phone").
+3. Click the floor in `/panel`. medbot plans (`POST /api/walk/plan`).
+   Nothing moves. The panel draws the path and shows its length, or the
+   reason it is refused.
+4. Press **Walk here**. The page sends `{"t":"go","id":…}` over `/ws/walk`.
+   medbot checks everything again and starts the walk. The panel shows how
+   far it is along, the time, and the gap between the phone and the
+   odometry.
+5. **Stop** or **Space** ends it (`{"t":"stop"}`, or `POST /api/walk/stop`).
+   The drive page's STOP and any teleop key end it too.
+
+A new click replaces the plan, also when the new click is refused: "Walk
+here" never walks to a goal clicked before. A plan expires after 60 s, or
+when the robot is more than 0.3 m from the plan's start.
+
+| Route | What it does |
+|---|---|
+| `GET /api/walk` | The state: allowed or why not, rules, plan, progress, check, result. |
+| `POST /api/walk/plan` `{x, y}` | Plans from the robot's pose. Nothing moves. 409 with the reason when refused. |
+| `DELETE /api/walk/plan` | Forgets the plan. |
+| `POST /api/walk/stop` | Stops the walk under way. |
+| `WS /ws/walk` | The state 5 times a second. Takes `go`, `stop` and `ping`. |
+
+All of them sit behind the Host and Origin guard. The code is
+`src/medbot/nav/walk.py`; the panel's part is `static/panel/menu/walk.js`
+and `api.js`.
+
+### The rules, each with a test (`tests/test_nav_walk.py`)
+
+- **Off by default.** `--allow-walk` switches it on.
+- **The follower's rules all stay.** Any teleop or the drive page's STOP
+  ends the walk. The pose must be fresh (0.5 s) and must not jump.
+- **The page that started the walk must stay.** A closed socket ends the
+  walk. So does a page that sends nothing for 3 s (it pings every second).
+- **Refuse to plan or start** when the robot is not placed, the pose is
+  stale, or the phone's tracking is not normal.
+- **Refuse a goal** on a blocked or unseen cell, closer than 0.46 m to
+  something, or with a path longer than 5 m (`--walk-max-m`).
+- **A margin that grows with the walk.** At each point of the path the room
+  to anything not floor must be 0.46 m plus 25 % of the distance walked to
+  that point. Off the map counts as a wall. The coordinator asked for 25 %
+  of the remaining distance. I used the distance walked so far, because the
+  position error grows with the distance walked. At the goal this is 25 % of
+  the whole walk.
+- **Slow.** 0.3 m/s forward, 0.3 rad/s turning (the follower's own default
+  is 0.5), no sideways.
+- **The phone is the position source.** The odometry is a cross-check only,
+  never fused. The walk stops when the two are more than 0.5 m apart
+  (`--walk-gap-m`), or when one moves less than half of the other over the
+  last metre. A walk without odometry runs without this check, and the
+  panel says so.
+- **The phone's depth reading ahead** (`front`) slows the robot below
+  1.0 m and holds it below 0.5 m; something there for 3 s ends the walk.
+  **A missing depth reading is not "nothing ahead".** No reading: no plan
+  and no start. No reading for 1 s while walking: the walk stops.
+- **One map.** The walk plans on the map medbot started with (`--map`).
+  A scan sent from the phone (`--phone-scan`) makes a new map and places
+  the phone on it, while the panel still shows the old one. From then on
+  the walk refuses to plan or start, and a walk under way stops: "a new map
+  came from the phone: restart medbot with --map <that map>". The walk also
+  refuses and stops when the phone's pose names another saved place than
+  the map's `medbot_place`.
+- **No hidden scale correction for the phone.** `--robot-odom-scale`
+  exists for the odometry; the phone's distances are used as they come.
+- **The mission log** writes `walk.planned`, `walk.refused`,
+  `walk.started` and `walk.ended`, each with `"source": "real"`. The panel
+  reads them as "Real Cerber …".
+
+### Measured on 2026-11-28 (one walk each, shoe lengths, not a tape)
+
+| Source | Said | True (7 shoe lengths, ±0.1 m) | Short by |
+|---|---|---|---|
+| Leg odometry | 1.80 m | about 2.03 m | about 11 % |
+| Phone | 1.63 m | about 2.03 m | about 20 % |
+
+In the first walk the phone read 27 % short against the odometry. Both
+sources read short, so the robot is farther along than either says. This is
+why the margin grows with the walk. On the recording of that walk
+(`tests/fixtures/walk-2026-11-28-pose-cut.jsonl`) the gap between the two
+reached 0.55 m at about 25 s; the 0.5 m check stops it there.
+
+**For a first real walk:** 1–2 m, in open floor, a person at the robot with
+the drive page open. Keep the 5 m cap.
+
+### Bench results
+
+`uv run python -m medbot.nav.bench_walk` runs each case through medbot's
+real routes (`/api/walk/plan`, `/ws/walk`) against the stand-in robot, on
+a map made from fake-phone.py's scan (`bench-place`). Start (1, 1), goal
+(3, 2), plan 2.24 m. Pictures and `numbers.json` go to
+`nav-local/bench-walk/`. `--serve PORT` leaves the arrive case running for
+a browser.
+
+| Case | Outcome | Walked | Note |
+|---|---|---|---|
+| `arrive` | arrived | 2.14 m, 7.4 s | 0.11 m from the goal (true) |
+| `stop`: Stop in the panel at 4 s | cancelled | 1.14 m | |
+| `closed`: the page closes at 4 s | cancelled | 1.14 m | "the page that started the walk closed" |
+| `stale`: the phone stops sending | lost pose | 1.29 m | pose 0.55 s old |
+| `diverge`: odometry reads 35 % long | lost pose | 1.59 m | disagree by 0.50 m |
+| `depth`: the depth reading stops | blocked | 1.41 m | no depth reading for 1 s |
+| `passer`: something ahead for a while | arrived | 2.15 m, 10.2 s | slowed, waited, walked on |
+| `far`: goal (4.6, 2.9) | refused | | the growing margin: 1.30 m of room, 1.32 m needed |
+| `off`: no `--allow-walk` | refused | | "start medbot with --allow-walk" |
+
+In every case: top speed [0.3, 0.0, 0.3], nothing moved after the end, 0
+stand/sit frames.
+
+The panel was checked in a browser against `--serve` at 1440×900 and
+390×844: plan, refusal, walking, arrived, Space, the mission log, and the
+"off" state.
+
+### Not tried
+
+- **A real walk.** Not one. The robot, its controller's answer to these
+  commands, and the real phone on the walking robot are untested.
+- The front depth reading from the real phone during a walk.
+- The 25 % margin against a real wall. The numbers above are one walk each.
+- The panel has no phone layout. At 390 px the menu keeps its width and the
+  3D view is narrow. This was so before this work.
 
 ## Run it on the bench
 

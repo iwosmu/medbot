@@ -13,6 +13,18 @@
 // (the browser unpacks the server's gzip; the mock's are blob: addresses).
 // `state.robot` has no event of its own: it is there before the first `twin`.
 //
+// The real robot. When medbot runs with --robot-odom, /api/pose has a "robot" block: the
+// robot's own leg odometry, placed on the map. Then `state.odom` is that block, asked for
+// about 7 times a second; without the option it stays null and nothing is asked again.
+// placeRobot and placeRobotFromPhone place it on the map. They only tell medbot where the
+// robot stands: nothing goes to the robot.
+//
+// Real walks (medbot --allow-walk, src/medbot/nav/walk.py). `state.walk` is /api/walk's
+// "walk", then each message of /ws/walk. planWalk asks for a plan (nothing moves); goWalk
+// starts that plan over /ws/walk, and this page must stay connected while it walks: the
+// socket pings once a second, and medbot stops the walk when it closes. stopWalk stops it.
+// This file opens /ws/walk only when medbot allows real walks, and never /ws/drive.
+//
 // This is a simulation and a viewer. This file never opens /ws/drive: one
 // tab drives the real robot at a time, and the panel would lock teleop out.
 
@@ -145,9 +157,53 @@ function real() {
     }
   }
 
+  // The real robot's odometry (--robot-odom). One question at a time; a failed one sets the same block
+  // again, so the page sees its age grow (odom.js) and draws it as stale.
+  const POSE_MS = 150;
+  let phone = false;
+  function takePose(j) {
+    phone = !!(j.phone && j.phone.state && j.phone.state !== "waiting"); // a phone pose came: "From the phone" can be tried
+    if (j.robot) set("odom", { ...j.robot, heard_at: performance.now(), phone });
+  }
+  async function pullPose() {
+    try { takePose(await ask("GET", "/api/pose")); } catch { if (state.odom) set("odom", state.odom); }
+    setTimeout(pullPose, POSE_MS);
+  }
+  // Real walks: the socket opens only when medbot allows them (--allow-walk).
+  let walkWs = null;
+  function note(text) { state.walkNote = text; emit("walk", state.walk); }
+  function connectWalk() {
+    walkWs = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` + "/ws/walk");
+    walkWs.onmessage = (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === "walk") { const { t, ...walk } = m; set("walk", walk); }
+      else if (m.t === "refused") { note(m.reason); say("Could not start the walk: " + m.reason, "warn"); pullSoon(); }
+    };
+    walkWs.onclose = (e) => {
+      walkWs = null;
+      if (e.code === 4403) say("The server refused this page's walk socket: open it at 127.0.0.1 and medbot's port.", "warn");
+      else setTimeout(connectWalk, 2000);
+    };
+  }
+  function tellWalk(msg) {
+    if (walkWs && walkWs.readyState === WebSocket.OPEN) { walkWs.send(JSON.stringify(msg)); return true; }
+    return false;
+  }
+
+  async function placed(what, path, body) {
+    const answer = await change(what, "POST", path, body);
+    if (answer && answer.robot) set("odom", { ...answer.robot, heard_at: performance.now(), phone });
+    return !!answer;
+  }
+
   return {
     async start() {
+      let pose = null, walk = null;
       await Promise.all([
+        ask("GET", "/api/walk").then((j) => { walk = j.walk; }, () => {}), // no answer: a medbot from before real walks
+        ask("GET", "/api/pose").then((j) => { pose = j; }, () => {}), // no answer: a medbot from before --robot-odom, or none
+
         load("map", "/api/map", (j) => j.map && { ...j.map, walkable: "/api/twin/walkable" }),
         load("cloud", "/api/map/cloud", (j) => j.cloud),
         load("types", "/api/incident-types", (j) => j),
@@ -155,11 +211,48 @@ function real() {
         loadIncidents(),
         pullEvents(),
       ]);
+      if (pose && pose.robot) {
+        takePose(pose);
+        setTimeout(pullPose, POSE_MS);
+      }
+      if (walk) {
+        set("walk", walk);
+        if (walk.allowed) {
+          connectWalk();
+          setInterval(() => tellWalk({ t: "ping" }), 1000); // medbot ends a walk whose page says nothing for 3 s
+        }
+      }
       connect();
-      setInterval(() => tell({ t: "ping" }, true), 1000); // the twin stops when no tab speaks for 3 s
+      // Pings only keep a proxy from closing a quiet socket. The twin does not count them: it stops
+      // a walk 3 s after the last socket closed, and a hidden tab, which sends them late, stops nothing.
+      setInterval(() => tell({ t: "ping" }, true), 1000);
       setInterval(pullEvents, 2000);
       setInterval(async () => { try { set("wifi", (await ask("GET", "/api/wifi")).wifi); } catch { /* keep the last one */ } }, 10000);
     },
+    async planWalk(x, y) {
+      note(null);
+      try {
+        const answer = await ask("POST", "/api/walk/plan", { x, y });
+        set("walk", answer.walk);
+      } catch (e) {
+        note(e.message);
+      }
+      pullSoon();
+    },
+    goWalk(id) {
+      note(null);
+      if (!tellWalk({ t: "go", id })) note("the walk socket is closed: wait a moment and try again");
+    },
+    async stopWalk() {
+      if (tellWalk({ t: "stop" })) return;
+      try { await ask("POST", "/api/walk/stop"); } catch (e) { say("Could not stop the walk: " + e.message, "warn"); }
+    },
+    async forgetWalk() {
+      note(null);
+      try { set("walk", (await ask("DELETE", "/api/walk/plan")).walk); } catch { /* the next message says how it is */ }
+    },
+    placeRobot: (x, y, heading) => placed("place the robot", "/api/pose/robot/alignment", { x, y, heading }),
+    placeRobotFromPhone: () => placed("place the robot from the phone", "/api/pose/robot/alignment/phone"),
     goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
     stop: () => tell({ t: "stop" }),
     teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
@@ -197,6 +290,7 @@ function real() {
 const ROOM = { name: "mock room", width: 120, height: 110, resolution: 0.05, origin: [-0.5, -1.0, 0] };
 const ROBOT = { radius: 0.4, length: 0.61, width: 0.37, v_max: 0.3, w_max: 0.5 };
 const SNAP_M = 0.75;
+const KEEP_M = 0.6; // from a Blocked path tag, as the twin's params.BLOCKED_KEEP_M
 // Made up for the mock. The twin's own numbers are in src/medbot/twin/params.py.
 const BATTERY = { capacity_wh: 126, standing_w: 45, walking_w_per_mps: 100 };
 const TYPES = [
@@ -266,14 +360,16 @@ function mock() {
     }
   }
 
-  const twin = { x: home.x, y: home.y, yaw: Math.PI / 2, v: 0, w: 0, mode: "idle", goal: null, pathId: null, odometer: 0, scale: 1, ts: 0, seq: 0, usedWh: 0 };
+  const twin = { x: home.x, y: home.y, yaw: Math.PI / 2, v: 0, w: 0, mode: "idle", goal: null, pathId: null, odometer: 0, scale: 1, ts: 0, seq: 0, usedWh: 0, averageW: BATTERY.standing_w };
   let gotoId = 0, eventSeq = 0, incidentSeq = 0;
   const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
   const round = (v, n = 3) => +v.toFixed(n);
   const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)); // an angle, as -pi to pi
 
+  // What the mock twin does says "source": "sim", as the server's twin writes it; the tags are the operator's own.
   function log(kind, data) {
-    set("events", state.events.concat({ seq: ++eventSeq, ts: now(), kind, data }));
+    const sim = kind.startsWith("twin.");
+    set("events", state.events.concat({ seq: ++eventSeq, ts: now(), kind, data: sim ? { ...data, source: "sim" } : data }));
   }
 
   // The signal model of CONTRACTS.md §4, from the Access point tag (else the start) to the robot.
@@ -288,8 +384,9 @@ function mock() {
       if (wall && !inWall) walls++;
       inWall = wall;
     }
-    const rssi = Math.round(-38 - 20 * Math.log10(Math.max(d, 1)) - 5 * walls);
-    return { rssi, bars: rssi > -55 ? 4 : rssi > -65 ? 3 : rssi > -75 ? 2 : rssi > -85 ? 1 : 0, walls, source: "sim" };
+    const counted = Math.min(walls, 3); // walls cost 15 dB at most
+    const rssi = Math.round(-38 - 20 * Math.log10(Math.max(d, 1)) - 5 * counted);
+    return { rssi, bars: rssi > -55 ? 4 : rssi > -65 ? 3 : rssi > -75 ? 2 : rssi > -85 ? 1 : 0, walls, walls_counted: counted, source: "sim" };
   }
 
   function publish() {
@@ -299,14 +396,26 @@ function mock() {
       t: "state", seq: ++twin.seq, ts: round(twin.ts, 2),
       pose: { x: round(twin.x), y: round(twin.y), yaw: round(twin.yaw) }, v: twin.v, w: twin.w,
       mode: twin.mode, goal: twin.goal, path_id: twin.pathId, odometer_m: round(twin.odometer, 2), scale: twin.scale,
-      battery: { pct: round((100 * left) / BATTERY.capacity_wh, 1), watts: Math.round(watts), eta_min: Math.round((60 * left) / watts), used_wh: round(twin.usedWh, 2), source: "sim" },
+      // The minutes left are from the watts of the last minute, as the twin's: they do not jump at each turn.
+      battery: { pct: round((100 * left) / BATTERY.capacity_wh, 1), watts: Math.round(watts), eta_min: Math.round((60 * left) / twin.averageW), used_wh: round(twin.usedWh, 2), source: "sim" },
       signal: signal(),
+    });
+  }
+
+  // The Blocked path tags in force, as the twin takes them: open or confirmed.
+  const blockedTags = () => state.incidents.filter((i) => i.type === "blocked" && (i.status === "open" || i.status === "confirmed"));
+  // Does the straight line from a to b come within the keep of one of them? The mock walks straight lines only: it cannot go round.
+  function blockedOn(ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay, along = dx * dx + dy * dy;
+    return blockedTags().some((tag) => {
+      const t = along ? Math.max(0, Math.min(1, ((tag.x - ax) * dx + (tag.y - ay) * dy) / along)) : 0;
+      return Math.hypot(tag.x - (ax + t * dx), tag.y - (ay + t * dy)) < KEEP_M;
     });
   }
 
   function halt(reason) {
     const was = twin.goal;
-    Object.assign(twin, { goal: null, pathId: null, mode: "idle", v: 0, w: 0 });
+    Object.assign(twin, { goal: null, pathId: null, mode: reason === "blocked" ? "blocked" : "idle", v: 0, w: 0 });
     if (reason !== "replaced") set("path", null);
     if (was || reason === "operator") emit("stopped", { t: "stopped", reason });
   }
@@ -316,6 +425,11 @@ function mock() {
     const dt = 0.1 * twin.scale;
     twin.ts += dt;
     twin.v = twin.w = 0;
+    // A Blocked path tag put on the walk under way: the mock has no other way, so it stops and says what blocked it.
+    if (twin.goal && blockedOn(twin.x, twin.y, twin.goal.x, twin.goal.y) && !blockedTags().some((tag) => Math.hypot(tag.x - twin.x, tag.y - twin.y) < KEEP_M)) {
+      log("twin.blocked", { x: round(twin.x), y: round(twin.y), by: "tag" });
+      halt("blocked");
+    }
     if (twin.goal) {
       const dx = twin.goal.x - twin.x, dy = twin.goal.y - twin.y, d = Math.hypot(dx, dy);
       const turn = d < 1e-6 ? 0 : wrap(Math.atan2(dy, dx) - twin.yaw);
@@ -336,7 +450,9 @@ function mock() {
         }
       }
     }
-    twin.usedWh += ((BATTERY.standing_w + BATTERY.walking_w_per_mps * twin.v) * dt) / 3600;
+    const watts = BATTERY.standing_w + BATTERY.walking_w_per_mps * twin.v;
+    twin.usedWh += (watts * dt) / 3600;
+    twin.averageW += (watts - twin.averageW) * (1 - Math.exp(-dt / 60));
     publish();
   }
 
@@ -344,6 +460,7 @@ function mock() {
   function place(x, y) {
     const [c, r] = cellAt(x, y);
     if (!inside(c, r)) return { reason: "out_of_map", nearest: null };
+    if (blockedTags().some((tag) => Math.hypot(tag.x - x, tag.y - y) < KEEP_M)) return { reason: "blocked", nearest: null };
     if (walkable[r * W + c] === 2) return { x, y, snapped: false };
     const near = nearest(walkable, 2, x, y, SNAP_M);
     if (near) return { x: near.x, y: near.y, snapped: true };
@@ -366,14 +483,19 @@ function mock() {
       set("cloud", null);
       set("types", TYPES);
       set("incidents", []);
-      set("wifi", { rssi: -52, noise: -90, ssid_known: true, on_robot_net: false, age_s: 3.1, source: "measured" });
+      // Made up, and it says so: in mock mode nothing was measured, so nothing may be marked "measured".
+      set("wifi", { rssi: -52, noise: -90, ssid_known: true, on_robot_net: false, age_s: 3.1, source: "sim" });
       set("online", true);
       log("mission.started", { mock: true });
       publish();
       setInterval(tick, 100);
     },
     goto(x, y) {
-      const id = ++gotoId, to = place(x, y);
+      const id = ++gotoId;
+      let to = place(x, y);
+      // From inside a keep (a tag put on Cerber) it may walk straight out; else its line must stay clear of every tag.
+      const inside = blockedTags().some((tag) => Math.hypot(tag.x - twin.x, tag.y - twin.y) < KEEP_M);
+      if (!to.reason && !inside && blockedOn(twin.x, twin.y, to.x, to.y)) to = { reason: "blocked", nearest: null };
       if (to.reason) {
         log("twin.rejected", { x: round(x), y: round(y), reason: to.reason });
         return emit("rejected", { t: "rejected", id, reason: to.reason, nearest: to.nearest }); // a walk under way goes on
@@ -391,16 +513,26 @@ function mock() {
     },
     teleport(x, y, yaw) {
       const to = place(x, y);
-      if (to.reason) return emit("rejected", { t: "rejected", id: null, reason: to.reason, nearest: to.nearest });
+      if (to.reason) {
+        log("twin.rejected", { what: "teleport", x: round(x), y: round(y), reason: to.reason });
+        return emit("rejected", { t: "rejected", id: null, reason: to.reason, nearest: to.nearest });
+      }
       halt("replaced");
       set("path", null);
       Object.assign(twin, { x: to.x, y: to.y, yaw: yaw || 0 });
-      log("twin.teleport", { x: round(to.x), y: round(to.y), yaw: round(yaw || 0) });
+      log("twin.teleport", { x: round(to.x), y: round(to.y), yaw: round(yaw || 0), snapped: to.snapped });
       publish();
     },
     setScale(value) {
       if ([1, 2, 4, 8].includes(value)) twin.scale = value;
     },
+    // The mock has a twin only: state.odom stays null, so nothing calls these.
+    async placeRobot() { say("The mock has no real robot.", "warn"); return false; },
+    async planWalk() { say("The mock has no real robot.", "warn"); },
+    goWalk() {},
+    async stopWalk() {},
+    async forgetWalk() {},
+    async placeRobotFromPhone() { say("The mock has no real robot.", "warn"); return false; },
     async createIncident({ type, x, y, name }) {
       // Only one access point: a second one moves the first.
       const first = type === "access_point" && state.incidents.find((i) => i.type === type);
@@ -439,6 +571,17 @@ export function stop() { backend.stop(); }
 export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
 export function setScale(v) { backend.setScale(v); }
 
+// The real robot (medbot --robot-odom): where it stands on the map, now. Each resolves to true,
+// or to false after a `say` with the server's reason. Nothing goes to the robot itself.
+export async function placeRobot(x, y, heading) { return backend.placeRobot(x, y, heading); }
+export async function placeRobotFromPhone() { return backend.placeRobotFromPhone(); }
+
+// A real walk (medbot --allow-walk): plan to a point (nothing moves), then go on that plan, or stop.
+export async function planWalk(x, y) { return backend.planWalk(x, y); }
+export function goWalk(id) { backend.goWalk(id); }
+export async function stopWalk() { return backend.stopWalk(); }
+export async function forgetWalk() { return backend.forgetWalk(); }
+
 // Incidents. Each resolves to the incident (deleteIncident: to true), or to
 // null or false after a `say` that tells the operator why not. They do not throw.
 export async function createIncident({ type, x, y, name }) { return backend.createIncident({ type, x, y, name }); }
@@ -448,3 +591,4 @@ export async function deleteIncident(id) { return backend.deleteIncident(id); }
 // Only in the page: nothing goes to the server.
 export function setLayer(name, on) { set("layers", { ...state.layers, [name]: !!on }); }
 export function select(id) { set("selected", id ?? null); }
+export function setPlacing(p) { set("placing", p ?? null); }

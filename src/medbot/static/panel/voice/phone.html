@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>medbot · stand-in phone</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/panel/tokens.css">
+  <style>
+    body { margin: 0; padding: 24px 20px; max-width: 420px; background: var(--surface); color: var(--text); font: 13px/1.4 var(--font); }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -0.015em; }
+    p { margin: 0; }
+    .quiet { color: var(--text-2); }
+    main { display: grid; gap: 14px; margin-top: 16px; }
+    #start { height: 44px; border: 0; border-radius: var(--radius); background: var(--accent-strong); color: #FFFFFF; font: 600 15px var(--font); cursor: pointer; }
+    #start.is-on { border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+    .line { display: grid; grid-template-columns: 1fr auto; gap: 5px 8px; align-items: baseline; }
+    .line > span:first-child { font-weight: 500; }
+    .state { color: var(--text-2); font-size: 12px; }
+    .state[data-kind="bad"] { color: var(--bad-strong); }
+    .level { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+    .level i { display: block; width: 0; height: 100%; background: var(--accent); }
+    #said { color: var(--bad-strong); }
+    #facts { font-size: 12px; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <h1>Stand-in phone</h1>
+  <p class="quiet">For the bench: this tab is the phone on the robot. <a href="/panel">The panel</a></p>
+  <main>
+    <button id="start" type="button">Start the voice link</button>
+    <p id="said" role="alert" hidden></p>
+    <div class="line"><span>The operator</span><span class="state" id="in-state">off</span><div class="level" id="in-level"><i></i></div></div>
+    <div class="line"><span>This microphone</span><span class="state" id="out-state">off</span><div class="level" id="out-level"><i></i></div></div>
+    <p class="quiet" id="facts"></p>
+    <p class="quiet">This tab sends this laptop's microphone as the phone's, all the time, and plays what the operator
+      says. Both ends on one laptop howl through the loudspeakers: wear headphones. It shows that the panel's card and
+      the server work. It does not show the phone app's own sound path, which is not built.</p>
+  </main>
+  <script type="module" src="/static/panel/voice/phone.js"></script>
+</body>
+</html>

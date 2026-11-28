@@ -3,12 +3,18 @@
 // themselves, from `state` and its events (docs/panel/CONTRACTS.md §6).
 //
 // It is a simulation and a viewer: a click walks the twin, never Cerber.
+// With the real robot (state.odom, or real walks allowed) a click places the
+// real robot while "The robot is here" is under way, and else, with
+// --allow-walk, plans a real walk there: a path and its length, and nothing
+// moves until "Walk here" (menu/walk.js). Without --allow-walk it walks nothing.
 
-import { state, on, emit } from "./state.js";
+import { state, on, emit, isReal } from "./state.js";
 import * as api from "./api.js";
 import { createMenu } from "./menu/index.js";
+import { pressClosedNameBox } from "./menu/tags.js";
 import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
+import { createVoice } from "./voice/index.js";
 
 const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
 
@@ -16,11 +22,33 @@ createMenu(document.getElementById("menu"));
 const scene = createScene(document.getElementById("scene"));
 // Still when it stands: a model that breathes would have the scene draw the whole space for ever.
 scene.setRobot(createRobot({ breathe: false }));
+// The call card in the corner of the stage: Cerber's camera, and the voice link to the person it has found (issue #6).
+createVoice(document.getElementById("stage"));
 
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {
+  if (pressClosedNameBox()) return; // that press said "never mind" to the name box: it is not a wish to walk there
+  // "The robot is here": the first click is its place, the second where it faces.
+  const p = state.placing;
+  if (p) {
+    if (!p.at) return api.setPlacing({ at: { x, y } });
+    api.setPlacing(null);
+    api.placeRobot(p.at.x, p.at.y, Math.atan2(y - p.at.y, x - p.at.x));
+    return;
+  }
+  if (isReal()) {
+    const w = state.walk;
+    if (w && w.allowed) {
+      if (w.state === "walking") return emit("say", { text: "A walk is under way: Stop it first.", kind: "info" });
+      return api.planWalk(x, y);
+    }
+    return emit("say", { text: "Real walks are off: start medbot with --allow-walk. The panel does not walk the real robot now; the Drive page does.", kind: "info" });
+  }
   asked = { x, y, at: performance.now() };
   api.goto(x, y);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.placing) api.setPlacing(null);
 });
 on("pin-move", ({ id, x, y }) => api.updateIncident(id, { x, y }));
 on("pin-click", ({ id }) => api.select(id));
