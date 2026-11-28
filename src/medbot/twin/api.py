@@ -11,7 +11,6 @@ import asyncio
 import gzip
 import json
 import logging
-import math
 import time
 from typing import TYPE_CHECKING, Callable
 
@@ -20,6 +19,7 @@ from fastapi.responses import Response
 
 from ..space import find_space
 from . import params
+from .recovery import NotNow
 from .sim import Twin
 
 if TYPE_CHECKING:  # medbot.panel imports this package: the other way round only for the type
@@ -232,16 +232,9 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         world = load_map(space.closed_map)
         if (world["width"], world["height"], world["resolution"], world["origin"][:2]) != (ctx.floor_map["width"], ctx.floor_map["height"], ctx.floor_map["resolution"], ctx.floor_map["origin"][:2]):
             raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")
+    # The space's hidden people, for the simulated exploration. A person it finds stays in the exploration's own
+    # state ("found", shown on the panel as simulated): never in the incident store, which is the mission's own record.
     people = [] if space is None else [(p.x, p.y, p.name) for p in space.people]
-
-    def on_person_found(x: float, y: float, name: str, t_s: float) -> None:
-        store = getattr(app.state, "incidents", None)
-        if store is None:
-            return
-        for inc in store.list_incidents():
-            if inc["type"] == "casualty" and inc["status"] in ("open", "confirmed") and math.hypot(inc["x"] - x, inc["y"] - y) < 1.5:
-                return
-        store.create("casualty", round(x, 2), round(y, 2), name=f"Found: {name}", note=f"Found by simulated exploration at {t_s:.1f} s.")
 
     # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
     twin = Twin(
@@ -253,7 +246,6 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         start=start,
         access_point_at=ap,
         people=people,
-        on_person_found=on_person_found,
     )
     hub = Hub(twin)
     hub.map = {"map": ctx.map_version, "model": ctx.model_rev}
@@ -372,6 +364,9 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         ctx.guard(request)
         if hub.twin.explore is None:
             raise HTTPException(409, "no map loaded: start medbot with --map")
+        refused = hub.twin.recovery.refuses()
+        if refused:
+            raise HTTPException(409, "the simulated link is down" if refused == "link" else "the watchdog holds the robot: answer it first")
         data = await optional_json(request)
         try:
             snap = hub.twin.explore.start(
@@ -407,7 +402,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         hub.flush(state=True)
         return snap
 
-    # --- simulated link-loss & walk-back in legs (#11) ---
+    # --- a lost link in the simulation (#11): the real watchdog on the twin's clock (recovery.py) ---
 
     @app.get("/api/twin/recovery")
     async def twin_recovery(request: Request) -> dict:
@@ -418,7 +413,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_recovery_config(request: Request) -> dict:
         ctx.guard(request)
         data = await optional_json(request)
-        snap = hub.twin.recovery.configure(hub.twin, walk_back=data.get("walk_back"), cut=data.get("cut"))
+        snap = hub.twin.recovery.configure(walk_back=data.get("walk_back"), cut=data.get("cut"))
         hub.flush(state=True)
         return snap
 
@@ -426,7 +421,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_recovery_resume(request: Request) -> dict:
         ctx.guard(request)
         try:
-            snap = hub.twin.recovery.resume(hub.twin)
+            snap = hub.twin.recovery.resume()
         except ValueError as e:
             raise HTTPException(409, str(e)) from None
         hub.flush(state=True)
@@ -437,7 +432,9 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         ctx.guard(request)
         data = await numbers(request)
         try:
-            snap = hub.twin.recovery.probe(hub.twin, data.get("vx", 0.0), data.get("vy", 0.0), data.get("seconds", 3.0))
+            snap = hub.twin.recovery.probe(data.get("vx", 0.0), data.get("vy", 0.0), data.get("seconds", 3.0))
+        except NotNow as e:  # the robot did not ask, or the answer cannot reach it
+            raise HTTPException(409, str(e)) from None
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)

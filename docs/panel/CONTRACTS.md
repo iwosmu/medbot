@@ -211,7 +211,7 @@ server → client
    "battery":{"pct":93.1,"watts":75,"eta_min":96,"used_wh":8.7,"source":"sim"},
    "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"}}          // 10 times a second
   {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
-  {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|out_of_map|no_map","nearest":{"x":3.0,"y":-1.2}|null}
+  {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|blocked|out_of_map|no_map|recovery|link","nearest":{"x":3.0,"y":-1.2}|null}
   {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map"}
 ```
 
@@ -227,6 +227,19 @@ again. The tabs stay connected over a new map.
 - `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look.
 
 Without `--map` the twin answers `no_map` and sends `state` with `mode: "idle"` at (0, 0).
+
+`recovery` and `link` come only with the link-loss card's walk back switched on
+(`src/medbot/twin/recovery.py`): the robot's own watchdog then sits between the
+twin's follower and its body. `recovery`: the watchdog walks the robot back, or
+holds it until the person answers. `link`: the simulated link is cut or the
+signal is at -88 dBm or lower, and medbot does not drive without it.
+`GET /api/twin/recovery` and the `{"t":"recovery", …}` message say the
+watchdog's state (`drive|pause|back|listen|wait|probe`), its leg, its last log
+line (`reason`), whether the link is up (`linked`), the record as places
+(`trail`), whether the body is against a wall (`bumped`), and the watchdog's own
+numbers (`watchdog`). `POST /api/twin/recovery/config` `{walk_back, cut}`,
+`/resume`, `/probe` `{vx, vy, seconds}` are the card's buttons; an answer the
+robot did not ask for, or one with the link down, is 409.
 
 ## 5. Incidents and the mission log (T3)
 
