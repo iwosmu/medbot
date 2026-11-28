@@ -147,6 +147,23 @@ robot sending a street picture: 4 people boxed, 14 frames a second, in
 Firefox. Not tried on Cerber's camera. Not measured: how often it misses a
 person lying down, in bad light, or seen from the robot's height.
 
+Measured on 2026-11-28 with `scripts/eval-spotter.py` on the test set of
+E-FPDS (973 pictures from a patrol robot about 0.8 m tall, clean rooms and
+good light; 391 fallen people, 830 upright), at confidence 0.35, the
+spotter's default:
+
+| Model | Fallen people boxed | Upright people boxed | Pictures with a fallen person that got any box | Boxes on no labelled person, per 100 pictures |
+|---|---|---|---|---|
+| `yolo26n.pt` | 58.8 % | 92.4 % | 66.2 % | 4.2 |
+| `yolo26s.pt` | 87.2 % | 98.2 % | 94.8 % | 5.1 |
+| `yolo26m.pt` | 88.7 % | 99.2 % | 95.1 % | 7.3 |
+| `yolo26x.pt` | 91.3 % | 99.8 % | 95.9 % | 6.2 |
+
+The smallest model misses about 4 of 10 fallen people; from the small one
+up, the models are close. These numbers are kinder than a rescue: no rubble,
+smoke or dark, and the camera is higher than Cerber's. The dataset's test
+set is for reporting only, not for tuning.
+
 Not built yet: saving the best pictures of a person, the phone's camera, the
 person's place on the map, the spotter on the robot's Jetson, the assessment.
 
@@ -185,6 +202,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
+| `scripts/eval-spotter.py` | Measures person detectors on the E-FPDS pictures (issue #5). |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
 | `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
 | `src/medbot/static/map.js` | The floor map on the page. |
