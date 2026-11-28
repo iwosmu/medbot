@@ -9,11 +9,17 @@ the cloud at the robot's height above the floor, and looks at it from above.
 The output is a grey PNG and a YAML file as ROS map_server reads them:
 black = something in the way, white = floor seen and nothing in the way,
 grey = not seen. How to scan and what the options do: docs/mapping.md.
+
+    uv run scripts/scan-to-map.py scans/room.ply --cloud    # and maps/room.cloud.json + maps/room.points.bin
+
+With --cloud it also writes the scan itself, thinned and coloured, in the
+map's frame: what the 3D panel draws (docs/panel/CONTRACTS.md, section 2).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import struct
 import sys
 import zlib
@@ -38,6 +44,12 @@ HORIZONTAL = {
 }  # fmt: skip
 SAMPLE = 2_000_000  # the detection steps look at this many points at most
 
+# The point cloud for the panel (--cloud).
+CLOUD_SCHEMA = "medbot.cloud/1"
+MOST_POINTS = 2_000_000  # the panel's budget
+COARSE, MEDIUM = 4, 2  # the first two ranges hold one point for each voxel this many times larger: 0.12 and 0.06 m
+GREY = 200  # the colour of a point from a file with no colours
+
 
 class ScanError(Exception):
     """The file cannot be read, or the cloud cannot be made into a map."""
@@ -45,6 +57,8 @@ class ScanError(Exception):
 
 # --- reading ---------------------------------------------------------------------
 
+# The names a file may give the colours.
+COLOUR_NAMES = (("red", "green", "blue"), ("r", "g", "b"), ("diffuse_red", "diffuse_green", "diffuse_blue"))
 PLY_TYPES = {
     "char": "i1", "int8": "i1", "uchar": "u1", "uint8": "u1",
     "short": "i2", "int16": "i2", "ushort": "u2", "uint16": "u2",
@@ -57,10 +71,20 @@ PLY_TYPES = {
 class Cloud:
     points: np.ndarray  # (N, 3) float64, as in the file
     info: str  # one line about the file, for the report
+    colours: np.ndarray | None = None  # (N, 3) uint8 red, green, blue: only when asked for and in the file
 
 
-def read_ply(path: Path) -> Cloud:
-    """The x, y, z of a PLY file's vertices. ASCII or binary, either byte order."""
+def _as_bytes(column: np.ndarray, kind: str) -> np.ndarray:
+    """A colour column as 0 to 255. Files hold bytes; a float colour is 0 to 1, a 16-bit one 0 to 65535."""
+    t = np.dtype(PLY_TYPES[kind])
+    if t == np.uint8:
+        return column.astype(np.uint8)
+    value = column.astype(np.float64) * (255.0 if t.kind == "f" else 1 / 257 if t.itemsize == 2 else 1.0)
+    return np.clip(np.rint(value), 0, 255).astype(np.uint8)
+
+
+def read_ply(path: Path, colours: bool = False) -> Cloud:
+    """The x, y, z of a PLY file's vertices, and their colours when asked. ASCII or binary, either byte order."""
     with open(path, "rb") as f:
         if f.readline().strip() != b"ply":
             raise ScanError(f"{path}: not a PLY file")
@@ -97,6 +121,9 @@ def read_ply(path: Path) -> Cloud:
             if kind is not None and kind not in PLY_TYPES:
                 raise ScanError(f"{path}: unknown PLY type {kind!r}")
         info = f"PLY {fmt.replace('_', ' ')}, {count:,} points, properties: {' '.join(names)}"
+        kinds = dict(props)
+        rgb = next((c for c in COLOUR_NAMES if set(c) <= set(names) and all(kinds[n] for n in c)), None) if colours else None
+        shades = None
 
         if fmt == "ascii":
             cols = [names.index(a) for a in "xyz"]
@@ -106,8 +133,16 @@ def read_ply(path: Path) -> Cloud:
             for _, n, _ in before:
                 for _ in range(n):  # one line for each item of an element
                     f.readline()
+            if rgb and max(names.index(n) for n in rgb) > first_list:
+                rgb = None  # as for x, y, z: not found behind a list
             # numpy reads the lines from here; what comes after the vertices is not read.
-            pts = np.loadtxt(f, dtype=np.float64, usecols=cols, max_rows=count, ndmin=2, comments=None) if count else np.empty((0, 3))
+            if rgb and count:
+                # The colours stay bytes while they are read: three more float columns would be 0.5 GB for 20 M points.
+                dtype = np.dtype([(a, np.float64) for a in "xyz"] + [(n, PLY_TYPES[kinds[n]]) for n in rgb])
+                data = np.loadtxt(f, dtype=dtype, usecols=cols + [names.index(n) for n in rgb], max_rows=count, ndmin=1, comments=None)
+                pts = np.stack([data[a] for a in "xyz"], axis=1)
+            else:
+                pts = np.loadtxt(f, dtype=np.float64, usecols=cols, max_rows=count, ndmin=2, comments=None) if count else np.empty((0, 3))
         else:
             order = "<" if fmt == "binary_little_endian" else ">"
             skip = 0
@@ -125,21 +160,25 @@ def read_ply(path: Path) -> Cloud:
             pts = np.stack([data[a].astype(np.float64) for a in "xyz"], axis=1)
     if pts.shape[0] != count:
         raise ScanError(f"{path}: the file ends after {pts.shape[0]:,} of {count:,} points")
-    return Cloud(pts, info)
+    if rgb and count:
+        shades = np.stack([_as_bytes(data[n], kinds[n]) for n in rgb], axis=1)
+    return Cloud(pts, info, shades)
 
 
-# One reader for each file type. To add PCD: write read_pcd(path) -> Cloud and put it here.
+# One reader for each file type. To add PCD: write read_pcd(path, colours) -> Cloud and put it here.
 READERS = {".ply": read_ply}
 
 
-def read_cloud(path: Path) -> Cloud:
+def read_cloud(path: Path, colours: bool = False) -> Cloud:
+    """The points of a scan file. The colours are read only when asked: the map does not need them."""
     reader = READERS.get(path.suffix.lower())
     if reader is None:
         raise ScanError(f"{path.name}: cannot read {path.suffix or 'this'} files (known: {', '.join(READERS)})")
-    cloud = reader(path)
+    cloud = reader(path, colours)
     good = np.isfinite(cloud.points).all(axis=1)
     if not good.all():
-        cloud = Cloud(cloud.points[good], cloud.info + f"; {int((~good).sum()):,} points with no position dropped")
+        kept = None if cloud.colours is None else cloud.colours[good]
+        cloud = Cloud(cloud.points[good], cloud.info + f"; {int((~good).sum()):,} points with no position dropped", kept)
     if len(cloud.points) < 1000:
         raise ScanError(f"{path.name}: {len(cloud.points)} points is too few for a map")
     return cloud
@@ -436,6 +475,147 @@ def build_map(
     return FloorMap(grid, resolution, origin, matrix, report)
 
 
+# --- the point cloud for the panel -------------------------------------------------------
+
+
+@dataclass
+class PointCloud:
+    q: np.ndarray  # (count, 3) uint16: x, y, z in the map frame, value = lo + q / 65535 * (hi - lo) for each axis
+    rgb: np.ndarray  # (count, 3) uint8
+    lo: tuple[float, float, float]  # "min" in the JSON, metres
+    hi: tuple[float, float, float]  # "max"
+    voxel: float  # one point for each cube of this size, metres
+    ceiling: float
+    ranges: dict[str, int]  # where each range of points ends: coarse, medium, below_ceiling
+    report: list[str] = field(default_factory=list)
+
+    def xyz(self) -> np.ndarray:
+        """The points in metres, as the viewer computes them."""
+        lo, hi = np.array(self.lo), np.array(self.hi)
+        return lo + self.q / 65535 * (hi - lo)
+
+
+def _pack(columns: list[np.ndarray], size: float = 1.0) -> np.ndarray:
+    """One whole number for each row's voxel of this size: the same number for the same voxel, and only then."""
+    out = None
+    for a in columns:
+        i = np.floor(a / size).astype(np.int64)
+        i -= i.min()
+        if out is None:
+            out = i
+            continue
+        width = int(i.max()) + 1
+        if int(out.max()) > (2**62) // width:
+            raise ScanError("the cloud has too many voxels to count: use a larger --cloud-voxel")
+        out *= width
+        out += i
+    return out
+
+
+def _one_for_each(group: np.ndarray, counts: np.ndarray, among: np.ndarray) -> np.ndarray:
+    """From the points 'among' (indices), one for each value of group: the one made from the most scan points."""
+    if len(among) == 0:
+        return among
+    order = among[np.lexsort((-counts[among], group[among]))]
+    g = group[order]
+    return order[np.concatenate([[True], g[1:] != g[:-1]])]
+
+
+def build_cloud(
+    points: np.ndarray,
+    colours: np.ndarray | None,
+    fm: FloorMap,
+    *,
+    voxel: float = 0.03,
+    ceiling: float = 2.2,
+    most: int = MOST_POINTS,
+) -> PointCloud:
+    """The scan as a small point cloud in the map's frame, in the order the panel draws it.
+
+    The points go through fm.matrix, the same one the map was made with, so
+    a point of the cloud is over its own cell of the map. What is outside
+    the map's picture is left out. One point is kept for each voxel: the
+    mean place and the mean colour of the scan points in it. The order is
+    coarse to fine, so a viewer draws the start of the file and never sorts:
+    one point for each 4-voxel cube, then the rest of one for each 2-voxel
+    cube, then the rest under the ceiling, then the ceiling.
+    """
+    if not (voxel > 0 and most >= 1):
+        raise ScanError("need cloud-voxel > 0")
+    no_colours = colours is None
+    h, w = fm.grid.shape
+    x0, y0 = fm.origin[0], fm.origin[1]
+    # An axis at a time: three columns instead of a second copy of the whole cloud.
+    m = [points @ fm.matrix[k, :3] + fm.matrix[k, 3] for k in range(3)]
+    inside = (m[0] >= x0) & (m[0] < x0 + w * fm.resolution) & (m[1] >= y0) & (m[1] < y0 + h * fm.resolution)
+    outside = len(points) - int(inside.sum())
+    if outside == len(points):
+        raise ScanError("no point of the scan is inside the map")
+    if outside:
+        for k in range(3):  # one at a time: no second copy of all three
+            m[k] = m[k][inside]
+        colours = None if colours is None else colours[inside]
+    del inside
+
+    # One point for each voxel: sort the points by voxel, then each voxel is a run of them.
+    # Too many voxels for the panel: larger ones, and say so.
+    asked = voxel
+    while True:
+        key = _pack(m, voxel)
+        order = np.argsort(key, kind="stable")
+        key = key[order]
+        starts = np.flatnonzero(np.concatenate([[True], key[1:] != key[:-1]]))
+        del key
+        n = len(starts)
+        if n <= most:
+            break
+        # Surfaces: the count falls with the square of the voxel. A step of 5 % at least, so it ends.
+        voxel = float(np.ceil(voxel * max(1.05, np.sqrt(n / most) * 1.02) * 1000) / 1000)
+    counts = np.diff(np.append(starts, len(order)))
+    xyz = np.stack([np.add.reduceat(a[order], starts) / counts for a in m], axis=1)
+    cell = [np.floor(a[order[starts]] / voxel).astype(np.int64) for a in m]  # each voxel's place in the grid
+    del m
+    if colours is None:
+        rgb = np.full((n, 3), GREY, dtype=np.uint8)
+    else:
+        # A channel at a time, as floats: summed as bytes they would wrap at 255.
+        rgb = np.stack([np.rint(np.add.reduceat(colours[order, k].astype(np.float64), starts) / counts) for k in range(3)], axis=1).astype(np.uint8)
+    del order
+
+    # 16 bits for each axis, between bounds rounded outwards to a millimetre: 0.4 mm steps over 25 m.
+    lo, hi = np.floor(xyz.min(axis=0) * 1000) / 1000, np.ceil(xyz.max(axis=0) * 1000) / 1000
+    span = np.where(hi > lo, hi - lo, 1.0)
+    q = np.clip(np.rint((xyz - lo) / span * 65535), 0, 65535).astype(np.uint16)
+    # The ceiling is told by the height the viewer will read, so the file agrees with itself.
+    above = lo[2] + q[:, 2] / 65535 * (hi[2] - lo[2]) >= ceiling
+
+    rank = np.where(above, 3, 2)
+    below = np.flatnonzero(~above)
+    coarse = _one_for_each(_pack(cell, COARSE), counts, below)
+    rank[coarse] = 0
+    # A medium voxel that holds a coarse point has its one point already.
+    medium_of = _pack(cell, MEDIUM)
+    rest = below[rank[below] != 0]
+    medium = _one_for_each(medium_of, counts, rest[~np.isin(medium_of[rest], medium_of[coarse])])
+    rank[medium] = 1
+    order = np.argsort(rank, kind="stable")
+    ends = np.cumsum(np.bincount(rank, minlength=4))
+    ranges = {"coarse": int(ends[0]), "medium": int(ends[1]), "below_ceiling": int(ends[2])}
+
+    text = (
+        f"{n:,} points, one for each {voxel:g} m voxel; the ranges end at {ranges['coarse']:,} (coarse, {voxel * COARSE:g} m), "
+        f"{ranges['medium']:,} (medium, {voxel * MEDIUM:g} m), {ranges['below_ceiling']:,} (all under {ceiling:g} m), "
+        f"then {n - ranges['below_ceiling']:,} at or above it"
+    )
+    if voxel != asked:
+        text += f"; the voxel was grown from {asked:g} m to stay under {most:,} points"
+    if outside:
+        text += f"; {outside:,} scan points outside the map left out"
+    if no_colours:
+        text += f"; the file has no colours, every point is grey {GREY}"
+    return PointCloud(q[order], rgb[order], tuple(lo.tolist()), tuple(hi.tolist()), voxel, ceiling, ranges, [f"{'cloud':<11}{text}"])
+
+
 # --- writing ---------------------------------------------------------------------------
 
 
@@ -488,6 +668,21 @@ def write_map(fm: FloorMap, out: Path, source: str = "") -> tuple[Path, Path]:
     return png, yml
 
 
+def write_cloud(pc: PointCloud, out: Path, source: str = "") -> tuple[Path, Path]:
+    """Write <out>.cloud.json and <out>.points.bin (docs/panel/CONTRACTS.md, section 2). Returns the two paths."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    meta, points = out.with_name(out.name + ".cloud.json"), out.with_name(out.name + ".points.bin")
+    with open(points, "wb") as f:  # no header: all the places, then all the colours
+        f.write(pc.q.astype("<u2").tobytes())
+        f.write(pc.rgb.tobytes())
+    facts = {
+        "schema": CLOUD_SCHEMA, "points": points.name, "count": len(pc.q), "min": list(pc.lo), "max": list(pc.hi),
+        "voxel": pc.voxel, "ceiling_z": pc.ceiling, "ranges": pc.ranges, "source": source,
+    }  # fmt: skip
+    meta.write_text(json.dumps(facts) + "\n")
+    return meta, points
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Turn a LiDAR point cloud (PLY) into a 2D floor map: a PNG and a map_server YAML file.")
     p.add_argument("scan", type=Path, help="the point cloud, e.g. scans/room.ply")
@@ -501,9 +696,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--yaw", type=float, help="turn the map by this many degrees about up; 0 keeps the scan's x and y (default: put the walls square)")
     p.add_argument("--min-points", type=int, default=3, help="points a cell needs to count as seen (default 3)")
     p.add_argument("--no-level", action="store_true", help="do not correct a leaning floor")
+    p.add_argument("--cloud", action="store_true", help="also write <out>.cloud.json and <out>.points.bin: the scan as a small coloured point cloud in the map's frame, for the 3D panel")
+    p.add_argument("--cloud-voxel", type=float, default=0.03, help="with --cloud: keep one point for each cube of this many metres (default 0.03)")
+    p.add_argument("--ceiling", type=float, default=2.2, help="with --cloud: points at or above this height, metres above the floor, go last, so the panel can leave the ceiling out (default 2.2)")
     a = p.parse_args(argv)
+    pc = None
     try:
-        cloud = read_cloud(a.scan)
+        cloud = read_cloud(a.scan, colours=a.cloud)
         print(f"{'file':<11}{a.scan.name}: {cloud.info}")
         lo, hi = cloud.points.min(axis=0), cloud.points.max(axis=0)
         print(f"{'bounds':<11}" + ", ".join(f"{n} {l:.4g} to {h:.4g}" for n, l, h in zip("xyz", lo, hi)) + " (file units)")
@@ -511,12 +710,18 @@ def main(argv: list[str] | None = None) -> int:
             cloud.points, resolution=a.resolution, z_min=a.z_min, z_max=a.z_max, up=a.up, units=a.units,
             floor=a.floor, yaw=a.yaw, min_points=a.min_points, level=not a.no_level,
         )  # fmt: skip
+        if a.cloud:
+            pc = build_cloud(cloud.points, cloud.colours, fm, voxel=a.cloud_voxel, ceiling=a.ceiling)
     except (ScanError, OSError) as e:
         print(f"scan-to-map: {e}", file=sys.stderr)
         return 1
-    print("\n".join(fm.report))
-    png, yml = write_map(fm, a.out or Path("maps") / a.scan.stem, a.scan.name)
+    print("\n".join(fm.report + (pc.report if pc else [])))
+    out = a.out or Path("maps") / a.scan.stem
+    png, yml = write_map(fm, out, a.scan.name)
     print(f"{'wrote':<11}{png} and {yml}")
+    if pc:
+        meta, points = write_cloud(pc, out, a.scan.name)
+        print(f"{'wrote':<11}{meta} and {points} ({points.stat().st_size / 1e6:.1f} MB)")
     return 0
 
 
