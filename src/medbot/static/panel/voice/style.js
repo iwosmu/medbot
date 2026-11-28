@@ -24,6 +24,13 @@ export const STYLE = `
 .call__empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--space-2); padding: 0 var(--space-4); }
 .call__sign { width: 36px; height: 36px; fill: #C7C7CC; } /* a picture, not text: the line under it says the same in words */
 .call__note { color: var(--text-2); font-size: 12px; text-align: center; }
+/* The simulated view: the scene's picture over the grey, and its name on it, where nobody can miss it. */
+.call__sim { position: absolute; inset: 0; width: 100%; height: 100%; }
+.call__sim[hidden], .call__label[hidden] { display: none; }
+.call__label {
+  position: absolute; left: var(--space-2); top: var(--space-2); padding: 2px 8px; border-radius: 99px;
+  background: rgb(29 29 31 / .72); color: #FFFFFF; font-size: 11px; font-weight: 600; letter-spacing: .01em; pointer-events: auto;
+}
 
 .call__body { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4); }
 .call__now { display: flex; align-items: baseline; gap: var(--space-2); min-height: 2.8em; font-weight: 500; line-height: 1.4; }

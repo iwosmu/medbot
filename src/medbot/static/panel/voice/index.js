@@ -2,6 +2,13 @@
 // The operator sees the person the robot has found, hears them through the phone on the robot,
 // and holds Talk (or T) to speak to them.
 //
+// On the simulated twin (the panel does not show the real robot, and the camera is the stand-in's test
+// picture or there is no video at all) the picture's place shows what the simulated Cerber would see:
+// the scene drawn from the twin's pose (scene/index.js, setEye), labelled "Simulated view" on the
+// picture. The camera's "source" comes from the Connections poller (menu/links.js, /api/links), which
+// runs anyway: the simulated view opens no connection of its own. With the robot's camera the card is
+// as it always was.
+//
 // It is on the stage and not in the menu because the menu scrolls: Talk must stay in sight, as
 // Stop does. The card builds itself, brings its own look (style.js), and is wired by one line of
 // main.js. It sends the robot nothing: sound and picture only (link.js, camera.js).
@@ -17,6 +24,7 @@ import { odomNow } from "../odom.js";
 import { h, put, typing } from "../menu/dom.js";
 import { createLink } from "./link.js";
 import { createCamera } from "./camera.js";
+import { watchLinks } from "../menu/links.js";
 import { createTranscript } from "./transcript.js";
 import { TYPE, pinFor, pinWords, pinOrigin, noteWith } from "./pin.js";
 import { STYLE } from "./style.js";
@@ -24,6 +32,9 @@ import { STYLE } from "./style.js";
 // /panel?mock=1 asks the server for nothing (api.js): the card is shown, and stays still.
 const MOCK = new URLSearchParams(location.search).has("mock");
 const LEVELS_MS = 80; // how often the two bars are drawn while the link is on; nothing is drawn while it is off
+const SOURCE_WAIT_MS = 2000; // how long the camera waits for the first word on whose picture it is, before it just watches
+// The simulated view's size in pixels, small and large: 16:9 as the camera's picture. Scaled to the card by CSS.
+const EYE_SIZE = [384, 216], EYE_SIZE_LARGE = [768, 432];
 
 const HEARS = {
   off: ["off", ""], starting: ["connecting…", ""], on: ["live", "ok"],
@@ -43,7 +54,8 @@ function cameraSign() {
   return box.content.firstChild;
 }
 
-export function createVoice(stage) {
+// eye: the scene's setEye(canvas, drawn) (scene/index.js), or nothing when the page cannot draw 3D.
+export function createVoice(stage, { eye = null } = {}) {
   const link = createLink("operator", { changed: show, said: (text) => text && emit("say", { text, kind: "warn" }) });
   let startedAt = 0;   // when Start was last pressed
   let spoken = false;  // Talk was used in this link: the first-words hint has done its work
@@ -54,13 +66,18 @@ export function createVoice(stage) {
   let levels = 0;
 
   // --- the head and the picture ---------------------------------------------------------
-  // A title and two quiet links, as the menu's sections have. Nothing is laid over the picture.
-  const larger = h("button", { class: "link", type: "button", text: "Larger", onclick: () => { card.classList.toggle("is-large"); put(larger, card.classList.contains("is-large") ? "Smaller" : "Larger"); } });
+  // A title and two quiet links, as the menu's sections have. Nothing is laid over the picture but the
+  // words "Simulated view", when it is the simulation's.
+  const larger = h("button", { class: "link", type: "button", text: "Larger", onclick: () => { card.classList.toggle("is-large"); put(larger, card.classList.contains("is-large") ? "Smaller" : "Larger"); showSim(); } });
   const hide = h("button", { class: "link", type: "button", text: "Hide", onclick: () => fold(true) });
   const head = h("div", { class: "call__head" }, h("h2", { text: "Cerber's camera" }), larger, hide);
   // With no picture the place is a quiet grey with a camera on it, and one line that says why.
   const note = h("p", { class: "call__note", id: "note", text: MOCK ? "No camera in mock mode." : "Starting the camera…" });
-  const view = h("div", { class: "call__view", id: "preview" }, h("div", { class: "call__empty" }, cameraSign(), note));
+  // The simulated view: a canvas the scene draws into, and the words that say what it is, on the picture itself.
+  const simCanvas = h("canvas", { class: "call__sim", hidden: true, "aria-hidden": "true" });
+  const simLabel = h("p", { class: "call__label", hidden: true, text: "Simulated view",
+    title: "What the simulated Cerber would see, drawn from the twin's place on the map. Not the robot's camera." });
+  const view = h("div", { class: "call__view", id: "preview" }, h("div", { class: "call__empty" }, cameraSign(), note), simCanvas, simLabel);
 
   // --- the voice link -------------------------------------------------------------------
   const lamp = h("i", { class: "lamp" });
@@ -98,7 +115,53 @@ export function createVoice(stage) {
   const pillLamp = h("i", { class: "lamp" });
   const pillText = h("span", { text: "Camera and voice" });
   const pill = h("button", { class: "call-pill", type: "button", hidden: true, onclick: () => fold(false) }, pillLamp, pillText);
-  function fold(away) { card.hidden = away; pill.hidden = !away; }
+  function fold(away) { card.hidden = away; pill.hidden = !away; showSim(); }
+
+  // --- the picture: Cerber's camera, or the simulated view ------------------------------------
+  let source = null;  // the camera's "source" in /api/links: "robot", "stand-in", "none"; null until it is known
+  let simOn = false, eyeKey = "";
+  const bornAt = performance.now();
+  const simulated = () => !!eye && !MOCK && !isReal() && (source === "stand-in" || source === "none");
+  // The robot's camera is watched when the picture is not the simulated one, once its source is known (or not soon).
+  const cameraAllowed = () => !simulated() && (source !== null || performance.now() - bornAt > SOURCE_WAIT_MS);
+  let camera = null;
+
+  function showSim() {
+    const sim = simulated();
+    if (sim !== simOn) {
+      simOn = sim;
+      view.classList.toggle("is-sim", sim);
+      simLabel.hidden = !sim;
+      card.setAttribute("aria-label", sim ? "Simulated view and the voice link" : "Cerber's camera and the voice link");
+      if (sim) {
+        camera?.stop("");
+        put(note, "Waiting for the simulation…");
+      } else {
+        simCanvas.hidden = true;
+        put(note, "Starting the camera…");
+      }
+    }
+    // The scene draws only while the view is shown: not for a folded card, not for the robot's camera.
+    const [w, h_] = card.classList.contains("is-large") ? EYE_SIZE_LARGE : EYE_SIZE;
+    const key = sim && !card.hidden ? w + "x" + h_ : "";
+    if (key === eyeKey) return;
+    eyeKey = key;
+    if (!key) return eye?.(null);
+    simCanvas.width = w;
+    simCanvas.height = h_;
+    eye(simCanvas, (drawn) => {
+      simCanvas.hidden = !drawn;
+      if (!drawn) put(note, "Waiting for the simulation…");
+    });
+  }
+  // The last answer counts even when it is old: whose picture it is does not change while medbot runs.
+  watchLinks((answer) => {
+    const c = answer && answer.links && answer.links.find((i) => i.id === "camera");
+    const said = c ? c.source || "robot" : source; // a medbot from before "source": the robot's camera, as before
+    if (said !== source) { source = said; showSim(); }
+  });
+  on("odom", showSim);
+  on("walk", showSim);
 
   // --- the conversation's tag ----------------------------------------------------------------
   // Once this page has the line to the phone: a page that only listens tags nothing, the page
@@ -221,7 +284,8 @@ export function createVoice(stage) {
   }
 
   stage.append(card, pill);
-  if (!MOCK) createCamera(view, note);
+  if (!MOCK) camera = createCamera(view, note, { allowed: cameraAllowed });
+  showSim();
   show();
   return { link };
 }
