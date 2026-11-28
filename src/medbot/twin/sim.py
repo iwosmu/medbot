@@ -38,8 +38,15 @@ def _r(v: float, places: int) -> float:
 
 
 def _number(v, name: str) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-        raise ValueError(f"'{name}' must be a number")
+    """A place or an angle from a request. Raises ValueError: the caller answers 422, or "invalid" on the socket.
+
+    Compared, never converted first: a whole number of 400 digits is a
+    number to JSON and too large for a float, and math.isfinite raises on
+    it. NaN and the infinities fail the comparison too. A number beyond
+    the limit is a mistake, and as a place it has no cell to look at.
+    """
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not -params.MAX_METRES <= v <= params.MAX_METRES:
+        raise ValueError(f"'{name}' must be a number, {params.MAX_METRES:,.0f} at most")
     return float(v)
 
 

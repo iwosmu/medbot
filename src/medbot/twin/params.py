@@ -41,6 +41,9 @@ W_MAX_RADPS = 0.5
 
 # A goal in a blocked or unseen place moves to the nearest allowed cell within this. CONTRACTS.md §4.
 SNAP_DISTANCE_M = 0.75
+# A place from a request is within this of the map's (0, 0), as an incident's is (incidents/api.py): no
+# map is this large. Beyond it a place has no cell: 1e308 m divided by a cell's size is not a number.
+MAX_METRES = 1_000_000.0
 # Which way the twin looks at the start: up the picture, as the page's mock does. An assumption.
 START_YAW_RAD = math.pi / 2
 

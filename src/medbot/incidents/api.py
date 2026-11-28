@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException, Request
@@ -65,8 +64,9 @@ def checked(body: dict, allowed: tuple[str, ...]) -> dict:
             if not isinstance(v, str) or v not in STATUSES:
                 raise wrong(f"'status' must be one of {one_of(STATUSES)}")
         elif key in ("x", "y", "z"):
-            # bool is a number to Python, and JSON as Python reads it has NaN and Infinity.
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > MAX_METRES:
+            # bool is a number to Python, and JSON as Python reads it has NaN and Infinity: both fail the
+            # comparison. Compared, not converted: a whole number of 400 digits is too large for a float.
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not -MAX_METRES <= v <= MAX_METRES:
                 raise wrong(f"'{key}' must be a number, in metres")
             v = float(v)
         elif key == "name":

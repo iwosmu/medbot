@@ -23,6 +23,7 @@ from test_twin_proof import Log, assert_path_clear, house, write_map
 BASE = "http://127.0.0.1:8000"
 HOST = {"Host": "127.0.0.1:8000"}  # the test client's sockets do not take it from BASE
 CHANGES = ["/api/twin/goto", "/api/twin/stop", "/api/twin/teleport"]
+HUGE = "1" + "0" * 400  # a whole number too large for a float
 STATE_KEYS = {"t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "odometer_m", "scale", "walkable_rev", "battery", "signal"}
 
 
@@ -186,6 +187,9 @@ def test_frames_the_socket_does_not_take(house_file):
                 json.dumps({"t": "goto", "id": True, "x": 1, "y": 1}), json.dumps({"t": "teleport", "x": 1}), json.dumps({"t": "teleport", "x": 1, "y": 1, "yaw": "north"}),
                 json.dumps({"t": "scale", "value": 3}), json.dumps({"t": "scale"}), json.dumps({"t": "goto", "x": 1.2, "y": 2.5, "pad": "x" * 4096}),
                 '{"t": "goto", "x": 1e999, "y": 0}',
+                # A number JSON can write and a float cannot hold, and one a float holds that is no place on any map.
+                *('{"t": "%s", "x": %s, "y": %s, "yaw": %s}' % (t, *(big if i == at else "1" for i in range(3))) for t in ("goto", "teleport") for big in (HUGE, "-" + HUGE, "1e308", "-1e308") for at in range(3) if (t, at) != ("goto", 2)),
+                '{"t": "goto", "id": %s, "x": 1, "y": 1}' % HUGE, '{"t": "goto", "id": %d, "x": 1, "y": 1}' % (2**53 + 1), '{"t": "scale", "value": %s}' % HUGE,
             ]  # fmt: skip
             for frame in frames:
                 ws.send_text(frame)
@@ -203,6 +207,31 @@ def test_frames_the_socket_does_not_take(house_file):
             assert until(ws, "path")[0]["id"] == 5
         state = client.get("/api/twin/state").json()
         assert state["path_id"] == 5 and state["scale"] == 1  # none of the others did anything
+
+
+def test_a_number_too_large_for_a_float_is_a_bad_request_not_a_crash(house_file):
+    """A whole number of 400 digits is a number to JSON. It was a 500: math.isfinite raises on it."""
+    with TestClient(app(house_file), base_url=BASE) as client:
+        before = client.get("/api/twin/state").json()
+
+        def post(path: str, **fields) -> None:
+            raw = "{" + ", ".join(f'"{k}": {v}' for k, v in fields.items()) + "}"
+            r = client.post(path, content=raw, headers={"Content-Type": "application/json"})
+            assert r.status_code == 422 and "must be a" in r.json()["detail"], (path, raw[:60], r.status_code, r.text[:200])
+
+        for big in (HUGE, "-" + HUGE, "1e308", "-1e308", "1000001"):
+            post("/api/twin/goto", x=big, y=1)
+            post("/api/twin/goto", x=1, y=big)
+            post("/api/twin/teleport", x=big, y=1, yaw=0)
+            post("/api/twin/teleport", x=1, y=big, yaw=0)
+            post("/api/twin/teleport", x=1, y=1, yaw=big)
+        post("/api/twin/goto", x=1, y=1, id=HUGE)
+        post("/api/twin/goto", x=1, y=1, id=2**53 + 1)
+        after = client.get("/api/twin/state").json()
+        assert (after["pose"], after["mode"], after["path"]) == (before["pose"], "idle", None)
+        # The limit itself is a number: no cell is there, so it is off the map, said as that.
+        assert client.post("/api/twin/goto", json={"x": 1_000_000, "y": 1}).json()["reason"] == "out_of_map"
+        assert client.post("/api/twin/goto", json={"x": 1, "y": 1, "id": 2**53}).json()["id"] == 2**53
 
 
 def test_the_state_comes_ten_times_a_second(house_file):

@@ -122,7 +122,9 @@ def test_a_wrong_request_gets_422_and_a_plain_reason(client):
     # A name of 80 characters is fine; the 81st is not. Spaces around it do not count.
     assert post(client, type="note", x=0, y=0, name=" " + "n" * 80 + " ")["name"] == "n" * 80
     # Not JSON, not an object, NaN (Python reads it, JSON does not have it), too large.
-    for raw, says in ((b"{type: fire}", "the body must be JSON"), (b"", "the body must be JSON"), (b"\xff\xfe", "the body must be JSON"), (b'["fire", 0, 0]', "the body must be a JSON object"), (b'{"type": "fire", "x": NaN, "y": 0}', "'x' must be a number"), (b'{"type": "fire", "x": 0, "y": -Infinity}', "'y' must be a number")):
+    for raw, says in ((b"{type: fire}", "the body must be JSON"), (b"", "the body must be JSON"), (b"\xff\xfe", "the body must be JSON"), (b'["fire", 0, 0]', "the body must be a JSON object"), (b'{"type": "fire", "x": NaN, "y": 0}', "'x' must be a number"), (b'{"type": "fire", "x": 0, "y": -Infinity}', "'y' must be a number"),
+                      # A whole number of 400 digits: a number to JSON, too large for a float. It was a 500.
+                      (b'{"type": "fire", "x": 1' + b"0" * 400 + b', "y": 0}', "'x' must be a number"), (b'{"type": "fire", "x": 0, "y": 0, "z": -1' + b"0" * 400 + b"}", "'z' must be a number")):
         for r in (client.post("/api/incidents", content=raw), client.patch(f"/api/incidents/{fire['id']}", content=raw.replace(b'"type": "fire", ', b""))):
             assert r.status_code == 422 and says in r.json()["detail"], (raw, r.text)
     r = client.post("/api/incidents", content=b'{"type": "fire", "x": 0, "y": 0, "note": "' + b"n" * 20_000 + b'"}')

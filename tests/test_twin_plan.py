@@ -365,7 +365,7 @@ def test_a_new_goal_while_walking_plans_from_where_the_robot_is():
     assert log.kinds() == ["twin.goto", "twin.goto", "twin.arrived"]  # the first goal was never reached, and nothing says it was
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "1", True, None, [1]])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), "1", True, None, [1], 10**400, -(10**400), 1e308, -1e308, 1_000_001])
 def test_a_goal_that_is_not_a_number_is_refused(bad):
     twin = Twin(house())
     for args in ((bad, 1.0), (1.0, bad)):
