@@ -7,7 +7,11 @@
     <meta name="color-scheme" content="light" />
     <title>Fleet workspace · MedBot</title>
     <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/static/panel/tokens.css" />
     <link rel="stylesheet" href="/static/fleet.css" />
+    <script type="importmap">
+      {"imports":{"three":"/static/vendor/three/three.module.js","three/addons/":"/static/vendor/three/addons/"}}
+    </script>
     <script type="module" src="/static/fleet-scene.js"></script>
     <script type="module" src="/static/fleet-ui.js"></script>
   </head>
@@ -49,7 +53,7 @@
           <div class="scene-footer">
             <div>
               <strong id="coordinates"></strong
-              ><small>Demo coordinates · illustrative geometry</small>
+              ><small id="scan-caption" role="status"></small><small id="sim-position"></small>
             </div>
             <div class="zoom" aria-label="Scene zoom">
               <button type="button" id="zoom-out" aria-label="Zoom out">−</button

@@ -18,8 +18,8 @@
 
 import { state, emit } from "./state.js";
 
-import { canEdit, canMove, markSchematic, offlineRoom, openFleetSite, stationView } from "./fleet-panel.js";
-import { venueSchematic } from "./venue-schematic.js";
+import { canEdit, canMove, markScanOnly, offlineRoom, openFleetSite, stationView } from "./fleet-panel.js";
+import { readSiteScan, displaySiteScan } from "./site-scan.js";
 
 function set(name, value) {
   state[name] = value;
@@ -150,7 +150,7 @@ function real(site) {
     async start() {
       const { map } = await ask("GET", "/api/map");
       if (!map && !stationView) {
-        startSchematic(site);
+        await startScan(site);
         return;
       }
       set("map", map && { ...map, walkable: "/api/twin/walkable" });
@@ -468,18 +468,22 @@ function mock() {
 
 // --- what the page calls ------------------------------------------------------------
 
-function startSchematic(site) {
-  markSchematic();
-  const { map, pose } = venueSchematic(site.scene);
-  state.robot = ROBOT;
-  set("map", map);
-  set("twin", { t: "state", pose, v: 0, w: 0, mode: "idle", scale: 1 });
+async function startScan(site) {
+  markScanOnly("Loading scan…");
+  try {
+    const bundle = await readSiteScan(site.robot_id);
+    const { title, caption } = displaySiteScan(site.scene, bundle);
+    markScanOnly(title + " · " + caption);
+  } catch (error) {
+    markScanOnly(error.message);
+    throw error;
+  }
 }
 
 let backend;
 export async function start() {
   const site = await openFleetSite();
-  if (site?.simulated) return startSchematic(site);
+  if (site?.simulated) return startScan(site);
   backend = offlineRoom ? mock() : real(site);
   await backend.start();
 }

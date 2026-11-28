@@ -38,8 +38,8 @@ export const colourOf = (name, fallback) => new Color().setRGB(...rgbOf(name, fa
 export const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 
 // The bytes behind an address of `state.map` or `state.cloud`. Throws with a plain sentence.
-export async function bytesAt(address) {
-  const r = await fetch(address);
+export async function bytesAt(address, signal) {
+  const r = await fetch(address, { signal });
   if (!r.ok) throw new Error(address + " answered " + r.status);
   return r.arrayBuffer();
 }

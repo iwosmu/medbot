@@ -167,6 +167,7 @@ def preview_app(state_dir, password, port, *, sms_auth=None):
         spawn_video=False,
         auth=auth,
         data_dir=state_dir / "missions",
+        maps_dir=LOCAL_ENV.parent / "maps",
         recorder=FleetRecorder(state_dir / "events.sqlite"),
     )
 
@@ -218,6 +219,11 @@ def main():
         help="Send real verification codes using Vonage Verify.",
     )
     args = parser.parse_args()
+
+    from prepare_fleet_scan import DEFAULT_OUTPUT, find_release_capture, prepare_scan
+
+    if not (DEFAULT_OUTPUT / "space.yaml").is_file() and find_release_capture():
+        prepare_scan()
 
     if args.sms:
         sms_auth, password = sms_account(LOCAL_ENV)

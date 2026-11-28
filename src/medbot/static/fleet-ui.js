@@ -366,14 +366,14 @@ async function selectSite(next, initialAuth) {
     $("planning-link").href = "/panel?site=" + encodeURIComponent(site.robot_id);
     $("site-title").textContent = site.location;
     $("mission-id").textContent = site.mission_id || "";
-    $("scene-type").textContent = site.city + " · Site preview";
-    $("scene-name").textContent = site.scene;
+    $("scene-type").textContent = site.city + " · Demo coordinates";
+    $("sim-position").textContent = "";
     $("robot-name").textContent = site.name;
     $("robot-kind").textContent = site.simulated ? "Simulation" : "Physical robot";
     $("coordinates").textContent =
       site.latitude.toFixed(4) + "° N  /  " + site.longitude.toFixed(4) + "° E";
     for (const el of document.querySelectorAll(".where")) el.textContent = site.location;
-    $("scene").setScene(site.scene);
+    void $("scene").setSite(site, controller.signal);
     ++trialRequest;
     $("trials-list").replaceChildren();
     notice("trials-status");
@@ -427,7 +427,10 @@ async function refresh() {
         pending = false;
       }
     }
-    if (site.simulated && data.pose) $("scene").position(data.pose[0], data.pose[1]);
+    if (site.simulated && data.pose) {
+      const [x, y] = data.pose;
+      $("sim-position").textContent = "Simulator position · x " + x.toFixed(1) + " m · y " + y.toFixed(1) + " m";
+    }
     showStation(site.simulated ? null : data.station_pose);
     showTracking(site.simulated ? null : data.native_tracking);
     $("mission-id").textContent = data.mission_id || site.mission_id || "";

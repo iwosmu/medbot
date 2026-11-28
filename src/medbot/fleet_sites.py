@@ -25,16 +25,24 @@ SITES = {
     site.robot_id: site
     for site in (
         Site(
-            "cerber", "Cerber 01", "Tempelhofer Feld", 52.473, 13.403, "hangar", False
+            "cerber", "Cerber 01", "Tempelhofer Feld", 52.473, 13.403, "overview", False
         ),
-        Site("cerber-02", "Cerber 02", "Lustgarten", 52.519, 13.399, "pavilion", True),
+        Site(
+            "cerber-02",
+            "Cerber 02",
+            "Lustgarten",
+            52.519,
+            13.399,
+            "east-corridor",
+            True,
+        ),
         Site(
             "cerber-03",
             "Cerber 03",
             "Park am Gleisdreieck",
             52.499,
             13.375,
-            "depot",
+            "south-corridor",
             True,
         ),
     )

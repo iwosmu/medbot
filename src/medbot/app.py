@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .fleet import PRIMARY, Fleet
+from .fleet_scans import mount_scans
 from .fleet_sites import SITES
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
@@ -266,7 +267,7 @@ def create_app(
     data_dir: Path | None = None,
     phone: PhonePose | None = None,
     robot: RobotOdom | None = None,
-    auth=None, recorder=None,
+    auth=None, recorder=None, maps_dir: Path | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -328,6 +329,7 @@ def create_app(
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     fleet.mount(app)
+    mount_scans(app, fleet.require_app, map_file, maps_dir if maps_dir is not None else Path("maps"))
     app.state.fleet = fleet
     app.state.driver = driver
 

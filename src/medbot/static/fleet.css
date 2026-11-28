@@ -239,78 +239,47 @@
   margin-top: 0.26rem;
 }
 .fleet-app .scene-card {
-  min-height: 357px;
   display: flex;
   flex-direction: column;
-  position: relative;
-  background: #172d30;
-  color: #f5f6e8;
+  overflow: hidden;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--stage);
 }
 .fleet-app .scene-header,
 .fleet-app .scene-footer {
-  padding: 1.05rem 1.38rem;
-  position: relative;
-  z-index: 1;
-  pointer-events: none;
+  padding: 0.85rem 1.25rem;
+  background: var(--surface);
 }
-.fleet-app .scene-header {
-  align-items: flex-start;
-}
-.fleet-app .scene-header .overline {
-  color: #a6c4b7;
-}
-.fleet-app .scene-header h2 {
-  font-size: 1.5rem;
-}
+.fleet-app .scene-header { align-items: flex-start; border-bottom: 1px solid var(--line); }
+.fleet-app .scene-header h2 { font-size: 1.5rem; }
 .fleet-app #scene-name {
-  padding: 0.25rem 0.55rem;
-  border: 1px solid #4e6961;
-  border-radius: 0.36rem;
-  color: #c6d8c8;
-  font-size: 0.68rem;
-  text-transform: uppercase;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: right;
 }
 .fleet-app fleet-scene {
   display: block;
-  position: absolute;
-  inset: 12% 0 10%;
+  position: relative;
+  flex: 1;
+  min-height: clamp(300px, 37vw, 510px);
+  background: var(--stage);
 }
-.fleet-app fleet-scene canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  touch-action: none;
-}
-.fleet-app .scene-footer {
-  margin-top: auto;
-  align-items: flex-end;
-}
-.fleet-app .scene-footer strong,
-.fleet-app .scene-footer small {
-  display: block;
-}
-.fleet-app .scene-footer strong {
-  font-size: 0.79rem;
-  color: #e1eddb;
-}
-.fleet-app .scene-footer small {
-  color: #b8c8ba;
-  font-size: 0.74rem;
-}
-.fleet-app .zoom {
-  display: flex;
-  gap: 0.25rem;
-  pointer-events: auto;
-}
+.fleet-app .scene-canvas:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; }
+.fleet-app .scene-footer { border-top: 1px solid var(--line); }
+.fleet-app .scene-footer strong, .fleet-app .scene-footer small { display: block; }
+.fleet-app .scene-footer strong { font-size: 0.79rem; }
+.fleet-app .scene-footer small { color: var(--muted); font-size: 0.74rem; }
+.fleet-app .zoom { display: flex; gap: 0.35rem; }
 .fleet-app .zoom button {
-  padding: 0.18rem 0.66rem;
-  min-height: 32px;
-  border-color: #556b69;
-  color: #edf2e6;
-  background: #233f3e;
-  font-size: 1rem;
+  min-width: 36px;
+  min-height: 36px;
+  color: var(--ink);
+  font-size: 1.05rem;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
 }
 .fleet-app .tools {
   margin-top: 1.35rem;

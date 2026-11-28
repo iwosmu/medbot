@@ -45,7 +45,7 @@ export function createHeader() {
 
   function show() {
     lamp.classList.toggle("is-on", state.online);
-    if (state.map?.schematicModel) { put(line, state.map.name + " · training schematic"); return; }
+    if (state.map?.scanAssets) { put(line, "Scan viewer"); return; }
     put(line, (state.online ? "Simulation running" : "Simulation not connected") + " · " + (state.map ? state.map.name : "no map"));
   }
   on("online", show);

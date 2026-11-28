@@ -171,22 +171,25 @@ export function createScene(container) {
       || (m && [m.origin[0], m.origin[1], m.origin[0] + m.width * m.resolution, m.origin[1] + m.height * m.resolution])
       || (c && [c.min[0], c.min[1], c.max[0], c.max[1]]);
     if (!b) return;
-    rig.setBox({ x0: b[0], y0: b[1], x1: b[2], y1: b[3], top: c ? Math.min(c.max[2], c.ceiling_z ?? c.max[2]) : model.loaded ? CUT_M : BLOCK_M });
+    rig.setBox({ x0: b[0], y0: b[1], x1: b[2], y1: b[3], top: c ? Math.min(c.max[2], c.ceiling_z ?? c.max[2]) : model.loaded ? CUT_M : BLOCK_M, startView: m?.startView });
   }
 
   async function loadMap() {
     const m = state.map;
+    rig.reset();
+    lookWanted = m?.scanAssets?.mesh ? "solid" : m?.scanAssets && state.cloud ? "points" : null;
     floor.setMap(null);
-    note.textContent = m ? "" : "No map. Start medbot with --map, or open /panel?mock=1.";
+    note.textContent = m ? "" : (state.scanMessage || "No map. Start medbot with --map, or open /panel?mock=1.");
     refit();
     requestRender();
     if (!m) return;
     let cells;
     try {
-      cells = new Uint8Array(await bytesAt(m.cells));
+      cells = new Uint8Array(await bytesAt(m.cells, m.signal));
       if (cells.length !== m.width * m.height) throw new Error("the cells do not fit the map");
     } catch (e) {
-      if (state.map === m) note.textContent = "The map's cells did not load.";
+      if (state.map !== m || disposed || m.signal?.aborted) return;
+      note.textContent = "The map's cells did not load.";
       return console.error(e);
     }
     if (state.map !== m || disposed) return; // another map came meanwhile
@@ -219,11 +222,11 @@ export function createScene(container) {
     requestRender();
     if (!facts) return;
     try {
-      const buffer = await bytesAt(facts.points);
+      const buffer = await bytesAt(facts.points, facts.signal);
       if (state.cloud !== facts || disposed) return;
       cloud.load(facts, buffer);
     } catch (e) {
-      if (state.cloud !== facts) return;
+      if (state.cloud !== facts || disposed || facts.signal?.aborted) return;
       console.error(e);
       emit("say", { text: "The point cloud did not load: " + e.message + ". The walls are shown as blocks.", kind: "warn" });
     }
@@ -243,9 +246,12 @@ export function createScene(container) {
     requestRender();
     if (!m || typeof m.cells !== "string" || !m.cells.startsWith("/")) return;
     try {
-      const r = await fetch("/api/map/mesh");
-      if (!r.ok) return; // a server from before the model: no such address
-      const facts = (await r.json()).mesh;
+      let facts = m.scanAssets?.mesh;
+      if (!m.scanAssets) {
+        const r = await fetch("/api/map/mesh");
+        if (!r.ok) return;
+        facts = (await r.json()).mesh;
+      }
       if (!facts || ask !== meshAsk || disposed) return;
       meshFacts = facts;
     } catch (e) {
@@ -261,7 +267,7 @@ export function createScene(container) {
     if (!meshFacts || meshBytes || mesh.loaded) return;
     if (modelLoading || (model.loaded && lookWanted !== "solid")) return;
     const facts = meshFacts, ask = meshAsk;
-    meshBytes = bytesAt(facts.mesh).then((buffer) => {
+    meshBytes = bytesAt(facts.mesh, state.map?.signal).then((buffer) => {
       if (ask !== meshAsk || disposed) return;
       mesh.load(facts, buffer, requestRender);
     }).catch((e) => {
@@ -277,19 +283,15 @@ export function createScene(container) {
   async function loadModel() {
     const m = state.map, ask = ++modelAsk;
     model.clear();
-    if (m?.schematicModel) {
-      modelLoading = false;
-      model.load(m.schematicModel);
-      refit();
-      requestRender();
-      return;
-    }
     modelLoading = !!(m && typeof m.cells === "string" && m.cells.startsWith("/"));
     requestRender();
     if (!modelLoading) return;
     try {
-      const r = await fetch("/api/map/model");
-      const facts = r.ok ? (await r.json()).model : null; // not ok: a server from before the clean model
+      let facts = m.scanAssets?.model;
+      if (!m.scanAssets) {
+        const r = await fetch("/api/map/model");
+        facts = r.ok ? (await r.json()).model : null;
+      }
       if (ask !== modelAsk || disposed) return;
       if (facts) model.load(facts);
     } catch (e) {
@@ -376,13 +378,14 @@ export function createScene(container) {
     // One look of the space at a time: the clean model when the map has one, else the scan's surface, else its points.
     // Nothing of the scan while the clean model is still asked for: the points would flash before it.
     const look = modelLoading ? "" : lookNow(), solid = look === "solid", clean = look === "clean";
+    const measuredFloor = look === "points" && !!state.map?.scanAssets;
     // The clean model's walls are cut low, as a doll's house; the Ceiling layer gives them their full height.
     model.show({ on: clean, full: state.layers.ceiling });
     mesh.show({ on: solid, ceiling: state.layers.ceiling, colour: state.layers.color, flatFloor: floor.ready });
     // Both models have a floor of their own. The floor's picture is then only the green of the walkable area over it.
-    floor.setGlass(solid || clean);
+    floor.setGlass(solid || clean || measuredFloor);
     markLook(look);
-    cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready });
+    cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready && !measuredFloor });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
@@ -488,6 +491,8 @@ export function createScene(container) {
 
   return {
     pickFloor,
+    adjustView: (yaw, pitch, scale) => rig.adjust(yaw, pitch, scale),
+    homeView: () => rig.view("home"),
 
     // What createRobot() returns. The scene owns its motion: setPose, setMotion and update(dt), each frame while it moves.
     setRobot(next) {

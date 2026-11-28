@@ -10,7 +10,7 @@ export const stationView = params.get("view") === "station";
 export const fleetHref = "/?site=" + encodeURIComponent(siteId);
 let verified = false;
 let switching = false;
-let schematic = false;
+let scanCaption = "";
 
 const select = h("select", { "aria-label": "Planning location", disabled: true });
 const description = h("p", { class: "fleet-panel-note" });
@@ -41,30 +41,29 @@ export function createFleetNav() {
 
 function reflect() {
   const page = document.documentElement;
-  page.classList.toggle("fleet-schematic", schematic);
+  page.classList.toggle("fleet-scan-only", !!scanCaption);
   page.classList.toggle("fleet-view-only", !canMove());
-  if (schematic) {
-    description.textContent =
-      "Illustrative venue and robot placement. Orbit, zoom or change the view.";
+  if (scanCaption) {
+    description.textContent = scanCaption;
   } else {
     description.textContent = verified
       ? "Station planning twin · robot access verified"
       : "Station planning twin · browsing";
   }
-  station.hidden = !(schematic && siteId === primaryId);
+  station.hidden = !(scanCaption && siteId === primaryId);
 }
 
-export function markSchematic() {
-  schematic = true;
+export function markScanOnly(caption) {
+  scanCaption = caption;
   reflect();
 }
 
 export function canMove() {
-  return !switching && (offlineRoom || (verified && !schematic && siteId === primaryId));
+  return !switching && (offlineRoom || (verified && !scanCaption && siteId === primaryId));
 }
 
 export function canEdit() {
-  return !switching && (offlineRoom || (!schematic && siteId === primaryId));
+  return !switching && (offlineRoom || (!scanCaption && siteId === primaryId));
 }
 
 async function read(path, options) {

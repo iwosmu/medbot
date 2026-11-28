@@ -1,6 +1,6 @@
 # Run the medic fleet demo
 
-This revision runs one local gateway process, one pre-enrolled medic account and three robot identities. Cerber 01 uses the existing Lite3 camera and drive adapter. Cerber 02 and 03 run in memory and send no hardware commands. Each has its own stop timer, driver ownership, mission ID, telemetry and authorization checks. The three interactive 3D scenes use approximate demo pins for Tempelhofer Feld, Lustgarten and Park am Gleisdreieck. Their geometry is illustrative. A physical robot’s actual position requires a station measurement.
+This revision runs one local gateway process, one pre-enrolled medic account and three robot identities. Cerber 01 uses the existing Lite3 camera and drive adapter. Cerber 02 and 03 run in memory and send no hardware commands. Each has its own stop timer, driver ownership, mission ID, telemetry and authorization checks. The three Berlin pins identify demo venues for research. The fleet and planning views share the LiDAR renderer and can load a separate map for each robot.
 
 ## Try the app on a Mac
 
@@ -19,6 +19,18 @@ On a Mac, double-click [Open MedBot SMS.command](../Open%20MedBot%20SMS.command)
 The launcher reads the medic’s enrolled phone and Vonage credentials from your private `.env`. If your secret is saved and the account key is missing, the Mac launcher opens the Vonage dashboard. Sign in, open **Settings → API Settings** and copy the public **API Key** from the account dropdown. Press **Return** in Terminal to let the launcher read it from the clipboard once for this run. You can also type the key at the hidden prompt. [Vonage API settings](https://developer.vonage.com/en/dashboard/control/api-settings)
 
 When MedBot opens in your browser, enter the medic username and password shown in Terminal, or use your enrolled password if you configured one. Successful password entry requests a six-digit SMS code for the enrolled phone. Connecting to a robot requests a separate code. Both challenges use live Vonage Verify and consume account credit. All three robots are simulated.
+
+### Load the real LiDAR scenes
+
+Download the project's iPhone capture to Downloads. Both Mac launchers recognize the original filename, prepare the map on first use, and reuse the local copy on later launches. The measured geometry covers a single building. Cerber 01 opens its overview, Cerber 02 opens the east corridor, and Cerber 03 opens the south corridor. The Berlin coordinates identify the separate venue research exercises. [Project LiDAR release](https://github.com/iwosmu/medbot/releases/tag/scan-2026-11-28)
+
+To prepare the reference scan manually, run `uv run --locked python scripts/prepare_fleet_scan.py` from the checkout. For the optional **Model** view, run `uv run --locked --group localize python scripts/prepare_fleet_scan.py --model` before starting the gateway. **Points** shows the measured color. Drag to orbit, scroll to zoom, and select **Top** or **Fit** to see the whole space. In the fleet preview, focus the map and press **Home** to restore the selected robot’s starting view.
+
+To give a robot its own capture, run the following command with its ID and capture path, then restart the gateway. Use `cerber`, `cerber-02`, or `cerber-03`. A station map supplied with `--map` takes precedence for Cerber 01. All maps are read from the local `maps/` directory or station map path and served to signed-in medics.
+
+```sh
+uv run --locked python scripts/prepare_fleet_scan.py /path/to/site.ply --output-dir maps/cerber-02
+```
 
 ## 1. Enroll a medic
 
@@ -44,7 +56,7 @@ uv run --env-file .env medbot --no-video
 Open **http://127.0.0.1:8000**. For the first rehearsal choose **Cerber 02** or **Cerber 03**.
 
 1. Enter the enrolled username and password. Enter the six-digit Vonage SMS code. The fleet page now exposes the three sites, their previews, public venue research, logistics handoffs and mission history.
-2. Open the 3D planning panel and switch locations in its site selector. Cerber 01 uses the native scan and mission dashboard when a map is loaded. Each additional venue has its own schematic context. In the fleet workspace, drag its 3D preview to orbit or use the zoom buttons. Browsing needs no additional SMS.
+2. Open the 3D planning panel and switch locations in its site selector. Cerber 01 uses the native scan and mission dashboard when a map is loaded. Each additional venue opens its assigned capture or its camera view in the shared training scan. In the fleet workspace, drag its 3D preview to orbit or use the zoom buttons. Browsing needs no additional SMS.
 3. Choose **Send robot access code**. Enter the new code and open that robot’s controls. Hold and release a simulated drive control. Look in **Activity** for the applied joystick input and simulated trace.
 4. Disconnect and select the other simulated robot. Its controls require a fresh challenge. One browser drive socket owns a robot at a time. Logout, grant expiry or disconnect invalidates control. A closed drive connection requires fresh verification. Sessions last up to one hour, robot grants up to 15 minutes, and individual codes up to three minutes.
 5. For physical controls, follow the [hardware setup](../README.md#run-with-cerber), start without `--no-video`, verify **Cerber 01** and open its operator console. The separate vendor controller remains available at the station. The web gateway protects its own remote-control and media entry points. Keep the underlying robot UDP/RTSP network restricted to the station.
@@ -66,11 +78,11 @@ On the Voice drill tab, the medic can say “show activity” and approve naviga
 
 ### Connect real position measurements
 
-With the existing core tracking options, MedBot also monitors the upstream phone and robot providers. Use the original `--map`, `--phone-pose` and `--robot-odom` setup described in the [operator README](../README.md). Fresh and aligned robot odometry and phone ARKit observations retain separate source labels. Real tracking, dead reckoning and the illustrative scenes use different coordinate frames. The same gateway correlates the native panel’s incident and planning events with Cerber’s current trial by mission ID. Do not interpret a simulated twin event as evidence that the physical robot moved.
+With the existing core tracking options, MedBot also monitors the upstream phone and robot providers. Use the original `--map`, `--phone-pose` and `--robot-odom` setup described in the [operator README](../README.md). Fresh and aligned robot odometry and phone ARKit observations retain separate source labels. Real tracking, dead reckoning and demo scans can use different coordinate frames. The same gateway correlates the native panel’s incident and planning events with Cerber’s current trial by mission ID. Do not interpret a simulated twin event as evidence that the physical robot moved.
 
 An optional loopback-only HTTP input also accepts measurements from a station estimator. Set `MEDBOT_STATION_POSE_TOKEN` on the gateway and station reporter to the same randomly generated secret of at least 32 characters. Give the reporter the active Cerber 01 mission ID from the Activity tab. It can POST JSON to `/api/station/cerber/pose` with an `Authorization: Bearer …` header. Each sample contains `mission_id`, `frame` set to `gateway`, `measured_at` as a UTC RFC 3339 timestamp, and measured numeric `x`, `y`, and `z` in metres (z up). Send measurements in increasing timestamp order and within five seconds. The gateway returns HTTP 202 for accepted samples. The station credential can submit measurements only.
 
-The fleet overview shows fresh physical measurements separately from the illustrative venue geometry. ClickHouse stores sample receipt time and age. Set `MEDBOT_RECORD_POSITION=1` to also persist the measured coordinates. With no active positioning source, Cerber 01 has no measured trace.
+The fleet overview shows fresh physical measurements separately from the training scan. ClickHouse stores sample receipt time and age. Set `MEDBOT_RECORD_POSITION=1` to also persist the measured coordinates. With no active positioning source, Cerber 01 has no measured trace.
 
 ## 4. Verify the build and submission
 
