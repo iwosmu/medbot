@@ -16,10 +16,16 @@ caller says (medbot.floor.coverage: an edge some metres ahead). With a
 medbot.space): the robot starts at the space's start, its body cannot
 enter a wall of the closed map, and the link is there where the twin's
 signal model says the access point is heard.
+
+The Floor also keeps the robot's leg odometry (`Floor.odometry`): its true
+movement, scaled (`odom_scale`), drifting (`odom_yaw_drift`) and jittered
+(`odom_noise`). With `SimRun(odom_hz=...)` the watchdog hears it as it hears
+onboard/odom_bridge.py with --odom-link, so its walk back goes by odometry.
 """
 
 from __future__ import annotations
 
+import collections
 import math
 import random
 from dataclasses import dataclass
@@ -35,6 +41,7 @@ if TYPE_CHECKING:
 
 STEP_S = 0.02
 LAPTOP, CONTROLLER = ("laptop", 1), ("controller", 43893)
+JETSON = ("jetson", 43992)  # where the simulated odometry comes from
 STILL = 1e-3  # below this the robot stands
 
 
@@ -51,11 +58,16 @@ class Floor:
     noise: float = 0.0  # spread of each speed, as a part of it
     seed: int = 0
     world: SpaceWorld | None = None  # None: an open plane. Else the space's walls stop the robot (SpaceWorld.floor)
+    odom_scale: float = 1.0  # the leg odometry's ground per true ground (1: it measures exactly)
+    odom_yaw_drift: float = 0.0  # rad/s the odometry's yaw drifts by itself while the robot moves
+    odom_noise: float = 0.0  # m: jitter on each odometry reading, one sigma (not summed up)
 
     def __post_init__(self) -> None:
         self._rng = random.Random(self.seed)
+        self._odom_rng = random.Random(self.seed + 7919)  # its own: odometry noise leaves the walk's noise as it was
         self._asked = (0.0, 0.0, 0.0)
         self._real = (0.0, 0.0, 0.0)
+        self._odom = (self.x, self.y, self.heading)  # the odom frame starts at the true pose
         self.bumped = False  # the last step was stopped by a wall of the world
 
     def command(self, vx: float, vy: float, yaw: float) -> None:
@@ -79,12 +91,33 @@ class Floor:
         mid = self.heading + yaw * dt / 2  # the same forwards and backwards: an ideal robot retraces exactly
         dx = (vx * math.cos(mid) - vy * math.sin(mid)) * dt
         dy = (vx * math.sin(mid) + vy * math.cos(mid)) * dt
+        x0, y0 = self.x, self.y
         if self.world is None:
             self.x += dx
             self.y += dy
         else:
             self._walk(dx, dy)
         self.heading += yaw * dt
+        self._odometry(self.x - x0, self.y - y0, mid, yaw * dt, dt)
+
+    def _odometry(self, dx: float, dy: float, mid: float, turn: float, dt: float) -> None:
+        """The odometry follows the true step, in the robot's own frame: scaled, its yaw drifting. Against a
+        wall it counts what the body did, not what the legs did: a guess, as the wall is."""
+        bx = dx * math.cos(mid) + dy * math.sin(mid)
+        by = -dx * math.sin(mid) + dy * math.cos(mid)
+        ox, oy, oh = self._odom
+        turn += self.odom_yaw_drift * dt
+        omid = oh + turn / 2
+        k = self.odom_scale
+        self._odom = (ox + k * (bx * math.cos(omid) - by * math.sin(omid)), oy + k * (bx * math.sin(omid) + by * math.cos(omid)), oh + turn)
+
+    def odometry(self) -> tuple[float, float, float]:
+        """The leg odometry's pose (x, y, yaw to the left) in its odom frame, which starts at the true start pose."""
+        x, y, h = self._odom
+        if self.odom_noise:
+            x += self._odom_rng.gauss(0, self.odom_noise)
+            y += self._odom_rng.gauss(0, self.odom_noise)
+        return x, y, h
 
     def _walk(self, dx: float, dy: float) -> None:
         """Move in pieces of half a cell at most, so no wall is stepped over. A piece into a wall is not made:
@@ -136,7 +169,7 @@ class SpaceWorld:
         self._walls = lambda a, b: signal.walls_between(self.grid, a, b)
 
     def floor(self, **knobs) -> Floor:
-        """A Floor at the space's start, in these walls. `knobs`: Floor's lag_s, back_gain, yaw_drift, noise, seed."""
+        """A Floor at the space's start, in these walls. `knobs`: Floor's lag_s, back_gain, yaw_drift, noise, seed, odom_*."""
         return Floor(x=self.start.x, y=self.start.y, heading=math.radians(self.start.yaw_deg), world=self, **knobs)
 
     def clearance(self, x: float, y: float) -> float:
@@ -187,10 +220,48 @@ class SpaceWorld:
         return out.getvalue()
 
 
-class SimRun:
-    """The real watchdog, a Floor, and a laptop that is heard only inside the coverage."""
+class OdomFeed:
+    """The robot's leg odometry as onboard/odom_bridge.py sends it: the Floor's `odometry()`, `hz` times a
+    second, each datagram `delay_s` late. `cut`: the odometry stops (the bridge or the topic is gone)."""
 
-    def __init__(self, floor: Floor, covered: Callable[[float, float], bool], **watchdog_options):
+    def __init__(self, floor: Floor, dog, hz: float = 25.0, delay_s: float = 0.0):
+        self.floor = floor
+        self.dog = dog
+        self.every = 1.0 / hz
+        self.delay_s = delay_s
+        self.cut = False
+        self.seq = 0
+        self._next = 0.0
+        self._late: collections.deque = collections.deque()
+
+    def __call__(self, t: float) -> None:
+        if not self.cut and t + 1e-9 >= self._next:
+            self._next = max(self._next + self.every, t)
+            self.seq += 1
+            x, y, yaw = self.floor.odometry()
+            self._late.append((t + self.delay_s, wd.odom_datagram(self.seq, t, x, y, yaw)))
+        while self._late and self._late[0][0] <= t + 1e-9:
+            self.dog.on_odom(self._late.popleft()[1], JETSON)
+
+
+class OdomPort:
+    """The watchdog's --odom-link socket in a simulation: it only needs to exist (nothing is sent on it)."""
+
+    def getsockname(self):
+        return JETSON
+
+    def close(self) -> None:
+        pass
+
+
+class SimRun:
+    """The real watchdog, a Floor, and a laptop that is heard only inside the coverage.
+
+    `odom_hz`: the watchdog also hears the Floor's leg odometry (--odom-link), that often, each reading
+    `odom_delay_s` late; `self.odom.cut = True` stops it. None (default): no odometry, as before."""
+
+    def __init__(self, floor: Floor, covered: Callable[[float, float], bool], odom_hz: float | None = None, odom_delay_s: float = 0.0,
+                 **watchdog_options):  # fmt: skip
         self.floor = floor
         self.covered = covered
         self.cut = False  # True: the laptop is gone, wherever the robot is
@@ -199,7 +270,10 @@ class SimRun:
         self._steps = 0
         self._beats = 0
         self._axes = {wd.VX: 0.0, wd.VY: 0.0, wd.YAW: 0.0}
+        if odom_hz:
+            watchdog_options.setdefault("odom_sock", OdomPort())
         self.dog = wd.Watchdog(None, CONTROLLER, clock=lambda: self.t, sock=self, **{"walk_back": True, **watchdog_options})
+        self.odom = OdomFeed(floor, self.dog, odom_hz, odom_delay_s) if odom_hz else None
 
     @property
     def linked(self) -> bool:
@@ -251,3 +325,5 @@ class SimRun:
             self.t = self._steps * STEP_S
             self.dog.tick()
             self.floor.step(STEP_S)
+            if self.odom is not None:
+                self.odom(self.t)

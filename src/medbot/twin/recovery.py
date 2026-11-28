@@ -31,11 +31,17 @@ Only the simulation shows this: the body does exactly what it is asked, with no 
 ramp, and the same forwards and backwards. The watchdog divides a backward command by its
 BACK_GAIN, measured on Cerber, so on the twin the walk back ends that much short of where
 its record began.
+
+With the card's "by leg odometry" (configure(odom=True), off by default) the watchdog also
+hears the body's leg odometry, as it hears onboard/odom_bridge.py with --odom-link on Cerber:
+the body's true movement, scaled by `odom_scale` and jittered by `odom_noise` (1 and 0 by
+default). It then walks back by the measured path and ends where its record began.
 """
 
 from __future__ import annotations
 
 import math
+import random
 
 from ..onboard import load_watchdog
 from . import params
@@ -55,10 +61,21 @@ wd.log = _hear
 
 LAPTOP = "the laptop"  # the watchdog's client; its log names it
 CONTROLLER = ("controller", 43893)
+JETSON = ("the Jetson", 43992)  # where the simulated leg odometry comes from
 NAMES = {wd.DRIVE: "drive", wd.BACK: "back", wd.WAIT: "wait", wd.PROBE: "probe", wd.LISTEN: "listen"}
 MOVING = ("pause", "back", "listen", "probe")  # the card's countdown or trail changes: a snapshot every few steps
 PROBE_S = (1.0, 10.0)  # the seconds of a look medbot accepts (medbot.drive); the watchdog has its own cap
 STILL = 1e-9  # below this a commanded speed is no speed
+
+
+class _OdomPort:
+    """The watchdog's --odom-link socket in the twin: it only needs to exist (nothing is sent on it)."""
+
+    def getsockname(self):
+        return JETSON
+
+    def close(self) -> None:
+        pass
 
 
 class NotNow(ValueError):
@@ -81,9 +98,14 @@ def _moved(pose: Pose, vx: float, vy: float, w: float, dt: float) -> Pose:
 class Recovery:
     """The watchdog between the twin's laptop and the twin's body. `twin.recovery`."""
 
+    odom_scale = 1.0  # the simulated leg odometry's ground per true ground
+    odom_noise = 0.0  # m: jitter on each of its readings, one sigma
+
     def __init__(self, twin):
         self.twin = twin
         self.enabled = False
+        self.odom = False  # the watchdog hears the body's leg odometry (--odom-link)
+        self._odom_rng = random.Random(0)
         self.cut = False  # the card's "Cut link": the laptop is gone, wherever the robot is
         self.reason = ""
         self.bumped = False  # the last step the watchdog asked for went into a wall
@@ -100,7 +122,9 @@ class Recovery:
         self._steps = 0
         self.bumped = False
         self._heard: list[str] = []
-        self.dog = wd.Watchdog(None, CONTROLLER, clock=lambda: self.t, sock=self, walk_back=True)
+        self._odom_pose = self._odom_seen = None  # the odometry's pose (x, y, yaw), and the body's pose it last followed
+        self._odom_seq = 0
+        self.dog = wd.Watchdog(None, CONTROLLER, clock=lambda: self.t, sock=self, walk_back=True, odom_sock=_OdomPort() if self.odom else None)
 
     def _call_dog(self, fn):
         global _sink
@@ -153,8 +177,16 @@ class Recovery:
             return "link"
         return None
 
-    def configure(self, *, walk_back: bool | None = None, cut: bool | None = None) -> dict:
-        """The card's switch and its Cut link button. Cutting the link switches the walk back on."""
+    def configure(self, *, walk_back: bool | None = None, cut: bool | None = None, odom: bool | None = None) -> dict:
+        """The card's switches and its Cut link button. Cutting the link switches the walk back on.
+        `odom`: the watchdog hears the body's leg odometry (--odom-link); a new watchdog, with no record."""
+        if odom is not None and bool(odom) != self.odom:
+            self.odom = bool(odom)
+            if self.enabled:
+                self._switch(True)
+                self.reason = "walk back by leg odometry switched " + ("on" if self.odom else "off")
+            else:
+                self._new_dog()
         if walk_back is not None and bool(walk_back) != self.enabled:
             self._switch(bool(walk_back))
         if cut is not None:
@@ -245,9 +277,33 @@ class Recovery:
 
         self._call_dog(_tick_dog)
         self._move(dt)
+        if self.odom:
+            self._call_dog(self._odometry)
         if twin.follower is not None and twin.follower.done(twin.pose):
             twin.stop("arrived")
         self._said()
+
+    def _odometry(self) -> None:
+        """The body's leg odometry to the watchdog, as onboard/odom_bridge.py sends it: the body's true
+        movement in its own frame, scaled by odom_scale, in an odom frame that starts at its pose."""
+        pose = self.twin.pose
+        if self._odom_pose is None:
+            self._odom_pose = (pose.x, pose.y, pose.yaw)
+        else:
+            px, py, pyaw = self._odom_seen
+            dx, dy, turn = pose.x - px, pose.y - py, wrap(pose.yaw - pyaw)
+            mid = pyaw + turn / 2
+            bx, by = dx * math.cos(mid) + dy * math.sin(mid), -dx * math.sin(mid) + dy * math.cos(mid)
+            ox, oy, oyaw = self._odom_pose
+            omid = oyaw + turn / 2
+            k = self.odom_scale
+            self._odom_pose = (ox + k * (bx * math.cos(omid) - by * math.sin(omid)), oy + k * (bx * math.sin(omid) + by * math.cos(omid)), wrap(oyaw + turn))
+        self._odom_seen = (pose.x, pose.y, pose.yaw)
+        x, y, yaw = self._odom_pose
+        if self.odom_noise:
+            x, y = x + self._odom_rng.gauss(0, self.odom_noise), y + self._odom_rng.gauss(0, self.odom_noise)
+        self._odom_seq += 1
+        self.dog.on_odom(wd.odom_datagram(self._odom_seq, self.t, x, y, yaw), JETSON)
 
     def _check_link(self) -> None:
         """With no link medbot gives up its walk, and when the link just went its search or lead pauses. The robot hears nothing of that."""
@@ -320,8 +376,30 @@ class Recovery:
             return 0.0
         return round(max(0.0, left), 1)
 
+    def _odom_trail(self) -> list[list[float]] | None:
+        """The measured path the watchdog would walk back along, placed from the body: None when it walks by the velocity record."""
+        dog = self.dog
+        if not self.odom or self._odom_pose is None or len(dog.path) < 2:
+            return None
+        if dog.state == wd.DRIVE or dog.state == wd.PROBE:
+            if dog._path_usable(self.t) is not None:
+                return None
+        elif dog.back_mode != "odometry":
+            return None
+        pose = self.twin.pose
+        ox, oy, oyaw = self._odom_pose
+        c, s = math.cos(pose.yaw - oyaw), math.sin(pose.yaw - oyaw)
+        points = [(pose.x, pose.y)]
+        for px, py, _, _ in reversed(dog.path):
+            dx, dy = px - ox, py - oy
+            points.append((pose.x + c * dx - s * dy, pose.y + s * dx + c * dy))
+        return [[round(px, 2), round(py, 2)] for px, py in points[::2]]
+
     def _trail(self) -> list[list[float]]:
         """The watchdog's record as places: from the robot backwards, the way a walk back would take with nothing in the way."""
+        by_odometry = self._odom_trail()
+        if by_odometry is not None:
+            return by_odometry
         pose = self.twin.pose
         x, y, yaw = pose.x, pose.y, pose.yaw
         points = [(x, y)]
@@ -350,6 +428,8 @@ class Recovery:
             "record_s": round(len(dog.record) * wd.RECORD_STEP_S, 1),
             "trail": self._trail(),
             "bumped": self.bumped,
+            "odom": self.odom,
+            "back_by": self.dog.back_mode if self.dog.state != wd.DRIVE else None,  # "odometry" or "velocity record"
             # The watchdog's own numbers, for the card's words: never copied into the page or here.
             "watchdog": {
                 "back_mps": dog.back_mps, "leg_m": dog.leg_m, "listen_s": dog.listen_s, "pause_s": dog.pause_s,

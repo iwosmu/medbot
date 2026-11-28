@@ -20,7 +20,7 @@ function labelOf(r) {
   if (r && r.state === "drive" && r.enabled && !r.linked) return r.cut ? "Link cut · the watchdog acts once the robot walks" : "No link here · the watchdog acts once the robot walks";
   if (!r || r.state === "drive") return r && r.enabled ? "Armed · link up" : "Off (stop only)";
   if (r.state === "pause") return `Link lost · pause (${num(r.countdown_s, 1)} s)`;
-  if (r.state === "back") return `Walking back · leg ${r.leg}` + (r.bumped ? " · against a wall" : "");
+  if (r.state === "back") return `Walking back · leg ${r.leg}` + (r.back_by === "odometry" ? " · by odometry" : "") + (r.bumped ? " · against a wall" : "");
   if (r.state === "listen") return `Listening after leg ${r.leg} (${num(r.countdown_s, 1)} s)`;
   if (r.state === "wait") return "Walked back · waits for answer";
   if (r.state === "probe") return `Looking for connection (${num(r.countdown_s, 1)} s)`;
@@ -36,6 +36,12 @@ export function createRecovery() {
     type: "checkbox",
     checked: false,
     onchange: () => api.setRecovery({ walk_back: enabled.checked }),
+  });
+  // The watchdog's --odom-link: it hears the body's leg odometry and walks back by the measured path.
+  const byOdom = h("input", {
+    type: "checkbox",
+    checked: false,
+    onchange: () => api.setRecovery({ odom: byOdom.checked }),
   });
 
   const cutBtn = h("button", {
@@ -60,7 +66,8 @@ export function createRecovery() {
       status,
       detail,
       h("div", { class: "sim-checks" },
-        h("label", { class: "sim-check" }, enabled, switchText)),
+        h("label", { class: "sim-check" }, enabled, switchText),
+        h("label", { class: "sim-check" }, byOdom, " By leg odometry (--odom-link)")),
       h("div", { class: "sim-actions" }, cutBtn),
       waitBox));
 
@@ -69,6 +76,7 @@ export function createRecovery() {
     if (card.hidden) return;
     const r = state.recovery;
     enabled.checked = !!(r && r.enabled);
+    byOdom.checked = !!(r && r.odom);
     put(switchText, switchWords(r));
     put(status, labelOf(r));
     const recText = r && r.record_s > 0 ? `Record: ${num(r.record_s, 1)} s` : "Record: empty";

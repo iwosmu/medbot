@@ -456,7 +456,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_recovery_config(request: Request) -> dict:
         ctx.guard(request)
         data = await optional_json(request)
-        snap = hub.twin.recovery.configure(walk_back=data.get("walk_back"), cut=data.get("cut"))
+        snap = hub.twin.recovery.configure(walk_back=data.get("walk_back"), cut=data.get("cut"), odom=data.get("odom"))
         hub.flush(state=True)
         return snap
 

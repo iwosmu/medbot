@@ -27,6 +27,14 @@ access point, lost at -88 dBm or lower as the twin's (--lost-dbm).
 
     uv run scripts/fake-robot.py --floor --space spaces/space-v1 --lost-dbm -70
 
+With --odom the watchdog also hears the simulated robot's leg odometry, as it
+hears onboard/odom_bridge.py with --odom-link on Cerber, and walks back by
+it. --back-gain and --floor-lag-s make the simulated robot walk as Cerber did
+(farther backwards than asked; slow to follow), --odom-scale and --odom-noise
+make the odometry imperfect. Its log says which way each walk back went.
+
+    uv run scripts/fake-robot.py --floor --odom --back-gain 1.35 --floor-lag-s 0.3
+
 With --reports-to or --phone-to it is also a robot with a pose (off by
 default; docs/autonomy.md). It turns the velocity commands into movement the
 way the real one does as far as we know: only in auto mode, only while
@@ -476,7 +484,7 @@ def main() -> None:
     g.add_argument("--noise", type=float, default=0.0, metavar="M", help="jitter on each reported position, one sigma")
     g.add_argument("--cmd-timeout", type=float, default=0.5, metavar="S", help="it stops this long after the last velocity (ASSUMED)")
     g.add_argument("--response", type=float, default=0.15, metavar="S", help="how fast the body follows a new velocity (Cerber: about 0.3)")
-    g.add_argument("--back-gain", type=float, default=1.0, help="ground walked backwards per m/s asked (Cerber: 1.14-1.20 at 0.3 m/s)")
+    g.add_argument("--back-gain", type=float, default=1.0, help="ground walked backwards per m/s asked (Cerber: 1.14-1.20 at 0.3 m/s); also the --floor robot's")
     g.add_argument("--reports-cut-after", type=float, metavar="S", help="the reports stop this long after the first movement")
     g.add_argument("--phone-to", type=_address, metavar="HOST:PORT", help="send 'medbot phone pose v1' here")
     g.add_argument("--phone-hz", type=float, default=30.0)
@@ -507,9 +515,13 @@ def main() -> None:
     f.add_argument("--pause-ms", type=int, default=2000, help="silence after the stop before the walk back")
     f.add_argument("--space", metavar="PATH", help="the floor is this space (its folder, its .space.json or a map's YAML): walls, start, access point")
     f.add_argument("--lost-dbm", type=float, metavar="DBM", help="with --space: the link is lost at this signal or lower (default: the twin's, -88)")
+    f.add_argument("--floor-lag-s", type=float, default=0.0, metavar="S", help="how slowly the floor robot's speed follows a command (Cerber: about 0.3)")
+    f.add_argument("--odom", action="store_true", help="the watchdog hears the floor robot's leg odometry, 25 a second (--odom-link), and walks back by it")
+    f.add_argument("--odom-scale", type=float, default=1.0, help="with --odom: the odometry's ground per true ground")
+    f.add_argument("--odom-noise", type=float, default=0.0, metavar="M", help="with --odom: jitter on each odometry reading, one sigma")
     a = p.parse_args()
-    if (a.space or a.lost_dbm is not None) and not a.floor:
-        p.error("--space and --lost-dbm are for --floor")
+    if (a.space or a.lost_dbm is not None or a.odom or a.floor_lag_s) and not a.floor:
+        p.error("--space, --lost-dbm, --floor-lag-s and --odom are for --floor")
 
     if not a.no_camera:
         threading.Thread(target=camera, daemon=True).start()
@@ -535,7 +547,8 @@ def main() -> None:
             p.error("--lost-dbm needs --space")
         t0 = time.monotonic()
         print("fake Cerber on a floor: start medbot with --relay 127.0.0.1:43990", flush=True)
-        run_floor(("127.0.0.1", 43990), a.edge, a.strip, pause_s=a.pause_ms / 1000, space=world,
+        knobs = {"back_gain": a.back_gain, "lag_s": a.floor_lag_s, "odom_scale": a.odom_scale, "odom_noise": a.odom_noise}
+        run_floor(("127.0.0.1", 43990), a.edge, a.strip, pause_s=a.pause_ms / 1000, space=world, floor_knobs=knobs, odom_hz=25.0 if a.odom else None,
                   on_frame=None if a.quiet else lambda d: print(f"{time.monotonic() - t0:8.3f}  {decode(d)}", flush=True))  # fmt: skip
         return
     if a.reports_to or a.phone_to:

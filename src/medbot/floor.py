@@ -15,6 +15,9 @@ The coverage is an edge some metres ahead of the start by default
 fake-robot.py --space) the floor is the space every simulation shares: its
 walls, its start, and the twin's signal model from its access point
 (medbot.sim.SpaceWorld).
+
+With `odom_hz` the watchdog also hears the Floor's simulated leg odometry, as
+it hears onboard/odom_bridge.py with --odom-link, and walks back by it.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
 from .lite3 import source_for
-from .sim import Floor, SpaceWorld, wd
+from .sim import Floor, OdomFeed, OdomPort, SpaceWorld, wd
 
 CONTROLLER = ("controller", 0)  # what the watchdog thinks it sends to; FloorRelay takes it from there
 STATES = ("drive", "back", "wait", "probe", "listen", "hold")
@@ -51,6 +54,7 @@ class FloorRelay:
         floor: Floor | None = None,
         forward: tuple[str, int] | None = None,
         on_frame: Callable[[bytes], None] | None = None,
+        odom_hz: float | None = None,
         **watchdog_options,
     ):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -70,7 +74,10 @@ class FloorRelay:
         self._net_ok, self._net_checked = False, 0.0
         self._axes = {wd.VX: 0.0, wd.VY: 0.0, wd.YAW: 0.0}
         # The watchdog gets this object as its socket: see sendto() below.
+        if odom_hz and not forward:  # the real robot's odometry is not this Floor's
+            watchdog_options.setdefault("odom_sock", OdomPort())
         self.dog = wd.Watchdog(None, CONTROLLER, sock=self, **{"walk_back": True, **watchdog_options})
+        self.odom = OdomFeed(self.floor, self.dog, odom_hz) if odom_hz and not forward else None
 
     @property
     def linked(self) -> bool:
@@ -162,6 +169,8 @@ class FloorRelay:
             now = time.monotonic()
             self.floor.step(now - last)
             last = now
+            if self.odom is not None:
+                self.odom(now)
             x, y = self.track[-1]
             if math.hypot(self.floor.x - x, self.floor.y - y) > 0.02:
                 self.track.append((self.floor.x, self.floor.y))
@@ -239,16 +248,20 @@ def run_floor(
     on_frame: Callable[[bytes], None] | None = None,
     enter_cuts: bool = False,
     space: SpaceWorld | None = None,
+    floor_knobs: dict | None = None,
+    odom_hz: float | None = None,
     **watchdog_options,
 ) -> None:
     """Run until Ctrl-C. `enter_cuts`: Enter in this terminal cuts the link, Enter again brings it back.
 
     `space`: the floor is that space (its walls, its start, the signal from its access point) and
-    `edge` and `strip` are not used."""
+    `edge` and `strip` are not used. `floor_knobs`: the simulated robot's (Floor's lag_s, back_gain,
+    odom_scale, ...). `odom_hz`: the watchdog hears its leg odometry (--odom-link)."""
+    knobs = floor_knobs or {}
     if space is None:
-        relay = FloorRelay(listen, coverage(edge, strip), forward=forward, on_frame=on_frame, **watchdog_options)
+        relay = FloorRelay(listen, coverage(edge, strip), floor=Floor(**knobs), forward=forward, on_frame=on_frame, odom_hz=odom_hz, **watchdog_options)
     else:
-        relay = FloorRelay(listen, space.covered, floor=space.floor(), forward=forward, on_frame=on_frame, **watchdog_options)
+        relay = FloorRelay(listen, space.covered, floor=space.floor(**knobs), forward=forward, on_frame=on_frame, odom_hz=odom_hz, **watchdog_options)
     server = serve_picture(relay, picture_port, edge, strip)
     print(f"watchdog on udp {relay.address[0]}:{relay.address[1]}, the floor at http://127.0.0.1:{server.server_address[1]}", flush=True)
     if enter_cuts:

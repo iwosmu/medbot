@@ -269,8 +269,11 @@ signal is at -88 dBm or lower, and medbot does not drive without it.
 `GET /api/twin/recovery` and the `{"t":"recovery", …}` message say the
 watchdog's state (`drive|pause|back|listen|wait|probe`), its leg, its last log
 line (`reason`), whether the link is up (`linked`), the record as places
-(`trail`), whether the body is against a wall (`bumped`), and the watchdog's own
-numbers (`watchdog`). `POST /api/twin/recovery/config` `{walk_back, cut}`,
+(`trail`), whether the body is against a wall (`bumped`), whether the watchdog
+hears the body's leg odometry (`odom`, its `--odom-link`), how the walk back under
+way goes (`back_by`: `odometry` or `velocity record`, null in drive), and the
+watchdog's own numbers (`watchdog`). With `odom` the trail is the measured path
+the walk back steers along. `POST /api/twin/recovery/config` `{walk_back, cut, odom}`,
 `/resume`, `/probe` `{vx, vy, seconds}` are the card's buttons; an answer the
 robot did not ask for, or one with the link down, is 409.
 
