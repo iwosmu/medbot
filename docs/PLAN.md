@@ -59,6 +59,7 @@ Aikido, ClickHouse (#12).
 | Refuse to send off the robot's network | built, tested | `tests/test_lite3.py` |
 | Watchdog on the robot's computer (#2) | built, tested on the laptop; **not installed on the robot** | `onboard/`, `kill -9` test in `tests/test_watchdog.py` |
 | LiDAR map (#1) | **built; first real scan mapped and on the page** | `scripts/scan-to-map.py` on the 21.7 M point scan: 25 × 23 m, 211 m² of floor; seen on the page in Chrome and WebKit against the stand-in robot, 2026-11-28. Left/right not yet checked against the real space. No robot position on the map. The scan is a release asset (`scan-2026-11-28`) |
+| Spotter: people boxed in the camera picture (#5, first step) | built; seen on the **stand-in** robot only | `medbot --spot`, `tests/test_spotter.py`; 4 people boxed at 14 frames a second on a MacBook, Firefox, 2026-11-28. Not tried on Cerber's camera or on a person lying down. No saved pictures, no assessment yet |
 | Everything else | not started | the issues below |
 
 Robot facts (read from Cerber over SSH, 2026-11-28; the full list is in
@@ -81,7 +82,7 @@ the laptop needs a second link (a phone hotspot works) or switches networks.
 | [#2](https://github.com/iwosmu/medbot/issues/2) | Robot stops by itself when the link is lost | yes (safety) | yes, to install and test | the silence test, then install |
 | [#3](https://github.com/iwosmu/medbot/issues/3) | 2FA login before a mission | yes | only to change the robot's own credentials | yes. Owner: `Kimoworwa` |
 | [#4](https://github.com/iwosmu/medbot/issues/4) | Talk to rescuers | yes | no | yes (people, not code) |
-| [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | yes: model and phone stream on the bench. Owner: `iwosmu` (worker) |
+| [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | yes: model and phone stream on the bench. Owner: `iwowojtakajtis` (branch `feat/5-find-person`) |
 | [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradio) | yes | no | yes. Owner: `iwowojtakajtis` |
 | [#7](https://github.com/iwosmu/medbot/issues/7) | Autonomous walking next to teleop | no | yes | after #1 and #2 |
 | [#8](https://github.com/iwosmu/medbot/issues/8) | Emergency mode for passers-by (CITO) | it is the scenario now (section 1); check it with #4 | no | the limits of the passer-by's control, yes |

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 import uvicorn
 
 from .app import create_app, load_map
 from .lite3 import FullStick, Lite3Link
+from .video import CAMERA_HERE
 
 
 def main() -> None:
@@ -27,7 +29,12 @@ def main() -> None:
     p.add_argument("--deadman-ms", type=int, default=300, help="no command for this long and the robot gets a stop")
     p.add_argument("--no-video", action="store_true", help="do not start MediaMTX")
     p.add_argument("--map", type=Path, metavar="FILE.yaml", help="a floor map to show next to the camera (made by scripts/scan-to-map.py, see docs/mapping.md)")
+    p.add_argument("--spot", action="store_true", help="find people in the camera picture and box them on the page (needs `uv run --group spotter medbot`)")
+    p.add_argument("--spot-model", metavar="NAME", help="the spotter's detector weights (see `python -m medbot.spotter --help`)")
+    p.add_argument("--spot-source", metavar="URL", help="what the spotter looks at (default: the camera, through medbot's MediaMTX)")
     a = p.parse_args()
+    if a.spot and a.no_video and not a.spot_source:
+        p.error("--spot reads the camera from MediaMTX: drop --no-video or give --spot-source")
     if a.map:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
@@ -42,7 +49,14 @@ def main() -> None:
     else:
         target = (a.host, a.cmd_port)
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
-    app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map)
+    spotter = None
+    if a.spot:
+        spotter = [sys.executable, "-m", "medbot.spotter", "--source", a.spot_source or CAMERA_HERE]
+        if a.spot_model:
+            spotter += ["--model", a.spot_model]
+    app = create_app(
+        link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, spotter=spotter
+    )
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     if a.map:

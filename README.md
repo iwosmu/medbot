@@ -57,8 +57,11 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 63 tests, no robot needed
+uv run pytest                 # 69 tests, no robot needed
 ```
+
+For the spotter (below), also once, with internet: `uv sync --group spotter`,
+then start it one time so that it downloads its model into `.tools/` (42 MB).
 
 ## Run with Cerber
 
@@ -116,6 +119,40 @@ after the last command, socket left open). Each stop sent 3 zeros and manual
 mode. Stand / Sit then Space, and a double click on Stand / Sit, sent one
 toggle only, in Chrome and WebKit. A second toggle within 8 s is refused.
 
+## The spotter: people in the camera picture
+
+Issue #5, first step. It helps the person who drives to notice a person. It
+can miss one, and it can box something that is not a person.
+
+```bash
+uv run --group spotter medbot --spot
+```
+
+A second process (`src/medbot/spotter.py`) reads the camera from medbot's
+MediaMTX and runs a person detector on the newest frame. The page draws a
+yellow box around each person and says "person seen" in the header. "Seen"
+means 3 of the last 5 frames had a person; it ends after 5 frames with none.
+With `--spot` the camera stays open while medbot runs, page open or not.
+
+- `--spot-model NAME` picks the detector (default `yolo26m.pt`, an
+  Ultralytics YOLO model trained on everyday pictures, COCO). A smaller one
+  for a slower machine: `yolo26n.pt`.
+- The spotter alone, on a file or a webcam, printing one JSON line for each
+  frame: `uv run --group spotter python -m medbot.spotter --source clip.mp4`
+- Without the robot: `uv run scripts/fake-robot.py --video clip.mp4` sends a
+  video file as the camera.
+
+Seen working on 2026-11-28 on a MacBook (Apple GPU), against the stand-in
+robot sending a street picture: 4 people boxed, 14 frames a second, in
+Firefox. Not tried on Cerber's camera. Not measured: how often it misses a
+person lying down, in bad light, or seen from the robot's height.
+
+Not built yet: saving the best pictures of a person, the phone's camera, the
+person's place on the map, the spotter on the robot's Jetson, the assessment.
+
+The detector library (Ultralytics) has the AGPL-3.0 licence. That is fine
+for our own use; check it before medbot is given to anyone else.
+
 ## Not known yet
 
 From robot-bridge's first run, still open:
@@ -143,6 +180,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/lite3.py` | The robot's UDP commands. |
 | `src/medbot/drive.py` | One driver at a time, the dead-man, stops. |
 | `src/medbot/video.py` | Starts MediaMTX; passes the page's WebRTC request on. |
+| `src/medbot/spotter.py` | Finds people in the camera picture; its own process. |
 | `src/medbot/app.py` | The web server. |
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |

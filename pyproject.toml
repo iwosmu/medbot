@@ -23,6 +23,9 @@ dev = [
 map = [
     "numpy>=2",
 ]
+spotter = [
+    "ultralytics>=8.3",
+]
 
 [tool.uv]
 default-groups = ["dev", "map"]

@@ -7,6 +7,7 @@ check, any web page open in this browser could drive it.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import logging
@@ -23,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .lite3 import Lite3Link
+from .spotter import Watcher
 from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
@@ -191,13 +193,16 @@ def load_map(path: Path) -> dict:
 
 
 def create_app(
-    link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None
+    link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
+    spotter: list[str] | None = None,
 ) -> FastAPI:
+    """`spotter` is the command of the process that finds people (medbot.spotter); None for no spotter."""
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
     cells_gz = gzip.compress(floor_map["cells"], 6) if floor_map else b""
     private = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}  # no other page may embed the map
     video = Video(camera_url)
+    watcher = Watcher(spotter) if spotter else None
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
 
@@ -214,10 +219,14 @@ def create_app(
         driver.start()
         if spawn_video:
             video.start()
+        if watcher:
+            watcher.start()
         try:
             yield
         finally:
             await driver.close()  # a stop goes out if the robot was moving
+            if watcher:
+                await watcher.close()
             await video.close()
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -243,6 +252,7 @@ def create_app(
             "full_stick": {"vx": s.vx, "vy": s.vy, "yaw": s.yaw},
             "deadman_ms": round(driver.deadman_s * 1000),
             "camera": await video.status(),
+            "spotter": watcher.status() if watcher else {"on": False},
         }
 
     # --- the floor map ----------------------------------------------------------
@@ -323,6 +333,41 @@ def create_app(
             pass
         finally:
             driver.leave(ws)  # stops the robot if this tab had it moving
+
+    # --- the spotter: people found in the camera picture ------------------------
+
+    @app.websocket("/ws/spotter")
+    async def spotted(ws: WebSocket) -> None:
+        """One message for each frame the spotter looked at. The page only listens."""
+        await ws.accept()
+        if not trusted(ws.headers):
+            await ws.close(code=4403)
+            return
+        if watcher is None:
+            await ws.close(code=4404)  # medbot runs without --spot
+            return
+        q = watcher.listen()
+
+        async def gone() -> None:
+            try:
+                while True:
+                    await ws.receive_text()
+            except WebSocketDisconnect:
+                pass
+
+        closed = asyncio.create_task(gone())
+        try:
+            while not closed.done():
+                try:
+                    m = await asyncio.wait_for(q.get(), 1.0)
+                except asyncio.TimeoutError:
+                    continue
+                await ws.send_json(m)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            closed.cancel()
+            watcher.leave(q)
 
     # --- live video: WHEP, passed on to MediaMTX -----------------------------
 

@@ -24,6 +24,7 @@ MEDIAMTX = ROOT / ".tools" / "mediamtx"
 MEDIAMTX_CONFIG = ROOT / "mediamtx.yml"
 PATH = "cam"  # the one MediaMTX path, see mediamtx.yml
 API = "http://127.0.0.1:9997"
+CAMERA_HERE = f"rtsp://127.0.0.1:8554/{PATH}"  # the camera as MediaMTX passes it on, for the spotter
 WHEP = f"http://127.0.0.1:8889/{PATH}/whep"
 
 # A session ID as MediaMTX gives them out. Checked before it goes into a URL.
