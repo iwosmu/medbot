@@ -30,7 +30,7 @@ from google.genai import errors, types  # noqa: E402
 from assess.providers import gemini  # noqa: E402
 from assess.providers.gemini import GeminiProvider  # noqa: E402
 
-KEY = "test-key-0123456789"
+KEY = "not-a-real-key"  # a placeholder; the tests never call Google
 ALL_ENV = (gemini.KEY_ENV, gemini.VERTEX_SWITCH, gemini.VERTEX_PROJECT, gemini.VERTEX_LOCATION, "GOOGLE_API_KEY")
 
 
