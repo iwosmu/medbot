@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Launch the unified MedBot simulation & live-connection testbed in one command.
 
-    uv run scripts/sim-live.py                   # /panel 3D sim (space-v1) + live watchdog/phone/camera/links
+    uv run scripts/sim-live.py                   # /panel: the simulated mission on space-v1 + live watchdog/phone/camera/links
     uv run scripts/sim-live.py --real-walk       # real-robot panel mode (--robot-odom + --allow-walk) vs stand-in
     uv run scripts/sim-live.py --no-video        # skip MediaMTX / test camera
 
@@ -12,6 +12,14 @@ What it starts together on spaces/space-v1:
   2. onboard/medbot_watchdog.py      REAL watchdog with --walk-back (1 m legs, 5 s listen, 0.15 m/s)
   3. Fault-injecting UDP proxies     press [c] to cut/restore watchdog link, [p] to freeze/resume phone poses
   4. medbot                          serves /panel, /, /voice/phone, /hub, /api/links, /api/twin/*
+
+On /panel (all of it the simulated Cerber, the twin inside medbot; README.md "Run the simulation"):
+  Search card    "Explore the building" or "Search this room": one simulated mission, two starts.
+                 It looks for the space's hidden people (space.json) and any Person (simulation)
+                 tag, and reports a find as an Injured person marked simulated.
+  Link-loss walk-back card: "Walk back in legs" runs the robot's real watchdog on the twin; "Cut link" cuts
+                 the simulated link. With it on, a mission pauses while the watchdog has the robot.
+  The [c] key below cuts the link of the stand-in robot for the drive page, not the twin's.
 
 While running (interactive terminal):
   [c]  Cut / restore Watchdog UDP link (watch Connections card + Drive page walk-back legs!)
@@ -213,11 +221,16 @@ def main() -> None:
     print(f"  Phone Voice Tab   : {base}/voice/phone")
     print(f"  Capability Hub    : {base}/hub")
     print(f"  Map / Space       : {a.map}")
-    print(f"  Mode              : {'REAL-WALK (--allow-walk + odom)' if a.real_walk else 'UNIFIED SIM (3D explore + walk-back + live links)'}")
+    print(f"  Mode              : {'REAL-WALK (--allow-walk + odom)' if a.real_walk else 'SIMULATION (the twin: mission + walk back + live links)'}")
     print(f"  Video / MediaMTX  : {'ON (rtsp://127.0.0.1:8554/fake)' if use_video else 'OFF (--no-video)'}")
     print(f"  Link events log   : {events_file}")
     print("-" * 68)
-    print("  Live fault-injection keys:")
+    if not a.real_walk:
+        print("  On /panel: Search card -> 'Explore the building' or 'Search this room'.")
+        print("  Link-loss walk-back card -> 'Walk back in legs', then 'Cut link' mid-mission: it pauses.")
+        print("  Layers -> 'Hidden people' shows who it looks for. All of it is the simulation.")
+        print("-" * 68)
+    print("  Live fault-injection keys (the stand-in robot, for the drive page):")
     print("    [c] Cut / restore Watchdog UDP link")
     print("    [p] Freeze / resume Phone pose stream")
     print("    [s] Send a live phone scan (hot-reloads /panel map)")

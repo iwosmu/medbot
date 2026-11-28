@@ -431,6 +431,12 @@ the datagrams now come from another source port.
 
 ## Explore and find a human (issue #30), simulation only
 
+**In the panel** this is the simulated search's second start, **Explore the
+building** (`src/medbot/twin/explore.py`; docs/search.md, section 3): the
+twin walks the frontiers this `Mission` picks, its simulated camera (not the
+range check below) sees the people, and a find becomes a simulated Injured
+person incident, as "Search this room" makes one.
+
 **What ran where:** the planner ran on the laptop; simulated range sensor and
 simulated person detector (and the stand-in robot over loopback UDP in the
 bench), not Cerber. Nothing here has moved Cerber, read live iPhone LiDAR
