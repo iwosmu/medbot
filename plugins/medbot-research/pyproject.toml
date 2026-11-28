@@ -1,0 +1,18 @@
+[project]
+name = "medbot-research"
+version = "0.1.0"
+description = "Venue research with citations for medbot's hub (Tavily, issue #20); a fixture stand-in until the client is built"
+requires-python = ">=3.12"
+# medbot itself is not a dependency: the plugin is installed into medbot's own environment
+# (uv pip install -e plugins/medbot-research), where medbot.hub.api already is.
+dependencies = ["pydantic>=2.12"]
+
+[project.entry-points."medbot.capabilities"]
+research = "medbot_research:plugin"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/medbot_research"]

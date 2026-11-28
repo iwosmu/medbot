@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>medbot hub</title>
+<link rel="stylesheet" href="/static/panel/tokens.css">
+<link rel="stylesheet" href="/hub/static/hub.css">
+</head>
+<body>
+<header>
+  <h1>Hub</h1>
+  <p id="facts" class="quiet">Loading…</p>
+</header>
+<main>
+  <p class="quiet">Plugins installed in this medbot, their state, their tools and the scope each tool needs. Agents reach the same tools over MCP at <code>/mcp/</code> and HTTP at <code>/api/v1</code>, with a token from <code>medbot hub token create</code>.</p>
+  <div id="plugins"></div>
+</main>
+<script src="/hub/static/hub.js"></script>
+</body>
+</html>

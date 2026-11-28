@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from .drive import POSTURE_PAUSE_S, STATES, Busy, Driver, Moving, NotWaiting, TooSoon
 from .events import Events
 from .files import MB, checked, read_text
+from .hub import mount_hub
 from .lite3 import Lite3Link
 from .links import Links, Network
 from .panel import PanelContext, mount_panel, scratch_data_dir
@@ -524,4 +525,5 @@ def create_app(
     # event, not now: incidents puts the real one into ctx when the panel is mounted, below.
     mount_voice(app, guard, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data))
     mount_panel(app, ctx)
+    mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     return app

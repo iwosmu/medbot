@@ -118,6 +118,7 @@ Cerber on 2026-11-26.
   camera, and the operator talks through it with the person at the robot, through the phone
   fixed to it. See "The voice link" below. The phone app's own sound is not built: a second
   browser tab stands in for it.
+- **The hub (`/api/v1`, `/mcp/`, `/hub`).** Side projects install into medbot as plugins, and agents reach their tools over MCP or HTTP with a scoped token. `uv run medbot hub list` shows what is installed. Read and append only; nothing in it moves the robot. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
