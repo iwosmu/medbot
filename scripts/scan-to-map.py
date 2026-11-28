@@ -19,7 +19,9 @@ map's frame: what the 3D panel draws (docs/panel/CONTRACTS.md, section 2).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import re
 import struct
 import sys
 import uuid
@@ -196,6 +198,7 @@ def read_cloud(path: Path, colours: bool = False) -> Cloud:
 #   frame: ARKit world, right-handed, y up along gravity, metres
 #   session <uuid> | session none
 #   saved_place yes: ... | saved_place no: ...
+#   points: LiDAR depth, high confidence, at most one in each <voxel> m cube
 # and, if the app adds it, "place <uuid>": the saved place's own id. Lines are read by their first word,
 # so the prose after it may change.
 APP_MARK = "medbot phone scan"
@@ -210,6 +213,7 @@ class AppScan:
     session: str | None  # the AR session that made the scan, lower case
     saved_place: bool | None  # True: the frame of the saved place, the one poses with "map":"relocalized" use
     place: str | None  # the saved place's id, when the header has one
+    voxel: float | None = None  # the app keeps at most one point in each cube of this edge, metres
 
     @property
     def y_up_metres(self) -> bool:
@@ -229,7 +233,7 @@ def app_scan(comments: list[str]) -> AppScan | None:
     source = next((c for c in comments if c.startswith(APP_MARK)), None)
     if source is None:
         return None
-    frame, session, saved, place = "", None, None, None
+    frame, session, saved, place, voxel = "", None, None, None, None
     for c in comments:
         words = c.split()
         if not words:
@@ -243,7 +247,22 @@ def app_scan(comments: list[str]) -> AppScan | None:
             saved = {"yes": True, "no": False}.get(words[1].rstrip(":,").lower())
         elif head == "place" and len(words) > 1:
             place = _uuid(words[1])
-    return AppScan(source, frame, session, saved, place)
+        elif head == "points" and (m := re.search(r"one in each ([0-9.]+) m cube", c)):
+            with contextlib.suppress(ValueError):
+                voxel = float(m.group(1)) if 0 < float(m.group(1)) < 1 else None
+    return AppScan(source, frame, session, saved, place, voxel)
+
+
+def floor_points(voxel: float | None, wall_points: int = 3) -> int:
+    """Points a floor cell needs, for a scan thinned to one point in each cube of this edge.
+
+    The floor is one layer of points: a 5 cm cell holds about (0.05 / voxel)^2 of them, 6 at
+    the app's old 2 cm and 1.5 at 4 cm. So the floor needs fewer as the cubes grow; a wall
+    cell holds many layers (the slice is 0.3 m high) and keeps its threshold.
+    """
+    if voxel is None or voxel <= 0.02:
+        return wall_points
+    return max(1, round(wall_points * (0.02 / voxel) ** 2))
 
 
 # --- which way is up, the units, the floor -----------------------------------------------
@@ -410,6 +429,7 @@ def build_map(
     floor: float | None = None,
     yaw: float | None = None,
     min_points: int = 3,
+    floor_min: int | None = None,
     level: bool = True,
     margin: float = 0.5,
 ) -> FloorMap:
@@ -518,7 +538,7 @@ def build_map(
     walls = np.bincount(flat[wall[inside]], minlength=w * h).reshape(h, w)
     floors = np.bincount(flat[ground[inside]], minlength=w * h).reshape(h, w)
     grid = np.full((h, w), UNKNOWN, dtype=np.uint8)
-    grid[floors >= min_points] = FREE
+    grid[floors >= (min_points if floor_min is None else floor_min)] = FREE
     grid[walls >= min_points] = OCCUPIED
 
     # 7. Cut the frame down to what was seen, with a margin.
@@ -804,7 +824,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--units", default="auto", help=f"the file's units: {', '.join(UNITS)} (default: detect m, cm or mm)")
     p.add_argument("--floor", type=float, help="the floor's place along the up axis, in the file's units (default: detect)")
     p.add_argument("--yaw", type=float, help="turn the map by this many degrees about up; 0 keeps the scan's x and y (default: put the walls square)")
-    p.add_argument("--min-points", type=int, default=3, help="points a cell needs to count as seen (default 3)")
+    p.add_argument("--min-points", type=int, help="points a cell needs to count as seen (default 3; a floor cell of an app scan thinned coarser than 2 cm needs fewer, see floor_points)")
     p.add_argument("--no-level", action="store_true", help="do not correct a leaning floor")
     p.add_argument("--cloud", action="store_true", help="also write <out>.cloud.json and <out>.points.bin: the scan as a small coloured point cloud in the map's frame, for the 3D panel")
     p.add_argument("--cloud-voxel", type=float, default=0.03, help="with --cloud: keep one point for each cube of this many metres (default 0.03)")
@@ -824,10 +844,14 @@ def main(argv: list[str] | None = None) -> int:
                 a.units = "m" if header_units else a.units
         lo, hi = cloud.points.min(axis=0), cloud.points.max(axis=0)
         print(f"{'bounds':<11}" + ", ".join(f"{n} {l:.4g} to {h:.4g}" for n, l, h in zip("xyz", lo, hi)) + " (file units)")
+        wall_min = 3 if a.min_points is None else a.min_points
+        floor_min = floor_points(app.voxel if app else None, wall_min) if a.min_points is None else a.min_points
         fm = build_map(
             cloud.points, resolution=a.resolution, z_min=a.z_min, z_max=a.z_max, up=a.up, units=a.units,
-            floor=a.floor, yaw=a.yaw, min_points=a.min_points, level=not a.no_level,
+            floor=a.floor, yaw=a.yaw, min_points=wall_min, floor_min=floor_min, level=not a.no_level,
         )  # fmt: skip
+        if floor_min != wall_min:
+            fm.report.append(f"{'seen':<11}a wall cell needs {wall_min} points, a floor cell {floor_min}: the scan keeps one point in each {app.voxel:g} m cube")
         if a.cloud:
             pc = build_cloud(cloud.points, cloud.colours, fm, voxel=a.cloud_voxel, ceiling=a.ceiling)
     except (ScanError, OSError) as e:
