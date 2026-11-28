@@ -20,6 +20,15 @@ With `--fleet` on, these rules hold (`tests/test_fleet_stops.py`):
   real walk (`--allow-walk`) ends with its stop the same way. The page then says that robot access ended and
   how to get it back: verify Cerber 01 again in the fleet workspace, then open the console again. It does not
   reconnect by itself, because the server would refuse it.
+- **Closing `/console` ends Cerber 01's verification**, and the robot stops if it moves. Leaving the console
+  in the same tab does the same, also through its **3D panel** link. To keep the verification, open the 3D
+  panel in a new tab (middle-click, or Cmd-click on a Mac). Then verify again for the next console.
+- The 3D panel's **Stop** and **Space** always send the robot a stop (`POST /api/walk/stop`), together with the
+  twin's stop and the real walk's. They do not depend on the page's verification or on which tab started a walk.
+  The fleet's own stop of the real robot, `POST /api/fleet/cerber/stop`, is a stop route too. A stop path with
+  a trailing slash (`/api/stop/`) passes as well; the server sends it on to the route.
+- A real walk or a real search (`--allow-walk`) checks the verification before each leg and while it walks. A
+  `stop` message on the walk socket is taken before that check, from any tab.
 - What moves the robot or its twin (`/api/pose/...`, `/api/twin/...`, Stand / Sit, recovery, a search) needs
   the verification; every other route a signed-in medic. The hub's `/api/v1` and `/mcp/` keep their own
   scoped tokens and do not need the medic.

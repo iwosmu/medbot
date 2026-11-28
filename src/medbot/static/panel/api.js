@@ -23,6 +23,8 @@
 // "walk", then each message of /ws/walk. planWalk asks for a plan (nothing moves); goWalk
 // starts that plan over /ws/walk, and this page must stay connected while it walks: the
 // socket pings once a second, and medbot stops the walk when it closes. stopWalk stops it.
+// stopAll (Stop and Space) stops the twin and the real walk and sends POST /api/walk/stop each time:
+// that route always sends the real robot a stop (with no walk too), so no stop depends on state.walk.
 // This file opens /ws/walk only when medbot allows real walks, and never /ws/drive.
 //
 // This is a simulation and a viewer. This file never opens /ws/drive: one
@@ -277,6 +279,15 @@ function real() {
     async stopWalk() {
       if (tellWalk({ t: "stop" })) return;
       try { await ask("POST", "/api/walk/stop"); } catch (e) { say("Could not stop the walk: " + e.message, "warn"); }
+    },
+    // Stop and Space: every stop this page has, each time, whatever state.walk says. The twin's, the real
+    // walk's over /ws/walk, and POST /api/walk/stop, which always sends the robot a stop: with no walk
+    // too, and with --fleet with no sign-in or verification left (it is one of app's stop routes). A stop
+    // too many costs nothing; one that waits for this page to know of a real walk can be lost.
+    async stopAll() {
+      tell({ t: "stop" }, true);
+      tellWalk({ t: "stop" });
+      try { await ask("POST", "/api/walk/stop"); } catch (e) { say("Could not send the robot a stop: " + e.message, "warn"); }
     },
     async forgetWalk() {
       note(null);
@@ -565,6 +576,7 @@ function mock() {
     async planWalk() { say("The mock has no real robot.", "warn"); },
     goWalk() {},
     async stopWalk() {},
+    async stopAll() { this.stop(); }, // the mock has no real robot
     async forgetWalk() {},
     async placeRobotFromPhone() { say("The mock has no real robot.", "warn"); return false; },
     async createIncident({ type, x, y, name }) {
@@ -616,6 +628,8 @@ export async function placeRobotFromPhone() { return backend.placeRobotFromPhone
 export async function planWalk(x, y) { return backend.planWalk(x, y); }
 export function goWalk(id) { backend.goWalk(id); }
 export async function stopWalk() { return backend.stopWalk(); }
+// Stop and Space: the twin, the real walk, and a stop to the real robot, all three each time.
+export async function stopAll() { return backend.stopAll(); }
 export async function forgetWalk() { return backend.forgetWalk(); }
 
 // Incidents. Each resolves to the incident (deleteIncident: to true), or to
