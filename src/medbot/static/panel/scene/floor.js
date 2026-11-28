@@ -7,8 +7,8 @@
 // was never seen in the stage's own colour, so the plane has no edge.
 
 import {
-  BoxGeometry, DataTexture, Group, InstancedMesh, LinearMipmapLinearFilter, Matrix4, Mesh, MeshBasicMaterial,
-  MeshLambertMaterial, NearestFilter, PlaneGeometry, RGBAFormat, SRGBColorSpace, UnsignedByteType,
+  BoxGeometry, DataTexture, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, MeshBasicMaterial,
+  MeshLambertMaterial, NearestFilter, PlaneGeometry, RGBAFormat, ShaderMaterial, SRGBColorSpace, UnsignedByteType, Vector3,
 } from "three";
 import { rgbOf, mix } from "./util.js";
 
@@ -16,11 +16,36 @@ const GLASS = 34;            // of 255: how much of the green lies over the mode
 const TINT_LIFT_M = 0.006;   // and how high: over the model's floor, which mesh.js presses flat under 0.004 m
 export const BLOCK_M = 0.25; // how high a block is: low, so it hides neither the floor behind it nor the robot
 
+// The tint over a model's floor. The same cells, but their edge is drawn where the picture, read smoothly, is
+// half-way between "walkable" and "not": on the cells' own edges along a straight side, and round a corner
+// instead of in steps. Over a clean floor a stair of 5 cm squares would be the one ragged thing left.
+const TINT_VERTEX = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }`;
+const TINT_FRAGMENT = /* glsl */ `
+  uniform sampler2D map;
+  uniform vec3 uColour;
+  uniform float uGlass;     // how much of the colour lies over the floor, 0 to 1
+  varying vec2 vUv;
+  void main() {
+    float share = texture2D(map, vUv).a / uGlass;          // 1 inside the walkable area, 0 outside, between at its edge
+    float soft = max(fwidth(share), 0.0001);
+    gl_FragColor = vec4(uColour, uGlass * smoothstep(0.5 - soft, 0.5 + soft, share));
+  }`;
+
 export function createFloor(maxAnisotropy = 1) {
   const object = new Group();
-  const plane = new Mesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new MeshBasicMaterial());
+  const picture = new MeshBasicMaterial();
+  const plane = new Mesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), picture);
   plane.visible = false;
   object.add(plane);
+  const tinted = new ShaderMaterial({
+    vertexShader: TINT_VERTEX, fragmentShader: TINT_FRAGMENT, transparent: true, depthWrite: false,
+    uniforms: { map: { value: null }, uColour: { value: new Vector3(...rgbOf("--accent", "#1E9E52")) }, uGlass: { value: GLASS / 255 } },
+  });
   let blocks = null;      // an InstancedMesh, made when first shown
   let map = null, cells = null, walkable = null, tint = true, glass = false;
 
@@ -36,7 +61,7 @@ export function createFloor(maxAnisotropy = 1) {
   function draw() {
     if (!map || !cells) return;
     const { width: W, height: H } = map;
-    const data = plane.material.map.image.data;
+    const data = picture.map.image.data;
     for (let r = 0; r < H; r++) {
       // The cells have the top row first; a texture has its first row at the bottom.
       const out = 4 * (H - 1 - r) * W;
@@ -57,7 +82,7 @@ export function createFloor(maxAnisotropy = 1) {
         data[out + 4 * c + 3] = 255;
       }
     }
-    plane.material.map.needsUpdate = true;
+    picture.map.needsUpdate = true;
   }
 
   // One block for each run of "in the way" cells in a row: a wall is a few long boxes, not thousands of cubes.
@@ -109,7 +134,7 @@ export function createFloor(maxAnisotropy = 1) {
     // A new map and its cells (one byte each, top row first), or null for none.
     setMap(nextMap, nextCells) {
       dropBlocks();
-      plane.material.map?.dispose();
+      picture.map?.dispose();
       map = nextMap && nextCells ? nextMap : null;
       cells = map ? nextCells : null;
       walkable = null;
@@ -118,12 +143,12 @@ export function createFloor(maxAnisotropy = 1) {
       const { width: W, height: H, resolution: res, origin: [ox, oy] } = map;
       const texture = new DataTexture(new Uint8Array(4 * W * H), W, H, RGBAFormat, UnsignedByteType);
       texture.colorSpace = SRGBColorSpace;
-      texture.magFilter = NearestFilter;           // close by a cell is a clean square: it is what the map knows
+      texture.magFilter = glass ? LinearFilter : NearestFilter; // close by a cell is a clean square: it is what the map knows. As glass: see TINT_FRAGMENT
       texture.minFilter = LinearMipmapLinearFilter; // far away and at a low angle it does not shimmer
       texture.generateMipmaps = true;
       texture.anisotropy = maxAnisotropy;
-      plane.material.map = texture;
-      plane.material.needsUpdate = true;
+      picture.map = tinted.uniforms.map.value = texture;
+      picture.needsUpdate = true;
       plane.scale.set(W * res, 1, H * res);
       plane.position.set(ox + (W * res) / 2, glass ? TINT_LIFT_M : 0, -(oy + (H * res) / 2));
       draw();
@@ -140,10 +165,12 @@ export function createFloor(maxAnisotropy = 1) {
     setGlass(on) {
       if (glass === !!on) return;
       glass = !!on;
-      plane.material.transparent = glass;
-      plane.material.depthWrite = !glass;
+      plane.material = glass ? tinted : picture;
       plane.position.y = glass ? TINT_LIFT_M : 0;
-      plane.material.needsUpdate = true;
+      if (picture.map) {
+        picture.map.magFilter = glass ? LinearFilter : NearestFilter;
+        picture.map.needsUpdate = true;
+      }
       draw();
     },
 
@@ -185,8 +212,9 @@ export function createFloor(maxAnisotropy = 1) {
 
     dispose() {
       dropBlocks();
-      plane.material.map?.dispose();
-      plane.material.dispose();
+      picture.map?.dispose();
+      picture.dispose();
+      tinted.dispose();
       plane.geometry.dispose();
     },
   };
