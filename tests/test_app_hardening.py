@@ -20,6 +20,31 @@ def client(monkeypatch):
         yield c
 
 
+def test_a_stop_goes_out_whatever_its_body(client):
+    r = client.post("/api/stop", content=b"x" * 100_000, headers=HOST)
+    assert r.status_code != 413
+
+
+@pytest.mark.parametrize("path", ["/whep", "/api/stand-sit", "/api/pose/alignment"])
+def test_an_oversized_body_is_refused_before_it_is_read(client, path):
+    r = client.post(path, content=b"v=0\r\n" * 20_000, headers={**HOST, "content-type": "application/sdp"})
+    assert r.status_code == 413  # before the fix /whep read it all and passed it on
+
+
+def test_an_oversized_body_without_a_length_is_refused_too(client):
+    def chunks():
+        for _ in range(100):
+            yield b"x" * 1024
+
+    r = client.post("/whep", content=chunks(), headers={**HOST, "content-type": "application/sdp"})
+    assert r.status_code == 413
+
+
+def test_a_normal_offer_still_goes_through_the_limit(client):
+    r = client.post("/whep", content=b"v=0\r\n" * 100, headers={**HOST, "content-type": "application/sdp"})
+    assert r.status_code == 503  # read, passed on, and no MediaMTX on port 9
+
+
 @pytest.mark.parametrize("path", ["/", "/static/app.js", "/api/status"])
 def test_no_other_page_may_frame_medbot(client, path):
     r = client.get(path, headers=HOST)

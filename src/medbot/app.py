@@ -29,6 +29,51 @@ from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
 STATIC = Path(__file__).parent / "static"
+# The largest request body medbot reads: a WebRTC offer is a few kB, the alignment under 200 bytes.
+MAX_BODY = 64 * 1024
+
+
+class BodyLimit:
+    """Refuses an HTTP request whose body is larger than MAX_BODY (413), before any route reads it."""
+
+    def __init__(self, app, limit: int = MAX_BODY):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] == "/api/stop":  # a stop never reads its body, and always goes out
+            return await self.app(scope, receive, send)
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > self.limit):
+            return await self._refuse(send)
+        # Read the body here, at most limit bytes, also when it comes in chunks with no length; then replay it.
+        chunks, size, more = [], 0, True
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":
+                return  # the client went away
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > self.limit:
+                return await self._refuse(send)
+            chunks.append(chunk)
+            more = message.get("more_body", False)
+        body, sent = b"".join(chunks), False
+
+        async def replay():
+            nonlocal sent
+            if sent:
+                return await receive()  # after the body: a disconnect, when it comes
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+    @staticmethod
+    async def _refuse(send):
+        await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"text/plain"), (b"connection", b"close")]})
+        await send({"type": "http.response.body", "body": f"request body larger than {MAX_BODY} bytes".encode()})
+
+
 SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "frame-ancestors 'none'",
@@ -251,6 +296,8 @@ def create_app(
         response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)
         return response
+
+    app.add_middleware(BodyLimit)  # outermost: the limit holds before anything reads a body
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/")
