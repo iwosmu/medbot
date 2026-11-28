@@ -122,10 +122,34 @@ def test_a_bad_file_is_an_error_that_says_what_and_where(map_file, content, word
     assert str(places_file(map_file)) in str(e.value)
 
 
-def test_a_bad_file_stops_medbot_at_the_start(map_file, tmp_path):
-    places_file(map_file).write_text(json.dumps({"schema": SCHEMA, "places": [{"id": "a1", "kind": "door", "name": "D", "x": 1, "y": 1}]}))
-    with pytest.raises(ValueError, match="'kind' must be one of"):
-        app(map_file, tmp_path / "data")
+def test_a_bad_file_does_not_stop_medbot_it_starts_with_no_places_and_says_so(map_file, tmp_path, caplog):
+    """A places file medbot cannot read must not keep the drive page (and STOP) from starting. Nothing writes over it."""
+    bad = json.dumps({"schema": SCHEMA, "places": [{"id": "a1", "kind": "door", "name": "D", "x": 1, "y": 1}]})
+    places_file(map_file).write_text(bad)
+    with TestClient(app(map_file, tmp_path / "data"), base_url=BASE) as c:
+        listed = c.get("/api/places").json()
+        r = c.post("/api/places", json={"kind": "exit", "x": 1, "y": 1})
+        assert c.get("/").status_code == 200 and c.post("/api/stop").status_code < 500  # the drive page and STOP are there
+    assert listed["places"] == [] and listed["editable"] is False and "'kind' must be one of" in listed["error"]
+    assert r.status_code == 409 and "cannot be read" in r.json()["detail"]
+    assert places_file(map_file).read_text() == bad  # not written over
+    assert any("THE PLACES FILE CANNOT BE READ" in rec.message for rec in caplog.records)
+
+
+def test_a_change_that_would_make_the_file_too_large_is_refused(map_file, client, monkeypatch):
+    """2000 places with 2000-character notes would make a file load() refuses at the next start: never written."""
+    import medbot.places as module
+
+    monkeypatch.setattr(module, "MAX_BYTES", 5000)
+    assert client.post("/api/places", json={"kind": "exit", "x": 1, "y": 1, "note": "x" * 1999}).status_code == 201
+    assert client.post("/api/places", json={"kind": "exit", "x": 2, "y": 1, "note": "y" * 1999}).status_code == 201
+    size = places_file(map_file).stat().st_size
+    r = client.post("/api/places", json={"kind": "exit", "x": 3, "y": 1, "note": "z" * 1999})
+    assert r.status_code == 422 and "more than the 5,000" in r.json()["detail"]
+    assert places_file(map_file).stat().st_size == size and len(Places.load(map_file).all()) == 2  # the file as it was, and it loads
+    assert len(client.get("/api/places").json()["places"]) == 2
+    with pytest.raises(ValueError, match="more than the"):
+        Places.load(map_file).add("exit", 1.0, 1.0, note="\U0001F6A8" * 1500)
 
 
 def test_the_write_is_atomic_a_failed_rename_leaves_the_old_file_whole(map_file, monkeypatch):
@@ -147,16 +171,22 @@ def test_the_write_is_atomic_a_failed_rename_leaves_the_old_file_whole(map_file,
     assert [p.name for p in map_file.parent.iterdir() if p.name.endswith(".tmp")] == []  # no half-written file left
 
 
-def test_a_place_is_information_the_module_has_no_way_to_the_robot():
-    import ast
-    from pathlib import Path
+def test_a_place_is_information_the_module_has_no_way_to_the_robot(tmp_path):
+    """Not its own imports only: everything medbot.places brings in, also once it has planned a path (the worker's code)."""
+    import subprocess
+    import sys
 
-    import medbot.places
-
-    tree = ast.parse(Path(medbot.places.__file__).read_text())
-    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    names |= {(n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert not {n for n in names if "drive" in n or "lite3" in n or "walk" in n}, names
+    floor = write_map(tmp_path, two_rooms(), "two-rooms")
+    code = (
+        "import sys; from pathlib import Path; import medbot.places as p; from medbot.mapfile import load_map\n"
+        f"r = p.Routes.on(load_map(Path({str(floor)!r}))); assert r.route((2.0, 1.0), (6.0, 1.0)) is not None\n"
+        "print(' '.join(sorted(m for m in sys.modules if m.startswith('medbot'))))"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    loaded = out.stdout.split()
+    assert "medbot.places" in loaded and "medbot.nav.planner" in loaded
+    assert not [m for m in loaded if m in ("medbot.app", "medbot.drive", "medbot.lite3", "medbot.nav.walk", "medbot.nav.follower")], loaded
 
 
 def test_every_kind_has_a_label_and_a_group_and_is_unique():
@@ -196,18 +226,39 @@ def test_nearest_none_when_no_place_of_the_kind_or_none_reachable(map_file):
     assert places.nearest("exit", 1, 1)[1] == pytest.approx(math.dist((1, 1), (20, 20)))
 
 
-def test_a_place_on_a_wall_is_reached_from_the_floor_in_front_of_it(map_file):
-    """An AED hangs on a wall: the path ends at the floor in front of it, then a short straight piece."""
+def test_a_place_on_a_wall_is_reached_from_the_floor_in_front_of_it_on_either_side(map_file):
+    """An AED hangs on a wall: the path ends at the floor in front of it, then a short straight piece. Asked from the
+    other room, it is the floor on that side, not the far side round through the door."""
     places = Places.load(map_file)
-    aed = places.add("aed", 4.0, 1.0)  # in the wall
-    found = places.nearest("aed", 2.0, 1.0, path_length=Routes.on(load_map(map_file)))
-    assert found[0] == aed and found[1] == pytest.approx(2.0, abs=0.1)
+    aed = places.add("aed", 4.0, 1.0)  # in the wall (x 3.9 to 4.1)
+    routes = Routes.on(load_map(map_file))
+    left = places.nearest("aed", 2.0, 1.0, path_length=routes)
+    right = places.nearest("aed", 6.0, 1.0, path_length=routes)
+    assert left[0] == aed and left[1] == pytest.approx(2.0, abs=0.1)
+    assert right[0] == aed and right[1] == pytest.approx(2.0, abs=0.1)  # was 6.8 m: the left side, round by the door
+    assert max(x for x, _ in routes.route((6.0, 1.0), (4.0, 1.0)).points) <= 6.1  # it stays in the right room
+
+
+def test_a_person_in_a_closet_is_not_joined_to_the_corridor_through_its_wall(tmp_path):
+    """A start off the allowed floor is joined to it by a straight piece only when that piece crosses no wall."""
+    cells = np.ones((80, 160), dtype=np.uint8)
+    fill(cells, RES, (0.0, 0.0), 3.9, 4.1, 0.0, 4.0, 2)  # a whole wall at x = 4: two rooms, no door
+    fill(cells, RES, (0.0, 0.0), 3.5, 3.9, 0.5, 1.5, 1)  # a closet on the left, 0.4 m wide: too narrow for the robot
+    fill(cells, RES, (0.0, 0.0), 3.4, 3.5, 0.4, 1.6, 2)  # its walls
+    fill(cells, RES, (0.0, 0.0), 3.4, 3.9, 0.4, 0.5, 2)
+    fill(cells, RES, (0.0, 0.0), 3.4, 3.9, 1.5, 1.6, 2)
+    floor = write_map(tmp_path, a_map(cells, RES, (0.0, 0.0)) | {"name": "closet"}, "closet")
+    routes = Routes.on(load_map(floor))
+    # The right room's floor is 0.5 m away, through the wall: no.
+    assert routes.route((3.7, 1.0), (6.0, 1.0)) is None
+    assert routes._snaps((3.7, 1.0)) == []
 
 
 # --- the routes ---------------------------------------------------------------------------
 
 
 @pytest.fixture
+
 def client(map_file, tmp_path):
     with TestClient(app(map_file, tmp_path / "data"), base_url=BASE) as c:
         yield c
@@ -272,11 +323,14 @@ def test_nearest_route_answers_the_place_the_metres_and_the_path(client):
     exit_only = client.get("/api/places/nearest?kinds=exit&x=3.0&y=0.5").json()
     assert exit_only["place"]["name"] == "A" and exit_only["path_m"] > 6.0 and max(y for _, y in exit_only["path"]) > 2.8
     none = client.get("/api/places/nearest?kinds=stretcher&x=3&y=0.5").json()
-    assert none == {"place": None, "path_m": None, "path": [], "by": None, "reason": "no stretcher on this map"}
+    assert none == {"place": None, "path_m": None, "path": [], "by": None, "planned_on": None, "reason": "no stretcher on this map"}
 
 
 def test_with_a_space_beside_the_map_the_way_is_planned_on_its_closed_map(map_file, tmp_path):
-    """A strip the scan did not see cuts the scanned map in two; the space's closed map (the twin's world) has floor there."""
+    """A strip the scan did not see cuts the scanned map in two; the space's closed map (the twin's world) has floor there.
+    The answer says the way crosses floor from the building plan, not scanned, and how much of it."""
+    from PIL import Image
+
     from medbot.space import write_space
 
     m = two_rooms()
@@ -284,12 +338,51 @@ def test_with_a_space_beside_the_map_the_way_is_planned_on_its_closed_map(map_fi
     fill(cells, RES, (0.0, 0.0), 1.5, 2.5, 0.0, 4.0, 0)  # not seen: the left room is cut across
     scanned = write_map(tmp_path, a_map(cells, RES, (0.0, 0.0)), "cut")
     closed = write_map(tmp_path, two_rooms(), "cut.closed")
-    write_space(scanned, name="cut", start=(3.0, 1.0, 0.0), access_point=None, people=[], made_from={}, closed_map=closed)
+    guessed = np.zeros((m["height"], m["width"]), dtype=np.uint8)
+    fill(guessed, RES, (0.0, 0.0), 1.5, 2.5, 0.0, 4.0, 255)
+    Image.fromarray(guessed, "L").save(tmp_path / "cut.guessed.png")
+    write_space(scanned, name="cut", start=(3.0, 1.0, 0.0), access_point=None, people=[], made_from={}, closed_map=closed, guessed_map=tmp_path / "cut.guessed.png")
     with TestClient(app(scanned, tmp_path / "data"), base_url=BASE) as c:
         c.post("/api/places", json={"kind": "aed", "x": 0.5, "y": 1.0})
+        c.post("/api/places", json={"kind": "exit", "x": 3.0, "y": 3.0})
         near = c.get("/api/places/nearest?kinds=aed&x=3.0&y=1.0").json()
+        same_side = c.get("/api/places/nearest?kinds=exit&x=3.0&y=1.0").json()
     assert near["place"] is not None and near["planned_on"] == "closed" and near["path_m"] == pytest.approx(2.5, abs=0.2)
+    assert near["guessed"] is True and near["guessed_m"] == pytest.approx(1.0, abs=0.15)
+    assert same_side["guessed"] is False and same_side["guessed_m"] == 0
     assert Routes.on(load_map(scanned)).route((3.0, 1.0), (0.5, 1.0)) is None  # the scanned map alone has no way
+
+
+def test_a_map_change_while_the_worker_starts_leaves_no_old_worker_in_use(map_file, tmp_path, monkeypatch):
+    """The review's race: a new map came while the routes were built for the old one; the old ones stayed in use."""
+    import medbot.places as module
+
+    other = two_rooms() | {"name": "other"}
+    cells = np.frombuffer(other["cells"], dtype=np.uint8).reshape(other["height"], other["width"]).copy()
+    fill(cells, RES, (0.0, 0.0), 3.9, 4.1, 0.0, 4.0, 2)  # the door walled up: no way to the right room
+    new_file = write_map(tmp_path, a_map(cells, RES, (0.0, 0.0)) | {"name": "other"}, "other")
+    Places.load(new_file).add("exit", 6.0, 1.0)  # the new map's places
+    made, closed = [], []
+
+    class Racing(module.PathWorker):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+            if len(made) == 1:  # the map changes while the first one is made
+                ctx.use_map(new_file, load_map(new_file))
+
+        def close(self):
+            closed.append(self)
+            super().close()
+
+    monkeypatch.setattr(module, "PathWorker", Racing)
+    a = app(map_file, tmp_path / "data")
+    ctx = a.state.panel
+    with TestClient(a, base_url=BASE) as c:
+        c.post("/api/places", json={"kind": "exit", "x": 6.0, "y": 1.0})  # the old map's
+        near = c.get("/api/places/nearest?kinds=exit&x=2.0&y=1.0").json()
+        assert len(made) == 2 and closed == [made[0]] and a.state.places_worker() is made[1]
+    assert near["place"] is None and "no path" in near["reason"]  # planned on the new map: the door is walled up
 
 
 def test_without_a_map_there_is_nothing_and_nothing_can_be_added(tmp_path):

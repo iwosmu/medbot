@@ -17,6 +17,7 @@ const MOCK = new URLSearchParams(location.search).has("mock");
 const PERSON = new Set(["casualty", "sim_person"]); // the tags of a person: the nearest is asked from there when one is selected
 const MOVED_M = 0.4;   // the robot moved this far: ask the nearest again
 const ASK_MS = 1000;   // at most once a second
+const RETRY_MS = 2000; // the planner was busy: ask again after this
 // The lines of "Nearest …", in this order. AED and the Stop the bleed kit first: what a rescuer needs fastest.
 export const NEAREST = [
   { key: "aed", kinds: ["aed"], words: "Nearest AED", none: "No AED on this map yet: add one" },
@@ -59,6 +60,9 @@ async function load() {
     set("placeKinds", j.kinds);
     set("placeGroups", j.groups || {});
     set("placeEditable", !!j.editable);
+    // A places file medbot cannot read: it started with no places, and says so here, once, as well as in the menu.
+    if (j.error && j.error !== state.placeError) say("The places file cannot be read: medbot started with no places. " + j.error, "warn");
+    set("placeError", j.error || null);
     set("places", j.places);
     if (state.placeSelected && !j.places.some((p) => p.id === state.placeSelected)) set("placeSelected", null);
   } catch (e) {
@@ -186,7 +190,10 @@ export function nearestFrom() {
 }
 
 let asking = false, again = false, askedAt = 0, askedFrom = null, timer = 0;
+// Asked by itself (now = false) as Cerber moves, about once a second; with the real robot only when the operator
+// asks (now = true: a person tag selected, a place changed, "Ask again"). A search must never compete with driving.
 export async function askNearest(now) {
+  if (!now && isReal()) return;
   const from = nearestFrom();
   if (!from) { if (state.nearest) set("nearest", null); return; }
   const moved = !askedFrom || from.name !== askedFrom.name || Math.hypot(from.x - askedFrom.x, from.y - askedFrom.y) > MOVED_M;
@@ -198,17 +205,30 @@ export async function askNearest(now) {
   askedAt = performance.now();
   askedFrom = from;
   try {
-    const answers = await Promise.all(NEAREST.map((n) => nearestOf(n.kinds, from)));
+    const old = state.nearest || {};
+    const answers = await Promise.all(NEAREST.map((n) => nearestOf(n.kinds, from, old[n.key])));
     const out = { from };
     NEAREST.forEach((n, i) => { out[n.key] = answers[i]; });
     set("nearest", out);
+    // The planner was busy: an older line stays, greyed. Asked again in a moment (by itself in the simulation only).
+    if (answers.some((a) => a && a.stale) && !isReal()) { clearTimeout(timer); timer = setTimeout(() => askNearest(true), RETRY_MS); }
   } catch { /* the next move asks again */ }
   asking = false;
   if (again) { again = false; askNearest(true); }
 }
 
-async function nearestOf(kinds, from) {
-  if (!MOCK) return ask("GET", "/api/places/nearest?kinds=" + kinds.join(",") + "&x=" + from.x.toFixed(3) + "&y=" + from.y.toFixed(3));
+async function nearestOf(kinds, from, old) {
+  if (!MOCK) {
+    const r = await fetch("/api/places/nearest?kinds=" + kinds.join(",") + "&x=" + from.x.toFixed(3) + "&y=" + from.y.toFixed(3));
+    if (r.status === 503) {
+      // A search is under way (or took too long): keep the line we had, marked old. Not an error.
+      let why = "a path search is under way";
+      try { why = (await r.json()).detail || why; } catch { /* no JSON */ }
+      return old ? { ...old, stale: true, reason: why } : { place: null, path_m: null, path: [], by: null, stale: true, reason: why };
+    }
+    if (!r.ok) throw new Error("/api/places/nearest answered " + r.status);
+    return r.json();
+  }
   // The mock has no planner: a straight line, and it says so.
   let best = null;
   for (const p of state.places) {
