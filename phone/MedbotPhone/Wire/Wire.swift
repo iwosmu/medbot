@@ -14,6 +14,9 @@ nonisolated enum Wire {
   /// for the link that needs no shared wifi.
   static let bonjourType = "_medbot-pose._udp"
   static let bonjourName = "medbot"
+  /// The service medbot itself announces with --announce (src/medbot/announce.py):
+  /// Connect looks for it beside the addresses it knows.
+  static let laptopType = "_medbot-laptop._udp"
 
   /// True for a Tailscale address: IPv4 in 100.64.0.0/10, IPv6 in
   /// fd7a:115c:a1e0::/48, or a MagicDNS name that ends in ".ts.net".

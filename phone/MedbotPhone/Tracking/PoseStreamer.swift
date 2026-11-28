@@ -129,6 +129,18 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     old.forEach { $0.close() }
   }
 
+  /// More addresses to send to, e.g. medbot found by its announcement. Not
+  /// while stopped, and not an address already sent to.
+  func addLinks(_ endpoints: [NWEndpoint]) {
+    state.withLock { state in
+      guard !state.links.isEmpty else { return }
+      let have = Set(state.links.map(\.status.address))
+      for endpoint in endpoints where !have.contains(UDPLink.name(of: endpoint)) {
+        state.links.append(UDPLink(endpoint: endpoint, peerToPeer: false))
+      }
+    }
+  }
+
   /// Keeps the links to these addresses and closes the others: the guesses
   /// that did not answer once one address did.
   func keepLinks(_ keep: Set<String>) {

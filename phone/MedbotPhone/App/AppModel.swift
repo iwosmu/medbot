@@ -66,6 +66,8 @@ final class AppModel {
   private var guessed: Set<String> = []
   /// Every address the last Connect tried.
   private(set) var tried: [String] = []
+  /// medbot found by its own announcement (medbot --announce).
+  private let finder = LaptopFinder()
   /// The scan in hand from above, for the coverage map; once a second.
   private(set) var coverage = Coverage.Picture()
   private(set) var floorArea = 0.0
@@ -170,6 +172,9 @@ final class AppModel {
     defaults.set(typed.joined(separator: ", "), forKey: Key.host)
     guessed = findsLaptop ? [] : Set(addresses).subtracting(typed)
     tried = addresses
+    if !findsLaptop {
+      finder.start { [weak self] endpoint, name in self?.foundLaptop(endpoint, name: name) }
+    }
     defaults.set(Int(number), forKey: Key.port)
     posePort = number
     defaults.set(rate, forKey: Key.rate)
@@ -245,6 +250,7 @@ final class AppModel {
     guard isStreaming else { return }
     poll?.cancel()
     poll = nil
+    finder.stop()
     session.pause()
     streamer.stop()
     streamer.video.stop()
@@ -441,8 +447,9 @@ final class AppModel {
     guard canSendScans, let session = snapshot.session else { return }
     if id == scan.id, scan.isOn { streamer.scan.setOn(false); scan = streamer.scan.status }
     let links = snapshot.links
-    let heard = links.filter { $0.isHeard(session: session) }.map(\.address)
-    let hosts = heard + links.map(\.address).filter { !heard.contains($0) }
+    // A link to a Bonjour name goes by the address it resolved to.
+    let heard = links.filter { $0.isHeard(session: session) }.map { $0.remote ?? $0.address }
+    let hosts = heard + links.map { $0.remote ?? $0.address }.filter { !heard.contains($0) && Wire.addresses($0) == [$0] }
     let saved = defaults.integer(forKey: Key.scanPort)
     let port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
     let started = ProcessInfo.processInfo.systemUptime
@@ -617,10 +624,10 @@ final class AppModel {
     // The camera picture goes to one address: the one it is on while that is
     // heard, else the first address that is heard (LinkRules.cameraAddress).
     if video.isOn, !usesPeerToPeer, let port = videoPortNumber, !new.links.isEmpty {
-      let current = new.links.firstIndex { $0.address == videoHost }
+      let current = new.links.firstIndex { ($0.remote ?? $0.address) == videoHost }
       let heardAt = new.links.map { $0.isHeard(session: new.session, now: now) ? $0.ackAt : nil }
       if let pick = LinkRules.cameraAddress(current: current, heardAt: heardAt, now: now), pick != current {
-        let address = new.links[pick].address
+        let address = new.links[pick].remote ?? new.links[pick].address
         streamer.video.start(host: address, port: port)
         videoHost = address
         videoHistory = []
@@ -830,10 +837,20 @@ final class AppModel {
   /// Laptop addresses that answered, remembered for one tap next time.
   private func rememberHeard(_ new: StreamSnapshot) {
     guard !usesPeerToPeer else { return }
-    let heard = new.links.filter { $0.isHeard(session: new.session) }.map(\.address)
-    guard let first = heard.first, recentHosts.first != first else { return }
+    let heard = new.links.filter { $0.isHeard(session: new.session) }.map { $0.remote ?? $0.address }
+    guard let first = heard.first, Wire.addresses(first) == [first], recentHosts.first != first else { return }
     recentHosts = Array(([first] + recentHosts.filter { $0 != first }).prefix(4))
     defaults.set(recentHosts, forKey: Key.recentHosts)
+  }
+
+  /// medbot announced itself: send to it too, unless a laptop already answers.
+  private func foundLaptop(_ endpoint: NWEndpoint, name: String) {
+    guard isStreaming, !usesPeerToPeer, !tried.contains(name) else { return }
+    if snapshot.links.contains(where: { $0.isHeard(session: snapshot.session) }) { return }
+    tried.append(name)
+    guessed.insert(name)
+    streamer.addLinks([endpoint])
+    log("found \(name) by its announcement")
   }
 
   /// One address answered: close the guessed ones that did not, and show the
@@ -845,18 +862,21 @@ final class AppModel {
     let typed = Wire.addresses(host)
     streamer.keepLinks(Set(new.links.map(\.address)).subtracting(guessed).union(heard))
     guessed = []
-    if !heard.contains(where: typed.contains) {
-      host = winner
-      defaults.set(winner, forKey: Key.host)
+    let address = new.links.first { $0.address == winner }?.remote ?? winner
+    if !heard.contains(where: typed.contains), Wire.addresses(address) == [address] {
+      host = address
+      defaults.set(address, forKey: Key.host)
     }
-    target = Self.describe(winner)
+    target = Self.describe(address)
     log("connected via \(winner) tried=\(tried.count)")
   }
 
   /// "over the cable (172.20.10.2)", or "at 192.168.1.10": where the laptop answers from.
   var connectedWords: String? {
     guard isStreaming, let link = snapshot.links.first(where: { $0.isHeard(session: snapshot.session) }) else { return nil }
-    return link.address.hasPrefix("172.20.10.") ? "over the cable (\(link.address))" : "at \(Self.describe(link.address))"
+    let address = link.remote ?? link.address
+    if address.hasPrefix("172.20.10.") || address.hasPrefix("169.254.") { return "over the cable (\(address))" }
+    return "at \(Self.describe(address))"
   }
 
   func useRecent(_ address: String) {
