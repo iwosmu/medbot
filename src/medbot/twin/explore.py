@@ -98,7 +98,7 @@ class Frontiers:
                 m.detect_range = self.see_m  # Mission's gain counts what the camera sees from a stop
             self.rev += 1
         at = self._look_at
-        if at is None or math.dist((x, y), at[:2]) >= LOOK_MOVED_M or abs(math.remainder(yaw - at[2], math.tau)) >= LOOK_TURNED_RAD:
+        if at is None or math.dist((x, y), at[:2]) >= LOOK_MOVED_M or abs(math.remainder(yaw - at[2], math.tau)) >= LOOK_TURNED_RAD:  # nosemgrep: python.lang.compatibility.python37.python37-compatibility-math1 (medbot needs Python 3.12; math.remainder is there since 3.7)
             self._look_at = (x, y, yaw)
             scan = self.world.scan(pose, max_range=LIDAR_M)
             ahead = np.abs(scan.angles) <= self.half_fov
