@@ -101,7 +101,7 @@ class SimRun:
                 self._axes[code] = value
                 self.floor.command(self._axes[wd.VX], self._axes[wd.VY], -self._axes[wd.YAW])  # the wire's yaw is flipped
         elif self.linked:
-            self.acked_state = wd.ACK.unpack(frame)[3]
+            self.acked_state = wd.ACK.unpack(frame)[3] & 0xFF  # the high byte is the leg of a walk back
 
     def getsockname(self):
         return ("sim", 43990)

@@ -29,7 +29,7 @@ from .lite3 import source_for
 from .sim import Floor, wd
 
 CONTROLLER = ("controller", 0)  # what the watchdog thinks it sends to; FloorRelay takes it from there
-STATES = ("drive", "back", "wait", "probe")
+STATES = ("drive", "back", "wait", "probe", "listen")
 
 
 def coverage(edge: float, strip: float) -> Callable[[float, float], bool]:
@@ -150,7 +150,7 @@ class FloorRelay:
                     data = None  # e.g. an ICMP error from an earlier send
                 if data is not None and self.linked:
                     self.dog.on_datagram(data, sender)
-                elif data is not None and self.forward and self._is_stop(data) and (self.dog.moving or self.dog.state in (wd.BACK, wd.PROBE)):
+                elif data is not None and self.forward and self._is_stop(data) and (self.dog.moving or self.dog.state in (wd.BACK, wd.PROBE, wd.LISTEN)):
                     self._stop_through()
             self.dog.tick()
             now = time.monotonic()
@@ -167,6 +167,7 @@ class FloorRelay:
             "y": self.floor.y,
             "heading": self.floor.heading,
             "state": STATES[self.dog.state],
+            "leg": self.dog.leg,
             "moving": self.dog.moving,
             "linked": self.linked,
             "cut": self.cut,

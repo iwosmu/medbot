@@ -3,6 +3,7 @@
     python3 -m unittest onboard/test_watchdog.py
 """
 
+import math
 import os
 import socket
 import struct
@@ -177,8 +178,13 @@ def triples(frames):
     return list(zip(v[0::3], v[1::3], v[2::3]))
 
 
+# The walk back before 2026-11-28's run on Cerber: at 0.3 m/s, in one go, the record as it was asked.
+# The tests written for it run on these options, to show they still work on the command line.
+LEGACY = {"back_mps": 0.3, "back_yaw": 1.0, "back_gain": 1.0, "ramp_s": 0.0, "fresh_s": float("inf"), "leg_m": 0.0}
+
+
 class Rig(unittest.TestCase):
-    options = {"walk_back": True, "pause_s": 1.0}  # 1 s here keeps the timings below short; the default is 2 s
+    options = dict(walk_back=True, pause_s=1.0, **LEGACY)  # 1 s here keeps the timings below short; the default is 2 s
 
     def setUp(self):
         self.sock, self.clock = FakeSock(), Clock()
@@ -243,7 +249,7 @@ class RecordTest(Rig):
 
 
 class OffByDefaultTest(Rig):
-    options = {}
+    options = dict(LEGACY)
 
     def test_without_walk_back_it_only_stops(self):
         self.walk(1.0, vx=0.2)
@@ -346,6 +352,241 @@ class WalkBackTest(Rig):
         self.pings(3, sender=("10.0.0.3", 6000))
         self.assertEqual(self.dog.state, wd.WAIT)
         self.assertEqual(self.dog.client, ("10.0.0.3", 6000))
+
+
+def ground(steps):
+    """m of ground and rad of turn in a run of recorded steps."""
+    return (sum(math.hypot(vx, vy) for vx, vy, _ in steps) * wd.RECORD_STEP_S,
+            sum(yaw for _, _, yaw in steps) * wd.RECORD_STEP_S)
+
+
+def move(pose, vx, vy, yaw, dt):
+    """A pose after dt at these speeds in the robot's frame (yaw as heading rate)."""
+    x, y, h = pose
+    mid = h + yaw * dt / 2
+    return (x + (vx * math.cos(mid) - vy * math.sin(mid)) * dt, y + (vx * math.sin(mid) + vy * math.cos(mid)) * dt, h + yaw * dt)
+
+
+class TimedRig(Rig):
+    """Keeps the time of every frame to the controller, to integrate what the robot was asked."""
+
+    def setUp(self):
+        super().setUp()
+        self.timed, send = [], self.sock.sendto
+        self.sock.sendto = lambda frame, to: (self.timed.append((self.clock.t, frame)) if to == CONTROLLER else None, send(frame, to))
+
+    def asked(self, since=0.0):
+        """(t, vx, vy, yaw) each time the velocity changed, since this time."""
+        out, axes = [], {wd.VX: 0.0, wd.VY: 0.0, wd.YAW: 0.0}
+        for when, f in self.timed:
+            if when >= since and len(f) == wd.VELOCITY.size:
+                code, _, _, value = wd.VELOCITY.unpack(f)
+                axes[code] = value
+                if code == wd.YAW:
+                    out.append((when, axes[wd.VX], axes[wd.VY], axes[wd.YAW]))
+        return out
+
+    def walked_back(self, since, gain=wd.BACK_GAIN):
+        """Ground, turn and top ground speed of what the robot was asked since this time, for a
+        robot that walks gain times as far backwards."""
+        rows, dist, turn, top = self.asked(since), 0.0, 0.0, 0.0
+        for (t0, vx, vy, yaw), (t1, _, _, _) in zip(rows, rows[1:] + [(self.clock.t, 0, 0, 0)]):
+            vx = vx * gain if vx < 0 else vx
+            dist += math.hypot(vx, vy) * (t1 - t0)
+            turn += yaw * (t1 - t0)
+            top = max(top, math.hypot(vx, vy))
+        return dist, turn, top
+
+    def acked_state(self):
+        """The state the next ack carries (a datagram to read it would count for the link)."""
+        return self.dog._ack_state()
+
+    def run_until(self, done, seconds):
+        for _ in range(int(seconds * 10)):
+            if done():
+                return True
+            self.silence(0.1)
+        return done()
+
+
+class HonestRecordTest(TimedRig):
+    """The record holds what the robot can have walked, not what it was asked (seen on Cerber,
+    2026-11-28: the record held 3.0 m, the robot had walked 2.47 m)."""
+
+    options = {"walk_back": True, "pause_s": 1.0}
+
+    def test_a_start_from_standing_is_not_full_speed(self):
+        self.walk(3.0, vx=0.3)
+        dist, _ = ground(self.dog.record)
+        self.assertLess(dist, 0.9 - 0.3 * wd.RAMP_S * 0.7)
+        self.assertGreater(dist, 0.9 - 0.3 * wd.RAMP_S * 1.5)
+
+    def test_a_short_stop_costs_a_restart(self):
+        self.walk(1.0, vx=0.3)
+        self.walk(0.3)  # medbot's own stop (its dead-man), then the key again
+        self.walk(1.0, vx=0.3)
+        dist, _ = ground(self.dog.record)
+        self.assertLess(dist, 0.6 - 0.3 * wd.RAMP_S)  # each start from standing costs about speed * RAMP_S
+
+    def test_silence_before_the_watchdogs_stop_is_not_walking(self):
+        # The stutters over Tailscale: velocities stop coming, the watchdog stops the robot after
+        # 0.5 s, the link heals in the pause and driving goes on. The 0.5 s held what was asked.
+        self.walk(1.0, vx=0.3)
+        self.silence(0.6)
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.DRIVE)
+        self.walk(1.0, vx=0.3)
+        dist, _ = ground(self.dog.record)
+        self.assertLess(dist, 0.3 * (2.0 + wd.FRESH_S) - 0.3 * wd.RAMP_S)
+
+    def test_backwards_the_record_holds_the_gain(self):
+        self.walk(3.0, vx=-0.2)
+        dist, _ = ground(self.dog.record)
+        self.assertGreater(dist, 0.6 * 1.05)  # more than asked, even with the start from standing
+
+    def test_a_look_goes_into_the_record_from_standing(self):
+        self.walk(1.0, vx=0.2)
+        self.silence(2.0)
+        self.pings(3)  # WAIT
+        self.dog.record.clear()
+        self.step(probe(vx=0.2, seconds=2.0))
+        self.pings(19)  # the link holds: only the look's own record
+        self.assertLess(ground(self.dog.record)[0], 0.4 - 0.2 * wd.RAMP_S * 0.7)
+
+
+class SlowBackTest(TimedRig):
+    options = {"walk_back": True, "pause_s": 1.0, "leg_m": 0.0}  # one leg: the pace and the path
+
+    def test_the_same_path_slower(self):
+        self.walk(2.0, vx=0.3)
+        self.walk(2.0, vx=0.3, yaw=0.4)  # a curve
+        self.out()
+        self.silence(0.6)
+        record = list(self.dog.record)
+        lost = self.clock.t
+        self.assertTrue(self.run_until(lambda: self.dog.state == wd.WAIT, 30))
+        dist, turn, top = self.walked_back(lost)
+        out_dist, out_turn = ground(record)
+        self.assertLessEqual(top, wd.BACK_MPS + 1e-9)
+        self.assertAlmostEqual(turn, -out_turn, delta=0.01)
+        self.assertAlmostEqual(dist, out_dist, delta=0.01)  # with the gain it is asked, the same ground
+        self.assertGreater(self.clock.t - lost, 1.0 + out_dist / wd.BACK_MPS)  # slower than the record's 4 s
+        # The same path: from where the record ends, the walk back ends where the record starts.
+        pose = (0.0, 0.0, 0.0)
+        for vx, vy, yaw in record:
+            pose = move(pose, vx, vy, yaw, wd.RECORD_STEP_S)
+        self.assertGreater(math.hypot(pose[0], pose[1]), 1.0)
+        rows = self.asked(lost)
+        for (t0, vx, vy, yaw), (t1, _, _, _) in zip(rows, rows[1:] + [(self.clock.t, 0, 0, 0)]):
+            pose = move(pose, vx * wd.BACK_GAIN if vx < 0 else vx, vy, yaw, t1 - t0)
+        self.assertLess(math.hypot(pose[0], pose[1]), 0.02)
+        self.assertLess(abs(pose[2]), 0.01)
+
+    def test_backwards_it_is_asked_less(self):
+        self.walk(2.0, vx=0.3)
+        self.silence(0.6)
+        lost = self.clock.t
+        self.run_until(lambda: self.dog.state == wd.WAIT, 30)
+        vxs = {round(vx, 4) for _, vx, _, _ in self.asked(lost) if vx < 0}
+        self.assertIn(round(-wd.BACK_MPS / wd.BACK_GAIN, 4), vxs)
+
+
+class LegsTest(TimedRig):
+    options = {"walk_back": True, "pause_s": 1.0}
+
+    def lose(self, seconds=10.0):
+        self.walk(seconds, vx=0.3)
+        self.out()
+        self.silence(0.6)
+        self.record_m = ground(self.dog.record)[0]
+        self.lost = self.clock.t
+
+    def test_legs_with_a_listen_between(self):
+        self.lose()
+        self.assertGreater(self.record_m, 2.0)  # three legs
+        states, legs = [], []
+        while self.dog.state != wd.WAIT and self.clock.t - self.lost < 120:
+            self.silence(0.1)
+            s = self.acked_state()
+            if not states or states[-1] != s:
+                states.append(s)
+        self.assertEqual(self.dog.state, wd.WAIT)
+        b, l = wd.BACK, wd.LISTEN
+        self.assertEqual(states, [b, b | 1 << 8, l | 1 << 8, b | 2 << 8, l | 2 << 8, b | 3 << 8, wd.WAIT])
+        dist, _, top = self.walked_back(self.lost)
+        self.assertAlmostEqual(dist, self.record_m, delta=0.01)
+        self.assertLessEqual(top, wd.BACK_MPS + 1e-9)
+        # Each listen: the robot stands, nothing is sent, for LISTEN_S.
+        rows = self.asked(self.lost)
+        rests = [t1 - t0 for (t0, vx, vy, yaw), (t1, _, _, _) in zip(rows, rows[1:]) if (vx, vy, yaw) == (0, 0, 0)]
+        self.assertEqual(len([r for r in rests if r > 1.0]), 2)
+        self.assertTrue(all(abs(r - wd.LISTEN_S) < 0.15 for r in rests if r > 1.0))
+
+    def test_each_leg_is_one_metre(self):
+        self.lose()
+        self.run_until(lambda: self.dog.state == wd.LISTEN, 20)
+        dist, _, _ = self.walked_back(self.lost)
+        self.assertAlmostEqual(dist, wd.LEG_M, delta=0.01)
+
+    def test_link_back_in_a_listen(self):
+        self.lose()
+        self.run_until(lambda: self.dog.state == wd.LISTEN, 20)
+        self.silence(1.0)
+        self.out()
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.WAIT)
+        self.assertEqual(self.out(), wd.stop_frames())
+        self.silence(10.0)
+        self.assertEqual(self.out(), [], "no second leg")
+
+    def test_link_back_in_a_leg(self):
+        self.lose()
+        self.run_until(lambda: self.dog.state == wd.LISTEN, 20)
+        self.run_until(lambda: self.dog.state == wd.BACK, 10)
+        self.silence(1.0)  # in leg 2
+        self.assertEqual(self.acked_state(), wd.BACK | 2 << 8)
+        self.out()
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.WAIT)
+        self.assertEqual(self.out()[-len(wd.stop_frames()):], wd.stop_frames())
+        self.assertEqual(self.acked_state(), wd.WAIT)
+
+    def test_the_link_counts_across_a_leg_and_its_listen(self):
+        self.lose()
+        self.run_until(lambda: self.dog.state == wd.LISTEN, 20)
+        self.dog.on_datagram(wd.PING, CLIENT)  # two datagrams just before the leg ended would count;
+        self.dog.on_datagram(wd.PING, CLIENT)  # here: two at the start of the listen, then a third
+        self.silence(0.5)
+        self.pings(1)
+        self.assertEqual(self.dog.state, wd.WAIT)
+
+    def test_a_hiccup_in_the_pause_still_goes_on_driving(self):
+        self.lose()
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.DRIVE)
+        self.assertEqual(self.acked_state(), wd.DRIVE)
+
+    def test_a_short_record_is_one_leg(self):
+        self.lose(seconds=2.0)
+        self.assertTrue(self.run_until(lambda: self.dog.state != wd.BACK and self.clock.t - self.lost > 1.5, 20))
+        self.assertEqual(self.dog.state, wd.WAIT)
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_the_old_options_still_work(self):
+        a = wd.options(["--walk-back", "--record-s", "8", "--pause-ms", "1500", "--probe-max-s", "5", "--timeout-ms", "400"])
+        self.assertTrue(a.walk_back)
+        self.assertEqual((a.record_s, a.pause_ms, a.probe_max_s, a.timeout_ms), (8.0, 1500, 5.0, 400))
+        self.assertEqual((a.back_mps, a.leg_m, a.listen_s, a.back_gain), (wd.BACK_MPS, wd.LEG_M, wd.LISTEN_S, wd.BACK_GAIN))
+
+    def test_the_old_walk_back_by_options(self):
+        a = wd.options(["--walk-back", "--back-mps", "0.3", "--back-yaw", "1", "--back-gain", "1", "--leg-m", "0", "--ramp-ms", "0", "--fresh-ms", "100000"])
+        self.assertEqual((a.back_mps, a.leg_m, a.ramp_ms), (0.3, 0.0, 0))
+
+    def test_bad_values_are_refused(self):
+        for bad in (["--back-mps", "0"], ["--back-gain", "-1"], ["--leg-m", "-1"]):
+            with self.assertRaises(SystemExit):
+                wd.options(bad)
 
 
 def probe(vx=0.0, vy=0.0, yaw=0.0, seconds=2.0):

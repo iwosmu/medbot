@@ -51,7 +51,7 @@ ACK_DRIVE_S = 0.5
 QUALITY_S = 2.0
 
 # What the watchdog is doing, from its ack (onboard/medbot_watchdog.py).
-DRIVE, BACK, WAIT, PROBE = 0, 1, 2, 3
+DRIVE, BACK, WAIT, PROBE, LISTEN = 0, 1, 2, 3, 4
 # The person's answers after a walk back.
 RELAY_RESUME = b"MBWDresu"
 RELAY_PROBE = struct.Struct("<8sdddd")  # magic, vx, vy, yaw (wire sign), seconds
@@ -124,7 +124,8 @@ class Lite3Link:
         self.last_error: str | None = None
         self.acked_at: float | None = None
         self.robot_moving: bool | None = None  # as the relay last said
-        self.robot_state: int | None = None  # DRIVE, BACK, WAIT or PROBE, as the relay last said
+        self.robot_state: int | None = None  # DRIVE, BACK, WAIT, PROBE or LISTEN, as the relay last said
+        self.robot_leg = 0  # the leg of a walk back, in BACK and LISTEN: 0 in the pause before the first
         self._sent_at: collections.deque[float] = collections.deque()
         self._acks_at: collections.deque[float] = collections.deque()
 
@@ -209,7 +210,8 @@ class Lite3Link:
                 if magic == ACK_MAGIC:
                     self.acked_at = time.monotonic()
                     self.robot_moving = bool(moving)
-                    self.robot_state = state
+                    self.robot_state = state & 0xFF  # the high byte is the leg of a walk back
+                    self.robot_leg = state >> 8
                     self._acks_at.append(self.acked_at)
                     self._trim(self._acks_at, self.acked_at)
 

@@ -187,7 +187,9 @@ async function refresh() {
     const weak = s.recovery.quality !== null && s.recovery.quality < 0.7; // under 70 % of what we send is answered
     if (s.link.ok === false) pill($("#link"), "not on the robot's network", "bad");
     else if (s.robot.relay && !s.link.heard) pill($("#link"), "watchdog silent", "bad");
-    else if (recovery === "back") pill($("#link"), "link was lost · walking back", "bad");
+    else if (recovery === "back" && !s.recovery.leg) pill($("#link"), "link was lost · stopped, walks back if it stays lost", "bad");
+    else if (recovery === "back") pill($("#link"), `link was lost · walking back, leg ${s.recovery.leg}`, "bad");
+    else if (recovery === "listen") pill($("#link"), `link was lost · listening for the link after leg ${s.recovery.leg}`, "bad");
     else if (recovery === "wait") pill($("#link"), "walked back · waits for your answer", "bad");
     else if (recovery === "probe") pill($("#link"), "looking for connection", "bad");
     else if (s.robot.relay && weak) pill($("#link"), "weak link", "bad");

@@ -23,6 +23,7 @@ The knobs are guesses until they are measured on Cerber (docs/plans, Part B).
 
 import argparse
 import itertools
+import math
 
 from medbot import sim
 from medbot.sim import Floor, SimRun
@@ -41,12 +42,16 @@ def main() -> None:
     sim.wd.log = lambda *parts: None  # thousands of runs: no log lines
 
     walk_s = EDGE / a.speed + 5.0  # across the edge, the key held on
-    wait_s = a.pause_ms / 1000 + a.record_s + 3.0
+    # The walk back: the record's ground at --back-mps, in legs, with a listen after each.
+    ground = a.record_s * a.speed
+    walk_back_s = ground / sim.wd.BACK_MPS * 1.5 + math.ceil(ground / sim.wd.LEG_M) * sim.wd.LISTEN_S
+    wait_s = a.pause_ms / 1000 + walk_back_s + 3.0
     look = sim.wd.PROBE_CMD.pack(sim.wd.PROBE_MAGIC, a.speed, 0.0, 0.0, a.look_s)
     print(f"edge at {EDGE} m, {a.speed} m/s, record {a.record_s} s, pause {a.pause_ms} ms, look {a.look_s} s, {a.runs} runs a line")
     print(f"{'':28}{'walk back':^17} {'look, dead end':^15}")
     print(f"{'back_gain':>9} {'yaw_drift':>9} {'lag_s':>6}   {'back':>5} {'past edge':>10}  {'back':>5} {'worst':>8}")
-    for back_gain, yaw_drift, lag_s in itertools.product((1.0, 0.8, 0.6), (0.0, 0.05, 0.1, 0.2), (0.0, 0.3)):
+    # back_gain 1.2: Cerber at 0.3 m/s on 2026-11-28 (1.14-1.20); lag_s 0.3: its start from standing.
+    for back_gain, yaw_drift, lag_s in itertools.product((1.2, 1.0, 0.8, 0.6), (0.0, 0.05, 0.1, 0.2), (0.0, 0.3)):
         lost = back = looked_back = 0
         furthest = worst = 0.0
         for seed in range(a.runs):
@@ -64,7 +69,7 @@ def main() -> None:
             if run.dog.state != sim.wd.WAIT:
                 continue
             run.send(look)
-            run.idle(a.look_s * 2 / back_gain + a.pause_ms / 1000 + 3.0)
+            run.idle(a.look_s + a.pause_ms / 1000 + walk_back_s + 3.0)  # the look, then back along it and the older record
             looked_back += floor.x < EDGE
             worst = max(worst, floor.x - EDGE)
         head = f"{back_gain:9.1f} {yaw_drift:9.2f} {lag_s:6.1f}   "
