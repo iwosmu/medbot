@@ -116,6 +116,11 @@ space. The first time, put the robot on a stand with its legs free.
 | A / D | turn left / right |
 | Space | stop |
 
+The page has the panel's look (it loads `static/panel/tokens.css`). The
+controls are on the left: STOP, always in sight, the pad, Speed and
+Stand / Sit. The camera and, with `--map`, the floor map fill the rest. On a
+phone the page is one column, and STOP stays at the top when you scroll.
+
 Full stick is 0.6 m/s forward, 0.3 m/s sideways, 1.0 rad/s turning. The
 Speed slider sets 10 % to 100 % of that, in steps of 10. It starts at 30 %:
 0.18 m/s forward. The page shows the speed it sends for the keys held, in
