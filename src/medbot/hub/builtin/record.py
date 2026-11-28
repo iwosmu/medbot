@@ -57,10 +57,8 @@ def append(call: Call, e: NewEvent) -> Envelope:
 
 
 def check(ctx, state) -> Status:
-    try:
-        ctx.services["hub"].store()
-    except OSError as e:
-        return Status("unavailable", f"the mission log cannot be opened: {e.strerror}")
+    if ctx.services.get("store") is None:  # the CLI: the running medbot holds the log, in its folder for the map
+        return Status("unavailable", "the mission log is opened by the running medbot")
     return Status("live")
 
 
