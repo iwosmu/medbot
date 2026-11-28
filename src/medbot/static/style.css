@@ -2,7 +2,7 @@
   color-scheme: dark;
   --bg: #111315; --panel: #1a1d20; --line: #2a2f34; --text: #e6e8ea; --muted: #8b939b;
   --ok: #3fb68b; --bad: #e5534b; --held: #3a7bd5;
-  --map-wall: #e6e8ea; --map-floor: #454d55; --map-unseen: #1a1d20;
+  --map-wall: #e6e8ea; --map-floor: #454d55; --map-unseen: #1a1d20; --warn: #e8a838;
   font: 15px/1.4 system-ui, -apple-system, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -24,6 +24,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; pa
   main.has-map .view { grid-row: 1 / span 2; }
   main.has-map .controls, main.has-map .map { grid-column: 2; }
   main.has-map .plan { max-height: max(240px, 100vh - 560px); }
+  main.has-pose .plan { max-height: max(240px, 100vh - 640px); }
 }
 
 .preview { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
@@ -40,6 +41,36 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; pa
 .key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 2px; font-size: 12px; color: var(--muted); }
 .key i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 1px solid var(--line); border-radius: 2px; }
 .key .wall { background: var(--map-wall); } .key .floor { background: var(--map-floor); } .key .unseen { background: var(--map-unseen); }
+.key .phone { background: var(--ok); border-color: var(--bg); border-radius: 50%; }
+
+/* The phone's position on the map (medbot --phone-pose). The marker is solid green when the
+   phone tracks well, a hollow amber shape when tracking is limited, and a hollow grey dashed
+   shape when the position is old: told apart by shape as well as by colour. */
+.marks[hidden], .marker[hidden] { display: none; }  /* the browser's own rule for "hidden" does not reach SVG */
+.marks { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.marks path { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
+#pose-trail { stroke: var(--ok); stroke-width: 2; opacity: .75; }
+#pose-front { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 3; stroke-linecap: butt; }
+.marker { position: absolute; left: 0; top: 0; width: 24px; height: 24px; margin: -12px 0 0 -12px; overflow: visible; pointer-events: none; }
+.marker .halo { fill: var(--bg); stroke: var(--bg); stroke-width: 5; stroke-linejoin: round; }
+.marker .body { fill: var(--ok); stroke: var(--ok); stroke-width: 1.5; stroke-linejoin: round; }
+.marker.limited .body { fill: var(--bg); stroke: var(--warn); stroke-width: 2.5; }
+.marker.stale .body { fill: var(--bg); stroke: var(--text); stroke-width: 2; stroke-dasharray: 3 3; }
+.marker.placing .body { fill: var(--held); stroke: var(--text); }
+.sheet.placing { cursor: crosshair; touch-action: none; }
+.where[hidden] { display: none; }
+.where { display: flex; flex-direction: column; gap: 8px; margin: 10px 2px 12px; }
+.where .said { font-size: 14px; padding-left: 18px; position: relative; }
+.where .said::before { content: ""; position: absolute; left: 1px; top: .45em; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--muted); }
+.where .said.ok::before { background: var(--ok); border-color: var(--ok); }
+.where .said.limited { color: var(--warn); } .where .said.limited::before { border-color: var(--warn); }
+.where .said.stale::before { border-style: dashed; border-width: 1.5px; }
+.where .said.ask::before { background: var(--held); border-color: var(--held); }
+.where .said.error::before { border-color: var(--bad); }
+.where .row { display: flex; flex-wrap: wrap; gap: 8px; }
+button.small { padding: 8px 12px; font-size: 13px; }
+button.small.wanted { background: var(--held); border-color: var(--held); }
+button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 .controls { display: flex; flex-direction: column; gap: 12px; }
 button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; cursor: pointer;
