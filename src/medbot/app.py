@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .lite3 import Lite3Link
+from .panel import PanelContext, mount_panel, scratch_data_dir
 from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
@@ -191,7 +192,8 @@ def load_map(path: Path) -> dict:
 
 
 def create_app(
-    link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None
+    link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
+    data_dir: Path | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -209,16 +211,23 @@ def create_app(
         if not trusted(request.headers):
             raise HTTPException(403, "wrong host or origin")
 
+    # The operator panel (/panel): a simulation and a viewer, see medbot.panel. With no data_dir, a scratch folder.
+    ctx = PanelContext(guard=guard, trusted=trusted, floor_map=floor_map, map_file=map_file, data_dir=data_dir or scratch_data_dir())
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         driver.start()
         if spawn_video:
             video.start()
         try:
+            for begin in ctx.startup:
+                await begin()
             yield
         finally:
             await driver.close()  # a stop goes out if the robot was moving
             await video.close()
+            for end in ctx.shutdown:  # after the robot's stop: the panel's code never delays it
+                await end()
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.driver = driver
@@ -352,4 +361,5 @@ def create_app(
     async def whep_delete(request: Request, session: str) -> Response:
         return await _whep(request, "DELETE", session)
 
+    mount_panel(app, ctx)
     return app
