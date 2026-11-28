@@ -142,6 +142,27 @@ private struct ControlPanel: View {
         }
         .buttonStyle(.bordered)
 
+        // After Stop scan: the scan to medbot in one press (medbot --phone-scan makes the map).
+        if model.scan.points > 0 && !model.scan.isOn {
+          Button {
+            model.sendScan()
+          } label: {
+            Text(model.scanSend?.busy == true ? "Sending…" : "Send scan to laptop").frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(!model.canSendScan)
+        }
+
+        if let send = model.scanSend {
+          Label(
+            send.words,
+            systemImage: send.kind == .done
+              ? "checkmark.circle.fill" : send.kind == .problem ? "exclamationmark.triangle.fill" : "arrow.up.circle"
+          )
+          .foregroundStyle(send.kind == .done ? Color.green : send.kind == .problem ? .yellow : .primary)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+
         if let notice = model.notice {
           Label(notice, systemImage: "exclamationmark.triangle.fill")
             .foregroundStyle(.yellow)

@@ -52,6 +52,17 @@ final class AppModel {
   private(set) var scan = ScanCollector.Status()
   /// A PLY file ready for the share sheet.
   var exportedScan: ExportedScan?
+  /// "Send scan to laptop": nil before the first press.
+  private(set) var scanSend: ScanSend?
+  /// The pose port in use, for the scan port (ScanWire.port).
+  private var posePort: UInt16 = Wire.defaultPort
+
+  struct ScanSend {
+    enum Kind { case working, done, problem }
+    var kind: Kind
+    var words: String
+    var busy: Bool { kind == .working }
+  }
 
   struct ExportedScan: Identifiable {
     let url: URL
@@ -136,6 +147,7 @@ final class AppModel {
     defaults.set(sendsVideo, forKey: Key.sendsVideo)
     defaults.set(addresses.joined(separator: ", "), forKey: Key.host)
     defaults.set(Int(number), forKey: Key.port)
+    posePort = number
     defaults.set(rate, forKey: Key.rate)
     defaults.set(corridorWidthCm, forKey: Key.corridorWidth)
     defaults.set(corridorTopCm, forKey: Key.corridorTop)
@@ -285,15 +297,13 @@ final class AppModel {
     log("scan on=\(scan.isOn) points=\(scan.points)")
   }
 
-  /// Writes the points collected so far as a binary PLY file and offers it
-  /// through the share sheet (AirDrop, Files, a cable: no internet needed).
-  func exportScan() {
+  /// The points collected so far as a binary PLY file, with the header
+  /// comments scripts/scan-to-map.py reads. nil when there are no points.
+  private func scanFile() -> (data: Data, points: Int, inSavedPlace: Bool, place: UUID?)? {
     let cloud = streamer.scan.cloud
-    guard cloud.count > 0 else { return }
+    guard cloud.count > 0 else { return nil }
     let inSavedPlace = snapshot.map == .relocalized
     let placeID = inSavedPlace ? snapshot.place : nil
-    let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
-    let url = URL.temporaryDirectory.appending(path: "medbot-scan-\(stamp).ply")
     let data = cloud.ply(comments: [
       "medbot phone scan, app \(Self.appVersion), \(Self.deviceModel)",
       "frame: ARKit world, right-handed, y up along gravity, metres",
@@ -303,12 +313,81 @@ final class AppModel {
         : "saved_place no: the frame of this session only",
       "points: LiDAR depth, high confidence, at most one in each \(PointCloud.voxel) m cube",
     ] + (placeID.map { ["place \($0.uuidString)"] } ?? []))
+    return (data, cloud.count, inSavedPlace, placeID)
+  }
+
+  /// Writes the points collected so far as a binary PLY file and offers it
+  /// through the share sheet (AirDrop, Files, a cable: no internet needed).
+  func exportScan() {
+    guard let file = scanFile() else { return }
+    let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
+    let url = URL.temporaryDirectory.appending(path: "medbot-scan-\(stamp).ply")
     do {
-      try data.write(to: url, options: .atomic)
+      try file.data.write(to: url, options: .atomic)
       exportedScan = ExportedScan(url: url)
-      log("scan exported points=\(cloud.count) bytes=\(data.count) savedPlace=\(inSavedPlace) place=\(placeID?.uuidString ?? "none")")
+      log("scan exported points=\(file.points) bytes=\(file.data.count) savedPlace=\(file.inSavedPlace) place=\(file.place?.uuidString ?? "none")")
     } catch {
       notice = "The scan could not be written: \(error.localizedDescription)"
+    }
+  }
+
+  /// The laptop takes a scan only from the phone whose poses it hears now
+  /// (medbot --phone-scan): so only while streaming, and not over peer-to-peer.
+  var canSendScan: Bool {
+    isStreaming && !usesPeerToPeer && !scan.isOn && scan.points > 0 && !(scanSend?.busy ?? false)
+  }
+
+  /// "Send scan to laptop": the same file as Export, over TCP to medbot's scan
+  /// port. The laptop makes the map and says its size. The scan stays here.
+  func sendScan() {
+    guard canSendScan, let session = snapshot.session, let file = scanFile() else { return }
+    let links = snapshot.links
+    let heard = links.filter { $0.isHeard(session: session) }.map(\.address)
+    let hosts = heard + links.map(\.address).filter { !heard.contains($0) }
+    let saved = defaults.integer(forKey: Key.scanPort)
+    let port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
+    let started = ProcessInfo.processInfo.systemUptime
+    scanSend = ScanSend(kind: .working, words: "Connecting to the laptop…")
+    log("scan send points=\(file.points) bytes=\(file.data.count) addresses=\(hosts.count) heard=\(heard.count) port=\(port)")
+    Task { [weak self] in
+      let outcome = await ScanUpload.send(file.data, session: session, to: hosts, port: port) { event in
+        Task { @MainActor in self?.scanProgress(event, started: started) }
+      }
+      self?.scanSent(outcome, started: started)
+    }
+  }
+
+  private func scanProgress(_ event: ScanUpload.Event, started: TimeInterval) {
+    guard scanSend?.busy == true else { return }
+    switch event {
+    case .connecting(let host):
+      scanSend?.words = "Connecting to \(host)…"
+    case .sending(let sent, let total):
+      let mb = { (bytes: Int) in String(format: "%.1f", Double(bytes) / 1_000_000) }
+      scanSend?.words = "Sending: \(sent * 100 / max(total, 1)) % (\(mb(sent)) of \(mb(total)) MB)"
+    case .received(let points):
+      scanSend?.words = "The laptop has the scan (\(points.formatted()) points) and makes the map…"
+      log("scan send received points=\(points) secs=\(String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started))")
+    }
+  }
+
+  private func scanSent(_ outcome: ScanUpload.Outcome, started: TimeInterval) {
+    let secs = String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started)
+    switch outcome {
+    case .done(let map):
+      var words = "Map made: \(ScanWire.size(map)) (\(map.name)). The laptop's page shows it."
+      if let note = map.note { words += " Note: \(note)" }
+      scanSend = ScanSend(kind: .done, words: words)
+      log("scan send done map=\(map.name) size=\(ScanWire.size(map)) version=\(map.version) secs=\(secs)")
+    case .failed(let why):
+      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why)")
+      log("scan send failed secs=\(secs) why=\(why)")
+    case .refused(let why):
+      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)")
+      log("scan send refused secs=\(secs) why=\(why)")
+    case .unreachable(let why):
+      scanSend = ScanSend(kind: .problem, words: "Not sent: \(why). Does medbot run with --phone-scan?")
+      log("scan send unreachable secs=\(secs) why=\(why)")
     }
   }
 
@@ -470,6 +549,8 @@ final class AppModel {
     static let usesSavedPlace = "usesSavedPlace"
     static let sendsVideo = "sendsVideo"
     static let videoPort = "videoPort"
+    /// No field on the screen: a launch argument when medbot's scan port is not the pose port + 1.
+    static let scanPort = "scanPort"
     static let corridorWidth = "corridorWidthCm"
     static let corridorTop = "corridorTopCm"
     static let phoneHeight = "phoneHeightCm"
