@@ -23,9 +23,16 @@ dev = [
 map = [
     "numpy>=2",
 ]
+# medbot.localize only (tags in the camera, the pose filter). medbot's page does not need it.
+localize = [
+    "numpy>=2",
+    "opencv-python-headless>=4.10",
+    "pyyaml>=6",
+    "pillow>=10",
+]
 
 [tool.uv]
-default-groups = ["dev", "map"]
+default-groups = ["dev", "map", "localize"]
 
 [build-system]
 requires = ["hatchling"]
