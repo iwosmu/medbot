@@ -3,8 +3,9 @@
 
 It does two things:
   * listens on UDP 127.0.0.1:43893 and prints every command, decoded;
-  * publishes a moving test picture (ffmpeg testsrc, H.264) to medbot's
-    MediaMTX at rtsp://127.0.0.1:8554/fake.
+  * publishes a moving test picture (ffmpeg testsrc, H.264, "STAND-IN CAMERA"
+    on it when ffmpeg has drawtext) to medbot's MediaMTX at
+    rtsp://127.0.0.1:8554/fake.
 
     uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
     uv run scripts/fake-robot.py                                         # terminal 2
@@ -75,15 +76,33 @@ def decode(d: bytes) -> str:
     return f"?{d.hex()}"
 
 
+TEST_PICTURE = "testsrc2=size=1280x720:rate=30"
+# The words on the test picture, so nobody takes it for the robot's camera. drawtext needs an ffmpeg
+# built with it (libfreetype) and a font it can find: without them the picture goes without words.
+STAND_IN_WORDS = "drawtext=text='STAND-IN CAMERA':fontsize=64:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=16:x=(w-text_w)/2:y=h-text_h-48"
+
+
+def picture_source(ffmpeg: str) -> str:
+    """The lavfi source: the test picture with the words on it when this ffmpeg can draw them, else without."""
+    with_words = f"{TEST_PICTURE},{STAND_IN_WORDS}"
+    try:
+        r = subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", with_words, "-frames:v", "1", "-f", "null", "-"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return TEST_PICTURE
+    return with_words if r.returncode == 0 else TEST_PICTURE
+
+
 def camera() -> None:
     """Publish the test picture, and again whenever ffmpeg ends (medbot not up yet, or restarted)."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         print("no ffmpeg on PATH: commands only, no picture", file=sys.stderr)
         return
+    picture = picture_source(ffmpeg)
     while True:
         subprocess.run([
-            ffmpeg, "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+            ffmpeg, "-loglevel", "error", "-re", "-f", "lavfi", "-i", picture,
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
             "-profile:v", "baseline", "-bf", "0", "-g", "30",
             "-f", "rtsp", "-rtsp_transport", "tcp", "rtsp://127.0.0.1:8554/fake",
