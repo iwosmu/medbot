@@ -167,6 +167,25 @@ def test_the_autopilot_drives_while_the_watchdog_answers_and_not_while_it_waits(
     assert "waits for your answer" in relay.link.last_error
 
 
+def test_a_refused_autopilot_is_ended_for_good(relay):
+    """After a walk back and the person's answer, the walker must not walk on by itself."""
+    d = Driver(relay.link)
+    relay.link.ping()
+    relay.answer(DRIVE)
+    why = []
+    token = d.engage(why.append)
+    assert d.auto_command(token, 0.5, 0, 0) is True
+    relay.answer(WAIT)  # the watchdog walked back and asks the person
+    assert d.auto_command(token, 0.5, 0, 0) is False
+    assert why == ["the robot waits for your answer"]
+    relay.link.ping()
+    relay.answer(DRIVE)  # the person said "stay in teleop"
+    assert d.auto_command(token, 0.5, 0, 0) is False  # the old token is dead
+    assert relay.answer(DRIVE) == [], "nothing went out"
+    again = d.engage(lambda why: None)  # started again on purpose
+    assert again is not None and d.auto_command(again, 0.5, 0, 0) is True
+
+
 async def test_link_events_are_written(relay, tmp_path):
     d = Driver(relay.link, tick_s=0.02, events=Events(tmp_path / "e.jsonl"))
     d.start()

@@ -105,6 +105,8 @@ class Driver:
             return False
         refused = self._refused()
         if refused:  # the autopilot must not drive into silence, or while the robot walks back
+            # Ended for good: after a walk back and the person's answer it must not walk on by itself.
+            self._cancel_auto(refused)
             if self.moving:
                 self.applied = None
                 self.link_ok = self.link.stop()  # it may still reach the robot
