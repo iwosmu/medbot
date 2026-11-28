@@ -37,6 +37,10 @@ MAP_STATES = frozenset({"none", "relocalized"})
 MOUNTS = frozenset({"landscape_left", "landscape_right", "portrait"})
 # q is sent from 32-bit floats, so its length is 1 only to about 1e-6.
 QUAT_NORM_TOLERANCE = 1e-3
+# After the last valid pose the laptop goes on answering that phone for this
+# long, one ack a second with "heard": 0. Seen on a campus wifi: after the
+# phone roamed, nothing from it arrived until the laptop spoke to it first.
+ACK_AFTER_SILENCE = 600.0
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -318,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     seen_hello = None
     senders: set[str] = set()
     pose_from = None  # where the newest pose came from: the ack goes back there
+    pose_at = 0.0
     began = last_report = time.monotonic()
     try:
         while True:
@@ -336,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
                     message = parse(datagram)
                     stats.add(message)
                     if isinstance(message, Pose):
-                        pose_from = sender
+                        pose_from, pose_at = sender, time.monotonic()
                 except WireError as error:
                     stats.reject(error)
                 if stats.sessions != seen_sessions:
@@ -348,7 +353,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"hello: {h.device}, app {h.app}, {h.rate:g}/s, mount {h.mount}", flush=True)
             now = time.monotonic()
             if now - last_report >= 1.0:
-                if stats.poses and pose_from and not args.no_ack:
+                # Only ever to an address that sent a valid pose, and once a second.
+                if pose_from and stats.last and now - pose_at <= ACK_AFTER_SILENCE and not args.no_ack:
                     try:
                         sock.sendto(make_ack(stats.last.session, stats.last.seq, stats.poses, time.time()), pose_from)
                     except OSError as error:  # the phone is gone; the next line shows it anyway

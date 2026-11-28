@@ -382,7 +382,7 @@ final class AppModel {
     log(
       "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
-        + " link=\(link?.state ?? "-") if=\(link?.interface ?? "-") hearing=\(headline.hearing) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
+        + " link=\(link?.state ?? "-") if=\(link?.interface ?? "-") hearing=\(headline.hearing) reopens=\(link?.reopens ?? 0) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
         + " interrupted=\(new.interrupted)"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")

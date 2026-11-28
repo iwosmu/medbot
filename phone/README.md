@@ -281,7 +281,16 @@ from, once a second while poses arrive:
 ```
 
 Unknown keys are ignored. UDP alone cannot tell the phone whether anything
-arrives; this can. The phone sends the poses from one socket and reads the
+arrives; this can.
+
+The laptop goes on sending the ack, with `"heard":0`, for 10 minutes after
+the last valid pose, to the last sender only, and never to an address that
+has not sent a valid pose. The reason was seen on the building's wifi
+(2026-11-28): after the phone roamed, it sent 30 poses a second and none
+arrived, until the laptop sent something to the phone first. So the laptop
+keeps speaking. The phone does its part too: when acks came before and have
+stopped for 3 s, it opens a new UDP connection (at most every 5 s), which
+looks the laptop up again. The phone sends the poses from one socket and reads the
 acks on it. The large line on the phone's screen then says one of:
 
 - **The laptop hears me: N/s** (green): an ack for this session came in the

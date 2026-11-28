@@ -22,6 +22,8 @@ nonisolated final class UDPLink: Sendable {
     var ack: AckMessage?
     var ackAt: TimeInterval?
     var acks = 0
+    /// Times a new connection was opened because the laptop went silent.
+    var reopens = 0
   }
 
   private struct State {
@@ -29,6 +31,8 @@ nonisolated final class UDPLink: Sendable {
     var generation = 0
     var pending = 0
     var closed = false
+    /// ProcessInfo.systemUptime when this connection was opened.
+    var openedAt: TimeInterval = 0
     var status = Status()
   }
 
@@ -36,6 +40,12 @@ nonisolated final class UDPLink: Sendable {
   /// this means the network is behind: drop, so no old pose arrives late.
   private static let maxPending = 8
   private static let retryDelay: DispatchTimeInterval = .seconds(1)
+  /// The laptop answered before and has been silent this long: the path is
+  /// dead though the system still calls it ready (seen on a campus wifi after
+  /// a roam, and when the cable or the peer-to-peer path goes away). Open a
+  /// new connection, which looks the laptop up again. At most this often.
+  private static let silenceBeforeReopen: TimeInterval = 3
+  private static let reopenEvery: TimeInterval = 5
 
   private let endpoint: NWEndpoint
   /// true: reach the laptop over Apple's peer-to-peer wifi (AWDL, as AirDrop
@@ -55,7 +65,17 @@ nonisolated final class UDPLink: Sendable {
 
   /// counted: false for "hello", so "sent" is the number of poses.
   func send(_ data: Data, counted: Bool = true) {
+    var stale: Int?
+    defer { if let stale { queue.async { [weak self] in self?.reopen(after: stale) } } }
     let target: (NWConnection, Int)? = state.withLock { state in
+      let now = ProcessInfo.processInfo.systemUptime
+      if !state.closed, state.status.ready, let heardAt = state.status.ackAt,
+        now - heardAt > Self.silenceBeforeReopen, now - state.openedAt > Self.reopenEvery
+      {
+        state.openedAt = now  // one reopen for this silence, not one for each pose
+        state.status.reopens += 1
+        stale = state.generation
+      }
       guard !state.closed, state.status.ready, state.pending < Self.maxPending,
         let connection = state.connection
       else {
@@ -98,6 +118,7 @@ nonisolated final class UDPLink: Sendable {
       guard !state.closed else { return nil }
       state.generation += 1
       state.connection = connection
+      state.openedAt = ProcessInfo.processInfo.systemUptime
       state.pending = 0
       state.status.ready = false
       return state.generation
