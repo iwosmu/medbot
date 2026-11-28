@@ -39,6 +39,8 @@ import sys
 import time
 
 SUBSCRIBE = b"MBRPsub1"
+# Subscribe datagrams read in one step at most: a flood on that port cannot starve the vendor's copy.
+SUBSCRIBE_READS = 64
 
 
 def address(text):
@@ -101,15 +103,16 @@ class Relay:
                         self.failed_laptop += 1
 
     def _subscribers(self, now):
-        while True:
+        for _ in range(SUBSCRIBE_READS):
             try:
                 data, sender = self.sub.recvfrom(64)
             except (BlockingIOError, InterruptedError):
                 return
             except OSError:
                 continue  # an ICMP error from an earlier send to a laptop that left
-            if data == SUBSCRIBE:
-                self.laptop, self.laptop_at = sender, now
+            if data != SUBSCRIBE:
+                continue
+            self.laptop, self.laptop_at = sender, now
 
     def close(self):
         for s in {self.rx, self.to_old, self.to_laptop}:
