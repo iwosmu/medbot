@@ -46,6 +46,7 @@ import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from .mapfile import FLOOR, IN_THE_WAY, load_map
 from .space import find_space
 
 if TYPE_CHECKING:  # medbot.panel imports this module: the other way round only for the type
@@ -300,6 +301,9 @@ class Places:
         if self.path is None:
             raise ValueError("there is no map: start medbot with --map to put places on it")
         body = json.dumps({"schema": SCHEMA, "places": [p.to_dict() for p in places]}, ensure_ascii=False, indent=1) + "\n"
+        size = len(body.encode("utf-8"))
+        if size > MAX_BYTES:  # load() would refuse the file at the next start: never write one
+            raise ValueError(f"the places file would be {size:,} bytes, more than the {MAX_BYTES:,} it may be: shorten notes or remove places")
         fd, tmp = tempfile.mkstemp(prefix=f".{self.path.name}.", suffix=".tmp", dir=self.path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -329,7 +333,8 @@ class Places:
 
         With path_length (a Routes, or any callable (start, goal) -> metres | None, None for "no path") the distance is
         by path; without it, a straight line. A path is never shorter than the straight line, so places are tried
-        nearest first by the straight line, and the search ends when the next one is already farther than the best path.
+        nearest first by the straight line (the MAX_CANDIDATES nearest only), and the search ends when the next one is
+        already farther than the best path.
         """
         want = _kinds(kinds)
         here = (float(x), float(y))
@@ -337,7 +342,7 @@ class Places:
         if path_length is None:
             return (candidates[0][2], candidates[0][0]) if candidates else None
         best: tuple[Place, float] | None = None
-        for straight, _, place in candidates:
+        for straight, _, place in candidates[:MAX_CANDIDATES]:
             if best is not None and straight >= best[1]:
                 break
             metres = path_length(here, (place.x, place.y))
@@ -349,67 +354,107 @@ class Places:
 # --- paths on the map -------------------------------------------------------------------
 
 REACH_M = 1.0  # a place this close to floor the robot can stand on is reached from there: an AED hangs on a wall
+MAX_CANDIDATES = 5  # places tried by path for one question: the nearest by a straight line
+MAX_STEPS = 3_000_000  # cells one search may look at (a 63 x 63 m floor at 5 cm has 1.6 million, about 1 s each): then "too long"
+GOAL_SIDES = 3  # a place on a wall is tried from up to this many sides (both sides of the wall)
+SIDE_RAD = math.radians(75)  # two ways out of a wall closer than this in direction are the same side
 
 
 @dataclass(frozen=True)
 class Route:
     length_m: float
     points: list[tuple[float, float]]  # from the start to the place itself, map metres
+    guessed_m: float = 0.0  # how much of it runs over floor from the building plan, not scanned (medbot.space)
 
 
 class Routes:
     """Path lengths on the floor map with the walk planner (nav/planner.py): a callable for Places.nearest.
 
-    The planner is the real walk's, for the robot's body with no extra margin: a way the robot can lead a person
-    along. A start or a place off the allowed floor (a person by a wall, an AED on one) is joined to the nearest
-    allowed cell within REACH_M by a straight piece; farther than that, there is no path. The map's masks are
-    made once; the answers are kept for the last few hundred questions.
+    The planner is the real walk's, for the robot's body with no extra margin. A start or a place off the allowed
+    floor (a person by a wall, an AED on one) is joined to allowed floor within REACH_M by a straight piece that
+    crosses no wall: it may leave the wall the point itself is in, on either side, but not go through another. A
+    place is tried from the nearest floor on each side (both sides of its wall), and the shortest way is kept. The
+    map's masks and the search's lists are made once; the answers are kept for the last few hundred questions.
+
+    Slow on a large map (seconds for one path across 60 m): the server asks it in a PathWorker, another process.
     """
 
-    def __init__(self, floor: FloorMap, planner: GridPlanner | None = None, reach_m: float = REACH_M):
+    def __init__(self, floor: FloorMap, planner: GridPlanner | None = None, reach_m: float = REACH_M, guessed: np.ndarray | None = None):
         from .nav.planner import GridPlanner
 
         self.floor = floor
         self.planner = planner or GridPlanner(margin_m=0.0)
         self.reach_m = reach_m
         self._allowed = self.planner.allowed(floor)
+        self._prepared = self.planner.prepare(*self._allowed)
         self._areas = _areas(self._allowed[0])
+        self.guessed = guessed if guessed is not None and guessed.shape == floor.shape else None
         self._kept: OrderedDict = OrderedDict()
         self._lock = threading.Lock()
 
     @classmethod
-    def on(cls, floor_map: dict, planner: GridPlanner | None = None) -> Routes:
-        """On a map as medbot.app.load_map gives it. Raises ValueError for a map the planner cannot take (a turned origin)."""
-        from .app import FLOOR, IN_THE_WAY  # here: medbot.app imports the panel, which imports this module
+    def on(cls, floor_map: dict, planner: GridPlanner | None = None, guessed: np.ndarray | None = None) -> Routes:
+        """On a map as medbot.mapfile.load_map gives it. Raises ValueError for a map the planner cannot take (a turned origin).
+
+        guessed: the cells of floor from the building plan, not scanned (the space's guessed map), or None."""
         from .nav.floor import FloorMap
 
-        if abs(floor_map["origin"][2]) > 1e-9:
+        if abs(floor_map["origin"][2] if len(floor_map["origin"]) > 2 else 0.0) > 1e-9:
             raise ValueError("a turned map origin is not supported by the planner")
         cells = np.frombuffer(floor_map["cells"], dtype=np.uint8).reshape(floor_map["height"], floor_map["width"])
         floor = FloorMap(cells == FLOOR, cells == IN_THE_WAY, float(floor_map["resolution"]),
                          (float(floor_map["origin"][0]), float(floor_map["origin"][1])), floor_map.get("name", ""))  # fmt: skip
-        return cls(floor, planner)
+        return cls(floor, planner, guessed=guessed)
 
-    def _snap(self, p: tuple[float, float]) -> tuple[int, int] | None:
+    def _clear(self, p: tuple[float, float], cell: tuple[int, int]) -> bool:
+        """The straight piece from p to the cell's centre crosses no wall, but for the one p itself is in."""
+        q = self.floor.point(*cell)
+        n = max(1, int(math.ceil(math.dist(p, q) / (self.floor.resolution / 2))))
+        occupied, left = self.floor.occupied, False
+        for k in range(n + 1):
+            r, c = self.floor.cell(p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n)
+            if not self.floor.inside(r, c):
+                return False
+            if occupied[r, c]:
+                if left:
+                    return False
+            else:
+                left = True
+        return True
+
+    def _snaps(self, p: tuple[float, float], sides: int = 1) -> list[tuple[int, int]]:
+        """Allowed cells to join p to, nearest first: one, or the nearest on each of up to `sides` sides (directions from p)."""
         ok = self._allowed[0]
         r0, c0 = self.floor.cell(*p)
         if self.floor.inside(r0, c0) and ok[r0, c0]:
-            return r0, c0
+            return [(r0, c0)]
         reach = int(math.ceil(self.reach_m / self.floor.resolution))
         rows = slice(max(0, r0 - reach), max(0, min(ok.shape[0], r0 + reach + 1)))
         cols = slice(max(0, c0 - reach), max(0, min(ok.shape[1], c0 + reach + 1)))
         window = ok[rows, cols]
         if not window.any():
-            return None
+            return []
         rr, cc = np.nonzero(window)
         rr, cc = rr + rows.start, cc + cols.start
-        pts = np.stack([self.floor.origin[0] + (cc + 0.5) * self.floor.resolution, self.floor.origin[1] + (self.floor.shape[0] - rr - 0.5) * self.floor.resolution], 1)
-        d = np.hypot(pts[:, 0] - p[0], pts[:, 1] - p[1])
-        i = int(d.argmin())
-        return (int(rr[i]), int(cc[i])) if d[i] <= self.reach_m else None
+        res, (ox, oy), h = self.floor.resolution, self.floor.origin, self.floor.shape[0]
+        d = np.hypot(ox + (cc + 0.5) * res - p[0], oy + (h - rr - 0.5) * res - p[1])
+        out: list[tuple[int, int]] = []
+        ways: list[float] = []  # the directions taken, in radians from p
+        for i in np.argsort(d, kind="stable"):
+            if d[i] > self.reach_m or len(out) >= sides:
+                break
+            cell = (int(rr[i]), int(cc[i]))
+            q = self.floor.point(*cell)
+            way = math.atan2(q[1] - p[1], q[0] - p[0])
+            if any(abs(math.remainder(way - w, math.tau)) < SIDE_RAD for w in ways):
+                continue  # this side has its nearest cell already
+            if self._clear(p, cell):
+                out.append(cell)
+                ways.append(way)
+        return out
 
     def route(self, start: tuple[float, float], goal: tuple[float, float]) -> Route | None:
-        """The path from start to the place, or None when the robot's body cannot get there."""
+        """The path from start to the place, or None when the robot's body cannot get there (or the search is too long)."""
         key = (round(start[0], 2), round(start[1], 2), round(goal[0], 2), round(goal[1], 2))
         with self._lock:
             if key in self._kept:
@@ -423,25 +468,125 @@ class Routes:
         return found
 
     def _route(self, start, goal) -> Route | None:
-        s, g = self._snap(start), self._snap(goal)
-        if s is None or g is None or self._areas[s] != self._areas[g]:
-            return None
-        a, b = self.floor.point(*s), self.floor.point(*g)
-        plan = self.planner.plan(self.floor, a, b, allowed=self._allowed)
-        if not plan.ok:
-            return None
-        points = [(float(x), float(y)) for x, y in plan.path]
-        if math.dist(start, points[0]) > 1e-6:
-            points.insert(0, (float(start[0]), float(start[1])))
-        if math.dist(goal, points[-1]) > 1e-6:
-            points.append((float(goal[0]), float(goal[1])))
-        return Route(sum(math.dist(p, q) for p, q in zip(points, points[1:])), points)
+        starts, goals = self._snaps(start)[:1], self._snaps(goal, GOAL_SIDES)
+        best: Route | None = None
+        for s in starts:
+            for g in goals:
+                if self._areas[s] != self._areas[g]:
+                    continue
+                a, b = self.floor.point(*s), self.floor.point(*g)
+                plan = self.planner.plan(self.floor, a, b, allowed=self._allowed, prepared=self._prepared, max_steps=MAX_STEPS)
+                if not plan.ok:
+                    continue
+                points = [(float(x), float(y)) for x, y in plan.path]
+                if math.dist(start, points[0]) > 1e-6:
+                    points.insert(0, (float(start[0]), float(start[1])))
+                if math.dist(goal, points[-1]) > 1e-6:
+                    points.append((float(goal[0]), float(goal[1])))
+                length = sum(math.dist(p, q) for p, q in zip(points, points[1:]))
+                if best is None or length < best.length_m:
+                    best = Route(length, points, self._guessed_m(points))
+        return best
+
+    def _guessed_m(self, points: list[tuple[float, float]]) -> float:
+        if self.guessed is None:
+            return 0.0
+        out = 0.0
+        for p, q in zip(points, points[1:]):
+            r, c = self.floor.cell((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            if self.floor.inside(r, c) and self.guessed[r, c]:
+                out += math.dist(p, q)
+        return out
 
     def length(self, start: tuple[float, float], goal: tuple[float, float]) -> float | None:
         found = self.route(start, goal)
         return None if found is None else found.length_m
 
     __call__ = length
+
+
+def nearest_route(routes: Routes, here: tuple[float, float], candidates: list[tuple[int, float, float]]) -> tuple[int, Route] | None:
+    """Of the candidates (index, x, y), the one nearest by path, and its route. The MAX_CANDIDATES nearest by a straight
+    line are tried, nearest first; the search ends when the next one is already farther than the best path."""
+    best: tuple[int, Route] | None = None
+    for straight, i, x, y in sorted((math.dist(here, (x, y)), i, x, y) for i, x, y in candidates)[:MAX_CANDIDATES]:
+        if best is not None and straight >= best[1].length_m:
+            break
+        found = routes.route(here, (x, y))
+        if found is not None and (best is None or found.length_m < best[1].length_m):
+            best = (i, found)
+    return best
+
+
+# --- the path worker: another process, so a search never holds the server's event loop -------
+
+_IN_WORKER: dict = {}
+
+
+def _worker_start(floor_map: dict, guessed: bytes | None) -> None:
+    mask = None if guessed is None else np.frombuffer(guessed, dtype=bool).reshape(floor_map["height"], floor_map["width"])
+    _IN_WORKER["routes"] = Routes.on(floor_map, guessed=mask)
+
+
+def _worker_ready() -> bool:
+    return "routes" in _IN_WORKER
+
+
+def _worker_nearest(here: tuple[float, float], candidates: list[tuple[int, float, float]]) -> tuple[int, Route] | None:
+    return nearest_route(_IN_WORKER["routes"], here, candidates)
+
+
+class Busy(Exception):
+    """The path worker has this question, or too many, under way already: ask again in a moment."""
+
+
+class PathWorker:
+    """One process that plans paths on one map. Python's search holds the GIL; in a thread it would hold the event
+    loop with it, and with it /api/stop and /ws/drive (seen: 0.4 s with one panel tab on a 63 m floor). In another
+    process it holds nothing here. One question of a kind at a time; at most max_waiting at once; each one has
+    timeout_s once the worker is up. Ask with `await nearest(...)`; close() when the map changes."""
+
+    def __init__(self, floor_map: dict, guessed: np.ndarray | None = None, planned_on: str = "scanned",
+                 timeout_s: float = 10.0, start_s: float = 60.0, max_waiting: int = 4):  # fmt: skip
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        small = {k: floor_map[k] for k in ("cells", "width", "height", "resolution", "origin", "name") if k in floor_map}
+        mask = None if guessed is None else np.ascontiguousarray(guessed, dtype=bool).tobytes()
+        # spawn, not fork: the server has threads, and a forked copy of them is not safe.
+        self._pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=_worker_start, initargs=(small, mask))
+        self.planned_on = planned_on
+        self.timeout_s, self.start_s, self.max_waiting = timeout_s, start_s, max_waiting
+        self._waiting: dict = {}
+        self._started = self._pool.submit(_worker_ready)  # the process starts and makes its masks now
+
+    @property
+    def ready(self) -> bool:
+        return self._started.done() and self._started.exception() is None
+
+    def busy(self, key) -> bool:
+        return key in self._waiting or len(self._waiting) >= self.max_waiting
+
+    async def nearest(self, key, here: tuple[float, float], candidates: list[tuple[int, float, float]]) -> tuple[int, Route] | None:
+        """Raises Busy, or TimeoutError when the answer takes longer than timeout_s."""
+        if self.busy(key):
+            raise Busy()
+        self._waiting[key] = None  # taken now: a second question of this kind is Busy while this one waits for the start
+        try:
+            if not self.ready:
+                await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(self._started)), self.start_s)
+            job = self._pool.submit(_worker_nearest, here, candidates)
+            self._waiting[key] = job
+            return await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(job)), self.timeout_s)
+        finally:
+            job_ = self._waiting.get(key)
+            if job_ is None or job_.done():
+                self._waiting.pop(key, None)
+            else:  # timed out: it stays in the worker (a process cannot be stopped mid-question); the key frees when it ends
+                job_.add_done_callback(lambda _f, key=key: self._waiting.pop(key, None))
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _areas(ok: np.ndarray) -> np.ndarray:
@@ -486,50 +631,90 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     Every route calls the guard first, as the panel's others do. A bad places file beside --map raises ValueError
     here, so medbot stops at the start and says why. Tests find the places at app.state.places().
     """
-    held: dict = {"planned_on": None}
+    held: dict = {"gen": 0, "worker": None, "routes_why": None, "last": {}, "error": None}
+    lock = threading.Lock()
 
     def take_map() -> None:
-        held["routes"] = None  # made at the first question about a path: it takes a moment on a large map
-        held["routes_why"] = None
-        held["places"] = Places.load(ctx.map_file) if ctx.map_file and ctx.floor_map else Places.none()
+        """The places of the map in use. A file that cannot be read does not stop medbot (no drive page, no STOP): it
+        starts with no places, says so loudly here and in the panel, and refuses to write over the file."""
+        held["error"] = None
+        try:
+            held["places"] = Places.load(ctx.map_file) if ctx.map_file and ctx.floor_map else Places.none()
+        except ValueError as e:
+            held["places"], held["error"] = Places.none(), str(e)
+            log.error("THE PLACES FILE CANNOT BE READ; medbot goes on with no places and will not write over it. %s", e)
 
     take_map()
 
     def new_map() -> None:
-        # A scan from the phone made a new map: its own places file. One that cannot be read leaves no places of the old map.
-        held["places"], held["routes"] = Places.none(), None
-        try:
-            take_map()
-        except ValueError as e:
-            log.error("%s", e)
+        # A scan from the phone made a new map: its own places file, its own planner. A search under way is for the old one.
+        with lock:
+            held["gen"] += 1
+            old, held["worker"], held["routes_why"], held["last"] = held["worker"], None, None, {}
+        if old is not None:
+            old.close()
+        take_map()
 
     ctx.on_map.append(new_map)
     app.state.places = lambda: held["places"]
-    routes_lock = threading.Lock()
+    app.state.places_worker = lambda: held["worker"]  # for tests
 
-    def routes() -> Routes | None:
-        """The planner on the map. With a space beside the map (medbot.space) on its closed map, the twin's world: the
-        scanned map alone is ragged (a strip the scan missed cuts a corridor), and a person is led through the building,
-        not through what one scan happened to see. Else on the scanned map, as a real walk plans."""
-        with routes_lock:
-            if held["routes"] is None and held["routes_why"] is None and ctx.floor_map is not None:
-                try:
-                    space = find_space(ctx.map_file) if ctx.map_file else None
-                    if space is not None and space.closed_map is not None:
-                        from .app import load_map  # here: medbot.app imports the panel, which imports this module
+    def source() -> tuple[dict, np.ndarray | None, str]:
+        """The map to plan on. With a space beside the map (medbot.space) its closed map, the twin's world: the scanned
+        map alone is ragged (a strip the scan missed cuts a corridor). Then the answer says how much of the way runs over
+        floor from the building plan, not scanned. Else the scanned map, as a real walk plans."""
+        space = find_space(ctx.map_file) if ctx.map_file else None
+        if space is not None and space.closed_map is not None:
+            return load_map(space.closed_map), space.closed().guessed, "closed"
+        return ctx.floor_map, None, "scanned"
 
-                        held["routes"], held["planned_on"] = Routes.on(load_map(space.closed_map)), "closed"
-                    else:
-                        held["routes"], held["planned_on"] = Routes.on(ctx.floor_map), "scanned"
-                except (ValueError, KeyError, OSError) as e:
+    def worker() -> PathWorker | None:
+        """The path worker for the map in use, started at the first need. Slow (a map read): call it off the event loop.
+        A map that changes while it is made: the one made is closed, and one is made for the new map."""
+        for _ in range(3):
+            made = make_worker()
+            if made is not False:
+                return made
+        return None
+
+    def make_worker():
+        with lock:
+            gen = held["gen"]
+            if held["worker"] is not None or held["routes_why"] is not None or ctx.floor_map is None:
+                return held["worker"]
+        try:
+            floor_map, guessed, on = source()
+            if abs(floor_map["origin"][2] if len(floor_map["origin"]) > 2 else 0.0) > 1e-9:
+                raise ValueError("a turned map origin is not supported by the planner")
+            made = PathWorker(floor_map, guessed, on)
+        except (ValueError, KeyError, OSError) as e:
+            with lock:
+                if gen == held["gen"]:
                     held["routes_why"] = f"the map cannot be planned on: {e}"
-            return held["routes"]
+            return None
+        with lock:
+            if gen != held["gen"]:  # the map changed meanwhile: this worker is the old map's
+                made.close()
+                return False
+            if held["worker"] is not None:  # another call made one meanwhile
+                made.close()
+                return held["worker"]
+            held["worker"] = made
+            return made
 
     async def warm() -> None:
-        # The planner's masks take a second or two on a large map: made now, in the background, not at the first question.
-        asyncio.get_running_loop().run_in_executor(None, routes)
+        # The worker takes a second or more to start on a large map: started now when there are places to ask about.
+        if held["places"].all():
+            await asyncio.to_thread(worker)
+
+    async def stop_worker() -> None:
+        with lock:
+            old, held["worker"] = held["worker"], None
+        if old is not None:
+            old.close()
 
     ctx.startup.append(warm)
+    ctx.shutdown.append(stop_worker)
 
     async def body_of(request: Request) -> dict:
         raw = await request.body()
@@ -551,6 +736,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
 
     def writable() -> Places:
         places = held["places"]
+        if held["error"]:
+            raise HTTPException(409, f"the places file cannot be read, so nothing is written over it: {held['error']}")
         if places.path is None:
             raise HTTPException(409, "there is no map: start medbot with --map to put places on it")
         return places
@@ -573,7 +760,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def place_list(request: Request) -> dict:
         ctx.guard(request)
         places = held["places"]
-        return {"places": [p.to_dict() for p in places.all()], "kinds": kinds_list(), "groups": GROUPS, "editable": places.path is not None}
+        return {"places": [p.to_dict() for p in places.all()], "kinds": kinds_list(), "groups": GROUPS,
+                "editable": places.path is not None and not held["error"], "error": held["error"]}  # fmt: skip
 
     @app.post("/api/places")
     async def place_add(request: Request) -> JSONResponse:
@@ -629,17 +817,38 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
             raise HTTPException(422, "'x' and 'y' must be numbers of metres in the map's frame") from None
         places = held["places"]
         words = " or ".join(IN_TEXT[k] for k in kinds)
-        if not places.of_kind(*kinds):
-            return {"place": None, "path_m": None, "path": [], "by": None, "reason": f"no {words} on this map"}
-        found = await asyncio.to_thread(routes)
-        if found is None:
+        found = places.of_kind(*kinds)
+        if not found:
+            return {"place": None, "path_m": None, "path": [], "by": None, "planned_on": None, "reason": f"no {words} on this map"}
+        w = await asyncio.to_thread(worker)
+        gen, places = held["gen"], held["places"]  # after the worker: a new map may have come while it was made
+        found = places.of_kind(*kinds)
+        if not found:
+            return {"place": None, "path_m": None, "path": [], "by": None, "planned_on": None, "reason": f"no {words} on this map"}
+        if w is None:
             # No planner on this map: a straight line, and the answer says so. Not a path a person can walk.
             near = places.nearest(kinds, x, y)
             return {"place": near[0].to_dict(), "path_m": round(near[1], 2), "path": [[x, y], [near[0].x, near[0].y]], "by": "straight",
-                    "reason": held["routes_why"] or "no map to plan on"}  # fmt: skip
-        near = await asyncio.to_thread(places.nearest, kinds, x, y, found)
-        if near is None:
-            return {"place": None, "path_m": None, "path": [], "by": "path", "reason": f"no path to any {words} for the robot's body", "planned_on": held["planned_on"]}
-        route = found.route((x, y), (near[0].x, near[0].y))
-        return {"place": near[0].to_dict(), "path_m": round(near[1], 2), "path": [[round(px, 3), round(py, 3)] for px, py in route.points], "by": "path",
-                "planned_on": held["planned_on"]}  # fmt: skip
+                    "planned_on": None, "reason": held["routes_why"] or "no map to plan on"}  # fmt: skip
+        key = tuple(sorted(kinds))
+        try:
+            best = await w.nearest(key, (x, y), [(i, p.x, p.y) for i, p in enumerate(found)])
+        except (Busy, TimeoutError) as e:
+            # The worker has this question (or too many) under way, or it took too long: the last answer, marked old, or 503.
+            # Nothing waits here, so a STOP is never behind a search.
+            last = held["last"].get(key)
+            why = "the path search took too long" if isinstance(e, TimeoutError) else "a path search is under way"
+            if last is None:
+                raise HTTPException(503, f"{why}: ask again in a moment") from None
+            return last | {"stale": True, "reason": why}
+        if gen != held["gen"]:
+            raise HTTPException(503, "the map changed: ask again") from None
+        if best is None:
+            answer = {"place": None, "path_m": None, "path": [], "by": "path", "planned_on": w.planned_on, "guessed": False,
+                      "reason": f"no path to any {words} for the robot's body"}  # fmt: skip
+        else:
+            place, route = found[best[0]], best[1]
+            answer = {"place": place.to_dict(), "path_m": round(route.length_m, 2), "path": [[round(px, 3), round(py, 3)] for px, py in route.points],
+                      "by": "path", "planned_on": w.planned_on, "guessed": route.guessed_m > 0, "guessed_m": round(route.guessed_m, 1)}  # fmt: skip
+        held["last"][key] = answer
+        return answer

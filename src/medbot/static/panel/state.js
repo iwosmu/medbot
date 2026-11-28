@@ -43,6 +43,7 @@ export const state = {
   placeAdding: null,   // {kind} or {move: id}: the next click on the floor is that place's
   nearest: null,       // {from: {x, y, name, person}, aed, bleed, exit}: /api/places/nearest's answers
   nearestShown: null,  // the one of them whose path the scene draws: a click on its line
+  placeError: null,    // GET /api/places' "error": the places file cannot be read; medbot started with no places
 };
 
 // The panel shows the real robot, not the twin: with its odometry (--robot-odom), or when real walks are allowed.
