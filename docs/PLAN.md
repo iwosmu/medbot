@@ -11,6 +11,8 @@ Tracking issue: [#10](https://github.com/iwosmu/medbot/issues/10) (pinned).
 The GitHub issues hold the details; this file holds the whole picture.
 Keep it current: when an issue closes or a decision is made, update it here.
 
+The [partner integration guide](SIDE_CHALLENGES.md) defines station control, medic login and a fresh verification for each remote robot connection, plus the voice, research, mission data and security work. The design is documented; implementation and validation are tracked separately.
+
 ## 1. The demo we are building toward
 
 1. Before the mission, an operator logs in with 2FA (#3).
@@ -49,7 +51,7 @@ switches networks to push code.
 | [#3](https://github.com/iwosmu/medbot/issues/3) | 2FA login before a mission | yes | only to change the robot's own credentials | yes |
 | [#4](https://github.com/iwosmu/medbot/issues/4) | Talk to rescuers | yes | no | yes (people, not code) |
 | [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | yes: model and phone stream on the bench |
-| [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradio) | yes | no | yes |
+| [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradium speech API) | yes | no | yes |
 | [#7](https://github.com/iwosmu/medbot/issues/7) | Autonomous walking next to teleop | no | yes | after #1 and #2 |
 | [#8](https://github.com/iwosmu/medbot/issues/8) | Emergency mode for passers-by (CITO) | no, decide first | no | decide with #4 |
 | [#9](https://github.com/iwosmu/medbot/issues/9) | Speed slider barely changes speed | bug | yes | the fake-robot check, yes |
@@ -103,6 +105,6 @@ install and tests, #9 on-robot check, #7.
 - What does the robot do when commands just stop? (#2, `scripts/silence-test.py`)
 - Which machine is `192.168.2.1`, and how does port 43893 reach the controller? (#2)
 - Does medbot's hold-to-walk, which switches auto/manual mode on every key press, upset the robot? (#9)
-- 2FA or open emergency mode, or both? (#3, #8, ask the rescuers in #4)
+- Validate the paired volunteer station and two remote verification gates with rescuers (#3, #8, #4).
 - How do we put the robot's own position on the map? (#1, #7)
 - Whiteboard words we could not read: "Migi" (#5), the GPS incident note (#8).
