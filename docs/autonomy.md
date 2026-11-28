@@ -132,7 +132,12 @@ when the robot is more than 0.3 m from the plan's start.
 | `POST /api/walk/plan` `{x, y}` | Plans from the robot's pose. Nothing moves. 409 with the reason when refused. |
 | `DELETE /api/walk/plan` | Forgets the plan. |
 | `POST /api/walk/stop` | Stops the walk under way. |
-| `WS /ws/walk` | The state 5 times a second. Takes `go`, `stop` and `ping`. |
+| `WS /ws/walk` | The state 5 times a second. Takes `go`, `stop`, `ping`, and `search` (with `--allow-search`). |
+| `GET /api/search`, `POST /api/search/plan`, `POST /api/search/stop` | The real robot's search (`--allow-search`): its state, its viewpoints from where the robot stands (the confirm), its stop. |
+
+The search walks in legs of at most 2 m, each a plan and a start of this
+walk with every rule above; it adds no way to move the robot. See
+[search.md](search.md), section 6. **No real search was run.**
 
 All of them sit behind the Host and Origin guard. The code is
 `src/medbot/nav/walk.py`; the panel's part is `static/panel/menu/walk.js`
