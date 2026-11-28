@@ -28,7 +28,7 @@ from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
 from .nav.phone import PhoneMount
-from .phonepose import PhonePose, add_routes as add_pose_routes
+from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
 from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
@@ -378,8 +378,10 @@ def create_app(
             walk_floor = FloorMap.load(map_file)
         except ValueError as e:
             walk_floor_why = f"the map cannot be planned on: {e}"
+    walk_place = read_place_frame(map_file) if walk_floor is not None else None
     walk = RealWalk(driver, walk_floor, phone, robot, walk_rules or WalkRules(), emit=lambda kind, data: ctx.emit(kind, data),
-                    mount=robot.mount if robot else PhoneMount(), floor_why=walk_floor_why)  # fmt: skip
+                    mount=robot.mount if robot else PhoneMount(), floor_why=walk_floor_why, map_file=map_file,
+                    map_place=walk_place.place if walk_place else None)  # fmt: skip
     add_walk_routes(app, guard, trusted, walk)
 
     @app.post("/api/stop")

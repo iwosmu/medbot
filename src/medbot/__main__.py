@@ -98,6 +98,8 @@ def main() -> None:
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan
+    if scan is not None:  # a real walk plans on --map: after a scan it refuses, and stops, until a restart with the new map
+        app.state.walk.map_now = lambda: scan.current.file
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     if a.map:

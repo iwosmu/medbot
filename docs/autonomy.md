@@ -166,6 +166,13 @@ and `api.js`.
   1.0 m and holds it below 0.5 m; something there for 3 s ends the walk.
   **A missing depth reading is not "nothing ahead".** No reading: no plan
   and no start. No reading for 1 s while walking: the walk stops.
+- **One map.** The walk plans on the map medbot started with (`--map`).
+  A scan sent from the phone (`--phone-scan`) makes a new map and places
+  the phone on it, while the panel still shows the old one. From then on
+  the walk refuses to plan or start, and a walk under way stops: "a new map
+  came from the phone: restart medbot with --map <that map>". The walk also
+  refuses and stops when the phone's pose names another saved place than
+  the map's `medbot_place`.
 - **No hidden scale correction for the phone.** `--robot-odom-scale`
   exists for the odometry; the phone's distances are used as they come.
 - **The mission log** writes `walk.planned`, `walk.refused`,

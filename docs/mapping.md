@@ -710,6 +710,9 @@ a 10 s orbit come in under 16.7 ms.
 
 - **The panel shows a map sent from the phone after a restart only** (its
   twin's grid is built once). The drive page shows it at once.
+- **A real walk from the panel (`--allow-walk`) refuses after a scan**, and
+  stops one under way, until medbot restarts with `--map` of the new map
+  (docs/autonomy.md, "One map").
 - **Maps made from the phone pile up** in `maps/` and the scans in
   `<data dir>/scans/`, one set for each send. Nothing deletes them.
 
