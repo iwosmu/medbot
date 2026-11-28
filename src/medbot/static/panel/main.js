@@ -7,6 +7,7 @@
 import { state, on, emit } from "./state.js";
 import * as api from "./api.js";
 import { createMenu } from "./menu/index.js";
+import { pressClosedNameBox } from "./menu/tags.js";
 import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
 
@@ -19,6 +20,7 @@ scene.setRobot(createRobot({ breathe: false }));
 
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {
+  if (pressClosedNameBox()) return; // that press said "never mind" to the name box: it is not a wish to walk there
   asked = { x, y, at: performance.now() };
   api.goto(x, y);
 });

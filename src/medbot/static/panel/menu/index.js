@@ -2,7 +2,7 @@
 // from `state`, listens with `on`, sends `tag-drag` and `fly-to`, and calls
 // the api. From the top:
 //
-//   the header      "Cerber", online or not, the map's name       cerber.js
+//   the header      "Cerber", whether the simulation runs, the map's name    cerber.js
 //   the readings    battery, signal, state: simulated, and marked so
 //   the controls    Stop (also Space) and the time scale; they stay in sight while the rest scrolls
 //   tags            the chips to drag onto the map, and the name box    tags.js

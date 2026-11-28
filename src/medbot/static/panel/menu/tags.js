@@ -96,6 +96,12 @@ export function createTags() {
 
 let closeOpenBox = null; // only one box at a time
 
+// A press anywhere else closes the box: "never mind". When that press is on the floor, its release is
+// a `floor-click` to the scene, which knows nothing of the box, and Cerber would walk there. So the
+// press that closed the box is remembered until it is over, and main.js asks here before it sends Cerber off.
+let closingPress = false;
+export const pressClosedNameBox = () => closingPress;
+
 function openNameBox({ type, x, y, clientX, clientY, hint }) {
   if (closeOpenBox) closeOpenBox();
   const known = state.types.find((t) => t.type === type);
@@ -148,8 +154,17 @@ function openNameBox({ type, x, y, clientX, clientY, hint }) {
     else if (e.key === "Escape") { e.preventDefault(); close(); }
   });
   save.addEventListener("click", accept);
-  // A press anywhere else is "never mind", as Esc is.
-  document.addEventListener("pointerdown", (e) => { if (!card.contains(e.target)) close(); }, { signal: life.signal, capture: true });
+  // A press anywhere else is "never mind", as Esc is. And only that: see `closingPress`.
+  document.addEventListener("pointerdown", (e) => {
+    if (card.contains(e.target)) return;
+    close();
+    closingPress = true;
+    // Until that press is over. Heard on the way down to the canvas, and forgotten only after the
+    // canvas has heard it too: its `floor-click` comes in between.
+    const over = new AbortController();
+    const forget = () => { over.abort(); setTimeout(() => { closingPress = false; }, 0); };
+    for (const end of ["pointerup", "pointercancel"]) addEventListener(end, forget, { capture: true, signal: over.signal });
+  }, { signal: life.signal, capture: true });
   addEventListener("resize", close, { signal: life.signal });
 
   input.focus();
