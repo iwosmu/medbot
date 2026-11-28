@@ -1,0 +1,59 @@
+/* The panel's design tokens (docs/panel/CONTRACTS.md §6). White and green,
+   quiet, light only. The names are fixed: the menu, the scene and the robot
+   read them. The values are the menu package's to tune.
+
+   Green means the brand and "fine". It is never the colour of an incident.
+
+   Contrast (WCAG, against --surface #FFFFFF / --surface-2 #F5F5F7):
+     --text           16.8 / 15.5     any text
+     --text-2          6.4 /  5.8     second-rank text
+     --text-3          5.2 /  4.8     the quietest text that is still text
+     --accent-strong   5.4 /  5.0     green text, and white text on it: 5.4
+     --bad-strong      5.9 /  5.4     red text, and white text on it: 5.9
+   --accent, --warn, --bad and the six type colours are for fills, never
+   for text: each is at least 3 : 1 against white, so a white glyph on it
+   and its dot on the page can both be read. */
+
+:root {
+  --surface: #FFFFFF;
+  --surface-2: #F5F5F7;
+  --stage: #FAFAFA;
+  --line: #E3E3E8;
+
+  --text: #1D1D1F;
+  --text-2: #5F5F64;   /* was #6E6E73: 4.7 on --surface-2 was too close to the limit */
+  --text-3: #6C6C71;   /* was #A1A1A6: 2.6 on white, not text */
+
+  --accent: #1E9E52;
+  --accent-strong: #157A3E;
+  --accent-soft: #E6F5EC;
+
+  /* One for each incident type: an access_point pin reads --access-point. */
+  --fire: #FF453A;
+  --casualty: #E07800; /* was #FF9F0A: 2.1 on white, a white glyph on it could not be read */
+  --hazard: #BF5AF2;
+  --blocked: #8E8E93;
+  --access-point: #0A84FF;
+  --note: #1D1D1F;
+
+  --warn: #E07800;     /* was #FF9F0A, for the same reason */
+  --bad: #FF453A;
+  --bad-strong: #C0271D; /* new: red as text ("Delete") */
+
+  --radius: 14px;
+  --radius-s: 8px;
+  --space: 8px; /* sizes are steps of it: calc(var(--space) * 2) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --menu-width: 320px;
+
+  --font: -apple-system, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --shadow: 0 1px 2px rgb(0 0 0 / .04), 0 8px 24px rgb(0 0 0 / .06);
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --fast: 160ms;
+  --slow: 420ms;
+}

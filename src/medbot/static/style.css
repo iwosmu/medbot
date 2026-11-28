@@ -2,6 +2,7 @@
   color-scheme: dark;
   --bg: #111315; --panel: #1a1d20; --line: #2a2f34; --text: #e6e8ea; --muted: #8b939b;
   --ok: #3fb68b; --bad: #e5534b; --held: #3a7bd5;
+  --map-wall: #e6e8ea; --map-floor: #454d55; --map-unseen: #1a1d20; --warn: #e8a838;
   font: 15px/1.4 system-ui, -apple-system, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -15,12 +16,61 @@ h1 { font-size: 18px; margin: 0 6px 0 0; }
 
 main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; padding: 16px; }
 @media (max-width: 800px) { main { grid-template-columns: 1fr; padding: 10px; } }
+/* With a map (medbot --map): it goes under the controls, in a wider right column, and the
+   camera keeps its place. STOP stays where it is, also on a phone. The map takes the height
+   that is left in the window, so the camera, STOP and the map are in view together. */
+@media (min-width: 801px) {
+  main.has-map { grid-template-columns: minmax(0, 1fr) clamp(320px, 30vw, 440px); grid-template-rows: auto 1fr; }
+  main.has-map .view { grid-row: 1 / span 2; }
+  main.has-map .controls, main.has-map .map { grid-column: 2; }
+  main.has-map .plan { max-height: max(240px, 100vh - 560px); }
+  main.has-pose .plan { max-height: max(240px, 100vh - 640px); }
+}
 
 .preview { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
 .preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .preview.playing .note { display: none; }
 .note { color: var(--muted); padding: 0 16px; text-align: center; }
 .facts { font: 12px ui-monospace, monospace; margin: 8px 2px; min-height: 1.4em; }
+
+.plan { aspect-ratio: var(--map-shape); width: 100%; max-height: 80vh; container-type: size; background: var(--map-unseen); border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
+.sheet { position: relative; width: min(100cqw, 100cqh * var(--map-ratio)); aspect-ratio: var(--map-ratio); }
+.sheet canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+.scale { position: absolute; left: 10px; bottom: 10px; height: 6px; box-sizing: content-box; border: solid var(--text); border-width: 0 1px 1px; pointer-events: none; }
+.scale::after { content: attr(data-label); position: absolute; left: 0; bottom: 8px; font: 11px ui-monospace, monospace; color: var(--text); white-space: nowrap; text-shadow: 0 0 3px var(--map-unseen), 0 0 3px var(--map-unseen); }
+.key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 2px; font-size: 12px; color: var(--muted); }
+.key i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 1px solid var(--line); border-radius: 2px; }
+.key .wall { background: var(--map-wall); } .key .floor { background: var(--map-floor); } .key .unseen { background: var(--map-unseen); }
+.key .phone { background: var(--ok); border-color: var(--bg); border-radius: 50%; }
+
+/* The phone's position on the map (medbot --phone-pose). The marker is solid green when the
+   phone tracks well, a hollow amber shape when tracking is limited, and a hollow grey dashed
+   shape when the position is old: told apart by shape as well as by colour. */
+.marks[hidden], .marker[hidden] { display: none; }  /* the browser's own rule for "hidden" does not reach SVG */
+.marks { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.marks path { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
+#pose-trail { stroke: var(--ok); stroke-width: 2; opacity: .75; }
+#pose-front { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 3; stroke-linecap: butt; }
+.marker { position: absolute; left: 0; top: 0; width: 24px; height: 24px; margin: -12px 0 0 -12px; overflow: visible; pointer-events: none; }
+.marker .halo { fill: var(--bg); stroke: var(--bg); stroke-width: 5; stroke-linejoin: round; }
+.marker .body { fill: var(--ok); stroke: var(--ok); stroke-width: 1.5; stroke-linejoin: round; }
+.marker.limited .body { fill: var(--bg); stroke: var(--warn); stroke-width: 2.5; }
+.marker.stale .body { fill: var(--bg); stroke: var(--text); stroke-width: 2; stroke-dasharray: 3 3; }
+.marker.placing .body { fill: var(--held); stroke: var(--text); }
+.sheet.placing { cursor: crosshair; touch-action: none; }
+.where[hidden] { display: none; }
+.where { display: flex; flex-direction: column; gap: 8px; margin: 10px 2px 12px; }
+.where .said { font-size: 14px; padding-left: 18px; position: relative; }
+.where .said::before { content: ""; position: absolute; left: 1px; top: .45em; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--muted); }
+.where .said.ok::before { background: var(--ok); border-color: var(--ok); }
+.where .said.limited { color: var(--warn); } .where .said.limited::before { border-color: var(--warn); }
+.where .said.stale::before { border-style: dashed; border-width: 1.5px; }
+.where .said.ask::before { background: var(--held); border-color: var(--held); }
+.where .said.error::before { border-color: var(--bad); }
+.where .row { display: flex; flex-wrap: wrap; gap: 8px; }
+button.small { padding: 8px 12px; font-size: 13px; }
+button.small.wanted { background: var(--held); border-color: var(--held); }
+.where button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 .controls { display: flex; flex-direction: column; gap: 12px; }
 button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; cursor: pointer;
@@ -34,7 +84,8 @@ button.held kbd, button.stop kbd { color: inherit; border-color: currentColor; }
 .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .pad button { min-height: 64px; }
 .speed { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; }
-.speed output { font: 12px ui-monospace, monospace; min-width: 7ch; text-align: right; }
+.speed input { min-width: 0; }
+.speed output { font: 12px ui-monospace, monospace; min-width: 10ch; text-align: right; white-space: nowrap; }
 .said { min-height: 1.4em; margin: 0; }
 .said.error { color: var(--bad); }
 .hint { font-size: 13px; margin: 0; }

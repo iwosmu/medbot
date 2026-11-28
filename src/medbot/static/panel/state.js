@@ -1,0 +1,48 @@
+// The panel's store: one object, and events that say which part of it changed.
+// docs/panel/CONTRACTS.md §6 fixes the names. Only api.js writes to `state`;
+// the menu, the scene and the robot read it and listen.
+//
+// After a part changed, an event with that part's name goes out:
+//   map cloud twin path incidents types events wifi selected layers online
+// The others carry what happened, as their data:
+//   floor-click {x, y}                    scene: a click on the floor, not a drag, not on a pin
+//   pin-click   {id}                      scene
+//   tag-drag    {type, clientX, clientY, phase: "start" | "move" | "end" | "cancel"}   menu
+//   tag-drop    {type, x, y, clientX, clientY}   scene: a chip let go over the floor
+//   pin-move    {id, x, y}                scene: a pin dragged to a new place
+//   rejected    the twin's "rejected" message      api
+//   stopped     the twin's "stopped" message       api
+//   fly-to      {x, y}                    menu: turn the camera to this place
+//   say         {text, kind: "info" | "warn"}      anyone: one line for the operator
+
+export const state = {
+  map: null,          // /api/map's "map" or null
+  cloud: null,        // /api/map/cloud's "cloud" or null
+  twin: null,         // the last "state" message
+  robot: null,        // "hello".robot
+  path: null,         // the last "path" message, null after a stop or arrival
+  incidents: [],      // sorted by created_at
+  types: [],          // /api/incident-types
+  events: [],         // the mission log, oldest first
+  wifi: null,         // /api/wifi's "wifi"
+  selected: null,     // an incident id
+  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true },
+  online: false,      // /ws/twin is open
+};
+
+const listeners = new Map(); // name -> Set of functions
+
+// Returns a function that removes the listener.
+export function on(name, fn) {
+  if (!listeners.has(name)) listeners.set(name, new Set());
+  listeners.get(name).add(fn);
+  return () => listeners.get(name).delete(fn);
+}
+
+export function emit(name, data) {
+  // A copy: a listener may remove itself while it runs. One that throws must
+  // not keep the others from hearing it, so its error goes to the console.
+  for (const fn of [...(listeners.get(name) || [])]) {
+    try { fn(data); } catch (e) { console.error("panel: a listener of '" + name + "' failed", e); }
+  }
+}

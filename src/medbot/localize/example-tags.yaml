@@ -1,0 +1,19 @@
+# An example tag map for medbot.localize. Real ones show a real place: keep them out of git (out/).
+#
+# One entry per printed tag. The positions are on the floor map, in its metres:
+# x to the right of the map picture, y up the picture.
+#   id       the number under the printed tag
+#   x, y     the tag's centre on the floor map
+#   height   the tag's centre above the floor
+#   facing   degrees on the map, the way the printed side looks: 0 looks along +x
+#            (to the right of the picture), 90 along +y (up the picture), 180 along -x
+#   size     one side of the black square, in metres. Measure the print.
+# size and height at the top are for every tag that does not set its own.
+family: tag36h11
+map: maps/scan-13-19-42.yaml
+size: 0.16
+height: 0.35
+tags:
+  - {id: 0, x: 2.00, y: 0.00, facing: 180, note: end of the corridor}
+  - {id: 1, x: 0.00, y: 1.50, facing: -90, note: left wall by the door}
+  - {id: 2, x: -1.20, y: -1.50, facing: 90, size: 0.12, height: 0.40}

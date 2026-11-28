@@ -15,14 +15,42 @@ The [partner integration guide](SIDE_CHALLENGES.md) defines station control, med
 
 ## 1. The demo we are building toward
 
+### The scenario (added 2026-11-28)
+
+The building we work in: a room or a corridor here, so we can show it and
+record the demo on the spot. There is smoke. The robot is off; its control
+hangs on the wall. A person who happens to be there takes the control and
+drives the robot (#8). The robot gathers information and sends it to a
+database (#12). An operator sits at the other end and sees that
+information. At any moment the operator can log in with 2FA (#3) and take
+control of the robot. The 2FA is a specific side-quest product (#12).
+
+So there are two kinds of driver: a passer-by with a limited control, and an
+operator with 2FA who can take over. And two ways to move: teleop, which is
+the main one, and walking without a person (#7, #11) for when it is needed,
+first of all when the link is lost.
+
+When the link is lost, the robot must not "die" in the dead spot. It walks
+back the way it came until the link returns (#11). Then it asks the person:
+look for connection in a direction you choose and come back after X s if
+there is none, or stay in teleop.
+
+The side-quest technologies each do a real job in this: Gradium, Gemini,
+Aikido, ClickHouse (#12).
+
+### The steps
+
 1. Before the mission, an operator logs in with 2FA (#3).
 2. The space is mapped with an iPhone LiDAR scan (#1). The map is on the medbot page.
 3. The operator walks the robot in by teleop, or sends it to a point on the map (#7).
+   An iPhone fixed to the robot tells medbot where the robot is (section 3a).
 4. The robot finds a person in its camera or the phone's camera (#5).
 5. The robot talks to the person: a short rescue interview by voice (#6).
 6. A model assesses the person's state from image/video and the interview (#5).
 7. The medical operator sees the map, the person's position, the assessment and the transcript.
 8. If the wifi link drops at any moment, the robot stops by itself (#2).
+   Then it walks back to where the link worked and asks the person what to do (#11).
+9. Everything the robot gathers is in one database, and the operator's screen reads from it (#12).
 
 ## 2. Where we are (2026-11-28)
 
@@ -33,47 +61,110 @@ The [partner integration guide](SIDE_CHALLENGES.md) defines station control, med
 | Laptop-side stops (key release, focus loss, tab close, 300 ms dead-man, Ctrl-C) | built, tested | `tests/`, browser runs against `scripts/fake-robot.py` |
 | Refuse to send off the robot's network | built, tested | `tests/test_lite3.py` |
 | Watchdog on the robot's computer (#2) | built, tested on the laptop; **not installed on the robot** | `onboard/`, `kill -9` test in `tests/test_watchdog.py` |
-| LiDAR scan (#1) | first scan made with the iPhone; not yet processed | ask the user where the file is |
-| Everything else | not started | the issues below |
+| LiDAR map (#1) | **built; first real scan mapped and on the page** | `scripts/scan-to-map.py` on the 21.7 M point scan: 25 × 23 m, 211 m² of floor; seen on the page in Chrome and WebKit against the stand-in robot, 2026-11-28. Left/right not yet checked against the real space. No robot position on the map. The scan is a release asset (`scan-2026-11-28`) |
+| Speed slider (#9) | **fixed on the bench**, on `main` | In a real browser the speed that arrives follows the slider. The range is now 0.06 to 0.60 m/s (was 0.06 to 0.30). Not tried on Cerber |
+| Walking by itself (#7) | **bench part built** (`src/medbot/nav/`, `src/medbot/localize/`, `docs/autonomy.md`, `docs/localisation.md`) | On the real scan's map the stand-in robot walks a 16.3 m route in 54 s and ends 0.11 m from the goal with clean odometry, and 0.62 m off with a phone-like drift. With a made-up larger drift (3 %, 1.5° per metre) it says "arrived" 3 m off and through a wall: position is the limit, not planning. Printed tags bring a simulated 1.20 m error down to 0.10 m with a calibrated camera. A teleop command, STOP, lost reports, lost phone tracking and an obstacle ahead each end the walk. All of it against the stand-in: **no datagram from Cerber or from a real phone was seen, and every decoder is unverified.** The phone's position is on the map on the page (`--phone-pose`), seen against a stand-in phone only. No "click a point" on the page yet |
+| iPhone app (`phone/`, #7) | **runs on the real iPhone**, on the branch `iwosmu/phone-app`, not merged | Seen 2026-11-28, phone carried by hand: pose at 30 a second and the camera at 15 pictures a second over Tailscale (147 m walk, 4 poses lost, back 0.36 m from the start); a room scan (1.1 M points) exported and made into a map; the place saved and found again after a restart, position within about 0.15 m; medbot's answer read by the app; every pose sent to two laptop addresses at once. A Tailscale route change cost 5.5 s of poses on one route, which is why two routes are used. Not tried: the phone on the walking robot, a scan of the whole floor, the robot's own wifi |
+| The phone places itself on the map (#7) | **works with the real phone**, on `main` | `scripts/scan-to-map.py` writes `medbot_place` from our app's scan; the page showed "placed by itself from the saved place" with no click, before and after a restart of the app. The walker does not use this position yet (in work) |
+| Security pass (#12, Aikido) | **done on the bench** | `docs/security.md`: Aikido's 4 findings and the scanners' fixed; 0 HIGH/MEDIUM in pip-audit, osv-scanner, semgrep, bandit, gitleaks; the watchdog's timeout no longer held by pings; CI workflow added. Open: vendor credentials and UDP 43893 on the robot; no authentication on our UDP |
+| Find and assess a person (#5) | **bench module built** (`assess/`) | Seen running on the laptop on open test video: finds people (RT-DETRv2, 64 ms a frame), assesses the person and writes a report with the source images. Two model providers behind one interface: **Gemini** (`gemini-4-hydrogen`, the default for the demo: pictures of the person go to Google and the laptop needs internet next to the robot's wifi) and a local model (Qwen3.5 9B, no network). On six staged cases both matched 36 of 36 findings, at 14 s per assessment on average for each; six cases cannot rank models. 99 tests. Not tried: the robot's camera, Polish, Vertex AI. Not on the page |
+| Login (#3), interview (#6), walk back (#11), side quests (#12) | with teammates | their issues |
+| Rescuer talks (#4), passer-by control (#8) | not started | the issues below |
 
-Robot facts: on its wifi the robot is `192.168.2.1`. Camera
-`rtsp://192.168.2.1:8554/test`. Commands are UDP to port 43893 (format in
-`src/medbot/lite3.py`). The motion controller is `192.168.1.120` on the
-robot's internal network. The robot's wifi has no internet: the laptop
-switches networks to push code.
+Robot facts (read from Cerber over SSH, 2026-11-28; the full list is in
+issue #10): on its wifi the robot is `192.168.2.1`. That machine is the
+motion computer itself: a Rockchip RK3588 board, 4 GB memory, Ubuntu 20.04,
+Python 3.8, systemd, no PyTorch, no ROS. The vendor's controller runs on it
+and listens on UDP 43893 (format in `src/medbot/lite3.py`), so commands go
+straight in. Camera `rtsp://192.168.2.1:8554/test`, served by a MediaMTX on
+the robot. A second computer, an NVIDIA Jetson of unknown model, is at
+`192.168.5.100` on the robot's internal cable; we have no login for it, and
+the robot's own reports go there. `192.168.1.120` from the vendor's
+documents does not exist on this robot. The robot's wifi has no internet:
+the laptop needs a second link (a phone hotspot works) or switches networks.
 
 ## 3. The work
 
 | # | Work | Must-have | Needs the real robot | Can start now |
 |---|---|---|---|---|
-| [#1](https://github.com/iwosmu/medbot/issues/1) | iPhone LiDAR map → 2D floor map on the page | yes (**first**) | no | yes: the scan exists |
-| [#2](https://github.com/iwosmu/medbot/issues/2) | Robot stops by itself when the link is lost | yes (safety) | yes, to install and test | the silence test, then install |
-| [#3](https://github.com/iwosmu/medbot/issues/3) | 2FA login before a mission | yes | only to change the robot's own credentials | yes |
+| [#1](https://github.com/iwosmu/medbot/issues/1) | iPhone LiDAR map → 2D floor map on the page | yes | no | **done on the bench**, on `main`. Left: check left/right against the real space; a better scan. Owners: `iwosmu`, `Bukareszt` |
+| [#2](https://github.com/iwosmu/medbot/issues/2) | Robot stops by itself when the link is lost | yes (safety) | yes, to install and test | the silence test, then install. Owner: `Pewciu6` |
+| [#3](https://github.com/iwosmu/medbot/issues/3) | 2FA login before a mission | yes | only to change the robot's own credentials | yes. Owner: `Kimoworwa` |
 | [#4](https://github.com/iwosmu/medbot/issues/4) | Talk to rescuers | yes | no | yes (people, not code) |
-| [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | yes: model and phone stream on the bench |
-| [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradium speech API) | yes | no | yes |
-| [#7](https://github.com/iwosmu/medbot/issues/7) | Autonomous walking next to teleop | no | yes | after #1 and #2 |
-| [#8](https://github.com/iwosmu/medbot/issues/8) | Emergency mode for passers-by (CITO) | no, decide first | no | decide with #4 |
-| [#9](https://github.com/iwosmu/medbot/issues/9) | Speed slider barely changes speed | bug | yes | the fake-robot check, yes |
+| [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | **bench module done** (`assess/`), Gemini included (#12). Left: the phone's camera from our app as its input (#7), the result on the page, the join with #6's transcript. Owner: `iwosmu` |
+| [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradium speech API) | yes | no | yes. Owner: `iwowojtakajtis` |
+| [#7](https://github.com/iwosmu/medbot/issues/7) | Autonomous walking next to teleop, with the iPhone as the robot's eyes | **the main effort now** (2026-11-28) | yes, to test | in work on the bench: section 3a. Owner: `iwosmu` (workers) |
+| [#8](https://github.com/iwosmu/medbot/issues/8) | Emergency mode for passers-by (CITO) | it is the scenario now (section 1); check it with #4 | no | the limits of the passer-by's control, yes |
+| [#9](https://github.com/iwosmu/medbot/issues/9) | Speed slider barely changes speed | bug | yes, for the last check | **bench part done**, on `main`. Left: the on-robot check. Owner: `iwosmu` |
+| [#11](https://github.com/iwosmu/medbot/issues/11) | Robot walks back into coverage when the link is lost, then asks the person | to decide | yes, to test | on the laptop with the fake robot, yes. Owner: `Pewciu6` |
+| [#12](https://github.com/iwosmu/medbot/issues/12) | Side quests: Gradium, Gemini, Aikido, ClickHouse; the mission database | yes (side quests) | no | yes. Owner: `Kimoworwa` |
 
 ### Order
 
-- **Now, in parallel:** #1 (map from the scan), #2 (silence test and
-  watchdog install, with a person at the robot), #4 (book the rescuer
-  conversations), #6 (interview prototype on a laptop).
-- **Next:** #5 (needs #6's transcript and #1's map for the person's position),
-  #3, #9.
-- **Then:** #7 (needs #1 and #2 installed), decide #8 (needs #4).
+- **Done on the bench:** #1 (map), #9 (slider).
+- **Now, in parallel:** #7 (the iPhone app first, then walking on the bench),
+  #5, #2 (silence test and watchdog install, with a person at the robot),
+  #3, #6, #11 on the laptop, #12, #4 (book the rescuer conversations).
+- **Next, one prepared session at the robot** (on a stand, a person at the
+  pad): the silence test and the watchdog by hand (#2); the slider check
+  (#9); the phone fixed to the robot and driven by hand along a measured
+  line (#7); one captured report from the controller (#7).
+- **Then:** #7 and #11 on the robot (both need #2 installed), #8 (the
+  passer-by's control; check with #4).
 
 ### Split for parallel workers
 
-Bench work, no robot needed, one worker each: #1 map pipeline (`scripts/`,
-page view of the map), #6 interview app, #5 assessment model and phone
-stream, #3 login in medbot. Each has its own files; the shared file is the
-medbot page (`src/medbot/static/`): one owner at a time for it.
+Bench work, no robot needed. Workers of this checkout's coordinator, each
+in its own directory: the iPhone app (`phone/`), walking (`src/medbot/nav/`,
+`onboard/medbot_reports.py`), tag fixes and fusion (`src/medbot/localize/`),
+assessment (`assess/`). Teammates, on their own branches: #6 interview app
+(`iwowojtakajtis`), #3 login in medbot and #12 (`Kimoworwa`), #2 and #11
+(`Pewciu6`). Shared files, one owner at a time: the medbot page
+(`src/medbot/static/`, `app.py`) and `onboard/medbot_watchdog.py`. The map
+(#1) is merged; #3 and the robot's position on the map (#7) both need the
+page next, so agree the order with `Kimoworwa`.
+
+Also bench work: #11 in `onboard/` against the fake robot, #12 the database
+and the operator's screen.
 
 Robot work goes through one person at the robot, never a worker alone: #2
-install and tests, #9 on-robot check, #7.
+install and tests, #9 on-robot check, #7, #11 on-robot tests.
+
+## 3a. Walking by itself: the iPhone is the robot's eyes (decided 2026-11-28)
+
+The robot has no lidar, and its second computer (a Jetson) cannot be
+logged in to. So the Jetson is not used. Do not reflash it: that wipes the
+vendor's software on it.
+
+- **Position.** An iPhone 16 Pro Max is fixed to the robot: rigid,
+  landscape, looking forward. Our own app (`phone/`) tracks it with ARKit
+  and sends its pose to the laptop 30 times a second (UDP, "medbot phone
+  pose v1", written out in `phone/README.md`).
+- **Next in the app, in this order:** the distance to the nearest thing
+  ahead from the phone's LiDAR; the same frame after a restart (a saved
+  ARKit world map); the scan for the floor map made in our app, so map and
+  position share one frame; the phone's camera on the medbot page (#5);
+  voice (#6).
+- **Second source.** The controller's own reports (leg odometry, IMU). They
+  go to the Jetson today. A relay on the motion computer
+  (`onboard/medbot_reports.py`) copies them to the laptop. It needs one line
+  changed in the controller's `network.toml`: the user's go-ahead and a
+  person at the robot.
+- **Drift.** Printed tags at known places, seen by the robot's camera,
+  correct the position (`src/medbot/localize/`).
+- **Last resort.** A guess from the commands sent, for 2 m at most.
+- **Compute.** The planner, the follower and the models run on the laptop.
+  Commands go from the laptop to the motion computer, as in teleop.
+- **The follower's limits.** 0.3 m/s at most, whatever the slider says. It
+  stops when the position is stale or jumps, and when the phone sees
+  something closer than 0.5 m. Any key, STOP, a closed tab or a lost link
+  ends the walk, and it does not start again by itself.
+- **Not known.** Whether ARKit holds its position on a walking, shaking
+  Lite3. Nobody has measured it. The first robot test is the phone on the
+  robot, driven by hand along a measured line.
+- **#11 and #7.** #11 walks back by time, on the robot, with no link. #7
+  walks to a point by position, from the laptop, with a link. Both move the
+  robot with nobody holding a key: one set of limits for both.
 
 ## 4. Rules for anyone who touches the robot
 
@@ -84,6 +175,9 @@ install and tests, #9 on-robot check, #7.
 - Stand/sit is a toggle and nobody can see the posture in software. Look at
   the robot before sending it. Never repeat it automatically.
 - Switching the vendor's app to manual mode takes the robot back.
+- The walk back in #11 is the first time the robot moves with nobody holding
+  a key. It is short (at most 10 s), slow, and any command from the person
+  ends it. It is tested on the stand first, like everything else.
 - Do not change the vendor's services on the robot. Install nothing on it
   without the user's go-ahead.
 - The robot's wifi and SSH still use credentials we did not set (#3). Do not
@@ -99,12 +193,22 @@ install and tests, #9 on-robot check, #7.
 - Say what was seen on the real robot and what only on the stand-in. They
   are different claims.
 - Update the README and this file with each change in behaviour.
+- The security workflow must pass before a merge. Do not add an ignore or a `# nosec`
+  without a reason a reviewer can check (`docs/security.md`).
 
 ## 6. Open questions
 
 - What does the robot do when commands just stop? (#2, `scripts/silence-test.py`)
-- Which machine is `192.168.2.1`, and how does port 43893 reach the controller? (#2)
+- ~~Which machine is `192.168.2.1`, and how does port 43893 reach the controller?~~ Answered 2026-11-28: it is the motion computer, the controller listens there. New: the controller listens on every interface, so the wifi can go around the watchdog. (#2)
+- ~~Which Jetson is the second computer (`192.168.5.100`), and what is its login?~~ Decided 2026-11-28: we do not need it (section 3a). The logins we tried were refused.
+- Does ARKit on a phone fixed to the walking robot hold its position? (#7)
+- Do two clients on the robot's wifi reach each other (the phone and the laptop)? (#7)
+- Is a speaker or a microphone connected to the robot's sound card? (#6)
 - Does medbot's hold-to-walk, which switches auto/manual mode on every key press, upset the robot? (#9)
-- Validate the paired volunteer station and two remote verification gates with rescuers (#3, #8, #4).
-- How do we put the robot's own position on the map? (#1, #7)
+- 2FA or open emergency mode? Both, as of 2026-11-28: a passer-by drives with a limited control, an operator takes over with 2FA (section 1). Still ask the rescuers in #4, with the paired volunteer station and the two remote verification gates of [the partner guide](SIDE_CHALLENGES.md). (#3, #8)
+- The operator sits somewhere else. medbot listens on 127.0.0.1 only today. How does the operator reach the robot and the database? (#3, #12)
+- What is the control on the wall: a phone, a tablet, a pad? What may a passer-by do with it, and what not? (#8)
+- Does a replay backwards really bring the Lite3 back the way it came? (#11)
+- Where does ClickHouse run, when the robot's wifi has no internet? (#12)
+- ~~How do we put the robot's own position on the map?~~ Decided 2026-11-28: section 3a. In work on the bench, none of it tried on the robot. (#7)
 - Whiteboard words we could not read: "Migi" (#5), the GPS incident note (#8).

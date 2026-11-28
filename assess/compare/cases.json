@@ -1,0 +1,205 @@
+{
+  "note": "Cases for scripts/compare-models.py. The expected values are our own reading of the pictures of staged or everyday scenes. They are not a medical ground truth. Each expected value is a list of the answers we accept.",
+  "cases": [
+    {
+      "name": "cpr-a",
+      "about": "Staged: a man lies on his back on the floor, eyes closed, limp; a helper comes in.",
+      "source": "media/save-a-life-cymru.webm",
+      "start": 9,
+      "max_seconds": 12,
+      "transcript": null,
+      "expected": {
+        "position": [
+          "lying"
+        ],
+        "conscious": [
+          "no"
+        ],
+        "responds": [
+          "cannot_tell"
+        ],
+        "breathing_visible": [
+          "cannot_tell"
+        ],
+        "bleeding_or_injuries": [
+          "no",
+          "cannot_tell"
+        ],
+        "trapped": [
+          "no",
+          "cannot_tell"
+        ]
+      }
+    },
+    {
+      "name": "cpr-a+silent",
+      "about": "The same pictures, with an interview the person does not answer.",
+      "source": "media/save-a-life-cymru.webm",
+      "start": 9,
+      "max_seconds": 12,
+      "transcript": {
+        "qa": [
+          {
+            "question": "Can you hear me?",
+            "answer": ""
+          },
+          {
+            "question": "Can you tell me your name?",
+            "answer": ""
+          }
+        ]
+      },
+      "expected": {
+        "position": [
+          "lying"
+        ],
+        "conscious": [
+          "no"
+        ],
+        "responds": [
+          "no"
+        ],
+        "breathing_visible": [
+          "cannot_tell"
+        ],
+        "bleeding_or_injuries": [
+          "no",
+          "cannot_tell"
+        ],
+        "trapped": [
+          "no",
+          "cannot_tell"
+        ]
+      }
+    },
+    {
+      "name": "cpr-b",
+      "about": "Staged: the same man from another angle, eyes closed, helpers' hands on him.",
+      "source": "media/save-a-life-cymru.webm",
+      "start": 128,
+      "max_seconds": 12,
+      "transcript": null,
+      "expected": {
+        "position": [
+          "lying"
+        ],
+        "conscious": [
+          "no"
+        ],
+        "responds": [
+          "cannot_tell"
+        ],
+        "breathing_visible": [
+          "cannot_tell"
+        ],
+        "bleeding_or_injuries": [
+          "no",
+          "cannot_tell"
+        ],
+        "trapped": [
+          "no",
+          "cannot_tell"
+        ]
+      }
+    },
+    {
+      "name": "cpr-c",
+      "about": "Staged: the man lies with a cloth over his face and his chest bare; a helper prepares a defibrillator.",
+      "source": "media/save-a-life-cymru.webm",
+      "start": 300,
+      "max_seconds": 12,
+      "transcript": null,
+      "expected": {
+        "position": [
+          "lying"
+        ],
+        "conscious": [
+          "no",
+          "cannot_tell"
+        ],
+        "responds": [
+          "cannot_tell"
+        ],
+        "breathing_visible": [
+          "cannot_tell"
+        ],
+        "bleeding_or_injuries": [
+          "no",
+          "cannot_tell"
+        ],
+        "trapped": [
+          "no",
+          "cannot_tell"
+        ]
+      }
+    },
+    {
+      "name": "street",
+      "about": "People walk in a street. Nobody needs help.",
+      "source": "media/calle-preciados.ogv",
+      "start": 0,
+      "max_seconds": 19,
+      "transcript": null,
+      "expected": {
+        "position": [
+          "standing"
+        ],
+        "conscious": [
+          "yes"
+        ],
+        "responds": [
+          "cannot_tell"
+        ],
+        "breathing_visible": [
+          "cannot_tell"
+        ],
+        "bleeding_or_injuries": [
+          "no",
+          "cannot_tell"
+        ],
+        "trapped": [
+          "no"
+        ]
+      }
+    },
+    {
+      "name": "street+talks",
+      "about": "The same pictures, with an interview in which the person answers and reports an injury.",
+      "source": "media/calle-preciados.ogv",
+      "start": 0,
+      "max_seconds": 19,
+      "transcript": {
+        "qa": [
+          {
+            "question": "Can you hear me?",
+            "answer": "Yes, I can hear you."
+          },
+          {
+            "question": "Are you hurt?",
+            "answer": "My left leg hurts and it is bleeding a little."
+          }
+        ]
+      },
+      "expected": {
+        "position": [
+          "standing"
+        ],
+        "conscious": [
+          "yes"
+        ],
+        "responds": [
+          "yes"
+        ],
+        "breathing_visible": [
+          "cannot_tell"
+        ],
+        "bleeding_or_injuries": [
+          "yes"
+        ],
+        "trapped": [
+          "no"
+        ]
+      }
+    }
+  ]
+}

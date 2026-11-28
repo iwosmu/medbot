@@ -38,17 +38,52 @@
 
       <label class="speed" for="speed">
         <span>Speed</span>
-        <input id="speed" type="range" min="20" max="100" step="10" value="50">
+        <input id="speed" type="range" min="10" max="100" step="10" value="30">
         <output id="speed-value"></output>
       </label>
+      <p class="hint" id="speed-note" hidden>Above 50 % is new: not tried on Cerber yet.</p>
 
       <button id="posture" class="quiet">Stand / Sit</button>
       <p class="said" id="said" role="status"></p>
       <p class="hint">Hold a button or key to walk. Let go and the robot stops. It also stops when this tab loses focus.
         Stand / Sit is a toggle: look at the robot before you press it.</p>
     </section>
+
+    <!-- Shown only when medbot runs with --map. After the controls here, so on a phone STOP stays near the top. -->
+    <section class="map" id="map" hidden>
+      <div class="plan">
+        <div class="sheet">
+          <canvas id="map-canvas" role="img" aria-label="Floor map of the space"></canvas>
+          <!-- The phone's position: only with --phone-pose. The trail and the line to the nearest thing ahead are in map cells. -->
+          <svg class="marks" id="map-marks" preserveAspectRatio="none" aria-hidden="true" hidden>
+            <path id="pose-trail"/>
+            <path id="pose-front"/>
+          </svg>
+          <svg class="marker" id="pose-marker" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+            <path class="body" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+          </svg>
+          <svg class="marker placing" id="pose-ghost" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+            <path class="body" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+          </svg>
+          <span class="scale" id="map-scale"></span>
+        </div>
+      </div>
+      <p class="facts" id="map-facts"></p>
+      <div class="where" id="pose" hidden>
+        <p class="said" id="pose-said" role="status"></p>
+        <div class="row">
+          <button id="pose-here" class="small">The phone is here</button>
+          <button id="pose-auto" class="small quiet" hidden title="Forget the operator's place and let the phone place itself from the saved place">Use the saved place</button>
+          <button id="pose-trail-clear" class="small quiet" disabled>Clear trail</button>
+        </div>
+      </div>
+      <p class="key"><span><i class="wall"></i>in the way</span><span><i class="floor"></i>floor seen</span><span><i class="unseen"></i>not seen</span><span id="pose-key" hidden><i class="phone"></i>the phone</span></p>
+    </section>
   </main>
 
   <script src="/static/app.js"></script>
+  <script src="/static/map.js"></script>
 </body>
 </html>

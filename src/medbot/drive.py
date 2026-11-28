@@ -9,10 +9,13 @@ when the tab closes its socket and when the server shuts down.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 
 from .lite3 import Lite3Link
+
+log = logging.getLogger("medbot.drive")
 
 
 class Moving(Exception):
@@ -28,9 +31,15 @@ POSTURE_PAUSE_S = 8.0
 
 
 def _stick(v) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ValueError("not a number")
-    return max(-1.0, min(1.0, float(v)))
+    try:
+        f = float(v)
+    except OverflowError:  # an int of hundreds of digits
+        raise ValueError("not a number") from None
+    if not math.isfinite(f):
+        raise ValueError("not a number")
+    return max(-1.0, min(1.0, f))
 
 
 class Driver:
@@ -44,6 +53,55 @@ class Driver:
         self._last_cmd = 0.0
         self._posture_at: float | None = None
         self._task: asyncio.Task | None = None
+        self._auto: tuple[object, object] | None = None  # (token, on_cancel) of the autopilot that drives
+
+    @property
+    def auto(self) -> bool:
+        """An autopilot (nav.follower) drives now."""
+        return self._auto is not None
+
+    def engage(self, on_cancel) -> object | None:
+        """An autopilot asks to drive. It gets a token, or None while the robot moves or another one drives.
+
+        The autopilot is never the owner: the tab keeps its socket, and
+        anything teleop does ends the autopilot at once. `on_cancel(why)`
+        is called then, and the token is dead for good.
+        """
+        if self.moving or self._auto is not None:
+            return None
+        token = object()
+        self._auto = (token, on_cancel)
+        return token
+
+    def auto_command(self, token: object, vx, vy, yaw) -> bool:
+        """Sticks from the autopilot. Nothing is sent for a dead token."""
+        if self._auto is None or self._auto[0] is not token:
+            return False
+        self.link_ok = self.link.send(_stick(vx), _stick(vy), _stick(yaw))
+        self.applied = (_stick(vx), _stick(vy), _stick(yaw)) if self.link_ok else None
+        self._last_cmd = time.monotonic()  # so the dead-man covers the autopilot too
+        return self.link_ok
+
+    def release(self, token: object) -> bool:
+        """The autopilot is done: the normal stop goes out. Nothing happens for a dead token."""
+        if self._auto is None or self._auto[0] is not token:
+            return False
+        self._auto = None
+        self.applied = None
+        self.link_ok = self.link.stop()
+        return self.link_ok
+
+    def _cancel_auto(self, why: str) -> bool:
+        """Teleop wins. True when an autopilot was driving."""
+        if self._auto is None:
+            return False
+        _, on_cancel = self._auto
+        self._auto = None
+        try:
+            on_cancel(why)
+        except Exception:  # the autopilot's own trouble must never keep the stop from going out
+            log.exception("the autopilot's cancel callback failed (%s); the stop goes out anyway", why)
+        return True
 
     @property
     def moving(self) -> bool:
@@ -55,6 +113,7 @@ class Driver:
     async def close(self) -> None:
         if self._task is not None:
             self._task.cancel()
+        self._cancel_auto("medbot shuts down")
         if self.moving:
             self.stop()
         self.link.close()
@@ -68,6 +127,7 @@ class Driver:
     def leave(self, who: object) -> None:
         if self.owner is who:
             self.owner = None
+            self._cancel_auto("the driving tab closed")
             if self.moving:
                 self.stop()
 
@@ -75,9 +135,15 @@ class Driver:
         """Sticks from the tab that drives. All zero is a stop."""
         if who is not self.owner:
             return False
-        sticks = (_stick(vx), _stick(vy), _stick(yaw))
+        try:
+            sticks = (_stick(vx), _stick(vy), _stick(yaw))
+        except ValueError:
+            if self._cancel_auto("a command from the driving tab"):
+                self.stop()  # a broken command still takes over: the autopilot's speed must not stay in force
+            raise
+        was_auto = self._cancel_auto("a command from the driving tab")
         if sticks == (0.0, 0.0, 0.0):
-            if self.moving:
+            if self.moving or was_auto:
                 self.stop()
             return True
         self.link_ok = self.link.send(*sticks)
@@ -87,6 +153,7 @@ class Driver:
 
     def stop(self) -> bool:
         """Always sent, moving or not, by anyone."""
+        self._cancel_auto("stop")
         self.applied = None
         self.link_ok = self.link.stop()
         return self.link_ok
@@ -106,9 +173,13 @@ class Driver:
         next_ping = 0.0
         while True:
             await asyncio.sleep(self.tick_s)
-            now = time.monotonic()
-            if self.moving and now - self._last_cmd > self.deadman_s:
-                self.stop()
-            if self.link.relay and not self.moving and now >= next_ping:
-                next_ping = now + 0.5
-                self.link.ping()  # so the page shows whether the robot side answers
+            try:
+                now = time.monotonic()
+                if self.moving and now - self._last_cmd > self.deadman_s:
+                    self._cancel_auto("the dead-man: no command in time")
+                    self.stop()
+                if self.link.relay and not self.moving and now >= next_ping:
+                    next_ping = now + 0.5
+                    self.link.ping()  # so the page shows whether the robot side answers
+            except Exception:  # one bad tick must not end the dead-man for the rest of the run
+                log.exception("dead-man tick failed; it keeps watching")
