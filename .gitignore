@@ -11,3 +11,5 @@ scans/
 maps/
 *.ply
 *.pcd
+# medbot.localize: bench runs, printed sheets, real calibrations and tag maps
+out/

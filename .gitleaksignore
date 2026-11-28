@@ -1,0 +1,3 @@
+# One finding, checked by hand: a placeholder in a test, "test-key-0123456789", never a real key.
+# The line now reads "not-a-real-key"; the old commit stays in history (docs/security.md).
+1c15e4262c82bb84efc4918e307573606a3c2c79:assess/tests/test_gemini_provider.py:generic-api-key:33
