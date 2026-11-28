@@ -210,6 +210,14 @@ stand until step 5. Plan section 4 applies.
 
 ## The relay on the robot (needs the user's go-ahead and a person at the robot)
 
+**Read this first (2026-11-28).** The second computer, a Jetson, already
+publishes the same reports as ROS 2 topics: `/leg_odom2`
+(`nav_msgs/Odometry`, 79 Hz), `/imu/data` (158 Hz), `/joint_states`,
+`/us_publisher/ultrasound_distance`; Humble, domain 42, CycloneDDS. Reading
+them changes nothing on the robot. The relay below changes the vendor's
+configuration, so use it only if the topics are not enough. Not measured:
+the leg odometry while the robot walks.
+
 `onboard/medbot_reports.py` installs nothing by itself. The steps below
 change the vendor's configuration. Do not do them without the user's
 go-ahead. The file's place and the restart commands are from the vendor's
