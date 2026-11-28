@@ -187,8 +187,10 @@ All are behind the Host and Origin guard.
 
 With `--fleet` (the medic sign-in): `POST /api/lead/plan` and
 `/api/lead/do` need the robot's verification, as a walk does;
-`POST /api/lead/stop` needs none, as every stop. When the verification
-ends, `/ws/walk` closes, and the lead ends as with a page that closes.
+`POST /api/lead/stop` needs none, as every stop (`fleet.STOPS`). A stop
+on `/ws/walk` reaches the lead before any check. The page's verification
+goes into each leg and each turn, which check it on every tick; no new leg
+or turn starts once it has ended ("Robot verification expired").
 
 ## 7. The log
 

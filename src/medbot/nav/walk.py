@@ -358,7 +358,7 @@ class RealWalk:
         self._log("walk.started", {"id": p["id"], "length_m": p["length_m"], "checked_by_odometry": self.cross is not None})
         self.task = asyncio.create_task(self._run(p, verified))
 
-    def turn(self, heading: float, owner: object, limits: Limits | None = None) -> None:
+    def turn(self, heading: float, owner: object, limits: Limits | None = None, *, verified: Callable[[], bool] | None = None) -> None:
         """Turn on the spot to a heading (Lead to safety looks back along its path: lead/real.py). No plan: nothing
         moves the body. Every check of a start holds, as does every check while it turns (check(): the page that
         started it, the map, the depth reading, the odometry), and the follower's own (nav/follower.py Turner)."""
@@ -394,7 +394,7 @@ class RealWalk:
         self._front_at = self.clock()
         self.plan, self.state, self.result = plan, "walking", None
         self._log("walk.turn", {"id": plan["id"], "heading": round(heading, 3), "from": round(pose.yaw, 3)})
-        self.task = asyncio.create_task(self._run(plan))
+        self.task = asyncio.create_task(self._run(plan, verified))
 
     def stop(self, why: str, outcome: Outcome = Outcome.CANCELLED) -> bool:
         """End the walk now: the stop goes out at once, the follower ends with this reason. False when none runs."""
@@ -520,7 +520,8 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk, grant=None) -> None
 
     `grant` (the medic fleet, --fleet): the robot verification of a connection, or HTTPException. A walk ends
     with its stop when the verification changes or ends. Without it: Host and Origin only, as before. The stop
-    route never asks for it: a stop never waits for a sign-in.
+    route and a "stop" on the socket never ask for it: a stop never waits for a sign-in. GET /api/walk reads only:
+    with --fleet it needs the sign-in (the guard), not the verification, so the panel always knows a real walk.
     """
     app.state.walk = walk
 
@@ -529,8 +530,7 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk, grant=None) -> None
 
     @app.get("/api/walk")
     async def walk_state(request: Request) -> dict:
-        guard(request)
-        granted(request)
+        guard(request)  # read only: no verification, or the panel could not tell a real walk from the twin's
         return {"walk": walk.snapshot()}
 
     @app.post("/api/walk/plan")
@@ -606,12 +606,21 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk, grant=None) -> None
         try:
             while True:
                 raw = await ws.receive_json()
+                kind = raw.get("t") if isinstance(raw, dict) else None
+                if kind == "stop":  # first: a stop needs no verification and need not own the walk
+                    if walk.search is not None:
+                        walk.search.stop("Stop in the panel")
+                    if walk.lead is not None:
+                        walk.lead.stop("Stop in the panel")
+                    if not walk.stop("Stop in the panel"):
+                        walk.driver.stop()
                 if not verified():
                     break
                 walk.heard(ws)
                 if walk.lead is not None:
                     walk.lead.heard(ws)
-                kind = raw.get("t") if isinstance(raw, dict) else None
+                if kind == "stop":
+                    continue
                 if kind == "go":
                     try:
                         walk.start(raw.get("id"), ws, verified=verified if grant is not None else None)
@@ -619,21 +628,14 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk, grant=None) -> None
                         await ws.send_json({"t": "refused", "reason": str(e)})
                 elif kind == "search" and walk.search is not None:  # the confirm of a real search's plan (search/real.py)
                     try:
-                        walk.search.start(raw.get("id"), ws)
+                        walk.search.start(raw.get("id"), ws, verified=verified if grant is not None else None)
                     except Refused as e:
                         await ws.send_json({"t": "refused", "reason": str(e)})
                 elif kind == "lead" and walk.lead is not None:  # the confirm of a real lead's plan (lead/real.py)
                     try:
-                        walk.lead.start(raw.get("id"), ws)
+                        walk.lead.start(raw.get("id"), ws, verified=verified if grant is not None else None)
                     except Refused as e:
                         await ws.send_json({"t": "refused", "reason": str(e)})
-                elif kind == "stop":
-                    if walk.search is not None:
-                        walk.search.stop("Stop in the panel")
-                    if walk.lead is not None:
-                        walk.lead.stop("Stop in the panel")
-                    if not walk.stop("Stop in the panel"):
-                        walk.driver.stop()
                 elif kind != "ping":
                     await ws.send_json({"t": "refused", "reason": "invalid"})
         except (WebSocketDisconnect, ValueError, RuntimeError):

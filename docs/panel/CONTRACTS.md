@@ -326,11 +326,20 @@ export function setLayer(name, on)    export function select(id)    export funct
 export async function placeRobot(x, y, heading)    placeRobotFromPhone()   // the real robot's place on the map; nothing goes to the robot
 export async function planWalk(x, y)   forgetWalk()   // a real walk's plan (medbot --allow-walk); nothing moves
 export function goWalk(id)   stopWalk()               // starts that plan over /ws/walk, or stops the walk: the REAL robot moves
+export async function stopAll()                       // Stop and Space: the twin, the real walk, and POST /api/walk/stop (a stop to the REAL robot)
 ```
 
+Stop and Space call `stopAll` every time, in every mode: the twin's stop, the
+real walk's `stop` on `/ws/walk` when it is open, and `POST /api/walk/stop`.
+That route always sends the real robot a stop, with no walk too, and with
+`--fleet` it needs no sign-in (app's stop routes). So a stop never depends on
+what this page knows of a real walk, and the drive page's robot stops too: a
+stop too many costs nothing. It is the one thing the panel sends the robot
+outside a real walk; it can never make it move.
+
 With `--robot-odom` the model, the state block and a click on the floor are
-the real robot's, and Stop and the time scale are off (docs/position.md, "In
-the panel").
+the real robot's, and the time scale is off (docs/position.md, "In
+the panel"). Stop stays on: it sends the robot a stop.
 
 With `--allow-walk` too, a click on the floor plans a real walk and draws its
 path; "Walk here" starts it; Stop and Space stop it. api.js opens `/ws/walk`

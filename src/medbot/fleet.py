@@ -30,8 +30,17 @@ from .fleet_voice import mount_voice
 
 STATIC = Path(__file__).parent / "static"
 PRIMARY = "cerber"
-# The stop routes (medbot.app): they pass the sign-in, a stop never waits for one. Here so app and fleet share it.
-STOPS = frozenset({"/api/stop", "/api/walk/stop", "/api/search/stop", "/api/lead/stop"})
+# The stop routes (medbot.app, and the fleet's own stop of each real robot): they pass the sign-in, a stop never
+# waits for one. Here so app and fleet share it. A simulated robot's stop stays behind its verification.
+STOPS = frozenset(
+    {"/api/stop", "/api/walk/stop", "/api/search/stop", "/api/lead/stop"}
+    | {f"/api/fleet/{key}/stop" for key, site in SITES.items() if not site.simulated}
+)
+
+
+def is_stop(method: str, path: str) -> bool:
+    """A POST to a stop route. "/api/stop/" too: the router sends it on to /api/stop, so it must pass as well."""
+    return method == "POST" and (path.rstrip("/") or "/") in STOPS
 
 
 class BriefInput(BaseModel):
@@ -179,6 +188,7 @@ class Fleet:
             )
             while True:
                 if not self.auth.drive_valid(ws, robot_id, ticket):
+                    driver.leave(ws)  # the stop first, if it moves; then the page hears why
                     await ws.close(code=4403)
                     break
                 try:
@@ -186,7 +196,8 @@ class Fleet:
                 except TimeoutError:
                     continue
                 if not self.auth.drive_valid(ws, robot_id, ticket):
-                    # The verification ended: no command is taken. The finally below stops the robot if it moves.
+                    # The verification ended: no command is taken. The robot stops first if it moves, then the socket closes.
+                    driver.leave(ws)
                     await ws.close(code=4403)
                     break
                 try:
@@ -256,7 +267,7 @@ class Fleet:
                 or path.startswith("/api/auth/")
                 or (request.method == "POST" and path == POSE_PATH)
                 # A stop never waits for a sign-in: Host and Origin only, as without --fleet.
-                or (request.method == "POST" and path in STOPS)
+                or is_stop(request.method, path)
                 # The hub's agent doors carry their own scoped token (docs/ARCHITECTURE.md); the /hub page does not.
                 or path.startswith(("/api/v1/", "/mcp/")) or path in ("/api/v1", "/mcp")
             )
@@ -363,7 +374,13 @@ class Fleet:
 
         @app.post("/api/fleet/{robot_id}/stop")
         async def stop(robot_id: str, request: Request):
-            self.require_robot(request, robot_id)
+            if robot_id not in self.drivers:
+                raise HTTPException(404, "Unknown robot")
+            if not self.trusted(request.headers):
+                raise HTTPException(403, "wrong host or origin")
+            if not is_stop("POST", request.url.path):
+                self.require_robot(request, robot_id)  # a simulated robot: its verification, as before
+            # A real robot (STOPS): the stop goes out with no session and after the verification ended.
             ok = self.drivers[robot_id].stop()
             self.emit(robot_id, "stop_commanded")
             return JSONResponse({"sent": ok}, status_code=200 if ok else 503)

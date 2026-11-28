@@ -9,7 +9,9 @@ things must hold whatever is built on it later:
      tests/test_nav_walk.py holds that walk's rules);
   2. a whole session of twin commands sends the robot no datagram;
   3. the drive page (/) still drives with the panel open in another tab;
-  4. every route that changes anything refuses a wrong Origin, and a wrong Host.
+  4. every route that changes anything refuses a wrong Origin, and a wrong Host;
+  5. Stop and Space send the real robot a stop each time (POST /api/walk/stop), whatever the page
+     knows of a real walk: with --fleet that can be nothing while another tab walks the robot.
 
 The robot here is a UDP socket on this laptop, as scripts/fake-robot.py is.
 """
@@ -262,7 +264,8 @@ def test_the_drive_page_works_with_the_panel_open(made, robot):
                     time.sleep(0.01)
                 assert driver.moving and robot.heard() == walk
 
-                # The panel's Stop is the twin's: the twin stops, the robot hears nothing and walks on.
+                # The twin's stop message is the twin's: the twin stops, the robot hears nothing and walks on.
+                # (The panel's Stop button sends POST /api/walk/stop as well: test 5 below.)
                 panel.send_json({"t": "stop"})
                 assert until(panel, "stopped")["reason"] == "operator"
                 assert hub.twin.mode == "idle" and driver.moving and robot.heard() == []
@@ -333,3 +336,28 @@ def test_every_changing_route_refuses_a_wrong_origin(made, robot):
         assert client.patch(f"/api/incidents/{fire['id']}", json={"status": "confirmed"}, headers=own).json()["status"] == "confirmed"
         assert client.delete(f"/api/incidents/{fire['id']}", headers=own).status_code == 204
         assert robot.heard() == []
+
+
+# --- 5. Stop and Space ------------------------------------------------------------------------------
+
+
+def test_stop_and_space_send_the_robot_a_stop_each_time(made, robot):
+    """Not only the twin's stop, and not only when the page knows of a real walk (state.walk, isReal()).
+
+    With --fleet, /api/walk once needed the verification: a panel opened before it never learnt of the
+    real walk another tab started, and its Space went to the twin alone. Now each Stop sends all three.
+    """
+    with TestClient(made, base_url=BASE) as client:
+        loaded = everything_the_page_loads(client)
+        cerber = code_of(next(t for a, t in loaded.items() if a.endswith("/panel/menu/cerber.js")))
+        api = code_of(next(t for a, t in loaded.items() if a.endswith("/panel/api.js")))
+        stop_now = re.search(r"function stopNow\(\) \{(.*?)\n  \}", cerber, re.S).group(1)
+        assert stop_now.strip().startswith("api.stopAll();"), stop_now  # first, and with no condition before it
+        assert "isReal" not in stop_now and "return" not in stop_now, stop_now
+        assert not re.search(r"\bstop\.disabled\s*=", cerber)  # the button is never off
+        stop_all = re.search(r"async stopAll\(\) \{(.*?)\n    \},", api, re.S).group(1)
+        assert 'ask("POST", "/api/walk/stop")' in stop_all and "return" not in stop_all, stop_all
+        assert 'tell({ t: "stop" }' in stop_all and 'tellWalk({ t: "stop" })' in stop_all, stop_all
+        # The route sends the robot a stop with no walk under way: the same datagrams as the drive page's stop.
+        assert client.post("/api/walk/stop").status_code == 200
+        assert robot.heard() == ["vx=+0.000", "vy=+0.000", "yaw(-)=-0.000"] * 3 + ["MANUAL-MODE"]

@@ -86,6 +86,7 @@ class RealLead:
         self.asks: deque[str] = deque()
         self.looks = 0
         self._stops = 0
+        self._verified: Callable[[], bool] | None = None  # --fleet: the starting page's robot verification
 
     # --- what may happen now ------------------------------------------------------
 
@@ -181,7 +182,9 @@ class RealLead:
                                    "legs": len(plan.bounds), "x": round(x, 3), "y": round(y, 3), "heading": round(yaw, 3)})  # fmt: skip
         return self.snapshot()
 
-    def start(self, plan_id, owner: object) -> None:
+    def start(self, plan_id, owner: object, *, verified: Callable[[], bool] | None = None) -> None:
+        """`verified` (--fleet): the robot verification of the page that confirms. No leg and no turn starts once it
+        is false, and each one checks it on every tick too (nav/walk.py RealWalk._run)."""
         try:
             off = self.why_off()
             if off:
@@ -204,6 +207,7 @@ class RealLead:
             self._log("lead.refused", {"id": plan_id, "reason": str(e)})
             raise
         self.owner, self.owner_heard, self.halted, self.looks = owner, self.clock(), None, 0
+        self._verified = verified
         self.asks.clear()
         self.frames = self._frames_of()
         self.frames.start()
@@ -260,6 +264,8 @@ class RealLead:
         """Why the lead must end now, between and around the legs. None: go on."""
         if self.halted:
             return self.halted
+        if self._verified is not None and not self._verified():
+            return "Robot verification expired"
         if getattr(self.walk.driver, "stops", 0) != self._stops:
             return "a stop came (STOP, Space, the drive page, the dead-man or the watchdog)"
         if self.walk.driver.moving:
@@ -283,6 +289,10 @@ class RealLead:
             return m.choose(now, pose, what)
         except ValueError:
             return []
+
+    def _checked(self) -> dict:
+        """--fleet: the starting page's verification goes into each leg and turn (nothing without --fleet)."""
+        return {} if self._verified is None else {"verified": self._verified}
 
     def _own_stop(self, why: str) -> None:
         """Stop the leg or the turn under way, as the lead itself: the only stop that does not end it."""
@@ -342,7 +352,7 @@ class RealLead:
                     if why:  # a stop while the leg was planned
                         self.walk.forget_plan()
                         return self._end(why)
-                    self.walk.start(self.walk.plan["id"], self.owner, limits)
+                    self.walk.start(self.walk.plan["id"], self.owner, limits, **self._checked())
                     started = True
                     break
                 except Refused as e:
@@ -381,7 +391,7 @@ class RealLead:
             return self._end(why)
         limits = Limits(vx=0.0, vy=0.0, yaw=self.rules.turn_rad_s)
         try:
-            self.walk.turn(c.heading, self.owner, limits)
+            self.walk.turn(c.heading, self.owner, limits, **self._checked())
         except Refused as e:
             return m.turned(self.clock(), self._pose_or_last(), False, f"the turn was refused: {e}")
         answer = await self._while_moving(looking=False)
