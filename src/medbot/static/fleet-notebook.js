@@ -6,6 +6,7 @@ const sourceNames = {station_camera: "Station camera", local_recording: "Local r
 export function mountMissionNotebook({ read, post, encode, selectedImage }) {
   let robot = null, loaded = false, closed = false, rows = [], timer, sequence = 0;
   let scope, writing = null, attachment = null, interval = 120000;
+  let nativeStation = false, turns = [], turnRequest = 0;
   const status = (message) => { $("note-status").textContent = message; };
   const endpoint = () => "/api/fleet/" + encodeURIComponent(robot) + "/notes";
   const available = () => !!robot && loaded && !closed && !document.hidden;
@@ -17,6 +18,7 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
   }
   function paint() {
     $("notebook-inputs").disabled = !available();
+    $("note-call").hidden = !nativeStation || !available();
     $("note-save").disabled = !permitted() || !!writing;
     $("note-periodic").disabled = !permitted();
     const image = selectedImage();
@@ -44,8 +46,62 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
     writing = null;
     paint();
   }
+  function forgetTurns() {
+    ++turnRequest;
+    turns = [];
+    $("note-turn").replaceChildren();
+    $("note-turn-picker").hidden = true;
+    $("note-use-turn").disabled = true;
+  }
+  async function loadTurns() {
+    if (!nativeStation || !available()) return;
+    forgetTurns();
+    const request = turnRequest, signal = scope.signal;
+    try {
+      const snapshot = await read("/voice/operator/transcript", { signal });
+      if (signal.aborted || request !== turnRequest || !available()) return;
+      turns = (snapshot.turns || []).filter(turn => turn.final === true &&
+        ["scene", "medic"].includes(turn.channel) && typeof turn.text === "string" && turn.text.trim()).slice(-20);
+      if (!turns.length) {
+        status("No finalized turns in the latest station call. You can write a conversation outcome below.");
+        return;
+      }
+      const choose = el("option", "Select a turn");
+      choose.value = "";
+      $("note-turn").append(choose);
+      for (const [index, turn] of turns.entries()) {
+        const who = turn.channel === "scene" ? "Person" : "Medic";
+        const at = new Date(turn.started * 1000);
+        const when = Number.isFinite(+at) ? " · " + at.toLocaleString() : "";
+        const option = el("option", who + when + " · " + turn.text);
+        option.value = String(index);
+        $("note-turn").append(option);
+      }
+      $("note-turn").value = "";
+      $("note-turn-picker").hidden = false;
+      status("Select a turn only if it belongs to this mission, then review and remove identifying details.");
+    } catch (error) {
+      if (!signal.aborted && request === turnRequest) status(error.message);
+    }
+  }
+  $("note-load-turns").onclick = loadTurns;
+  $("note-turn").onchange = () => { $("note-use-turn").disabled = !$("note-turn").value; };
+  $("note-use-turn").onclick = () => {
+    if (!nativeStation || !available() || !$("note-turn").value) return;
+    const turn = turns[Number($("note-turn").value)];
+    if (!turn) return;
+    cancelWrites();
+    $("note-consent").checked = false;
+    selectionChanged();
+    $("note-conversation").value = (turn.channel === "scene" ? "Person: " : "Medic: ") + turn.text.trim();
+    forgetTurns();
+    paint();
+    status("Review this draft and shorten it to 400 characters before sharing it with Gemini.");
+    $("note-conversation").focus();
+  };
   function finished() {
     closed = true;
+    forgetTurns();
     cancelWrites();
     selectionChanged();
     $("note-consent").checked = false;
@@ -117,6 +173,10 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
   }
   async function save(periodic = false, retry = null) {
     if (!permitted() || writing || (periodic && !$("note-periodic").checked)) return;
+    if (!periodic && !retry && $("note-conversation").value.trim().length > 400) {
+      status("Summarize the conversation outcome in 400 characters or fewer before sharing it.");
+      return;
+    }
     const controller = new AbortController(), image = attachment;
     if (retry?.frame_source && (!image || image.source !== retry.frame_source)) {
       status("Select the same frame and enable attachment to retry this note.");
@@ -189,6 +249,7 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
     status($("note-periodic").checked ? "Periodic notes are enabled for this robot." : "Periodic notes stopped.");
   };
   function pause() {
+    forgetTurns();
     cancelWrites();
     selectionChanged();
   }
@@ -204,8 +265,10 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
       loaded = false;
       paint();
     },
-    setSite(next) {
-      if (robot === next) return;
+    setSite(next, station = false) {
+      if (robot === next && nativeStation === station) return;
+      forgetTurns();
+      nativeStation = station;
       scope?.abort();
       cancelWrites();
       scope = new AbortController();

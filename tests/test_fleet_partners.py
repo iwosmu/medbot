@@ -17,6 +17,7 @@ from medbot.fleet_calendar import (
     DELTA_FACTS,
     HACK_DAYS,
     HACK_LISTING,
+    campus_calendar_start,
     campus_event_rows,
     date_rows,
 )
@@ -212,7 +213,12 @@ async def test_delta_campus_refresh_reads_live_event_and_public_visitor_fields(
     async def exchange(_, url, headers, body):
         assert headers["Authorization"] == "Bearer test-key"
         if url.endswith("/extract"):
-            assert body["urls"] == [HACK_LISTING, DELTA_FACTS]
+            assert body["urls"] == [
+                HACK_LISTING,
+                DELTA_FACTS,
+                CALENDARS[DELTA_CAMPUS][1],
+            ]
+            assert body["extract_depth"] == "advanced"
             return {
                 "results": [
                     {
@@ -260,6 +266,12 @@ async def test_delta_campus_refresh_reads_live_event_and_public_visitor_fields(
 def test_campus_weekend_requires_visible_date_and_sunday_programme():
     raw = "# BIG BERLIN HACK\nSaturday, November 28, 2026 · Weekend event"
     assert campus_event_rows(raw, HACK_DAYS[0])
+    assert campus_event_rows(
+        "Sat, 28 Nov 2026 ·\nBig Berlin Hack – organizer listing", HACK_DAYS[0]
+    )
+    assert not campus_event_rows(
+        "Big Berlin Hack\nSaturday, November 21, 2026", HACK_DAYS[0]
+    )
     assert not campus_event_rows(raw, HACK_DAYS[1])
     assert not campus_event_rows(raw.replace("28", "21"), HACK_DAYS[0])
     assert not campus_event_rows(raw + "\nEvent postponed", HACK_DAYS[0])
@@ -293,7 +305,9 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
 
     async def fake(service, url, headers, request):
-        assert url.endswith("gemini-4-neon:generateContent")
+        assert url.endswith("gemini-4-neon:generateContent") or (
+            not success and url.endswith("gemini-4-hydrogen:generateContent")
+        )
         assert "tools" not in request
         parts = request["contents"][0]["parts"]
         assert parts[2]["inlineData"] == {
@@ -301,7 +315,9 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
             "data": base64.b64encode(image).decode("ascii"),
         }
         instructions = request["systemInstruction"]["parts"][0]["text"]
-        assert "Posture alone cannot establish whether a person needs help" in instructions
+        assert (
+            "Posture alone cannot establish whether a person needs help" in instructions
+        )
         assert (
             "visible posture" in instructions
             and "Do not identify anyone" in instructions
@@ -343,6 +359,30 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
     else:
         with pytest.raises(partners.PartnerError, match="evidence"):
             await call
+
+
+@pytest.mark.parametrize(
+    "summary,valid",
+    [
+        ("The operator mentioned the U7 station.", True),
+        ("The operator mentioned the station [Z9].", False),
+    ],
+)
+async def test_handoff_keeps_valid_report_level_references(monkeypatch, summary, valid):
+    async def answer(payload, *, selected=None):
+        return selected or partners.GEMINI_MODEL, json.dumps(
+            {"summary": summary, "unknowns": [], "source_ids": ["O1"]}
+        )
+
+    monkeypatch.setattr(partners, "_gemini_json", answer)
+    request = partners.logistics_brief(
+        "Campus", ["Operator mentioned the U7 station."], []
+    )
+    if valid:
+        assert (await request)["source_ids"] == ["O1"]
+    else:
+        with pytest.raises(partners.PartnerError, match="citation"):
+            await request
 
 
 class _SpeechSocket:
@@ -427,32 +467,249 @@ async def test_unconfigured_provider_fails_without_external_request(monkeypatch)
     assert error.value.status_code == 503
 
 
-@pytest.mark.parametrize("status", [404, 503, 401, 403, 429])
-async def test_gemini_fallback_records_the_serving_model_and_keeps_authorization_errors(monkeypatch, status):
+@pytest.mark.parametrize("status", [200, 404, 503, 401, 403, 429])
+async def test_gemini_fallback_records_the_serving_model_and_keeps_authorization_errors(
+    monkeypatch, status
+):
     import httpx
 
     client = httpx.AsyncClient
     calls = []
+
     def respond(request):
         model = request.url.path.split("/")[-1].split(":")[0]
         calls.append(model)
         if model == partners.GEMINI_MODEL:
+            if status == 200:
+                return httpx.Response(
+                    200,
+                    json={
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "text": json.dumps(
+                                                {
+                                                    "summary": "Unsupported claim [O99].",
+                                                    "unknowns": [],
+                                                    "source_ids": ["O99"],
+                                                }
+                                            )
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    },
+                )
             return httpx.Response(status)
-        return httpx.Response(200, json={"candidates": [{
-            "finishReason": "STOP", "content": {"parts": [{"text": json.dumps({
-                "summary": "Operator confirmed a landmark [O1].", "unknowns": [], "source_ids": ["O1"]
-            })}]}
-        }]})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": json.dumps(
+                                        {
+                                            "summary": "Operator confirmed a landmark [O1].",
+                                            "unknowns": [],
+                                            "source_ids": ["O1"],
+                                        }
+                                    )
+                                }
+                            ]
+                        },
+                    }
+                ]
+            },
+        )
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(partners, "_working_model", partners.GEMINI_MODEL)
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
-    if status in (404, 503):
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    if status in (200, 404, 503):
         for _ in range(2):
-            brief = await partners.logistics_brief("Venue", ["Identified a landmark"], [])
+            brief = await partners.logistics_brief(
+                "Venue", ["Identified a landmark"], []
+            )
             assert brief["model"] == partners.GEMINI_FALLBACK
-        assert calls == [partners.GEMINI_MODEL, partners.GEMINI_FALLBACK, partners.GEMINI_FALLBACK]
+        assert calls == [
+            partners.GEMINI_MODEL,
+            partners.GEMINI_FALLBACK,
+            partners.GEMINI_FALLBACK,
+        ]
     else:
         with pytest.raises(partners.PartnerError):
             await partners.logistics_brief("Venue", ["Identified a landmark"], [])
         assert calls == [partners.GEMINI_MODEL]
+
+
+def test_delta_index_binds_a_date_to_the_event_itself():
+    href = HACK_LISTING.removeprefix("https://thedelta.io")
+    own_card = f"[BIG BERLIN HACK]({href})"
+    assert campus_calendar_start(
+        f"[Nov 28, 2026 The Ground Floor BIG BERLIN HACK]({href})"
+    )
+    assert campus_calendar_start(
+        f"## November 2026\nSat, Nov 28\nThe Ground Floor\n{own_card}"
+    )
+    assert campus_calendar_start(f"Nov 28, 2026\n{own_card}")
+    assert not campus_calendar_start(f"Nov 28\n{own_card}\nCopyright 2026")
+    assert not campus_calendar_start(f"## November 2025\nNovember 28\n{own_card}")
+    assert not campus_calendar_start(
+        f"## November 2026\n[Other event · Nov 28](/other)\n{own_card}"
+    )
+    assert not campus_calendar_start(f"November 28, 2026\nOther talk\n{own_card}")
+    assert not campus_calendar_start(
+        "[Nov 28, 2026 BIG BERLIN HACK](https://elsewhere.example/event)"
+    )
+    assert not campus_calendar_start(
+        f"[Cancelled: BIG BERLIN HACK · 28 November 2026]({href})"
+    )
+
+
+@pytest.mark.parametrize(
+    "day, include_sunday, expected",
+    [(28, False, "matched"), (29, True, "matched"), (29, False, "no_match")],
+)
+async def test_hack_event_with_no_date_on_detail_uses_same_organizer_calendar(
+    day, include_sunday, expected, monkeypatch
+):
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, day, 14, tzinfo=tz)
+
+    monkeypatch.setattr(partners, "datetime", Now)
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
+    calendar = CALENDARS[DELTA_CAMPUS][1]
+    detail = "# BIG BERLIN HACK\nProgramme for the weekend"
+    if include_sunday:
+        detail += "\nSunday 15:30 Finalist pitches"
+
+    async def exchange(_service, url, _headers, body):
+        if url.endswith("/extract"):
+            assert set(body["urls"]) == {HACK_LISTING, calendar, DELTA_FACTS}
+            return {
+                "results": [
+                    {"url": HACK_LISTING, "raw_content": detail},
+                    {
+                        "url": calendar,
+                        "raw_content": f"[Nov 28, 2026 · BIG BERLIN HACK]({HACK_LISTING})",
+                    },
+                ]
+            }
+        return {"results": []}
+
+    monkeypatch.setattr(partners, "_post_json", exchange)
+    result = await partners.search_venue(DELTA_CAMPUS)
+    assert result["schedule"]["status"] == expected
+    if expected == "matched":
+        summary = partners.public_research_summary(result)
+        source_urls = {s["id"]: s["url"] for s in result["sources"]}
+        assert calendar in [source_urls[i] for i in summary["source_ids"]]
+        if day == 29:
+            assert {source_urls[i] for i in summary["source_ids"]} == {
+                calendar,
+                HACK_LISTING,
+            }
+        else:
+            assert result["schedule"]["url"] == calendar
+
+
+async def test_keep_operator_visitor_guide_without_press_packs_or_scheme_duplicates(
+    monkeypatch,
+):
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
+    seen = []
+    guide = "https://futurium.de/en/visit"
+
+    async def exchange(_service, url, _headers, body):
+        if url.endswith("/extract"):
+            return {"results": []}
+        if "Parkplan" not in body["query"]:
+            return {"results": []}
+        seen.append(True)
+        return {
+            "results": [
+                {
+                    "url": "https://futurium.de/uploads/documents/PM_8_2017_handover.pdf",
+                    "title": "Ceremonial handover of keys to Futurium",
+                    "content": "Visitors can use public transport.",
+                },
+                {
+                    "url": "https://futurium.de/uploads/documents/PM_3_Futurium_EN.pdf",
+                    "title": "Shaping the future at CeBIT",
+                    "content": "Futurium visitor information.",
+                },
+                {
+                    "url": "https://berlin.de/projects/eu-platform",
+                    "title": "Futurium digital visitor platform",
+                    "content": "European Commission Futurium platform visitor guide for online groups.",
+                },
+                {
+                    "url": guide.replace("https:", "http:") + "/",
+                    "title": "Visit - Futurium",
+                    "content": "Visitor guide",
+                },
+                {
+                    "url": guide,
+                    "title": "Visit - Futurium",
+                    "content": "Current public visitor guide",
+                },
+            ]
+        }
+
+    monkeypatch.setattr(partners, "_post_json", exchange)
+    result = await partners.search_venue("Futurium")
+    assert seen and [(s["url"], s["snippet"]) for s in result["sources"]] == [
+        (guide, "Current public visitor guide")
+    ]
+
+
+async def test_park_calendar_pagination_collapses_to_checked_operator_index(
+    monkeypatch,
+):
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
+    _scope, calendar = CALENDARS["Tempelhofer Feld"]
+
+    async def exchange(_service, url, _headers, body):
+        if url.endswith("/extract"):
+            return {
+                "results": [
+                    {"url": calendar, "raw_content": "# Veranstaltungskalender"}
+                ]
+            }
+        if "organizer" not in body["query"]:
+            return {"results": []}
+        return {
+            "results": [
+                {
+                    "url": calendar.replace("https:", "http:") + "page17",
+                    "title": "Veranstaltungen auf dem Tempelhofer Feld",
+                    "content": "Visit the Tempelhofer Feld calendar for archived events.",
+                },
+                {
+                    "url": calendar + "page5",
+                    "title": "Veranstaltungen auf dem Tempelhofer Feld",
+                    "content": "Explore the Tempelhofer Feld calendar.",
+                },
+            ]
+        }
+
+    monkeypatch.setattr(partners, "_post_json", exchange)
+    result = await partners.search_venue("Tempelhofer Feld")
+    assert [s["url"] for s in result["sources"]] == [calendar]
+    assert "archived events" not in result["sources"][0]["snippet"]

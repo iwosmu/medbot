@@ -42,6 +42,23 @@ Cerber on 2026-11-26.
   computer, medbot sends through it. It stops the robot when medbot goes
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
   Built and tested on the laptop; not yet on the robot.
+- **Walking back after a lost link (the watchdog's `--walk-back`, issue #11).**
+  The robot stops after 500 ms of silence. After 2 s more of silence it walks
+  back the way it came, from a record of its last 10 s of movement, and stops
+  as soon as the link is back. Then the page asks the person: stay in teleop,
+  or let the robot look for connection for 3 s in a direction they choose (it
+  comes back if it finds none). Until the answer, nothing drives the robot: a
+  key that is still held does nothing, and Stand / Sit is refused. A rest of
+  5 s with the link up starts a new record: the robot never walks back past
+  a place where it stood and heard us. With the watchdog, medbot also stops
+  sending when the watchdog has not answered for 0.5 s, and `--events FILE`
+  writes each loss and what the robot did, one JSON object a line.
+  **Seen in simulation only** (below), in Chrome: not on Cerber. The
+  watchdog is not installed on the robot's own computer yet (we have its
+  login since 2026-11-28; the steps are Part B of the plan). Until then,
+  `scripts/staged-link-loss.py` runs it on the laptop with the real robot
+  and stages the loss; a real wifi loss is not handled that way.
+  The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
 - **Map (`--map`).** `uv run --env-file .env medbot --map maps/room.yaml` shows a 2D floor map beside
   the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
   See [docs/mapping.md](docs/mapping.md). Seen in Chrome and WebKit with the first real
@@ -78,9 +95,32 @@ Cerber on 2026-11-26.
   phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
   older than 0.5 s, the tracking is not normal, or the place ids differ. See [docs/autonomy.md](docs/autonomy.md) and
   [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
+- **Search a room for a person.** The panel's **Search this room** walks the simulated
+  Cerber to viewpoints that together see the floor, looks round at each, finds a
+  "Person (simulation)" tag in view, turns to it for a depth reading, then walks to a
+  place with a good simulated signal and reports an Injured person with an error radius.
+  `src/medbot/detect/` is a person detector that runs offline on the laptop (YOLOX-s on
+  OpenCV's DNN; `scripts/get-person-model.sh`). The real robot's search is wired behind
+  `--allow-search` (needs `--allow-walk`; `--search-leg-m`, `--search-camera`): legs of
+  at most 2 m, each a real walk with all its rules. Off by default. **No real mission was
+  run**; the bench (`uv run python -m medbot.nav.bench_walk --case search search-empty`)
+  is its proof. See [docs/search.md](docs/search.md).
+- **Explore and find a human (issue #30), simulation only.** `src/medbot/nav/explore.py`
+  (no network) builds a growing 2D floor map, picks frontiers by unseen floor per second,
+  keeps time to walk back to the start, and outputs a JSON report and `nav/draw.py` picture.
+  Run it on the laptop with `uv run scripts/explore-show.py`,
+  `uv run scripts/explore-compare.py` (or `--map <yaml> --start X,Y`), or against the
+  stand-in robot over loopback UDP with `uv run python -m medbot.nav.explore_bench`.
+  The planner ran on the laptop; simulated sensor (and stand-in robot in the bench), not
+  Cerber. See [docs/autonomy.md](docs/autonomy.md).
 - **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
   person in video and assesses their state with Gemini, or with a local model when there
   is no internet. See [assess/README.md](assess/README.md).
+- **The voice link (issue #6), bench only.** On the panel (`/panel`) a card shows Cerber's
+  camera, and the operator talks through it with the person at the robot, through the phone
+  fixed to it. See "The voice link" below. The phone app's own sound is not built: a second
+  browser tab stands in for it.
+- **The hub (`/api/v1`, `/mcp/`, `/hub`).** Side projects install into medbot as plugins, and agents reach their tools over MCP or HTTP with a scoped token. `uv run medbot hub list` shows what is installed. Read and append only; nothing in it moves the robot. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **Medic access.** A password and a Vonage SMS code open the fleet and planning panel. A separate SMS code grants control of a selected robot. The gateway listens on loopback and checks the request origin.
 
 The protocol notes are in `src/medbot/lite3.py`.
@@ -92,7 +132,8 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 897 tests, about 3 minutes, no robot needed
+uv run pytest -m "not slow"   # the fast run while you work: about 1 minute, no robot needed
+uv run pytest                 # every test, about 4 minutes: before a merge into main (CI runs this)
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -161,6 +202,35 @@ after the last command, socket left open). Each stop sent 3 zeros and manual
 mode. Stand / Sit then Space, and a double click on Stand / Sit, sent one
 toggle only, in Chrome and WebKit. A second toggle within 8 s is refused.
 
+### A lost link, without the robot
+
+```bash
+uv run scripts/fake-robot.py --floor                                                          # terminal 1
+uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
+```
+
+Open http://127.0.0.1:8000 and, next to it, http://127.0.0.1:8001: a picture
+of the floor. The link ends 2 m ahead (`--edge`). Hold W. The real watchdog
+runs in the first terminal with a simulated robot behind it. `--strip 1`
+makes the dead zone a strip 1 m wide, so "look for connection" can find the
+link on its far side.
+
+Seen on 2026-11-28 in headless Chrome, with `--edge 0.5`: W held across the
+edge, the robot stopped 7 cm past it, walked back 15 cm and stood inside; the
+question appeared; W, still held, did nothing; "Stay in teleop" gave the pad
+back; "Look for connection, Forward" walked to 0.45 m past the edge, came
+back and asked again; Space during a look inside the coverage ended it at
+once. **STOP cannot end a look once the robot is outside the coverage**: no
+stop reaches it there. The look ends by time, or when the link is found.
+
+`uv run scripts/walk-back-sweep.py` runs the same thing thousands of times
+with an imperfect robot. What it shows, at 0.3 m/s: the walk back after a
+loss works for every robot tried. "Look for connection" comes back only when
+the robot keeps its heading: with a turn of 0.05 rad/s by itself a 3 s look
+still comes back, a 5 s look does not. At 0.6 m/s (`--speed 0.6`) both get
+worse. That is why the page's look is 3 s and never faster than 0.3 m/s.
+The numbers of the real Lite3 are not measured yet.
+
 ## The operator panel (`/panel`)
 
 ![The panel on the first real scan: the space in 3D, four tags, the menu](docs/panel/img/panel-real-map.jpg)
@@ -189,7 +259,17 @@ uv run --env-file .env medbot --host 127.0.0.1 --no-video --map maps/room.yaml  
 
 - **The map** is the one of `--map`. Made with `scripts/scan-to-map.py --cloud`,
   the scan is also drawn as a point cloud ([docs/mapping.md](docs/mapping.md),
-  section 5); without the cloud the walls are low blocks.
+  section 5); without the cloud the walls are low blocks. With a clean model
+  beside it (`scripts/scan-to-model.py`, section 7) the space is drawn as an
+  architect's white model.
+- **A scan from the phone** (`--phone-pose 47800 --phone-scan 47801`) becomes
+  the panel's space by itself: no reload, no restart. First the map and its
+  points, a few seconds later the clean model. A scan made with the phone held
+  low gets a model all the same, with one line over the view that says so.
+  Incidents stay; a real walk still needs a restart with `--map`
+  ([docs/mapping.md](docs/mapping.md), section 4). To remake a model by
+  hand, and to scan so that the walls come out as walls (hold the phone high),
+  see section 7 there.
 - **A click on the floor** walks the twin there, around what is in the way,
   at 0.3 m/s. 1× to 8× makes simulated time faster. A click where it cannot
   stand is moved to the nearest free place within 0.75 m, or refused; the
@@ -198,6 +278,11 @@ uv run --env-file .env medbot --host 127.0.0.1 --no-video --map maps/room.yaml  
   pin opens it in the list: name, type, status, outcome, note. Drag the pin
   to move it. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
+- **Search this room.** Drag **Person (simulation)** onto the map, then press
+  **Search this room**. The twin walks its viewpoints, looks round, finds the
+  person, and reports from a place with a good simulated signal. The find is
+  an Injured person with a radius ring. Stop and Space end it
+  ([docs/search.md](docs/search.md)).
 - **What is kept.** Incidents and the mission log are files under
   `--data-dir` (default `~/medbot-data/missions`): they are there after a
   reload and after a restart of medbot. The twin starts again with medbot:
@@ -216,12 +301,263 @@ a restart of medbot. What the packages are built against:
 [mid-walk](docs/panel/img/panel-walk.jpg), [a tag open for editing](docs/panel/img/panel-tags.jpg),
 [from the top](docs/panel/img/panel-top.jpg).
 
+### Connections (a card on the panel, a list on the drive page)
+
+The card answers one question: what is connected now. The laptop is on the
+left. A wire goes to each link, and each link has a word, not a colour
+only. A number stands beside it where medbot measures one. Under the
+picture is one sentence: what to do about the first link that is not up.
+The same facts are a short list on the drive page. A line under the panel's
+header names the first problem, and a click on it goes to the card.
+
+| Link | Up when | Measured number |
+|---|---|---|
+| Controller | never: medbot only sends to it. It reads "sent, no answer expected" | the address it sends to |
+| Watchdog (`--relay`) | the relay answered in the last 1.5 s | the age of the last answer |
+| Camera | MediaMTX streams to at least one page | viewers, and packets lost when MediaMTX reports it |
+| Odometry (`--robot-odom`) | a line came in the last 1 s | lines per second, age |
+| Phone pose (`--phone-pose`) | a pose came in the last 0.5 s and tracking is normal | poses per second, age |
+| Phone scan (`--phone-scan`) | the port listens | the last scan, or the bytes of the one that arrives |
+| Internet | the laptop has a route and 1.1.1.1:443 answers | the interface |
+
+The states are `up` ("connected"), `stale` ("late", up to 10 s), `down`
+("not connected"), `off` ("not set up": the option is not given) and
+`unknown` (no answer can come). Without the watchdog the controller is
+never green: a datagram that goes out tells medbot nothing.
+
+- **Source.** `GET /api/links` reads the states medbot already keeps. It
+  measures nothing a second time. The only new check is the internet: one
+  TCP connect to 1.1.1.1:443, at most every 15 s, and only while a page
+  asks. `MEDBOT_NO_NETWORK_CHECK=1` turns it off (the tests do this).
+- **Never an old green.** The page asks every second. When the last answer
+  is older than 2 s, every link reads "no answer from medbot". The page
+  never shows the last state it had.
+- **"since"** counts from the first request that saw the state, not from
+  the moment the link changed.
+
+Seen on 2026-11-28 in headless Chromium at 1440 × 900 and 390 × 844, with
+medbot on 127.0.0.1, `scripts/fake-robot.py` behind the real watchdog,
+`scripts/fake-phone.py` and a replayed odometry file: up, tracking
+limited, phone silent, and medbot gone. Not checked live: the camera's
+states (the tests cover them with a stand-in for MediaMTX), a real phone,
+the real robot, Safari and Firefox.
+
+
+## The voice link (a card on the panel)
+
+Issue #6, the case with a connection: the operator switches the link on and
+talks with the person the robot has found. It is the card in the lower right
+corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
+
+```
+ the panel's card ──WebRTC──► medbot ──► MediaMTX  phone-speaker ──► the phone's loudspeaker
+                  ◄──WebRTC── medbot ◄── MediaMTX  phone-mic     ◄── the phone's microphone
+                  ◄──WebRTC── medbot ◄── MediaMTX  cam           ◄── Cerber's camera
+```
+
+- **The camera** starts with the page. With no picture its place is a quiet
+  grey with a camera on it and one line that says why ("No picture from the
+  camera. Trying again…"). "Larger" makes the card wide, "Hide" folds it to a
+  small button; the link goes on while it is folded.
+- **It is made of the panel's own parts:** the tokens, a section's head, the
+  menu's switch, links and lamp, the battery's bar. Talk is as tall as Stop
+  and light where Stop is dark; it is green while it is held.
+- **Talk with the person** starts the link. One sentence then says what the
+  link is doing: "Waiting for the phone on the robot", "You hear the person.
+  Hold Talk to speak", "The person hears you. Let go to listen".
+- **Hold to talk.** The operator's microphone is sent only while **Talk** or
+  the **T** key is held. For that time the person's sound is silent for the
+  operator: the phone's microphone hears its own loudspeaker, and the
+  operator would hear their own voice come back. Talk is let go when the page
+  loses focus. T does nothing while the operator types in a field. Space is
+  still Stop.
+- **Keep microphone open** sends it all the time and leaves the person's
+  sound on. It needs headphones at the laptop and an echo canceller on the
+  phone.
+- **One operator at a time.** A second panel still hears the person, and is
+  told "Another page has the line to the phone". It takes the line by itself
+  when the first one ends, or at once with **Talk from this page instead**,
+  which ends the first. That button is the way out when the first page died
+  without ending its link: MediaMTX keeps such a session for about half a
+  minute.
+- **It comes back by itself.** Each direction is its own connection and is
+  tried again every 3 s. Sound that brings no packet for 2.5 s is taken for
+  dead and asked for again; the browser itself needs ten seconds to say so.
+- **A conversation tags the person on the map.** When the operator's page
+  gets the line to the phone, an "Injured person" tag goes where the robot
+  stands, made the way a dragged tag is made (`static/panel/voice/pin.js`).
+  The robot is the one the panel shows: the real one on its place on the map
+  (`--robot-odom`), else the simulated one, and the panel's line says which.
+  A real robot that is not on the map gets no tag, and never the simulated
+  one's place. With an Injured person tag already within 1.5 m (open or
+  confirmed), that tag is the conversation's and no second one is made. The
+  tag's note says how it got there ("Placed by the voice link where the
+  simulated Cerber stood") and gets "Voice interview iv_…", so the file can
+  be found from the map: the id, never the words. The operator drags, renames or removes it as
+  any tag. The card takes two functions from the panel's `api.js` for this,
+  the ones that make and change a tag, and a test holds it to those two:
+  `api.js` can also start real walks.
+- **The card stays out of the map's way.** A click on it does not send the
+  twin walking, and while a tag is dragged from the menu it fades, so the tag
+  lands on the floor the operator sees.
+- **Sound never moves the robot.** `src/medbot/voice/` does not import the
+  drive code, and a test holds it to that.
+
+**This changes what the panel is.** It was a simulation and a viewer that
+showed no camera and opened no connection but the twin's, and
+`tests/test_panel_safety.py` held it to that. The card is now the one part
+of the page that opens WebRTC connections, for sound and for the camera's
+picture. The test says so: only the files in `static/panel/voice/` may, they
+name the voice routes only (`/voice/...`), and every ban on the drive page's
+addresses still holds for them. The card cannot move the robot. (Since then
+the panel itself can, with `--allow-walk`: see `docs/autonomy.md`. The card
+imports none of that.)
+
+**The phone is a stand-in.** The app in `phone/` has no sound yet. Until it
+has, http://127.0.0.1:8000/voice/phone in a second tab is the phone: it
+sends this laptop's microphone and plays the operator. Wear headphones, or
+the two tabs howl.
+
+```bash
+uv run medbot --host 127.0.0.1 --map maps/room.yaml   # open /panel and /voice/phone; start the link in both
+```
+
+That shows no picture: there is no camera. For one, start medbot with
+`--camera rtsp://127.0.0.1:8554/fake` and run `uv run scripts/fake-robot.py`
+beside it (it needs ffmpeg). `--no-video` turns the card's picture and sound
+off: both need MediaMTX. `/panel?mock=1` shows the card and asks the server
+for nothing.
+
+Seen on 2026-11-28 in a headless Firefox with its test-tone microphone, the
+panel and the stand-in phone in two tabs of this laptop, on a generated room
+as the map. No loudspeaker played and no person spoke: "sound arrived" means
+a level bar moved. The card's bar showed the phone's tone 2.5 s after the
+phone started; with nobody talking the phone's bar stayed at zero; T held,
+and the button held, sent the operator's tone and muted the person's for
+that time; the phone's tab closed and opened again, and the card showed it
+again by itself after 3 s; a second panel was refused the line, the first
+kept it, and the second took it when the first ended. With the first page's
+browser killed, the second stayed refused for 33 s; "Talk from this page
+instead" gave it the line in 0.3 s, and the phone's bar showed its tone
+1.7 s after that. No packet lost. To an RTSP client, which the phone app
+will be, MediaMTX gives both sound paths as `opus/48000/2`: the phone must
+take the format from that answer, and send its own microphone under the same
+name. The camera was a drawn test picture, not Cerber's: Cerber's own
+picture in the card is not tried.
+
+The tag was seen with the simulated robot (made at its feet; none made a
+second time in the same place, by a second panel or in mock mode; a second
+one after the robot moved 3 m) and with a stand-in for the real robot's
+odometry (none while it was not on the map; one at its place once it was;
+"at Cerber's last known place" with no fresh odometry). Not with the real
+robot. The tag marks where the robot stood, not where the person lies.
+
+Not tried: a person's voice through real loudspeakers, Chrome, Safari, the
+real phone, the robot's wifi, the delay over a real network, the robot's
+noise. The person's sound comes back 300 ms after Talk is let go; that
+number was only run on this laptop, and a real link's echo returns later.
+Not built: the door for the real phone: MediaMTX listens on this laptop
+only, so the phone cannot reach the two paths yet.
+
+### The interview as text
+
+While the voice link is on, what both people say is written in the card as
+they say it, and saved when the link ends. That is the two boxes of
+issue #6 as far as the bench goes: the first still needs a person at the
+robot and the real phone, and the second says "saved with the assessment",
+where this saves a file in the format the assessment reads.
+
+```
+ MediaMTX  phone-mic ─┐                                       ┌─► the card, as it is said
+ MediaMTX  phone-speaker ─┴─RTSP─► medbot ──Ogg Opus──► Gradium ──words──► medbot ─┤
+                                                                        └─► <mission folder>/interviews/iv_….json
+```
+
+- **medbot itself reads the two sound paths** from its own MediaMTX
+  (`voice/rtsp.py`), the way the phone app will send them. Nothing passes
+  through the browser, so the text is the same whichever page or phone is
+  on the line. The paths carry Opus and Gradium takes Opus in an Ogg
+  stream, so the packets are only wrapped (`voice/ogg.py`): no decoder, no
+  ffmpeg, no new dependency.
+- **Who spoke is told by the path alone**, with the names of
+  `docs/ARCHITECTURE.md`: `scene` is the phone on the robot, `medic` is the
+  operator's page. Words are put into turns; a turn is whole after 2 s with
+  no new word. The turn being spoken is shown too, in grey.
+- **The file** is `interviews/iv_<time>.json` in the mission folder
+  (`--data-dir`), readable by this user only. Its `text` and `qa` are what
+  `assess/` reads, so it goes in as it is:
+  `uv run assess reassess reports/<name> --transcript <file>`. A question is
+  what the operator said until the person spoke; a question nobody answered
+  is in no pair, because an empty answer would say "the person did not
+  answer" and all that is known is that no answer was heard.
+- **The mission log gets no words**: `voice.interview_started` and
+  `voice.interview_saved`, with the interview's id and how many turns and
+  characters it has.
+- **The key.** `GRADIUM_API_KEY` in the environment, or in the macOS
+  keychain: `security add-generic-password -s gradium-api-key -a "$USER" -w`
+  (it asks for the key; nothing is in the shell's history). It is looked for
+  when the first interview starts, not before, and never written anywhere.
+  With no key the card says "No transcript: this laptop has no Gradium
+  key", and the voice link works as before.
+- **The language** is English. `MEDBOT_VOICE_LANGUAGE=de` (or `fr`, `es`,
+  `pt`, `any`) changes it. **Gradium has no Polish.**
+- **What it costs.** Gradium counts 2 credits for each second of each
+  stream, and two streams are open while a link is on: 4 credits a second.
+  A stream is opened at a path's first packet, and both are closed when the
+  link ends, or after a minute with nothing from the operator: no sound from
+  their page and no card asking for the text (a tab closed without End).
+
+**Gradium is a cloud service.** The sound of both people leaves this laptop,
+which needs the internet next to the robot's wifi. On the free plan Gradium
+keeps what it is sent; turning that off is a paid setting. Its terms (3.4)
+restrict emergency healthcare and emergency services: **staged role-play
+only**, as issue #19 says. `voice/stt.py` keeps Gradium behind two small
+classes, so a local model, or the hub's `voice` capability, can take its
+place.
+
+Seen on 2026-11-28, with **synthetic voices** (macOS `say`) for both
+microphones, the panel and the stand-in phone in a headless Firefox: the
+operator's voice asked "This is the rescue operator. Can you hear me? What
+is your name? Where does it hurt?" with T held, the person's voice answered,
+and both came up in the card while they were said, in the right order, word
+for word but for capitals and commas. A second question and answer after it
+did the same: four turns, and two pairs of question and answer in the saved
+file, which `assess`'s own loader read. The panel's log said "Voice
+interview started" and "Voice interview saved", and none of the words. Gradium took the
+wrapped stream for 150 s on end with no packet lost. About 1,000 of the
+account's 120,000 credits were used for all of it.
+
+Two things Gradium does that this code works around:
+- It gives the first word of a stream second 0 as its start, however long
+  the silence before it. Left alone, an answer was placed before its
+  question. A first word that seems to have lasted over a second is taken
+  to have begun a second before its end.
+- It counts only the sound it gets. A sender that goes silent and sends
+  nothing would stop its clock. So holes are filled with packets of
+  silence. Not seen live: a browser sends silence by itself, and the fill
+  is held by a test only.
+
+Not tried: a person's voice, a real microphone and its noise, the robot
+walking, two people talking at once, a long interview (Gradium ends a
+stream after 50 minutes; a new one is opened, by a test only), another
+language. **Not solved:** with a loudspeaker on the phone, its microphone
+also hears the operator, and those words come up as the person's too.
+Headphones on the bench hide this. The times of every turn are in the file,
+so it can be marked later. Not built: the assessment taking the file by
+itself; the hub's `voice` capability (this is its sound path and its first
+provider, not the plugin).
+
 ## Not known yet
 
 From robot-bridge's first run, still open:
 
 - What the robot does when commands stop with no zero (medbot crashed, wifi
   lost). Find out with `scripts/silence-test.py`, the robot on the stand.
+- Whether the real Lite3 comes back the same way when its commands are replayed
+  backwards, and how much it turns by itself while it walks. Until that is
+  measured, the walk back is a result from simulation.
+- Whether the robot minds the heartbeat numbers the watchdog sends by itself
+  during a walk back, and whether the vendor's pad wins against a walk back.
 - Whether the camera's address is the same over the Ethernet cable.
 - Hold-to-move switches the robot to auto mode at every key press and back
   to manual at every release. robot-bridge's walk did this once per leg, not
@@ -245,10 +581,17 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/drive.py` | One driver at a time, the dead-man, stops. |
 | `src/medbot/video.py` | Starts MediaMTX; passes the page's WebRTC request on. |
 | `src/medbot/app.py` | The web server. |
+| `src/medbot/links.py`, `src/medbot/static/panel/menu/links.js` | What is connected now: `GET /api/links`, the Connections card and the drive page's list. |
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
+| `src/medbot/sim.py` | A robot on a flat floor and the real watchdog against it, on a fake clock. |
+| `src/medbot/floor.py` | The same on real UDP and in real time, for the page; a picture of the floor. |
+| `scripts/walk-back-sweep.py` | How often an imperfect robot gets back into coverage. |
+| `scripts/staged-link-loss.py` | The watchdog on the laptop with the real robot; the link loss is staged. |
+| `src/medbot/events.py` | Link events as JSON lines (`--events`), for the mission database. |
+| `docs/plans/` | Plans of single pieces of work. |
 | `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
 | `src/medbot/static/map.js` | The floor map on the page. |
 | `docs/mapping.md` | How to scan, make the map and show it. |
@@ -258,12 +601,18 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/nav/odom.py`, `src/medbot/static/robot.js` | The robot's own odometry (`--robot-odom`): the reader of its lines, its place on the map, its marker. |
 | `onboard/jetson_odom_reader.py` | Runs on the robot's Jetson: subscribes to the odometry topics and prints JSON lines. |
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
-| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`). |
+| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`); `explore.py`, `explore_sim.py`, `explore_bench.py`: exploration and human search in simulation (issue #30). |
+| `scripts/explore-compare.py`, `scripts/explore-show.py` | Benchmark and animate simulated exploration (issue #30; laptop + simulated sensor, not Cerber). |
+| `src/medbot/search/` | The search: viewpoints (`sweep.py`), where a person is (`locate.py`), where to report from (`ret.py`), the real robot's search (`real.py`, `--allow-search`). |
+| `src/medbot/detect/` | The offline person detector and its evaluation on `tests/fixtures/people/`. |
+| `docs/search.md` | The search: design, laptop vs Jetson, numbers, what is not checked. |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
 | `onboard/medbot_reports.py` | A relay for the robot's own reports. Not installed. |
 | `assess/` | Find a person in video and assess their state. |
+| `src/medbot/voice/` | The voice link's routes: the card's WebRTC requests, passed on to MediaMTX's two sound paths and the camera. And the interview as text: `rtsp.py` reads the paths, `ogg.py` wraps the sound, `stt.py` is Gradium, `interview.py` makes the turns and the file. |
+| `src/medbot/static/panel/voice/` | The panel's call card (the robot's camera, the voice link, the interview as text) and the stand-in phone. |
 | `src/medbot/panel/` | The operator panel's wiring: the page at `/panel`, the point cloud's routes. |
 | `src/medbot/twin/` | The simulated Cerber of the panel: where it may stand, planner, follower, battery and signal models, `/ws/twin`. |
 | `src/medbot/incidents/` | Incidents, the mission log (a JSONL file under `--data-dir`), the laptop's wifi reading. |

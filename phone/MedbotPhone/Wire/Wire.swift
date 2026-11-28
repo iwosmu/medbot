@@ -14,6 +14,9 @@ nonisolated enum Wire {
   /// for the link that needs no shared wifi.
   static let bonjourType = "_medbot-pose._udp"
   static let bonjourName = "medbot"
+  /// The service medbot itself announces with --announce (src/medbot/announce.py):
+  /// Connect looks for it beside the addresses it knows.
+  static let laptopType = "_medbot-laptop._udp"
 
   /// True for a Tailscale address: IPv4 in 100.64.0.0/10, IPv6 in
   /// fd7a:115c:a1e0::/48, or a MagicDNS name that ends in ".ts.net".
@@ -43,6 +46,13 @@ nonisolated enum Wire {
     return typed.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isWhitespace })
       .map(String.init)
       .filter { seen.insert($0.lowercased()).inserted }
+  }
+
+  /// Every address Connect tries at once: what is typed, then the addresses
+  /// that answered before, then the laptop's possible addresses over the cable.
+  /// Each once, in that order.
+  static func candidates(typed: String, recent: [String], cable: [String]) -> [String] {
+    addresses((addresses(typed) + recent + cable).joined(separator: ","))
   }
 }
 

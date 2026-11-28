@@ -14,7 +14,7 @@ from medic_gateway import create_enrolled_app, medic_client
 from starlette.websockets import WebSocketDisconnect
 
 from medbot.app import load_map
-from medbot.lite3 import FullStick, Lite3Link
+from medbot.fleet_sites import SimulatedLink
 from medbot.twin import api as twin_api
 from medbot.twin.sim import Twin
 
@@ -22,13 +22,13 @@ from test_twin_proof import Log, assert_path_clear, house, write_map
 
 BASE = "http://127.0.0.1:8000"
 HOST = {"Host": "127.0.0.1:8000"}  # the test client's sockets do not take it from BASE
-CHANGES = ["/api/twin/goto", "/api/twin/stop", "/api/twin/teleport"]
+CHANGES = ["/api/twin/goto", "/api/twin/stop", "/api/twin/teleport", "/api/twin/search"]
 HUGE = "1" + "0" * 400  # a whole number too large for a float
-STATE_KEYS = {"t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "odometer_m", "scale", "walkable_rev", "battery", "signal"}
+STATE_KEYS = {"t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "odometer_m", "scale", "walkable_rev", "battery", "signal", "search"}
 
 
 def app(map_file=None):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = SimulatedLink()
     return create_enrolled_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file)
 
 
@@ -124,7 +124,7 @@ def test_a_walk_over_the_socket_and_every_tab_hears_the_same(house_file):
     hub = made.state.twin_hub
     with medic_client(made, base_url=BASE, control=True) as client:
         with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers={**HOST, "Origin": "http://localhost:8000"}) as a:
-            assert a.receive_json() == {"t": "hello", "v": 1, "robot": {"radius": 0.4, "length": 0.61, "width": 0.37, "v_max": 0.3, "w_max": 0.5}, "scale": 1}
+            assert a.receive_json() == {"t": "hello", "v": 1, "robot": {"radius": 0.4, "length": 0.61, "width": 0.37, "v_max": 0.3, "w_max": 0.5}, "scale": 1, "map": 0, "model": 0}
             first = a.receive_json()
             assert set(first) == STATE_KEYS and first["t"] == "state" and first["mode"] == "idle"
 
@@ -244,6 +244,22 @@ def test_the_state_comes_ten_times_a_second(house_file):
     assert all(s["t"] == "state" for s in states) and [s["seq"] for s in states] == list(range(states[0]["seq"], states[0]["seq"] + 12))
     assert 0.8 < took < 2.0  # 12 of them are 1.2 s; the bounds are wide for a busy machine
     assert states[-1]["ts"] - states[0]["ts"] == pytest.approx(1.1, abs=0.3)  # simulated time runs with the clock
+
+
+def test_native_search_requires_the_selected_station_grant(house_file):
+    made = app(house_file)
+    with medic_client(made, base_url=BASE) as client:
+        assert client.get("/api/twin/state").status_code == 200
+        account = made.state.test_medic
+        account.connect(client, "cerber-02")
+        assert client.post("/api/twin/search").status_code == 403
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as tab:
+            until(tab, "hello")
+            tab.send_json({"t": "search"})
+            assert until(tab, "rejected")[0]["reason"] == "verify_robot"
+        assert made.state.twin_hub.twin.search is None
+        account.connect(client, "cerber")
+        assert client.post("/api/twin/search").json()["t"] == "search"
 
 
 def test_a_wrong_origin_or_host_changes_nothing(house_file):
@@ -395,3 +411,34 @@ def test_walkable_is_packed_once_for_each_change():
     assert hub.walkable_gz() is first and gzip.decompress(first) == hub.twin.walkable()
     hub.twin.teleport(4.95, -0.45, 0.0)
     assert hub.walkable_gz() is not first and gzip.decompress(hub.walkable_gz()) == hub.twin.walkable()
+
+
+def test_a_new_map_ends_the_walk_and_brings_a_new_twin_to_every_tab(house_file, tmp_path):
+    """ctx.use_map, as a scan from the phone calls it: the walk on the old map stops, the tabs stay, and hear "map"."""
+    made = app(house_file)
+    (tmp_path / "other").mkdir()
+    other = write_map(tmp_path / "other", house())  # the same house in another file: a new map all the same
+    with medic_client(made, base_url=BASE, control=True) as client, client.websocket_connect("ws://127.0.0.1:8000/ws/twin", headers=HOST) as ws:
+        hello, _ = until(ws, "hello")
+        assert hello["map"] == 0 and hello["model"] == 0
+        old = made.state.twin_hub.twin
+        state = client.get("/api/twin/state").json()
+        client.post("/api/twin/goto", json={"x": state["pose"]["x"] + 2.0, "y": state["pose"]["y"]})
+        wait_for(lambda: old.follower is not None)
+        ctx = made.state.panel
+        client.portal.call(_use, ctx, other)  # on the server's loop, as phonescan's job calls it
+        new = made.state.twin_hub.twin
+        assert new is not old and old.follower is None and new.sockets == 1
+        message, _ = until(ws, "map")
+        assert message == {"t": "map", "version": 1, "model": 1}
+        hello, _ = until(ws, "hello")
+        assert hello["map"] == 1
+        assert client.get("/api/map").json()["map"]["version"] == 1
+        assert len(client.get("/api/twin/walkable").content) == 160 * 120
+        assert client.get("/api/twin/state").json()["mode"] == "idle"
+        assert client.post("/api/twin/search").json()["t"] == "search"
+        assert old.search is None and new.search is not None
+
+
+async def _use(ctx, map_file):
+    ctx.use_map(map_file, load_map(map_file))

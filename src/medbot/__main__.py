@@ -6,23 +6,31 @@ import argparse
 import logging
 import math
 import os
+import sys
 from pathlib import Path
 
 import uvicorn
 
 from .app import create_app, load_map
+from .events import Events
 from .incidents import InUse
 from .lite3 import FullStick, Lite3Link
 from .panel import load_cloud
 from .nav.odom import RobotOdom
 from .nav.phone import PhoneMount
 from .nav.walk import WalkRules
+from .search.real import SearchRules
 from .panel.mesh import load_mesh
 from .phonepose import PhonePose, listen
 from . import phonescan
+from .announce import SERVICE, Announcer
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["hub"]:  # medbot hub ...: the capability hub's plugins and tokens (docs/ARCHITECTURE.md)
+        from .hub.cli import main as hub_main
+
+        raise SystemExit(hub_main(sys.argv[2:]))
     p = argparse.ArgumentParser(description="Stream Cerber's camera and walk it from this laptop.")
     p.add_argument("--host", default="192.168.2.1", help="the robot: 192.168.2.1 on its wifi, 192.168.1.120 on its Ethernet port")
     p.add_argument("--cmd-port", type=int, default=43893, help="the motion controller's UDP port")
@@ -36,6 +44,7 @@ def main() -> None:
     p.add_argument("--no-auto-mode", action="store_true", help="do not switch the robot to auto mode; do it in the vendor's app")
     p.add_argument("--deadman-ms", type=int, default=300, help="no command for this long and the robot gets a stop")
     p.add_argument("--no-video", action="store_true", help="do not start MediaMTX")
+    p.add_argument("--events", type=Path, metavar="FILE", help="with --relay: append link events here, one JSON object a line (lost, back, what the robot did)")
     p.add_argument("--map", type=Path, metavar="FILE.yaml", help="a floor map to show next to the camera (made by scripts/scan-to-map.py, see docs/mapping.md)")
     # MEDBOT_DATA_DIR is for the tests (tests/conftest.py): one that forgets --data-dir must not write into the real log.
     p.add_argument("--data-dir", type=Path, default=Path(os.environ.get("MEDBOT_DATA_DIR") or "~/medbot-data/missions"), metavar="DIR",
@@ -44,11 +53,21 @@ def main() -> None:
     p.add_argument("--robot-odom-scale", type=float, default=1.0, metavar="K", help="multiply the odometry's x and y by this (default 1.0: the scale is not measured yet)")
     p.add_argument("--phone-mount", default="0,0,0", metavar="FWD,LEFT,DEG", help='where the phone sits on the robot, for "From the phone": metres forward and left of the robot\'s centre, and its look in degrees (default 0,0,0)')
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
+    p.add_argument("--announce", action="store_true", help="say on the local network (Bonjour, _medbot-laptop._udp) where the phone's pose and scan ports are, so the app finds the laptop with no address typed, over the wifi or the USB cable; needs --phone-pose (see phone/README.md)")
     p.add_argument("--phone-scan", metavar="[HOST:]PORT", help="listen on this TCP port for a scan from the phone app (Send scan to laptop), make it into a map in maps/ and show it on the page, e.g. 47801; needs --phone-pose (see docs/mapping.md)")
     p.add_argument("--allow-walk", action="store_true", help="let the panel walk the REAL robot to a clicked point (docs/autonomy.md). Off by default")
     p.add_argument("--walk-max-m", type=float, default=5.0, metavar="M", help="with --allow-walk: the longest path a walk may have (default 5)")
     p.add_argument("--walk-gap-m", type=float, default=0.5, metavar="M", help="with --allow-walk and --robot-odom: stop when the phone and the odometry are this far apart (default 0.5)")
+    p.add_argument("--allow-search", action="store_true", help="let the panel's API start a search with the REAL robot: legs of real walks and the person detector on the camera (docs/search.md). Needs --allow-walk. Off by default; never run on the robot yet")
+    p.add_argument("--search-leg-m", type=float, default=2.0, metavar="M", help="with --allow-search: the longest leg of a search (default 2)")
+    p.add_argument("--search-camera", metavar="SOURCE", help="with --allow-search: the camera the detector reads (default: --camera); a .jpg or .png stands for a camera that shows that picture (the bench)")
     a = p.parse_args()
+    if a.allow_search and not a.allow_walk:
+        p.error("--allow-search needs --allow-walk: a search walks in legs of real walks, with every rule of a walk")
+    if not 0.3 <= a.search_leg_m <= 5:
+        p.error("--search-leg-m must be 0.3 to 5")
+    if a.announce and not a.phone_pose:
+        p.error("--announce needs --phone-pose: it announces the pose port")
     if a.phone_scan and not a.phone_pose:
         p.error("--phone-scan needs --phone-pose: medbot takes a scan only from a phone that sends its pose")
     if not (0.1 <= a.walk_max_m <= 50 and 0.05 <= a.walk_gap_m <= 5):
@@ -94,7 +113,9 @@ def main() -> None:
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
-                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m))
+                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m),
+                         search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
+                         events=Events(a.events))  # fmt: skip
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan
@@ -110,9 +131,21 @@ def main() -> None:
         print(f"medbot: reading the robot's odometry from {robot.kind}" + (f", scale {robot.scale}" if robot.scale != 1 else ""), flush=True)
     if scan:
         print(f"medbot: listening for scans from the phone on TCP {scan.address}; scans go to {scan.scans_dir}, maps to {scan.maps_dir}", flush=True)
+    if a.allow_search:
+        print(f"medbot: REAL searches allowed: legs of {a.search_leg_m} m, the person detector on {a.search_camera or 'the camera'}; a confirm starts each", flush=True)
     if a.allow_walk:
         print(f"medbot: REAL walks allowed from the panel: paths up to {a.walk_max_m} m, 0.3 m/s" + ("" if phone else " (no --phone-pose: every walk is refused)"), flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)
+    announcer = None
+    if a.announce:
+        announcer = Announcer(int(phone.address.rpartition(":")[2]), int(scan.address.rpartition(":")[2]) if scan else None)
+        if announcer.start():
+            cable, tail = announcer.facts
+            print(f"medbot: announcing {SERVICE} as \"{announcer.name}\" on the local network (cable {','.join(cable) or 'none'}, Tailscale {tail or 'none'}; renewed when they change)", flush=True)
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)
+    finally:
+        if announcer:
+            announcer.close()
 
 
 if __name__ == "__main__":

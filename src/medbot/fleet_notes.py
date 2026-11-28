@@ -417,6 +417,7 @@ class MissionNotes:
                     f"Explicitly selected frame ({body.source}), as labelled by the operator. Camera pixels are not retained."
                 )
             inputs = {
+                "venue": venue.get("R0", {}).get("venue") or SITES[robot].location,
                 "objective": body.objective,
                 "conversation_outcome": body.conversation_outcome,
                 "frame_source": body.source,
@@ -521,7 +522,7 @@ class MissionNotes:
             inputs = json.loads(row["inputs"])
             try:
                 result = await partners.logistics_brief(
-                    SITES[robot_id].location,
+                    inputs.get("venue") or SITES[robot_id].location,
                     inputs["observations"],
                     inputs["sources"],
                     image_jpeg=jpeg,

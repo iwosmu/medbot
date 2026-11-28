@@ -129,22 +129,16 @@ print("front speck", front(Scene()) { depth in
 print("front down", front(Scene(), pitchDown: 85))
 print("front untrusted", front(boxAhead, confidence: 0))
 
-// PointCloud: thinning and the PLY file. The file goes to the path given as
-// the first argument.
+// PointCloud: thinning. The PLY file is ScanDisk's (Tests/ScanSample).
 var cloud = PointCloud()
 cloud.add([0.001, 0.001, 0.001])
-cloud.add([0.015, 0.019, 0.004])  // the same 2 cm cube: not added
-cloud.add([0.021, 0.001, 0.001])  // the next cube along x
+cloud.add([0.035, 0.039, 0.004])  // the same 4 cm cube: not added
+cloud.add([0.041, 0.001, 0.001])  // the next cube along x
 cloud.add([-0.001, 0.001, 0.001])  // the cube on the other side of zero
 cloud.add([1.5, -2.25, 3.125])
 cloud.add([.nan, 0, 0])  // not added
 cloud.add([0, .infinity, 0])  // not added
-print("cloud \(cloud.count)")
-if CommandLine.arguments.count > 1 {
-  let file = cloud.ply(comments: ["made by the test", "two\nlines"])
-  try file.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
-  print("ply \(file.count)")
-}
+print("cloud \(cloud.count) " + cloud.xyz.map { String($0) }.joined(separator: " "))
 
 // RTPPacketizer: a small NAL, and one that must be split (FU-A).
 func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }

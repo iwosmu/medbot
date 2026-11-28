@@ -30,9 +30,9 @@ slows and stops it):
     apart (default 0.5 m), when one of them says the robot walked less than half of what the
     other says over the last metre, or when the odometry stops being fresh and placed.
   * The walk plans on the map medbot started with (--map). When a new map comes from the
-    phone's scan (phonescan.py), the phone's poses are in the new map's frame while the panel
-    still shows the old one: no plan, no start, and a walk under way stops, until medbot is
-    restarted with --map of the new map. A walk also refuses and stops when the phone's pose
+    phone's scan (phonescan.py), the phone's poses are in the new map's frame, and the panel
+    shows the new map at once; the walk does not follow: no plan, no start, and a walk under
+    way stops, until medbot is restarted with --map of the new map (nobody has looked at it yet). A walk also refuses and stops when the phone's pose
     names another saved place than that map's medbot_place.
   * Every plan, refusal, start and end goes to the mission log with "source": "real".
 
@@ -199,6 +199,7 @@ class RealWalk:
         self._ids = 0
         self._front: float | None = None  # the phone's last depth reading, from pose_now()
         self._front_at = 0.0  # when the walk last had one
+        self.search = None  # the real search (search/real.py) that walks through this, when medbot has one
 
     # --- what may happen now ------------------------------------------------------
 
@@ -505,6 +506,8 @@ def add_routes(app: FastAPI, primary_grant, walk: RealWalk) -> None:
     @app.post("/api/walk/stop")
     async def walk_stop(request: Request) -> dict:
         primary_grant(request)
+        if walk.search is not None:
+            walk.search.stop("the stop route")  # also between two legs, when no walk runs
         stopped = walk.stop("the stop route")
         if not stopped:
             walk.driver.stop()  # a stop is always sent, as /api/stop does
@@ -541,7 +544,14 @@ def add_routes(app: FastAPI, primary_grant, walk: RealWalk) -> None:
                         walk.start(raw.get("id"), ws, verified=verified)
                     except Refused as e:
                         await ws.send_json({"t": "refused", "reason": str(e)})
+                elif kind == "search" and walk.search is not None:  # the confirm of a real search's plan (search/real.py)
+                    try:
+                        walk.search.start(raw.get("id"), ws, verified=verified)
+                    except Refused as e:
+                        await ws.send_json({"t": "refused", "reason": str(e)})
                 elif kind == "stop":
+                    if walk.search is not None:
+                        walk.search.stop("Stop in the panel")
                     if not walk.stop("Stop in the panel"):
                         walk.driver.stop()
                 elif kind != "ping":
@@ -551,5 +561,7 @@ def add_routes(app: FastAPI, primary_grant, walk: RealWalk) -> None:
         except (WebSocketDisconnect, ValueError, RuntimeError):
             return
         finally:
+            if walk.search is not None and walk.search.owner is ws:
+                walk.search.stop("the page that started the search closed")
             walk.left(ws)
         await ws.close(code=4403)

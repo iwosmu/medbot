@@ -9,6 +9,7 @@ medbot.local.toml
 # LiDAR scans and the maps made from them: large, and they show a real place
 scans/
 maps/
+spaces/
 *.ply
 *.pcd
 # medbot.localize: bench runs, printed sheets, real calibrations and tag maps

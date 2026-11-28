@@ -13,7 +13,8 @@ from PIL import Image
 from test_fleet_integration import BASE, TestLink
 from test_fleet_twins import gateway
 
-from medbot import fleet_notes as notes, fleet_partners as partners
+from medbot import fleet_notes as notes
+from medbot import fleet_partners as partners
 
 PATH = "/api/fleet/cerber/notes"
 SECOND = "/api/fleet/cerber-02/notes"
@@ -68,6 +69,33 @@ def test_notes_need_robot_consent_and_strict_source(tmp_path, monkeypatch):
         ]:
             assert c.post(SECOND, json=data).status_code in (400, 422)
         assert not c.get(SECOND).json()["notes"]
+
+
+def test_note_uses_saved_research_place_when_it_differs_from_assignment(
+    tmp_path, monkeypatch
+):
+    async def brief(venue, observations, sources, *, image_jpeg):
+        assert venue == "Futurium"
+        return report(observations, sources, image_jpeg)
+
+    monkeypatch.setattr(partners, "logistics_brief", brief)
+    app = gateway(tmp_path, TestLink())
+    with TestClient(app, base_url=BASE) as client:
+        authorize(client)
+        fleet = app.state.fleet
+        with sqlite3.connect(fleet.recorder.db) as db:
+            db.execute(
+                "INSERT INTO mission_venue_research VALUES(?,?,?)",
+                (
+                    fleet.missions["cerber"],
+                    "cerber",
+                    json.dumps({"R0": {"venue": "Futurium"}}),
+                ),
+            )
+        result = client.post(
+            PATH, json={**CONSENT, "objective": "Confirm the public meeting point"}
+        )
+        assert result.json()["status"] == "saved"
 
 
 def test_operator_and_periodic_notes_scope_deduplicate_and_freeze(

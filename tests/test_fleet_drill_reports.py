@@ -1,6 +1,5 @@
 """Mission review uses frozen telemetry and published references, scoped to the robot."""
 
-
 import httpx
 from fastapi.testclient import TestClient
 from test_fleet_integration import BASE, TestLink
@@ -176,23 +175,34 @@ def test_finish_freezes_latest_public_research_with_source_dates_and_robot_scope
         )
 
 
-async def test_objective_assessment_requires_mission_evidence_and_an_explicit_objective(monkeypatch):
+async def test_objective_assessment_requires_mission_evidence_and_an_explicit_objective(
+    monkeypatch,
+):
     import json
+
     import pytest
 
     status = {"status": "met", "assessment": "The operator observed the handoff [N1]."}
-    async def answer(payload):
+
+    async def answer(payload, *, selected=None):
         submitted = json.loads(payload["contents"][0]["parts"][0]["text"])
         assert "mission_evidence" in submitted
-        return partners.GEMINI_MODEL, json.dumps({
-            "summary": "A handoff was recorded [N1].", "unknowns": [], "source_ids": ["N1", "R1"],
-            "improvements": ["Record the receiving team in the next handoff [N1]."], "outcome": status,
-        })
+        return selected or partners.GEMINI_MODEL, json.dumps(
+            {
+                "summary": "A handoff was recorded [N1].",
+                "unknowns": [],
+                "source_ids": ["N1", "R1"],
+                "improvements": ["Record the receiving team in the next handoff [N1]."],
+                "outcome": status,
+            }
+        )
 
     monkeypatch.setattr(partners, "_gemini_json", answer)
     evidence = {
         "N0": {"objective": "Document a human-to-human handoff."},
-        "N1": {"conversation_outcome": "Medic reported handing over to the receiving team."},
+        "N1": {
+            "conversation_outcome": "Medic reported handing over to the receiving team."
+        },
         "R1": {"quoted_excerpt": "An organizer scheduled a public event."},
     }
     report = await partners.mission_review(evidence)

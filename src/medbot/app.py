@@ -21,20 +21,26 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
+from .drive import POSTURE_PAUSE_S, STATES, Busy, Driver, Moving, NotWaiting, TooSoon
+from .events import Events
 from .fleet import PRIMARY, Fleet
 from .fleet_drill_reports import mount_drill_reports
 from .fleet_scans import mount_scans
-from .fleet_sites import SITES
+from .fleet_sites import SITES, SimulatedLink
 from .fleet_twins import mount_site_twins
 from .files import MB, checked, read_text
+from .hub import mount_hub
 from .lite3 import Lite3Link
+from .links import Links, Network
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
+from .detect.person import PersonDetector
+from .search.real import Frames, RealSearch, SearchRules, add_routes as add_search_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
 from .video import SESSION_ID, Video
+from .voice import mount as mount_voice
 
 log = logging.getLogger("medbot")
 STATIC = Path(__file__).parent / "static"
@@ -271,9 +277,18 @@ def create_app(
     phone: PhonePose | None = None,
     robot: RobotOdom | None = None,
     auth=None, recorder=None, maps_dir: Path | None = None,
+    events: Events | None = None,
     walk_rules: WalkRules | None = None,
+    search_rules: SearchRules | None = None,
+    search_camera: str | None = None,
+    network: Network | None = None,
 ) -> FastAPI:
-    driver = Driver(link, deadman_s=deadman_s)
+    simulation = isinstance(link, SimulatedLink)
+    if simulation:
+        # A preview may share a laptop with an active robot station.
+        spawn_video = False
+        walk_rules, search_rules = WalkRules(), SearchRules()
+    driver = Driver(link, deadman_s=deadman_s, events=events)
     floor_map = load_map(map_file) if map_file else None
     cells_gz = gzip.compress(floor_map["cells"], 6) if floor_map else b""
     private = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}  # no other page may embed the map
@@ -288,7 +303,10 @@ def create_app(
     fleet = Fleet(trusted, driver, video, auth=auth, recorder=recorder)
 
     def guard(request: Request) -> None:
-        if request.method not in ("GET", "HEAD") and request.url.path.startswith(("/api/pose/", "/api/twin/")):
+        path = request.url.path
+        if path.startswith(("/api/incidents", "/api/events", "/api/recovery/", "/api/links")) or (
+            request.method not in ("GET", "HEAD") and path.startswith(("/api/pose/", "/api/twin/", "/api/scan"))
+        ):
             fleet.require_robot(request, PRIMARY)
         else:
             fleet.require_app(request)
@@ -305,9 +323,9 @@ def create_app(
             driver.start()
             if spawn_video:
                 video.start()
-            if phone:
+            if phone and not simulation:
                 await phone.start()
-            if robot:
+            if robot and not simulation:
                 await robot.start()
             await fleet.start()
             for begin in ctx.startup:
@@ -317,7 +335,10 @@ def create_app(
             # A walk must release its driver before shutdown of media and telemetry.
             try:
                 try:
-                    await walk.close()
+                    try:
+                        await search.close()
+                    finally:
+                        await walk.close()
                 finally:
                     await driver.close()
             finally:
@@ -341,6 +362,8 @@ def create_app(
     ctx.shutdown.append(mount_site_twins(app, fleet, site_floor))
     app.state.fleet = fleet
     app.state.driver = driver
+    # What is connected now (links.py): read from the states above, never measured twice. app.state.links.scan: phonescan.mount.
+    links = app.state.links = Links(link, driver, video, video_on=spawn_video, phone=phone, robot=robot, network=network)
 
     @app.middleware("http")
     async def no_framing(request: Request, call_next):
@@ -387,7 +410,10 @@ def create_app(
         if getattr(app.state, "primary_camera_status", None) != camera_event:
             app.state.primary_camera_status = camera_event
             fleet.emit(PRIMARY, camera_event, source="mediamtx")
+        state = link.robot_state if link.heard else None  # a state from before the link went says nothing
         return {
+            # After a lost link: what the watchdog does, and how much of what we send is acked.
+            "recovery": {"state": STATES[state] if state is not None and state < len(STATES) else None, "quality": link.quality if link.relay else None},
             "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode, "relay": link.relay},
             # ok: the last write left this laptop on the robot's network.
             # heard: relay only, the watchdog on the robot acked lately.
@@ -400,27 +426,42 @@ def create_app(
             "camera": camera,
         }
 
+    @app.get("/api/links")
+    async def links_now(request: Request) -> JSONResponse:
+        """Every link of the system, and whether it is up at this moment (links.py)."""
+        grant = primary_grant(request)
+        result = await links.snapshot()
+        if primary_grant(request) != grant:
+            raise HTTPException(403, "Robot verification expired")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     # --- the floor map ----------------------------------------------------------
+
+    # The panel's map: the one medbot started with, until a scan from the phone makes a new one (ctx.use_map).
+    # "version" goes up with each new map, "model_rev" each time the model beside it may have changed.
+    packed = {"version": 0, "cells": cells_gz}
 
     @app.get("/api/map")
     async def map_facts(request: Request) -> dict:
         guard(request)
-        if floor_map is None:
+        if ctx.floor_map is None:
             return {"map": None}
-        facts = {k: v for k, v in floor_map.items() if k not in ("file", "cells")}
-        return {"map": facts | {"image": "/api/map/image", "cells": "/api/map/cells"}}
+        facts = {k: v for k, v in ctx.floor_map.items() if k not in ("file", "cells")}
+        return {"map": facts | {"image": "/api/map/image", "cells": "/api/map/cells", "version": ctx.map_version, "model_rev": ctx.model_rev}}
 
     def the_map(request: Request) -> dict:
         guard(request)
-        if floor_map is None:
+        if ctx.floor_map is None:
             raise HTTPException(404, "no map loaded: start medbot with --map")
-        return floor_map
+        return ctx.floor_map
 
     @app.get("/api/map/cells")
     async def map_cells_route(request: Request) -> Response:
         """One byte for each cell, the top row first: 0 not seen, 1 floor seen, 2 in the way."""
-        the_map(request)
-        return Response(cells_gz, media_type="application/octet-stream", headers={**private, "Content-Encoding": "gzip"})
+        floor = the_map(request)
+        if packed["version"] != ctx.map_version:
+            packed["version"], packed["cells"] = ctx.map_version, gzip.compress(floor["cells"], 6)
+        return Response(packed["cells"], media_type="application/octet-stream", headers={**private, "Content-Encoding": "gzip"})
 
     @app.get("/api/map/image")
     async def map_image(request: Request) -> FileResponse:
@@ -450,6 +491,12 @@ def create_app(
         return grant
 
     add_walk_routes(app, primary_grant, walk)
+    # A real search (search/real.py): legs of real walks, the person detector on the camera. Off unless search_rules.allowed
+    # (--allow-search, which needs --allow-walk). The camera stream is opened only while a search runs.
+    search = RealSearch(walk, lambda: Frames(search_camera or camera_url), PersonDetector, search_rules or SearchRules(),
+                        emit=lambda kind, data: ctx.emit(kind, data), report=lambda find: ctx.report_find(find))  # fmt: skip
+    walk.search = search
+    add_search_routes(app, primary_grant, search)
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:
@@ -466,8 +513,34 @@ def create_app(
             fleet.emit(PRIMARY, "posture_toggle_commanded" if sent else "drive_rejected")
         except Moving:
             raise HTTPException(409, "the robot is walking: stop it first") from None
+        except Busy as e:
+            raise HTTPException(409, f"not now: {e}") from None
         except TooSoon:
             raise HTTPException(409, f"sent less than {POSTURE_PAUSE_S:.0f} s ago: wait for the robot") from None
+        return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
+
+    @app.post("/api/recovery/resume")
+    async def recovery_resume(request: Request) -> JSONResponse:
+        guard(request)
+        try:
+            sent = driver.resume()
+        except NotWaiting:
+            raise HTTPException(409, "the robot did not ask") from None
+        return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
+
+    @app.post("/api/recovery/probe")
+    async def recovery_probe(request: Request) -> JSONResponse:
+        grant = primary_grant(request)
+        try:
+            body = await request.json()
+            if primary_grant(request) != grant:
+                raise HTTPException(403, "Robot verification expired")
+            sent = driver.probe(body["vx"], body["vy"], body["seconds"],
+                                verified=lambda: fleet.auth.robot_grant(request, PRIMARY) == grant)
+        except NotWaiting:
+            raise HTTPException(409, "the robot did not ask") from None
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(400, "vx and vy from -1 to 1, seconds from 1 to 10") from None
         return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
 
     @app.websocket("/ws/drive")
@@ -520,6 +593,12 @@ def create_app(
     async def whep_delete(request: Request, session: str) -> Response:
         return await _whep(request, "DELETE", session)
 
+    # The voice link, issue #6: the call card's routes, and the interview as text. The log is asked for at each
+    # event, not now: incidents puts the real one into ctx when the panel is mounted, below.
+    mount_voice(app, primary_grant, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data),
+                relay=video, simulation=simulation)
     mount_panel(app, ctx)
     fleet.bind_native(phone=phone, odom=robot, store=app.state.incidents)
+    ctx.on_map.append(lambda: fleet.native.use_store(app.state.incidents))
+    mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     return app

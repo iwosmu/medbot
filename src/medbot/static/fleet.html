@@ -155,7 +155,8 @@
               </form>
               <div id="granted" hidden>
                 <button type="button" class="action" id="map-stop" hidden>Stop simulated walk</button>
-                <a class="action" href="/console" id="console-link">Open native station console ↗</a
+                <a class="action" href="/panel?site=cerber&amp;view=station" id="call-link" hidden>Camera and patient call ↗</a>
+                <a class="action" href="/console" id="console-link">Open drive console ↗</a
                 ><button type="button" class="action" id="sim-connect" hidden>
                   Connect simulator controls
                 </button>
@@ -194,16 +195,32 @@
             <div>
               <p class="overline">Tavily</p>
               <h2>Public venue references</h2>
-              <p>
-                Published arrival and accessibility information, organizer calendars for today in Berlin and recent public notices for
-                <strong class="where">the selected site</strong>. Open the organizer’s listing to check the scheduled event date and location.
-              </p>
+              <p>Look up visitor access, organizer schedules and recent public notices near the selected mission location.</p>
             </div>
-            <button id="lookup" class="action">Refresh sources</button>
           </div>
-          <a id="venue-visitor" target="_blank" rel="noopener noreferrer" hidden>Registered campus visitor guide</a>
+          <div class="form-stack">
+            <label for="venue-mode">Location to research</label>
+            <select id="venue-mode">
+              <option value="default">Current station fix or assigned pin</option>
+              <option value="manual_pin">Enter public coordinates</option>
+            </select>
+            <div id="venue-inputs" hidden>
+              <label for="venue-lat">Latitude<input id="venue-lat" type="number" min="-90" max="90" step="any" inputmode="decimal" /></label>
+              <label for="venue-lon">Longitude<input id="venue-lon" type="number" min="-180" max="180" step="any" inputmode="decimal" /></label>
+            </div>
+            <button id="venue-reset" type="button" hidden>Clear coordinates and use station location</button>
+            <p id="venue-location" class="coordinate-readout" aria-live="polite"></p>
+            <label class="check"><input id="venue-consent" type="checkbox" /><span>Share this public location with the external lookup services and Tavily to research it for this mission.</span></label>
+            <button id="lookup" type="button" class="action" disabled>Research this location</button>
+          </div>
+          <a id="venue-visitor" target="_blank" rel="noopener noreferrer" hidden>Assigned venue visitor guide</a>
           <p class="notice" id="research-status" role="status"></p>
-          <small id="research-time"></small>
+          <section class="shared-handoff" aria-labelledby="research-heading">
+            <h3 id="research-heading">Saved mission research</h3>
+            <p id="research-context"></p>
+            <div id="research-summary"></div>
+            <small id="research-time"></small>
+          </section>
           <section id="venue-schedule" class="shared-handoff" aria-label="Dated organizer schedule" hidden></section>
           <ol id="sources" class="sources"></ol>
         </section>
@@ -258,6 +275,14 @@
                 <legend class="sr-only">Gemini mission note</legend>
                 <label for="note-objective">Mission objective</label>
                 <input id="note-objective" type="text" maxlength="240" placeholder="What does the team want to achieve?" />
+                <div id="note-call" hidden>
+                  <button type="button" id="note-load-turns">Read latest finalized call turns</button>
+                  <div id="note-turn-picker" hidden>
+                    <label for="note-turn">Choose a turn from the station call</label>
+                    <select id="note-turn"></select>
+                    <button type="button" id="note-use-turn">Replace conversation draft with this turn</button>
+                  </div>
+                </div>
                 <label for="note-conversation">Outcome of your conversation</label>
                 <textarea id="note-conversation" rows="2" maxlength="400" placeholder="Record what the person or team confirmed. Omit identifying details."></textarea>
                 <label class="check"><input type="checkbox" id="note-frame" disabled /><span id="note-frame-label">Attach a frame selected above to the next note</span></label>

@@ -3,11 +3,16 @@ import Network
 import Synchronization
 
 /// Sends one scan to medbot's scan listener over TCP ("medbot phone scan v1",
-/// see ScanWire). It tries the laptop's addresses in turn and uses the first
-/// that answers. The scan stays on the phone whatever happens here.
+/// see ScanWire). It tries the routes to the laptop one after another, best
+/// first (the cable, the wifi, Tailscale: Routes.order), each with a short time
+/// to connect, and uses the first that takes the scan. The scan stays on the
+/// phone whatever happens here.
 nonisolated enum ScanUpload {
   enum Event: Sendable {
+    /// Trying this route (its words: "the cable (169.254.1.2)").
     case connecting(String)
+    /// The laptop said go on this route: the scan goes this way.
+    case using(String)
     case sending(sent: Int, of: Int)
     /// The laptop has the whole file and has checked it.
     case received(points: Int)
@@ -21,6 +26,8 @@ nonisolated enum ScanUpload {
     case refused(String)
     /// No address answered, or the connection broke: the words say which.
     case unreachable(String)
+    /// This phone could not read its own scan file.
+    case unreadable(String)
   }
 
   enum Problem: Error {
@@ -30,44 +37,70 @@ nonisolated enum ScanUpload {
   }
 
   /// To wait at most for each step, in seconds.
-  static let connectS = 4.0
+  static let connectS = 3.0
   static let answerS = 15.0
   static let chunkS = 30.0
   /// After the bytes: medbot checks the file, then makes the map (its own limit is 300 s).
   static let mapS = 330.0
   static let chunk = 256 * 1024
 
+  /// scan: the PLY's header and the file with its points (ScanDisk), read in
+  /// slices as they go: a scan of 150 MB is never whole in memory.
   @concurrent
   static func send(
-    _ ply: Data, session: UUID, to hosts: [String], port: UInt16, progress: @escaping @Sendable (Event) -> Void
+    _ scan: ScanDisk.Upload, session: UUID, to routes: [Route], interfaces: [String: NWInterface] = [:],
+    progress: @escaping @Sendable (Event) -> Void
   ) async -> Outcome {
+    var files: [(handle: FileHandle, points: Int)] = []
+    defer { files.forEach { try? $0.handle.close() } }
+    for body in scan.bodies {
+      do { files.append((try FileHandle(forReadingFrom: body.url), body.points)) } catch {
+        return .unreadable(error.localizedDescription)
+      }
+    }
     var problems: [String] = []
-    for host in hosts {
+    for (index, route) in routes.enumerated() {
+      let host = route.words
       progress(.connecting(host))
-      let line = Line(host: host, port: port)
+      let line = Line(route: route, interface: route.interface.flatMap { interfaces[$0] })
       defer { line.close() }
       do {
         try await line.open(within: connectS)
-      } catch {
-        problems.append("\(host): \(words(error))")
-        continue  // the next address
-      }
-      do {
-        try await line.send(ScanWire.header(session: session, bytes: ply.count), within: answerS)
+        try await line.send(ScanWire.header(session: session, bytes: scan.bytes), within: answerS)
         switch try await line.answer(within: answerS) {
         case .go: break
-        case .refused(let why) where why.contains("sends no pose") && host != hosts.last:
+        case .refused(let why) where why.contains("sends no pose") && index < routes.count - 1:
           problems.append("\(host): \(why)")
           continue  // the poses may come by another path: try it
         case .refused(let why): return .refused(why)
         default: throw Problem.rubbish
         }
-        var sent = 0
-        while sent < ply.count {
-          let end = min(ply.count, sent + chunk)
-          try await line.send(ply.subdata(in: sent..<end), within: chunkS)
-          sent = end
-          progress(.sending(sent: sent, of: ply.count))
+      } catch {
+        problems.append("\(host): \(words(error))")
+        continue  // nothing sent yet: the next route
+      }
+      progress(.using(host))
+      do {
+        try await line.send(scan.header, within: chunkS)
+        var sent = scan.header.count
+        for file in files {
+          var left = file.points * ScanDisk.pointBytes
+          try file.handle.seek(toOffset: 0)
+          while left > 0 {
+            let slice: Data
+            do {
+              guard let read = try file.handle.read(upToCount: min(left, chunk)), !read.isEmpty else {
+                return .unreadable("the scan file ends early")
+              }
+              slice = read
+            } catch {
+              return .unreadable(error.localizedDescription)
+            }
+            try await line.send(slice, within: chunkS)
+            left -= slice.count
+            sent += slice.count
+            progress(.sending(sent: sent, of: scan.bytes))
+          }
         }
         switch try await line.answer(within: mapS) {
         case .received(_, let points): progress(.received(points: points))
@@ -83,7 +116,7 @@ nonisolated enum ScanUpload {
         return .unreachable("\(host): \(words(error))")
       }
     }
-    return .unreachable(problems.isEmpty ? "no laptop address" : problems.joined(separator: "; "))
+    return .unreachable(problems.isEmpty ? "found no way to the laptop" : problems.joined(separator: "; "))
   }
 
   static func words(_ error: Error) -> String {
@@ -103,12 +136,15 @@ nonisolated enum ScanUpload {
     private let queue = DispatchQueue(label: "medbot.phone.scan", qos: .userInitiated)
     private let buffer = Mutex(Data())
 
-    init(host: String, port: UInt16) {
+    /// interface: the phone's interface the route names (the cable's for a
+    /// link-local address), when the system knows it.
+    init(route: Route, interface: NWInterface? = nil) {
       let parameters = NWParameters.tcp
       // As the poses (UDPLink): never the mobile network; a Tailscale address goes by its tunnel.
-      if !Wire.isTailnet(host) { parameters.prohibitedInterfaceTypes = [.cellular] }
+      if route.via != .tailnet { parameters.prohibitedInterfaceTypes = [.cellular] }
+      parameters.requiredInterface = interface
       connection = NWConnection(
-        host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? .any, using: parameters)
+        host: NWEndpoint.Host(route.address), port: NWEndpoint.Port(rawValue: route.port) ?? .any, using: parameters)
     }
 
     func close() { connection.cancel() }

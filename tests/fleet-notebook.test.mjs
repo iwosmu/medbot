@@ -6,14 +6,15 @@ class Element {
   value = ""; checked = false;
   children = [];
   append(...nodes) { this.children.push(...nodes); }
+  focus() {}
   replaceChildren() { this.children = []; }
   querySelectorAll() { return []; }
 }
 const next = () => new Promise((resolve) => setImmediate(resolve));
 
-function fixture(t, {encode, send} = {}) {
+function fixture(t, {encode, send, transcript} = {}) {
   const before = {window: globalThis.window, document: globalThis.document};
-  const nodes = new Map(), pending = new Map(), posted = [];
+  const nodes = new Map(), pending = new Map(), posted = [], fetched = [];
   let index = 0, saved = [], image;
   const node = (id) => {
     if (!nodes.has(id)) nodes.set(id, new Element());
@@ -27,7 +28,11 @@ function fixture(t, {encode, send} = {}) {
   const notebook = mountMissionNotebook({
     selectedImage: () => image,
     encode: encode || (async () => "selected-jpeg"),
-    read: async () => ({mission_id:"m1", notes:saved, total:saved.length, period_seconds:60}),
+    read: async (path, options) => {
+      fetched.push(path);
+      if (path === "/voice/operator/transcript") return transcript(options);
+      return {mission_id:"m1", notes:saved, total:saved.length, period_seconds:60};
+    },
     post: async (path, body, signal) => {
       posted.push({path, body, signal});
       if (send) return await send();
@@ -50,7 +55,7 @@ function fixture(t, {encode, send} = {}) {
     notebook.selectionChanged();
     return image;
   }
-  return {node, posted, pending, notebook, check, tick, select};
+  return {node, posted, fetched, pending, notebook, check, tick, select};
 }
 
 test("periodic notes require opt-in, exclude unsaved conversation drafts, send a selected frame once and stop when hidden", async (t) => {
@@ -141,4 +146,50 @@ test("mission finish cancels the pending periodic request and suppresses stale c
   assert.equal(f.pending.size, 0);
   assert.equal(f.node("notebook-inputs").disabled, true);
   assert.match(f.node("note-status").textContent, /finished/);
+});
+
+test("one selected finalized station turn stays a local draft until reviewed and explicitly shared", async (t) => {
+  const f = fixture(t, {transcript: async () => ({turns:[
+    {channel:"scene",text:"Still speaking",final:false},
+    {channel:"scene",text:"I can hear the operator.",final:true},
+    {channel:"medic",text:"Private follow-up.",final:true},
+  ]})});
+  f.notebook.setSite("cerber", true);
+  await next();
+  assert.ok(!f.fetched.includes("/voice/operator/transcript"));
+  f.check("note-consent", true);
+  f.check("note-periodic", true);
+  await f.node("note-load-turns").onclick();
+  const select = f.node("note-turn");
+  assert.equal(select.children.length, 3);
+  assert.ok(select.children.every(item => !item.textContent.includes("Still speaking")));
+  select.value = "0"; select.onchange();
+  f.node("note-use-turn").onclick();
+  assert.equal(f.node("note-conversation").value, "Person: I can hear the operator.");
+  assert.equal(f.node("note-consent").checked, false);
+  assert.equal(f.pending.size, 0);
+  assert.equal(f.node("note-turn").children.length, 0);
+  f.node("note-save").onclick();
+  assert.deepEqual(f.posted, []);
+  f.node("note-conversation").value = "Person confirmed the audio link works.";
+  f.check("note-consent", true);
+  f.node("note-save").onclick();
+  await next();
+  assert.deepEqual(f.posted[0].body, {consent:true,periodic:false,conversation_outcome:"Person confirmed the audio link works."});
+});
+
+test("a late transcript never appears after leaving the native station and simulated sites never request it", async (t) => {
+  let done;
+  const f = fixture(t, {transcript: () => new Promise((resolve) => done = resolve)});
+  f.notebook.setSite("cerber", true);
+  await next();
+  const request = f.node("note-load-turns").onclick();
+  f.notebook.setSite("cerber-02", false);
+  await next();
+  done({turns:[{channel:"scene",text:"Previous person", final:true}]});
+  await request;
+  assert.equal(f.node("note-call").hidden,true);
+  assert.equal(f.node("note-turn").children.length,0);
+  await f.node("note-load-turns").onclick();
+  assert.equal(f.fetched.filter(path => path === "/voice/operator/transcript").length,1);
 });

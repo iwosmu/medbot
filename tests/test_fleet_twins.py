@@ -102,6 +102,9 @@ def test_websocket_arrival_telemetry_and_revocation(tmp_path):
         with client.websocket_connect(SOCKET + "/ws/fleet/cerber-03/twin") as ws:
             assert ws.receive_json()["t"] == "hello"
             start = ws.receive_json()["pose"]
+            ws.send_json({"t": "search"})
+            assert until(ws, "rejected")[0]["reason"] == "invalid"
+            assert client.get(site + "/twin/state").json()["search"] is None
             ws.send_json({"t": "scale", "value": 8})
             ws.send_json({"t": "goto", "x": start["x"], "y": start["y"] + 0.9})
             assert until(ws, "path")[0]["length_m"] == 0.9

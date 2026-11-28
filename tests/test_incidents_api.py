@@ -22,7 +22,7 @@ def app(data_dir):
 
 @pytest.fixture
 def client(tmp_path):
-    with medic_client(app(tmp_path / "missions"), base_url=BASE) as c:
+    with medic_client(app(tmp_path / "missions"), base_url=BASE, control=True) as c:
         yield c
 
 
@@ -37,11 +37,12 @@ def events(client) -> list[dict]:
 
 
 def test_the_types():
-    with medic_client(app(None), base_url=BASE) as c:
+    with medic_client(app(None), base_url=BASE, control=True) as c:
         types = c.get("/api/incident-types").json()
     assert [(t["type"], t["label"], t["plural"]) for t in types] == [
         ("fire", "Fire", "Fires"), ("casualty", "Injured person", "Injured people"), ("hazard", "Hazard", "Hazards"),
         ("blocked", "Blocked path", "Blocked paths"), ("access_point", "Access point", "Access points"), ("note", "Note", "Notes"),
+        ("sim_person", "Person (simulation)", "People (simulation)"),  # for the simulated search: docs/search.md
     ]  # fmt: skip
 
 
@@ -137,7 +138,7 @@ def test_a_wrong_request_gets_422_and_a_plain_reason(client):
 def test_a_second_access_point_moves_the_first(tmp_path):
     made = app(tmp_path)
     ctx = made.state.panel
-    with medic_client(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         assert ctx.access_point() is None
         first = post(client, type="access_point", x=1.5, y=-2)
         assert first["name"] == "Access point 1" and ctx.access_point() == (1.5, -2.0)
@@ -160,7 +161,7 @@ def test_a_second_access_point_moves_the_first(tmp_path):
 
 def test_the_events_have_rising_seq_and_say_what_changed(tmp_path):
     made = app(tmp_path)
-    with medic_client(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         fire = post(client, type="fire", x=3.2, y=-1.5)
         client.patch(f"/api/incidents/{fire['id']}", json={"status": "confirmed", "note": "kitchen"})
         client.patch(f"/api/incidents/{fire['id']}", json={"status": "confirmed"})  # nothing changed: no event
@@ -184,7 +185,7 @@ def test_the_events_have_rising_seq_and_say_what_changed(tmp_path):
 
 def test_events_after_and_limit(tmp_path):
     made = app(tmp_path)
-    with medic_client(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         for i in range(6):
             made.state.panel.emit("twin.goto", {"i": i})  # with mission.started: seq 1 to 7
         assert client.get("/api/events").json() == {"events": events(client), "last": 7}
@@ -208,7 +209,7 @@ def test_events_after_and_limit(tmp_path):
 
 
 def test_a_restart_keeps_everything(tmp_path):
-    with medic_client(app(tmp_path), base_url=BASE) as client:
+    with medic_client(app(tmp_path), base_url=BASE, control=True) as client:
         fire = post(client, type="fire", x=3.2, y=-1.5)
         gone = post(client, type="fire", x=0, y=0)
         post(client, type="access_point", x=1, y=1)
@@ -217,7 +218,7 @@ def test_a_restart_keeps_everything(tmp_path):
         incidents, log = client.get("/api/incidents").json(), events(client)
     made = app(tmp_path)  # the server starts again on the same folder
     assert made.state.panel.access_point() == (1.0, 1.0)  # there before the first request: the twin may ask at once
-    with medic_client(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         assert client.get("/api/incidents").json() == incidents
         again = events(client)
         assert again[: len(log)] == log
@@ -228,15 +229,15 @@ def test_a_restart_keeps_everything(tmp_path):
 
 
 def test_a_broken_last_line_does_not_stop_the_server(tmp_path):
-    with medic_client(app(tmp_path), base_url=BASE) as client:
+    with medic_client(app(tmp_path), base_url=BASE, control=True) as client:
         fire = post(client, type="fire", x=1, y=2)
     with open(tmp_path / NO_MAP / FILE, "a") as f:
         f.write('{"seq":3,"ts":"2026-11-28T15:00:03Z","kind":"incident.del')  # the laptop died here
-    with medic_client(app(tmp_path), base_url=BASE) as client:
+    with medic_client(app(tmp_path), base_url=BASE, control=True) as client:
         assert client.get("/api/incidents").json() == {"incidents": [fire]}
         assert [e["kind"] for e in events(client)] == ["mission.started", "incident.created", "mission.started"]
         post(client, type="hazard", x=0, y=0)
-    with medic_client(app(tmp_path), base_url=BASE) as client:
+    with medic_client(app(tmp_path), base_url=BASE, control=True) as client:
         assert [i["name"] for i in client.get("/api/incidents").json()["incidents"]] == ["Fire 1", "Hazard 1"]
 
 
@@ -265,7 +266,7 @@ def test_the_export_marks_what_the_simulation_wrote(tmp_path):
     made.state.incidents.append_event("twin.stopped", {"reason": "link", "x": 1.0, "y": 2.0})
     made.state.incidents.append_event("battery.low", {"pct": 20.0, "used_wh": 101.4, "source": "sim"})  # as it writes them now
     made.state.incidents.append_event("battery.low", {"pct": 19.0, "source": "measured"})  # one day, from the robot: left as it says
-    with medic_client(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         post(client, type="fire", x=1, y=2)
         file = json.loads(client.get("/api/events/export").content)
         assert [(e["kind"], e["data"].get("source")) for e in file["events"]] == [
@@ -303,7 +304,7 @@ def test_every_changing_route_refuses_a_wrong_host_or_origin(client):
 
 def test_a_disk_that_refuses(tmp_path):
     made = app(tmp_path)
-    with medic_client(made, base_url=BASE) as client:
+    with medic_client(made, base_url=BASE, control=True) as client:
         fire = post(client, type="fire", x=1, y=2)
         store = made.state.incidents
         good, store.path = store.path, tmp_path / "gone" / FILE  # no such folder: every write fails
@@ -321,7 +322,7 @@ def test_the_wifi_route(tmp_path):
     # A stand-in for macOS. The real probe has its own tests (test_wifi.py).
     probe.ask = lambda: {"rssi": -52, "noise": -90, "ssid_known": True, "on_robot_net": False, "ssid": "never shown"}
     probe.start_delay_s = 0
-    with medic_client(made, base_url=BASE) as client:  # the server's start starts the probe
+    with medic_client(made, base_url=BASE, control=True) as client:  # the server's start starts the probe
         deadline = time.monotonic() + 5
         while (wifi := client.get("/api/wifi").json()["wifi"]) is None and time.monotonic() < deadline:
             time.sleep(0.01)

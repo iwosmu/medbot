@@ -83,6 +83,8 @@ python3 scripts/check_fleet_clickhouse.py --local
 
 Both options run the actual MedBot exporter against a disposable SQLite file. The verifier creates the telemetry table if configured to do so, inserts one synthetic event with robot ID `setup-check`, and reads the same event UUID back from ClickHouse. A successful verification saves the connection for the preview, which loads it on the next launch with `--services`. Use the command without flags to repeat the check against the configured service. Each check leaves one labelled test event in ClickHouse. The test does not read any existing mission history.
 
+The partner verifier performs a separate read-only query on the configured table. It counts setup and mission events ingested in the previous 24 hours. An idle Cloud service can take longer to wake, so this check retries a transient timeout or a temporary HTTP response once, with an 80-second total limit. Trial history and mission metrics still fall back to the local spool within their short dashboard deadlines. A timed-out dashboard read can start one background Cloud wakeup query before the next refresh. The exporter retains unacknowledged batches with their original event IDs.
+
 ## Optional drill clips
 
 Set `MEDBOT_CLIPS_DIR` to a dedicated private directory outside the repository and any served static files, on storage with an appropriate access policy. The gateway creates the directory with mode 0700 or checks that an existing path is private. Recording requires the medic's active grant for the chosen robot and explicit consent for each simulated drill recording. The HTTP endpoint does not start a camera or establish that physical participants consented; the operator obtains permission before recording.

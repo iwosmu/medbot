@@ -75,7 +75,9 @@ class DrillReports:
         with self._db() as db:
             records = []
             # Retain read access to evidence captured by older simulator versions.
-            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='drill_encounter_reports'").fetchone():
+            if db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='drill_encounter_reports'"
+            ).fetchone():
                 records = db.execute(
                     "SELECT person,record FROM drill_encounter_reports WHERE mission=? AND robot=?",
                     (mission, robot),
@@ -118,7 +120,9 @@ class DrillReports:
 
     def _saved_capture(self, mission, robot, person):
         with self._db() as db:
-            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='drill_encounter_reports'").fetchone():
+            if not db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='drill_encounter_reports'"
+            ).fetchone():
                 return None
             row = db.execute(
                 "SELECT fingerprint,record,frames,video FROM drill_encounter_reports "
@@ -210,19 +214,17 @@ class DrillReports:
                     evidence = {
                         "T1": {
                             "exercise_finished_at": finished_at,
-                            "transport": "simulated" if self.fleet.site_details(SITES[robot_id])["simulated"] else "station",
-                            "site": SITES[robot_id].location,
+                            "transport": "simulated"
+                            if self.fleet.site_details(SITES[robot_id])["simulated"]
+                            else "station",
+                            "assigned_site": SITES[robot_id].location,
                             "robot": robot_id,
                             **local,
                         },
                         "C1": cloud,
                     }
                     previous = next(
-                        (
-                            trial
-                            for trial in state["previous"]
-                            if trial["after_action"]
-                        ),
+                        (trial for trial in state["previous"] if trial["after_action"]),
                         None,
                     )
                     if previous:

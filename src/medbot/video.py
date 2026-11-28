@@ -58,6 +58,18 @@ class Video:
         self._http = httpx.AsyncClient(auth=("gateway", self._password), timeout=15.0, trust_env=False,
                                        follow_redirects=False, transport=transport)
 
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    @property
+    def path(self) -> str:
+        return self._path
+
+    @property
+    def credentials(self) -> tuple[str, str]:
+        return ("gateway", self._password)
+
     def start(self) -> None:
         if not MEDIAMTX.exists():
             self.problem = "MediaMTX is missing: run ./scripts/get-mediamtx.sh"
@@ -74,6 +86,11 @@ class Video:
             "MTX_AUTHINTERNALUSERS_0_PERMISSIONS_0_PATH": self._path,
             "MTX_AUTHINTERNALUSERS_0_PERMISSIONS_1_ACTION": "api",
         }
+        for index, (action, path) in enumerate(
+            ((action, path) for path in ("phone-mic", "phone-speaker") for action in ("read", "publish")), start=2
+        ):
+            env[f"MTX_AUTHINTERNALUSERS_0_PERMISSIONS_{index}_ACTION"] = action
+            env[f"MTX_AUTHINTERNALUSERS_0_PERMISSIONS_{index}_PATH"] = path
         if self._path == "fake":
             env.update({
                 "MTX_AUTHINTERNALUSERS_1_USER": "any",
@@ -95,6 +112,11 @@ class Video:
                 self.proc.wait()
 
     async def status(self) -> dict:
+        s = await self.detail()
+        return {k: s[k] for k in ("ok", "detail", "streaming", "viewers") if k in s}
+
+    async def detail(self) -> dict:
+        """status(), and for /api/links the packets lost when this MediaMTX reports them (else None)."""
         if self.problem:
             return {"ok": False, "detail": self.problem}
         if self.proc is None or self.proc.poll() is not None:
@@ -104,11 +126,12 @@ class Video:
         except httpx.HTTPError:
             return {"ok": False, "detail": "MediaMTX is not answering"}
         if r.status_code == 404:
-            return {"ok": True, "streaming": False, "viewers": 0}
+            return {"ok": True, "streaming": False, "viewers": 0, "lost": None}
         if r.status_code != 200:
             return {"ok": False, "detail": "Camera relay status unavailable"}
         info = r.json()
-        return {"ok": True, "streaming": bool(info.get("ready")), "viewers": len(info.get("readers") or [])}
+        lost = next((info[k] for k in ("inboundRTPPacketsLost", "rtpPacketsLost") if isinstance(info.get(k), int)), None)
+        return {"ok": True, "streaming": bool(info.get("ready")), "viewers": len(info.get("readers") or []), "lost": lost}
 
     async def whep(self, method: str, session: str | None, body: bytes, headers: dict) -> httpx.Response:
         """Pass one WHEP request on to MediaMTX. `session` is None for the first offer."""

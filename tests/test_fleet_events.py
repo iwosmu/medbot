@@ -381,3 +381,51 @@ async def test_scoped_operational_metrics_distinguish_pose_sources_and_missing_h
         )
     finally:
         await rec.stop()
+
+
+async def test_archive_stays_responsive_and_one_read_wakes_an_idle_cloud(tmp_path):
+    started, release = asyncio.Event(), asyncio.Event()
+    wakeups = 0
+
+    async def cloud(request):
+        nonlocal wakeups
+        if request.content == b"SELECT 1":
+            assert request.url.params["readonly"] == "1"
+            wakeups += 1
+            started.set()
+            await release.wait()
+            return httpx.Response(200, text="1")
+        assert request.content.lstrip().startswith(b"SELECT")
+        return httpx.Response(503)
+
+    archive = FleetRecorder(tmp_path / "spool", clickhouse_url="https://example.clickhouse.cloud:8443",
+                            create_table=False, transport=httpx.MockTransport(cloud))
+    await archive.start()
+    try:
+        await archive.trials("cerber")
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await archive.trials("cerber")
+        assert wakeups == 1
+    finally:
+        release.set()
+        await archive.stop()
+
+
+async def test_cold_read_retries_a_timeout_and_rejects_writes():
+    from medbot.fleet_events import read_clickhouse_when_ready
+
+    calls = []
+    async def cloud(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("cold service")
+        return httpx.Response(200, text="1")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(cloud)) as client:
+        url = "https://example.clickhouse.cloud"
+        response = await read_clickhouse_when_ready(client, url, params={}, content=b"SELECT 1")
+        assert response.text == "1" and len(calls) == 2
+        assert all(req.url.params["readonly"] == "1" for req in calls)
+        with pytest.raises(ValueError):
+            await read_clickhouse_when_ready(client, url, params={}, content=b"INSERT INTO t VALUES (1)")
+        assert len(calls) == 2

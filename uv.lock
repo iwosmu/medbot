@@ -7,7 +7,7 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
+exclude-newer = "2026-11-21T18:53:38.08796Z"
 exclude-newer-span = "P7D"
 
 [[package]]
@@ -507,6 +507,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "websockets" },
 ]
 localize = [
     { name = "numpy" },
@@ -534,6 +535,7 @@ requires-dist = [
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24" },
+    { name = "websockets", specifier = ">=17.4" },
 ]
 localize = [
     { name = "numpy", specifier = ">=2" },

@@ -8,6 +8,32 @@ export const siteId = params.get("site") || primaryId;
 export const offlineRoom = params.has("mock") && !params.has("site");
 export const stationView = params.get("view") === "station";
 export const fleetHref = "/?site=" + encodeURIComponent(siteId);
+// The phone's voice and camera are attached to the primary station only.
+export function canUseStationMedia(site) {
+  return !!site && site.robot_id === primaryId && !site.simulated && verified && !switching;
+}
+
+export function watchStationGrant() {
+  let timer, stopped = false;
+  async function check() {
+    try {
+      const auth = await read("/api/auth/status");
+      if (stopped) return;
+      if (!auth.robot_ids?.includes(primaryId)) {
+        location.replace(auth.authenticated ? fleetHref : "/login");
+        return;
+      }
+    } catch {
+      if (!stopped) location.replace(fleetHref);
+      return;
+    }
+    timer = setTimeout(check, 3000);
+  }
+  timer = setTimeout(check, 3000);
+  window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
+  window.addEventListener("pagehide", () => { stopped = true; clearTimeout(timer); }, {once: true});
+}
+
 let verified = false;
 let switching = false;
 let scanCaption = "";

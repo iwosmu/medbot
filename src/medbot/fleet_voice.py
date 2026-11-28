@@ -47,37 +47,35 @@ async def classify(turn: VoiceTurn, choices: dict[str, str]) -> str:
         "Use clarify for rotations, route instructions, arbitrary targets and specified distances. "
         "A request to view an existing report opens its tab. Never grant access or approve reports."
     )
-    _, answer_text = await partners._gemini_json(
-        {
-            "systemInstruction": {"parts": [{"text": instruction}]},
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {
-                            "text": json.dumps(
-                                {"choices": choices, "phrase": turn.text},
-                                ensure_ascii=False,
-                            )
-                        }
-                    ],
-                }
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseJsonSchema": {"type": "string", "enum": allowed},
-            },
+    payload = {
+        "systemInstruction": {"parts": [{"text": instruction}]},
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": json.dumps(
+                            {"choices": choices, "phrase": turn.text},
+                            ensure_ascii=False,
+                        )
+                    }
+                ],
+            }
+        ],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": {"type": "string", "enum": allowed},
         },
-    )
-    try:
+    }
+
+    def validate(answer_text):
         answer = json.loads(answer_text)
         if not isinstance(answer, str) or answer not in allowed:
             raise ValueError
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        raise partners.PartnerError(
-            502, "Gemini returned an invalid voice action."
-        ) from None
-    return answer
+        return {"intent": answer}
+
+    validated = await partners._validated_gemini(payload, validate, "voice action")
+    return validated["intent"]
 
 
 def mount_voice(app: FastAPI, fleet):

@@ -13,6 +13,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
@@ -180,6 +181,31 @@ def _operational_metrics(counts, first, last, coordinates):
     }
 
 
+def _temporary_cloud_error(error):
+    return isinstance(error, (TimeoutError, httpx.TimeoutException)) or (
+        isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (408, 429, 502, 503, 504)
+    )
+
+
+async def read_clickhouse_when_ready(client, url, *, params, content):
+    """Allow an idle service to wake. Only SELECTs may use this bounded retry."""
+    if not content.lstrip().upper().startswith(b"SELECT "):
+        raise ValueError("The ClickHouse wakeup read must be a SELECT")
+    async with asyncio.timeout(80):
+        for attempt in range(2):
+            try:
+                response = await client.post(
+                    url, params={**params, "readonly": 1}, content=content,
+                    timeout=httpx.Timeout(38, connect=6, write=5, pool=5),
+                )
+                response.raise_for_status()
+                return response
+            except (httpx.TimeoutException, httpx.HTTPStatusError) as error:
+                if attempt or not _temporary_cloud_error(error):
+                    raise
+                await asyncio.sleep(1)
+
+
 class FleetRecorder:
     def __init__(
         self,
@@ -207,6 +233,8 @@ class FleetRecorder:
         self._live = False
         self._writer = self._uploader = None
         self._http = None
+        self._cloud_wakeup = None
+        self._next_wakeup = 0
         self._initialized = False
         self._dropped = self._exported = 0
         self._storage_error = self._upload_error = None
@@ -262,7 +290,7 @@ class FleetRecorder:
             self._http = httpx.AsyncClient(
                 auth=self._auth,
                 transport=self._transport,
-                timeout=10,
+                timeout=httpx.Timeout(40, connect=6, write=10, pool=5),
                 follow_redirects=False,
                 trust_env=False,
             )
@@ -440,6 +468,24 @@ class FleetRecorder:
                 "UPDATE events SET exported = 1 WHERE row_num = ?",
                 [(n,) for n, _ in rows],
             )
+
+    def _wake_cold_service(self, error):
+        if not _temporary_cloud_error(error) or not (urlsplit(self._url).hostname or "").endswith(".clickhouse.cloud"):
+            return
+        now = asyncio.get_running_loop().time()
+        if now < self._next_wakeup or (self._cloud_wakeup and not self._cloud_wakeup.done()):
+            return
+        self._next_wakeup = now + 90
+        self._cloud_wakeup = asyncio.create_task(self._warm_archive())
+
+    async def _warm_archive(self):
+        # Fast dashboard reads already fell back to the local spool. Keep one read alive for the next refresh.
+        try:
+            await read_clickhouse_when_ready(
+                self._http, self._url, params={"database": self._database}, content=b"SELECT 1"
+            )
+        except (httpx.HTTPError, TimeoutError):
+            pass
 
     async def _query(self, sql, data=b""):
         res = await self._http.post(
@@ -654,7 +700,8 @@ class FleetRecorder:
                         },
                     ),
                 }
-        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+            self._wake_cold_service(error)
             return ledger, {"database": "ClickHouse", "status": "query unavailable"}
 
     def _local_trials(self, robot_id, limit, archived_ids=()):
@@ -775,7 +822,8 @@ class FleetRecorder:
             KeyError,
             TypeError,
             ValueError,
-        ):
+        ) as error:
+            self._wake_cold_service(error)
             return []  # A private or unreachable archive must leave offline missions usable.
 
     async def trials(self, robot_id: str, limit: int = 10) -> list[dict]:
@@ -819,5 +867,8 @@ class FleetRecorder:
         await asyncio.gather(
             *(t for t in (self._writer, self._uploader) if t), return_exceptions=True
         )
+        if self._cloud_wakeup:
+            self._cloud_wakeup.cancel()
+            await asyncio.gather(self._cloud_wakeup, return_exceptions=True)
         if self._http:
             await self._http.aclose()

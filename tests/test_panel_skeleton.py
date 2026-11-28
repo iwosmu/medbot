@@ -162,7 +162,7 @@ def test_medbot_refuses_to_start_with_a_wrong_cloud(map_file, tmp_path):
 
 def test_every_panel_route_is_behind_the_host_and_origin_guard(map_file):
     write_cloud(map_file)
-    with medic_client(app(map_file), base_url=BASE) as client:
+    with medic_client(app(map_file), base_url=BASE, control=True) as client:
         for method, path in [("GET", p) for p in READS] + CHANGES:
             assert client.request(method, path, headers={"Origin": "https://evil.example"}).status_code == 403, path
             assert client.request(method, path, headers={"Host": "evil.example"}).status_code == 403, path  # DNS rebinding
@@ -176,10 +176,10 @@ def test_every_panel_route_is_behind_the_host_and_origin_guard(map_file):
 
 
 def test_the_stubs_answer_as_the_contract_says():
-    with medic_client(app(), base_url=BASE) as client:
+    with medic_client(app(), base_url=BASE, control=True) as client:
         types = client.get("/api/incident-types").json()
-        assert [t["type"] for t in types] == ["fire", "casualty", "hazard", "blocked", "access_point", "note"]
-        assert [t["label"] for t in types] == ["Fire", "Injured person", "Hazard", "Blocked path", "Access point", "Note"]
+        assert [t["type"] for t in types] == ["fire", "casualty", "hazard", "blocked", "access_point", "note", "sim_person"]
+        assert [t["label"] for t in types] == ["Fire", "Injured person", "Hazard", "Blocked path", "Access point", "Note", "Person (simulation)"]
         assert all(set(t) == {"type", "label", "plural"} for t in types)
         assert client.get("/api/incidents").json() == {"incidents": []}
         assert client.get("/api/wifi").json() == {"wifi": None}

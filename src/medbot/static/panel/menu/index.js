@@ -5,7 +5,9 @@
 //   the header      "Cerber", whether the simulation runs, the map's name    cerber.js
 //   the readings    battery, signal, state: simulated, and marked so
 //   a real walk     with the real robot only: the plan, Walk here, how far   walk.js
+//   search          with the simulation only: Search this room, its progress, the find   search.js
 //   the controls    Stop (also Space) and the time scale; they stay in sight while the rest scrolls
+//   connections     what is connected now, as a small picture (GET /api/links)   links.js
 //   tags            the chips to drag onto the map, and the name box    tags.js
 //   incidents       the list, the filters, the one open for editing    incidents.js
 //   layers          what the scene draws                               layers.js
@@ -14,11 +16,15 @@
 //
 // The look is in ../panel.css, the colours and sizes in ../tokens.css.
 
+import { on } from "../state.js";
+import { canUseStationMedia, offlineRoom } from "../fleet-panel.js";
 import { h } from "./dom.js";
 import { installIcons } from "./icons.js";
 import { createHeader, createReadings, createControls } from "./cerber.js";
 import { createTags } from "./tags.js";
 import { createWalk } from "./walk.js";
+import { createSearch } from "./search.js";
+import { createLinks, createLinksBar } from "./links.js";
 import { createIncidents } from "./incidents.js";
 import { createLayers } from "./layers.js";
 import { createLog } from "./log.js";
@@ -28,13 +34,22 @@ export function createMenu(root) {
   installIcons(); // the pins in the scene take their glyphs from here
   root.setAttribute("aria-label", "Cerber's panel");
   // Only this part scrolls: the header above and the line below stay.
+  const links = h("div", { hidden: true }), linkBar = h("div", { hidden: true });
+  on("site-opened", (site) => {
+    if (canUseStationMedia(site) || offlineRoom) {
+      links.replaceWith(createLinks());
+      linkBar.replaceWith(createLinksBar());
+    }
+  });
   const scroll = h("div", { class: "menu__scroll" },
     createReadings(),
     createWalk(),
+    createSearch(),
     createControls(),
+    links,
     createTags(),
     createIncidents(),
     createLayers(),
     createLog());
-  root.replaceChildren(createHeader(), scroll, createMessages());
+  root.replaceChildren(createHeader(), linkBar, scroll, createMessages());
 }

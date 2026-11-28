@@ -370,6 +370,12 @@
   border: 0;
   padding: 0;
 }
+.fleet-app #venue-inputs:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.7rem;
+}
+.fleet-app #venue-inputs input { display: block; width: 100%; }
 .fleet-app .form-stack button,
 .fleet-app .form-stack select {
   justify-self: start;

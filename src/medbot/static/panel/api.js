@@ -114,6 +114,34 @@ function real(site) {
     soonTimer = setTimeout(pullEvents, 120);
   }
 
+  // The map can change while the page is open: a scan from the phone makes a new one, and medbot says "map"
+  // on /ws/twin (and its version in each hello). The page loads the map and the cloud again; the scene then
+  // loads the model. "model" says the model beside the map was made after it: the scene fetches it again.
+  let mapAsk = 0;
+  async function reloadMap() {
+    const ask = ++mapAsk, before = state.map && state.map.name;
+    let map, cloud;
+    try {
+      [map, cloud] = await Promise.all([ask_("/api/map", (j) => j.map && { ...j.map, walkable: "/api/twin/walkable" }), ask_("/api/map/cloud", (j) => j.cloud)]);
+    } catch (e) {
+      say("Could not load the new map: " + e.message, "warn");
+      return;
+    }
+    if (ask !== mapAsk) return; // a newer one came meanwhile
+    set("cloud", cloud);
+    set("map", map);
+    if (map && map.name !== before) say("New map from the phone: " + map.name + ". The model follows when it is made.");
+  }
+  const ask_ = async (path, pick) => pick(await ask("GET", path));
+  function mapSaid(version, model) {
+    if (!state.map) { if (version) reloadMap(); return; }
+    if (typeof version === "number" && version !== state.map.version) reloadMap();
+    else if (typeof model === "number" && model !== state.map.model_rev) {
+      state.map = { ...state.map, model_rev: model };
+      emit("model", model);
+    }
+  }
+
   function connect() {
     // wss when the page itself came over TLS, as the drive page does; today medbot serves http on 127.0.0.1 only.
     ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` + "/ws/twin");
@@ -123,6 +151,7 @@ function real(site) {
       try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === "hello") {
         state.robot = m.robot;
+        mapSaid(m.map, m.model); // a tab that missed a "map" while its socket was closed catches up here
         // A new socket, perhaps to a medbot that was started again: its twin stands still until it says
         // otherwise. A walk under way comes next, as a "path" of its own.
         if (state.path) set("path", null);
@@ -130,6 +159,8 @@ function real(site) {
       } else if (m.t === "state") set("twin", m);
       else if (m.t === "path") { set("path", m); pullSoon(); }
       else if (m.t === "rejected") { emit("rejected", m); pullSoon(); }
+      else if (m.t === "map") { mapSaid(m.version, m.model); pullSoon(); }
+      else if (m.t === "model") mapSaid(state.map ? state.map.version : null, m.model);
       else if (m.t === "stopped") {
         if (m.reason !== "replaced") set("path", null); // replaced: the new path is the one to show
         emit("stopped", m);
@@ -261,6 +292,7 @@ function real(site) {
     placeRobotFromPhone: () => placed("place the robot from the phone", "/api/pose/robot/alignment/phone"),
     goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
     stop: () => tell({ t: "stop" }),
+    search: () => tell({ t: "search" }),
     teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
     setScale: (value) => tell({ t: "scale", value }),
     async createIncident({ type, x, y, name }) {
@@ -532,6 +564,8 @@ function mock() {
     setScale(value) {
       if ([1, 2, 4, 8].includes(value)) twin.scale = value;
     },
+    // The simulated search is the server twin's (src/medbot/twin/search.py): the mock has none.
+    search() { say("The mock has no search: start medbot with --map to search a room.", "warn"); },
     // The mock has a twin only: state.odom stays null, so nothing calls these.
     async placeRobot() { say("The mock has no real robot.", "warn"); return false; },
     async planWalk() { say("The mock has no real robot.", "warn"); },
@@ -575,7 +609,6 @@ async function startScan(site) {
     if (site.map_control && canMove() && bundle.map) {
       backend = connectSiteWalk(site.robot_id, (message) => say(message));
       window.addEventListener("pagehide", () => backend.close(), { once: true });
-
     }
   } catch (error) {
     markScanOnly(error.message);
@@ -586,6 +619,7 @@ async function startScan(site) {
 let backend;
 export async function start() {
   const site = await openFleetSite();
+  emit("site-opened", site);
   if (site?.map_control || site?.simulated) return startScan(site);
   backend = offlineRoom ? mock() : real(site);
   await backend.start();
@@ -602,6 +636,8 @@ export function goto(x, y) { if (mayMove()) backend.goto(x, y); }
 export function stop() { if (mayMove()) backend.stop(); }
 export function teleport(x, y, yaw) { if (mayMove()) backend.teleport?.(x, y, yaw); }
 export function setScale(v) { if (mayMove()) backend.setScale(v); }
+// The scoped scan twin has no room-search backend.
+export function search() { if (mayMove()) backend.search?.(); }
 
 // The real robot (medbot --robot-odom): where it stands on the map, now. Each resolves to true,
 // or to false after a `say` with the server's reason. Nothing goes to the robot itself.

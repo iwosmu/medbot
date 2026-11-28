@@ -11,6 +11,10 @@
     draw.py        pictures of the map, the plan and the tracks
     bench.py       the whole chain against scripts/fake-robot.py over loopback UDP
     track.py       draws a captured phone track on the map
+    walk.py        real walk to a point clicked in the panel (--allow-walk)
+    explore.py     explore an unknown space and find a human: growing map, frontiers, mission, report (no network)
+    explore_sim.py simulated world and range sensor to try explore.py
+    explore_bench.py runs explore.py against scripts/fake-robot.py through Follower over loopback UDP
 
 docs/autonomy.md says what is verified and what is not.
 """

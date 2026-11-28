@@ -8,19 +8,32 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "httpx>=0.27",
     "pyyaml>=6",
+    "websockets>=17.4",  # medbot.voice.stt speaks to Gradium over one; uvicorn[standard] brought it already
     "numpy>=2.5.5",
     "pillow>=13.0.0",
     "mcp>=2.3",
-    "websockets>=17.4",
 ]
 
 [project.scripts]
 medbot = "medbot.__main__:main"
+medbot-mcp = "medbot.hub.cli:mcp_main"
+
+# The hub's plugins (docs/ARCHITECTURE.md §5). medbot's own register here like any side project.
+[project.entry-points."medbot.capabilities"]
+hub = "medbot.hub.builtin.hub:plugin"
+position = "medbot.hub.builtin.position:plugin"
+map = "medbot.hub.builtin.map:plugin"
+record = "medbot.hub.builtin.record:plugin"
+incidents = "medbot.hub.builtin.incidents:plugin"
+assess = "medbot.hub.builtin.declared:assess"
+camera = "medbot.hub.builtin.declared:camera"
+drive = "medbot.hub.builtin.declared:drive"
 
 [dependency-groups]
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
+    "websockets>=17.4",
 ]
 # scripts/scan-to-map.py only. medbot itself does not need it.
 map = [
@@ -51,3 +64,4 @@ packages = ["src/medbot"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = ["slow: takes 1 s or more (tests/slow.txt); leave out with -m \"not slow\""]

@@ -4,7 +4,6 @@ import importlib.util
 import json
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -322,9 +321,9 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
         "junk",
     ]
     lines = subprocess.run([str(binary), str(scan), *acks], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 33 + len(acks)
+    assert len(lines) == 32 + len(acks)
     lines, corridor, cloud, rtp, tailnet, addresses, reopen, camera, placed, heard = (
-        lines[:10], lines[10:19], lines[19:21], lines[21:27], lines[27], lines[28], lines[29], lines[30], lines[31:33], lines[33:])
+        lines[:10], lines[10:19], lines[19:20], lines[20:26], lines[26], lines[27], lines[28], lines[29], lines[30:32], lines[32:])
     # "place" goes out only with "map":"relocalized"; the parser reads it (any spelling of the uuid).
     found, looking = (rx.parse(line.encode()) for line in placed)
     assert found.map == "relocalized" and found.place == "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
@@ -378,25 +377,13 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
     # Looking straight down, or only untrusted pixels: no reading.
     assert readings["down"] == "nil" and readings["untrusted"] == "nil"
 
-    # PointCloud: one point for each 2 cm cube, and a binary PLY that scripts/scan-to-map.py can read.
-    assert cloud[0] == "cloud 4"
-    blob = scan.read_bytes()
-    assert cloud[1] == f"ply {len(blob)}"
-    header, _, body = blob.partition(b"end_header\n")
-    assert header.decode("ascii").splitlines() == [
-        "ply",
-        "format binary_little_endian 1.0",
-        "comment made by the test",
-        "comment two lines",
-        "element vertex 4",
-        "property float x",
-        "property float y",
-        "property float z",
-    ]
-    assert len(body) == 4 * 12
-    points = [struct.unpack_from("<3f", body, 12 * i) for i in range(4)]
+    # PointCloud: one point for each 4 cm cube (the PLY file: tests/test_phone_scandisk.py).
+    words = cloud[0].split()
+    assert words[:2] == ["cloud", "4"]
+    values = [float(w) for w in words[2:]]
+    points = [tuple(values[i : i + 3]) for i in range(0, 12, 3)]
     assert points[0] == pytest.approx((0.001, 0.001, 0.001))
-    assert points[1] == pytest.approx((0.021, 0.001, 0.001))
+    assert points[1] == pytest.approx((0.041, 0.001, 0.001))
     assert points[2] == pytest.approx((-0.001, 0.001, 0.001))
     assert points[3] == (1.5, -2.25, 3.125)
 

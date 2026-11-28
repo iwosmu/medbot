@@ -41,7 +41,8 @@ CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 # What the panel's page may ask the server for. Nothing of the drive page's is here.
 # /api/pose: the real robot's odometry and its place on the map (--robot-odom). It tells medbot where the robot stands, nothing goes to the robot.
 # /api/walk, /ws/walk: a real walk to a clicked point; medbot refuses it without --allow-walk (tests/test_nav_walk.py).
-PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk")
+# /api/links: what is connected now, read only (src/medbot/links.py, tests/test_links.py).
+PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk", "/api/links")
 DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/whep")
 # Dynamic site-scoped addresses in the panel, including the exact permitted suffix.
 SITE_ADDRESSES = {
@@ -53,6 +54,15 @@ SITE_ADDRESSES = {
         '"/api/fleet/" + id + "/scan/cells"',
     ),
 }
+# The call card (issue #6, static/panel/voice/) is the one part of the page that opens WebRTC connections: the
+# voice link's sound to and from the phone on the robot, and the robot's camera picture. That is a change to
+# what the panel was: it showed no camera and carried no sound. What holds for the card's files:
+#   - they may open RTCPeerConnections, and no other file of the page may;
+#   - they name the voice routes only (/voice/...). /voice/operator/watch gives the same picture as the drive
+#     page's /whep (the same MediaMTX path), as a viewer; the drive page's own addresses stay banned here too;
+#   - the routes behind them reach MediaMTX only: src/medbot/voice/ imports no drive code (tests/test_voice.py).
+VOICE_FILES = "/static/panel/voice/"
+VOICE_ADDRESSES = ("/voice/",)
 
 
 def fake_robot_decode():
@@ -149,7 +159,7 @@ def test_the_page_never_opens_the_drive_socket(tmp_path):
     with medic_client(app, base_url=BASE) as client:
         loaded = everything_the_page_loads(client)
     # The whole page was read: the menu, the scene, the robot and three.js are all reached from main.js.
-    for part in ("main.js", "api.js", "state.js", "menu/index.js", "scene/index.js", "robot/index.js", "vendor/three/three.module.js"):
+    for part in ("main.js", "api.js", "state.js", "menu/index.js", "scene/index.js", "robot/index.js", "voice/index.js", "voice/link.js", "voice/camera.js", "vendor/three/three.module.js"):
         assert any(address.endswith(part) for address in loaded), part
     sockets = []
     for address, text in loaded.items():
@@ -166,7 +176,16 @@ def test_the_page_never_opens_the_drive_socket(tmp_path):
             assert named.startswith(PANEL_ADDRESSES), f"{address} asks for {named}"
         # Other ways out of a page: none is used.
         for way in ("EventSource", "sendBeacon", "RTCPeerConnection", "XMLHttpRequest"):
+            if way == "RTCPeerConnection" and address.startswith(VOICE_FILES):
+                continue  # sound and picture: the card's files only, see VOICE_FILES
             assert way + "(" not in code, f"{address} uses {way}"
+        # The voice routes are the card's, and the card's files name nothing else of this server.
+        voice_named = re.findall(r"""["'`](/voice\b[^"'`?]*)""", code)
+        if address.startswith(VOICE_FILES):
+            for named in re.findall(r"""["'`](/[a-z][^"'`?]*)""", code):
+                assert named.startswith(VOICE_ADDRESSES), f"{address} asks for {named}"
+        else:
+            assert not voice_named, f"{address} names {voice_named}: the voice routes are the card's"
         sockets += [(address, line.strip()) for line in code.splitlines() if "new WebSocket" in line]
     native = [line for address, line in sockets if address == "/static/panel/api.js"]
     assert sorted(re.search(r'"(/ws/\w+)"', line).group(1) for line in native) == ["/ws/twin", "/ws/walk"]
@@ -201,6 +220,11 @@ def test_a_session_of_twin_commands_sends_the_robot_nothing(made, robot):
             tab.send_json({"t": "goto", "id": 4, "x": 1.0, "y": 2.0})
             assert until(tab, "path")["id"] == 4
             assert until(tab, "stopped", limit=2000)["reason"] == "arrived"
+            # Search this room: the simulated search walks, looks round, and is stopped. The robot hears none of it.
+            tab.send_json({"t": "search"})
+            assert until(tab, "path")["goal"] is not None
+            tab.send_json({"t": "stop"})
+            assert until(tab, "stopped")["reason"] == "operator"
             tab.send_json({"t": "not one of ours"})
             assert until(tab, "rejected")["reason"] == "invalid"
         # The same over REST, and the incidents.
@@ -213,7 +237,7 @@ def test_a_session_of_twin_commands_sends_the_robot_nothing(made, robot):
         assert client.delete(f"/api/incidents/{fire['id']}").status_code == 204
         assert client.get("/api/events/export").status_code == 200
         kinds = {e["kind"] for e in client.get("/api/events?limit=1000").json()["events"]}
-        assert {"twin.goto", "twin.arrived", "twin.stopped", "twin.rejected", "twin.teleport", "incident.created", "incident.updated", "incident.deleted"} <= kinds
+        assert {"twin.goto", "twin.arrived", "twin.stopped", "twin.rejected", "twin.teleport", "incident.created", "incident.updated", "incident.deleted", "search.started", "search.stopped"} <= kinds
 
         # Not one datagram, no socket to the robot was ever made, and nobody took the drive.
         assert robot.heard() == []
@@ -291,7 +315,7 @@ def test_every_changing_route_refuses_a_wrong_origin(made, robot):
     """Every route of the app that is not a GET, found in the app itself: a route added later is tried too."""
     routes = [(method, r.path) for r in made.routes if isinstance(r, APIRoute) for method in sorted(r.methods & CHANGING)]
     sockets = [r.path for r in made.routes if isinstance(r, APIWebSocketRoute)]
-    panel = {("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"),
+    panel = {("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"), ("POST", "/api/twin/search"),
              ("POST", "/api/incidents"), ("PATCH", "/api/incidents/{id}"), ("DELETE", "/api/incidents/{id}")}  # fmt: skip
     assert panel <= set(routes)
     assert {"/ws/twin", "/ws/drive", "/ws/walk", "/ws/fleet/{robot_id}/twin", "/ws/fleet/{robot_id}/drive"} <= set(sockets)

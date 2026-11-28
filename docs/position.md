@@ -108,7 +108,7 @@ The status line also says who placed the phone:
 | … placed by the operator | Somebody pressed "The phone is here". It wins over the saved place. |
 | The phone has not found the saved place yet: press Load saved place in the app and look around. | The map is from our app, but the pose says `"map":"none"`. Load the place, or press "The phone is here". |
 | This map was scanned without a saved place … | The scan was exported before "Save this place". Make the scan again, or press "The phone is here". |
-| The phone is in another saved place than this map … | The map and the pose name different places. Only when the app sends a place id (not yet). |
+| The phone is in another saved place than this map … | The map and the pose name different places. The app sends the place id (`"place"`) while relocalized, and our scans carry it in their header. Tests only: not seen with the real phone. |
 | This map cannot place the phone by itself. | The map's place frame is not a turn and a shift of the phone's frame, for example after `--up` or `--units` by hand. Move the pointer over the status line for the reason. |
 
 - **The dotted line with a bar** in front of the marker is `front`: the
@@ -346,16 +346,23 @@ a walk and stands up again, and `--robot-odom` against the live robot.
 
 ## Limits
 
-- **Placing by itself was tried on the bench only** (2026-11-28): with
-  fake-phone.py's scan and poses, in Chrome. No real scan from the app and
-  no real `"map":"relocalized"` pose has gone through it.
-- **A place saved again after the map was made breaks it, unseen.** "Save
-  this place" in a new session makes a new frame. The old map then puts the
-  dot in the wrong place, and medbot cannot tell: the app sends no place id
-  yet. After you save the place again, scan and make the map again.
-- **Not seen with a real phone yet.** The page was tried in Chrome against
-  `fake-phone.py` and the first real scan's map, 2026-11-28. No datagram from
-  the app has gone through it.
+- **Placing by itself was seen once with the real phone** (2026-11-28, the
+  scan in docs/mapping.md, "With the real phone": the marker was placed from
+  the saved place at once). Before that only on the bench, with
+  fake-phone.py's scan and poses, in Chrome. Not tried: after an app restart
+  on another day, and in a second saved place.
+- **A place saved again after the map was made gives a new place id.** "Save
+  this place" in a new session makes a new frame and a new id. medbot then
+  says the phone is in another saved place than this map, and a real walk
+  refuses (`nav/walk.py`). Tests or simulation only: not seen with the real
+  phone. A map whose scan has no place id in its header cannot tell: there
+  the dot goes to the wrong place, unseen. After you save the place again,
+  scan and make the map again.
+- **Seen with the real phone on the real robot** (2026-11-28): the phone,
+  taped on Cerber, sent its pose to the drive page and the panel, next to the
+  leg odometry, and two walks were measured (`docs/autonomy.md`). Before
+  that the page was tried in Chrome against `fake-phone.py` and the first
+  real scan's map.
 - **The alignment is as good as the click.** A place 0.3 m off puts the whole
   walk 0.3 m off. A heading 5° off puts the marker 0.9 m off after 10 m.
   Stand still while you set it: medbot takes the phone's pose at that moment.

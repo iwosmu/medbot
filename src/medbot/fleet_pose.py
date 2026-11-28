@@ -16,6 +16,8 @@ from fastapi import FastAPI, HTTPException, Request
 
 PRIMARY = "cerber"
 POSE_PATH = "/api/station/cerber/pose"
+GPS_PATH = "/api/station/cerber/gps"
+GPS_FRESH_SECONDS = 120
 MAX_AGE_SECONDS = 5
 MAX_FUTURE_SECONDS = 1
 MAX_BODY_BYTES = 1024
@@ -47,6 +49,7 @@ class StationPose:
         self._fleet = fleet
         self._token = token.encode() if re.fullmatch(r"[!-~]{32,512}", token) else None
         self._last_mission = self._last_measured = None
+        self._gps = None
         self._live = None
         self._live_until = 0.0
         self._timer = None
@@ -65,7 +68,7 @@ class StationPose:
             return None
         return self._live.copy()
 
-    async def receive(self, request: Request):
+    async def _authenticated_body(self, request: Request):
         if self._token is None:
             raise HTTPException(503, "Station pose input is not configured.")
         try:
@@ -99,6 +102,92 @@ class StationPose:
                 raise HTTPException(413, "Station pose exceeds the size limit.")
             raw.extend(chunk)
 
+        return raw
+
+    def gps_context(self, site, *, for_lookup=False):
+        default = {
+            "latitude": site.latitude,
+            "longitude": site.longitude,
+            "origin": "assigned_pin",
+            "observed_at": None,
+            "age_s": None,
+            "fix_stale": False,
+        }
+        if (
+            site.robot_id != PRIMARY
+            or not self._gps
+            or self._gps["mission_id"] != self._fleet.missions[PRIMARY]
+        ):
+            return default
+        age = max(0.0, (datetime.now(UTC) - self._gps["time"]).total_seconds())
+        if age >= GPS_FRESH_SECONDS:
+            return {**default, "fix_stale": True}
+        return {
+            "latitude": self._gps["latitude"]
+            if for_lookup
+            else round(self._gps["latitude"], 3),
+            "longitude": self._gps["longitude"]
+            if for_lookup
+            else round(self._gps["longitude"], 3),
+            "origin": "station_gps",
+            "observed_at": self._gps["time"].isoformat(),
+            "age_s": round(age, 1),
+            "accuracy_m": self._gps["accuracy_m"],
+            "fix_stale": False,
+        }
+
+    async def receive_gps(self, request: Request):
+        raw = await self._authenticated_body(request)
+        try:
+            data = json.loads(raw, object_pairs_hook=_unique_fields)
+            if set(data) != {
+                "mission_id",
+                "measured_at",
+                "latitude",
+                "longitude",
+                "accuracy_m",
+            }:
+                raise ValueError
+            for key, low, high in (
+                ("latitude", -90, 90),
+                ("longitude", -180, 180),
+                ("accuracy_m", 0, 10000),
+            ):
+                if type(data[key]) not in (int, float) or not low <= data[key] <= high:
+                    raise ValueError
+            if not isinstance(data["measured_at"], str) or not TIMESTAMP.fullmatch(
+                data["measured_at"]
+            ):
+                raise ValueError
+            measured = datetime.fromisoformat(data["measured_at"])
+        except (TypeError, KeyError, ValueError, UnicodeError, RecursionError):
+            raise HTTPException(
+                422, "Send a UTC timestamp, WGS84 coordinates and accuracy in metres."
+            ) from None
+        if data["mission_id"] != self._fleet.missions[PRIMARY]:
+            raise HTTPException(409, "GPS measurement belongs to another mission.")
+        age = (datetime.now(UTC) - measured).total_seconds()
+        if not -MAX_FUTURE_SECONDS <= age < GPS_FRESH_SECONDS:
+            raise HTTPException(
+                422, "GPS measurement is stale or ahead of gateway time."
+            )
+        if (
+            self._gps
+            and self._gps["mission_id"] == data["mission_id"]
+            and self._gps["time"] >= measured
+        ):
+            raise HTTPException(409, "GPS measurement is duplicate or out of order.")
+        self._gps = {
+            "mission_id": data["mission_id"],
+            "time": measured,
+            "latitude": data["latitude"],
+            "longitude": data["longitude"],
+            "accuracy_m": data["accuracy_m"],
+        }
+        return {"status": "accepted"}
+
+    async def receive(self, request: Request):
+        raw = await self._authenticated_body(request)
         try:
             sample = json.loads(raw, object_pairs_hook=_unique_fields)
             if not isinstance(sample, dict) or sample.keys() != {
@@ -166,4 +255,5 @@ class StationPose:
 def mount_station_pose(app: FastAPI, fleet) -> StationPose:
     station = StationPose(fleet, os.getenv("MEDBOT_STATION_POSE_TOKEN", ""))
     app.post(POSE_PATH, status_code=202)(station.receive)
+    app.post(GPS_PATH, status_code=202)(station.receive_gps)
     return station

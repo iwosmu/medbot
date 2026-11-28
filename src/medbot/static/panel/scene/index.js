@@ -10,6 +10,7 @@
 //   mesh.js    the scan's surface (glb.js reads it)
 //   cloud.js   the points, one draw call        floor.js   the floor's picture, the blocks
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
+//   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
 //
 // Cheap by design. A picture is drawn only when something changed
@@ -25,6 +26,7 @@ import { createMesh } from "./mesh.js";
 import { createModel, CUT_M } from "./model.js";
 import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
+import { createSearchMarks } from "./search.js";
 import { createPins } from "./pins.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
@@ -42,6 +44,9 @@ export function createScene(container) {
   const canvas = el("canvas", "scene-canvas");
   const labelLayer = el("div", "scene-labels");
   const note = el("p", "scene-note");
+  // One plain sentence under the clean model when it is a fallback: a low scan, or no walls (the file's "note").
+  const caption = el("p", "scene-caption", { hidden: true });
+  caption.setAttribute("role", "status");
   const corner = el("div", "scene-corner");
   const looks = el("div", "scene-views", { hidden: true });
   looks.setAttribute("role", "group");
@@ -50,8 +55,8 @@ export function createScene(container) {
   views.setAttribute("role", "group");
   views.setAttribute("aria-label", "View");
   corner.append(looks, views);
-  container.append(look, canvas, labelLayer, note, corner);
-  const removeDom = () => { for (const node of [look, canvas, labelLayer, note, corner]) node.remove(); };
+  container.append(look, canvas, labelLayer, note, caption, corner);
+  const removeDom = () => { for (const node of [look, canvas, labelLayer, note, caption, corner]) node.remove(); };
 
   let renderer;
   try {
@@ -77,6 +82,7 @@ export function createScene(container) {
   const model = createModel();
   const floor = createFloor(renderer.capabilities.getMaxAnisotropy());
   const marks = createMarks();
+  const searchMarks = createSearchMarks();
   let frame = 0, last = 0, disposed = false;
   const requestRender = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
   const rig = createRig(canvas, { onChange: requestRender, onRest: requestRender });
@@ -102,7 +108,7 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, pins.object);
+  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object);
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -163,6 +169,7 @@ export function createScene(container) {
   // --- the map, the mask, the cloud, the model ------------------------------------
   let cloudLoading = false, modelLoading = false, walkableRev, walkableAsk = 0, meshAsk = 0, modelAsk = 0;
   let meshFacts = null, meshBytes = null; // the scan's surface: what /api/map/mesh said, and the fetch of its file once begun
+  let modelNote = "";                     // the clean model's "note": why it is a fallback, or "" for a model read as asked
 
   // What Fit shows: the seen part of the map, else the map, else the cloud; as high as what stands on it.
   // The models stand where the cloud does, so they change nothing here but the height.
@@ -180,6 +187,7 @@ export function createScene(container) {
     rig.reset();
     lookWanted = null;
     floor.setMap(null);
+    searchMarks.setMap(null);
     note.textContent = m ? "" : (state.scanMessage || "No map. Start medbot with --map, or open /panel?mock=1.");
     refit();
     requestRender();
@@ -195,6 +203,7 @@ export function createScene(container) {
     }
     if (state.map !== m || disposed) return; // another map came meanwhile
     floor.setMap(m, cells);
+    searchMarks.setMap(m, cells);
     floor.setTint(state.layers.walkable);
     refit();
     requestRender();
@@ -287,6 +296,7 @@ export function createScene(container) {
   async function loadModel() {
     const m = state.map, ask = ++modelAsk;
     model.clear();
+    modelNote = "";
     modelLoading = !!(m && typeof m.cells === "string" && m.cells.startsWith("/"));
     requestRender();
     if (!modelLoading) return;
@@ -298,6 +308,7 @@ export function createScene(container) {
       }
       if (ask !== modelAsk || disposed) return;
       if (facts) model.load(facts);
+      if (facts && typeof facts.note === "string") modelNote = facts.note;
     } catch (e) {
       if (ask !== modelAsk) return;
       console.error(e);
@@ -455,6 +466,7 @@ export function createScene(container) {
     const pose = ghost || shown;
     setLook(ghost ? "ghost" : odom && odomNow(odom, performance.now()).look !== "live" ? "stale" : "live");
     marks.setRobot(pose, state.robot ? state.robot.radius : 0.4);
+    searchMarks.setRobot(realNow || ghost ? null : pose);
     let alive = false;
     if (robot) {
       robot.setPose(pose.x, pose.y, pose.yaw);
@@ -481,6 +493,9 @@ export function createScene(container) {
     // Both models have a floor of their own. The floor's picture is then only the green of the walkable area over it.
     floor.setGlass(solid || clean || measuredFloor);
     markLook(look);
+    const said = clean ? modelNote : "";
+    if (caption.textContent !== said) caption.textContent = said;
+    caption.hidden = !said;
     cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready && !measuredFloor });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
@@ -568,12 +583,23 @@ export function createScene(container) {
 
   // --- what the scene listens to -------------------------------------------------------------
   // With the real robot the path is the real walk's plan; the twin's is not shown.
+  // The simulated search's marks: the twin's report, and the radius of each incident that has one.
+  let searchShown = null;
+  function showSearch() {
+    const s = state.twin ? state.twin.search : null, key = [s, state.incidents, isReal()];
+    if (searchShown && key.every((v, i) => v === searchShown[i])) return;
+    searchShown = key;
+    searchMarks.setSearch(s, isReal());
+    searchMarks.setIncidents(state.incidents);
+    requestRender();
+  }
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
   const off = [
     on("map", loadMap),
     on("map", loadMesh),
     on("map", loadModel),
     on("walkable", loadWalkable),
+    on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
     on("cloud", loadCloud),
     on("twin", onTwin),
     on("odom", onOdom),
@@ -586,6 +612,10 @@ export function createScene(container) {
       showPath(); // the cloud's layers are read at each picture; the labels layer is the menu's and panel.css's
     }),
     on("fly-to", ({ x, y }) => rig.flyTo(x, y)),
+    on("twin", showSearch),
+    on("incidents", showSearch),
+    on("walk", showSearch),
+    on("odom", showSearch),
   ];
   const watch = new ResizeObserver(resize);
   watch.observe(container);
@@ -597,6 +627,7 @@ export function createScene(container) {
   if (state.twin) onTwin(state.twin);
   if (state.odom) onOdom(state.odom);
   showPath();
+  showSearch();
 
   return {
     pickFloor,
@@ -635,6 +666,7 @@ export function createScene(container) {
       model.dispose();
       floor.dispose();
       marks.dispose();
+      searchMarks.dispose();
       renderer.dispose();
       removeDom();
     },
@@ -649,6 +681,7 @@ export function createScene(container) {
       draw,                                     // one picture, now
       setLook: (name) => { lookWanted = name; wantMesh(); draw(); },      // "clean", "solid" or "points", as the buttons
       looks: () => ({ ...has(), now: lookNow() }),
+      caption: () => (caption.hidden ? "" : caption.textContent),  // the sentence under a fallback model, or ""
       stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, points: cloud.drawn, triangles: mesh.drawn, clean: model.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },
   };

@@ -21,6 +21,7 @@ first tried on our robot in the robot-bridge repository, 2026-11-26.
 
 from __future__ import annotations
 
+import collections
 import ipaddress
 import socket
 import struct
@@ -43,6 +44,18 @@ ACK = struct.Struct("<4sBBHI")
 ACK_MAGIC = b"MBWD"
 # The relay counts as heard when its last ack is this recent.
 ACK_FRESH_S = 1.5
+# To drive, the last ack must be this recent: with only one direction of the
+# link lost, the robot would hear us and we would not know what it does.
+ACK_DRIVE_S = 0.5
+# Link quality: the part of our datagrams that were acked, over this long.
+QUALITY_S = 2.0
+
+# What the watchdog is doing, from its ack (onboard/medbot_watchdog.py).
+DRIVE, BACK, WAIT, PROBE = 0, 1, 2, 3
+# The person's answers after a walk back.
+RELAY_RESUME = b"MBWDresu"
+RELAY_PROBE = struct.Struct("<8sdddd")  # magic, vx, vy, yaw (wire sign), seconds
+RELAY_PROBE_MAGIC = b"MBWDprob"
 
 
 def velocity(code: int, value: float) -> bytes:
@@ -111,14 +124,50 @@ class Lite3Link:
         self.last_error: str | None = None
         self.acked_at: float | None = None
         self.robot_moving: bool | None = None  # as the relay last said
+        self.robot_state: int | None = None  # DRIVE, BACK, WAIT or PROBE, as the relay last said
+        self._sent_at: collections.deque[float] = collections.deque()
+        self._acks_at: collections.deque[float] = collections.deque()
 
     @property
     def heard(self) -> bool | None:
         """Relay only: an ack came lately. None when not using the relay."""
         if not self.relay:
             return None
+        return self.heard_within(ACK_FRESH_S)
+
+    def heard_within(self, seconds: float) -> bool:
+        """Relay only: an ack was read less than this long ago."""
         self._read_acks()
-        return self.acked_at is not None and time.monotonic() - self.acked_at < ACK_FRESH_S
+        return self.acked_at is not None and time.monotonic() - self.acked_at < seconds
+
+    @staticmethod
+    def _trim(times: collections.deque[float], now: float) -> None:
+        """Forget what is older than QUALITY_S: kept short even when nobody reads the quality."""
+        while times and times[0] < now - QUALITY_S:
+            times.popleft()
+
+    @property
+    def quality(self) -> float | None:
+        """Relay only: the part of our last datagrams that were acked. None when too few went out to tell."""
+        if not self.relay:
+            return None
+        self._read_acks()
+        now = time.monotonic()
+        for times in (self._sent_at, self._acks_at):
+            self._trim(times, now)
+        if len(self._sent_at) < 5:
+            return None
+        return min(1.0, len(self._acks_at) / len(self._sent_at))
+
+    def resume(self) -> bool:
+        """Relay only: the person's answer "stay in teleop"."""
+        return self._write([RELAY_RESUME]) if self.relay else False
+
+    def probe(self, vx: float, vy: float, yaw: float, seconds: float) -> bool:
+        """Relay only: the answer "look for connection". Sticks from -1 to 1, as in `send`."""
+        s = self.full_stick
+        frame = RELAY_PROBE.pack(RELAY_PROBE_MAGIC, vx * s.vx, vy * s.vy, -(yaw * s.yaw), float(seconds))
+        return self._write([frame]) if self.relay else False
 
     def ping(self) -> bool:
         """Relay only: ask for an ack without commanding anything."""
@@ -156,10 +205,13 @@ class Lite3Link:
             except OSError:
                 return  # e.g. ICMP port unreachable from an earlier send
             if sender[0] == self.address[0] and len(data) == ACK.size:
-                magic, _, moving, _, _ = ACK.unpack(data)
+                magic, _, moving, state, _ = ACK.unpack(data)
                 if magic == ACK_MAGIC:
                     self.acked_at = time.monotonic()
                     self.robot_moving = bool(moving)
+                    self.robot_state = state
+                    self._acks_at.append(self.acked_at)
+                    self._trim(self._acks_at, self.acked_at)
 
     def _write(self, datagrams: list[bytes]) -> bool:
         try:
@@ -179,5 +231,8 @@ class Lite3Link:
             return False
         self.last_error = None
         if self.relay:
+            now = time.monotonic()
+            self._sent_at.extend([now] * len(datagrams))
+            self._trim(self._sent_at, now)
             self._read_acks()
         return True

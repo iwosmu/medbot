@@ -26,7 +26,7 @@ class SiteHub(Hub):
         self.owner = None
         self.last_sample = 0.0
         self.finished = finished
-        super().__init__(Twin(floor, emit=self.record, preferred_start=preferred_start))
+        super().__init__(Twin(floor, emit=self.record, preferred_start=preferred_start), search_enabled=False)
 
     def sample(self):
         twin = self.twin
