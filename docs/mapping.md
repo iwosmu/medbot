@@ -59,8 +59,9 @@ That run took 7 to 10 s and 2.4 GB of memory on the laptop. The PNG is 8 kB.
 ### What the script does
 
 1. **Reads the file.** PLY, ASCII or binary, either byte order. Only the
-   points' x, y, z are used. One function per file type (`READERS` in the
-   script): PCD is not read yet, and that is the place to add it.
+   points' x, y, z are used (with `--cloud` the colours too, section 5).
+   One function per file type (`READERS` in the script): PCD is not read
+   yet, and that is the place to add it.
 2. **Finds the up axis.** A floor and a ceiling put many points at two
    heights. The axis with the fullest two thin layers is up.
 3. **Finds the units.** m, cm or mm: the one that makes the cloud about as
@@ -89,6 +90,9 @@ That run took 7 to 10 s and 2.4 GB of memory on the laptop. The PNG is 8 kB.
 | `--yaw` | detect | Turn the map by this many degrees. `--yaw 0` keeps the scan's own x and y |
 | `--min-points` | 3 | Points a cell needs to count |
 | `--no-level` | off | Do not correct a leaning floor |
+| `--cloud` | off | Also write the point cloud for the 3D panel (section 5) |
+| `--cloud-voxel` | 0.03 | With `--cloud`: one point is kept for each cube of this many metres |
+| `--ceiling` | 2.2 | With `--cloud`: points at or above this height (metres above the floor) go last in the file |
 
 A higher cut shows more: `--z-max 1.5` puts desks and table tops on the map.
 That is the map for a person, not for the robot, which walks under them.
@@ -149,6 +153,101 @@ place in metres.
   `toWorld(column, row)`. The robot's and a person's position (#5, #7)
   go on the map through these. No markers are drawn yet.
 
+## 5. The point cloud for the 3D panel
+
+The operator panel (`/panel`, `docs/panel/CONTRACTS.md`) shows the space in
+3D. The scan itself is too large for a browser: 1.7 GB, 21.7 M points. With
+`--cloud` the script also writes the scan thinned to about a million
+coloured points, 10 MB, in the map's frame.
+
+```bash
+uv run scripts/scan-to-map.py scans/room.ply --cloud    # also maps/room.cloud.json and maps/room.points.bin
+uv run medbot --map maps/room.yaml                      # medbot finds the two files beside room.yaml
+```
+
+Without `--cloud` nothing changes: the same two files, byte for byte, and
+the colours are not even read.
+
+What `--cloud` does:
+
+1. **Reads the colours** with the points: `red green blue` (also `r g b`
+   and `diffuse_red …`). A file with no colours gives grey (200) points,
+   and the report says so.
+2. **Puts each point through the map's matrix**, the one in the YAML's
+   comments. So a point of the cloud at (x, y, z) is over the map's cell
+   that holds (x, y), and z is its height above the floor. Points outside
+   the map's picture are left out.
+3. **Keeps one point for each voxel** (a cube of `--cloud-voxel`, 3 cm):
+   the mean place and the mean colour of the scan points in it.
+4. **Stays under 2,000,000 points**, the panel's budget. A scan that gives
+   more gets larger voxels, and the report says which size was used.
+5. **Orders the points coarse to fine**, so the viewer draws the start of
+   the file and never sorts:
+
+   | Range | Points |
+   |---|---|
+   | `[0, coarse)` | one for each 0.12 m voxel (4 × the voxel): the fullest 3 cm voxel in it |
+   | `[coarse, medium)` | the rest of one for each 0.06 m voxel (2 × the voxel) |
+   | `[medium, below_ceiling)` | the other points under `--ceiling` |
+   | `[below_ceiling, count)` | the points at or above `--ceiling`: the ceiling, the tops of the walls |
+
+   The first three ranges hold only points under the ceiling. A viewer
+   that leaves the ceiling out stops at `below_ceiling`.
+
+The two files:
+
+`room.cloud.json`
+
+```json
+{"schema": "medbot.cloud/1", "points": "room.points.bin", "count": 1100532,
+ "min": [-7.688, -11.914, -0.397], "max": [16.418, 10.65, 3.574], "voxel": 0.03,
+ "ceiling_z": 2.2,
+ "ranges": {"coarse": 52329, "medium": 194586, "below_ceiling": 737869},
+ "source": "Untitled_Scan_13_19_42.ply"}
+```
+
+`points` is the name of the other file, beside this one. `min` and `max`
+are the cloud's bounds in metres, rounded outwards to a millimetre.
+`ranges` holds where each range ends.
+
+`room.points.bin`, little-endian, no header, 9 bytes for each point:
+
+1. `count` × 3 `uint16`: x, y, z. A value `q` is `min + q / 65535 · (max − min)`
+   metres on its axis: steps of 0.4 mm over 25 m.
+2. `count` × 3 `uint8`: red, green, blue.
+
+The frame is the map's: x to the right of the picture, y up the picture,
+z up from the floor. In three.js, which has y up, map (x, y, z) is
+(x, z, −y).
+
+On the first scan, the report's two more lines (the paths made short):
+
+```
+cloud      1,100,532 points, one for each 0.03 m voxel; the ranges end at 52,329 (coarse, 0.12 m), 194,586 (medium, 0.06 m), 737,869 (all under 2.2 m), then 362,663 at or above it; 11,853 scan points outside the map left out
+wrote      maps/space.cloud.json and maps/space.points.bin (9.9 MB)
+```
+
+| | Map only | With `--cloud` |
+|---|---|---|
+| Time on the laptop | 7.3 s | 10.5 s |
+| Memory at the most | 2.4 GB | 3.2 GB |
+| Files | PNG 7.6 kB, YAML 1.6 kB | and JSON 0.3 kB, points 9.9 MB |
+
+Things to know about the cloud:
+
+- **The ceiling is told by height only.** A beam or a lowered ceiling under
+  `--ceiling` stays in the first three ranges and hides the floor under it
+  from above. The first scan has such a layer at about 2.1 to 2.2 m in
+  places; `--ceiling 2.05` puts it with the ceiling.
+- **Points under the floor are kept.** The first scan has some down to
+  0.4 m under it. Reflections in the floor, most likely: not checked.
+- **A point is a mean.** It can sit up to a voxel away from the scan's
+  points, and its place is rounded to the 0.4 mm steps. So a point near a
+  cell's edge may be read back in the next cell.
+- **Each run rounds the bounds itself.** Two clouds of the same scan made
+  with another cut are not point for point the same: the map's turn
+  differs a little (−21.10° and −20.95° on the first scan).
+
 ## Limits
 
 - **Which end is up is not detected.** A floor and a ceiling look the same
@@ -173,7 +272,8 @@ place in metres.
   it to where the robot is yet (#7).
 - **Drift is not measured.** Whether a phone scan stays true over a whole
   floor is still open (issue #1). The first scan is one piece, 25 × 22 m.
-- **Memory.** The whole cloud is in memory: about 110 bytes for each point.
+- **Memory.** The whole cloud is in memory: about 110 bytes for each point,
+  150 with `--cloud`.
 
 ## Try it without a scan
 
@@ -184,4 +284,6 @@ uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake --map maps/ro
 ```
 
 The tests (`tests/test_scan_to_map.py`, `tests/test_map_page.py`) run the
-script on this room and check the cells against its known shape.
+script on this room and check the cells against its known shape. The room's
+surfaces each have a colour of their own, and `tests/test_cloud_export.py`
+checks the cloud against the room and against the map made from it.
