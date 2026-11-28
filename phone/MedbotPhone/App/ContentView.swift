@@ -375,7 +375,7 @@ private struct ScanTips: View {
     "Go through each door slowly and straight; look back into the room from the door.",
     "Glass and mirrors fool the depth sensor: walk past them, do not scan into them.",
     "Lights on. Aim at walls with things on them, not at blank walls.",
-    "Watch the map on the right: fill the grey gaps before you leave a room.",
+    "Follow the amber marks on the map: each is an open edge, where the scan stops. Go there until it goes. Stop only when the map says the floor is closed.",
     "One scan holds a floor of about 4,000 m²; when it is full, Start a new scan here: Send joins them.",
   ]
 
@@ -411,10 +411,25 @@ private struct SidePanel: View {
           CoverageMap(
             picture: model.coverage, cell: Coverage.cell,
             position: model.isStreaming ? model.snapshot.position : nil,
-            forward: model.isStreaming ? model.snapshot.forward : nil
+            forward: model.isStreaming ? model.snapshot.forward : nil,
+            guide: model.guide, skipped: model.skippedHere
           )
           .frame(height: 190)
           .background(Color.black.opacity(0.55), in: .rect(cornerRadius: 10))
+          if model.scan.isOn, let words = model.guide.words {
+            GuideLine(words: words, isOpen: model.guide.nearest != nil || model.guide.lowWalls)
+            if model.guide.nearest != nil {
+              Button {
+                model.skipNearest()
+              } label: {
+                Label("I cannot go there", systemImage: "nosign")
+                  .frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.bordered)
+              .tint(.white)
+              .accessibilityHint("Skips the nearest open edge, such as a locked door or a glass wall")
+            }
+          }
           numbers
           ForEach(model.advice, id: \.self) { advice in
             Label(advice, systemImage: "exclamationmark.triangle.fill")
@@ -472,19 +487,38 @@ private struct SidePanel: View {
   }
 }
 
+/// Scan guide's line: where to scan next, or that the floor is closed.
+private struct GuideLine: View {
+  let words: String
+  let isOpen: Bool
+
+  var body: some View {
+    Label(words, systemImage: isOpen ? "arrow.triangle.turn.up.right.diamond.fill" : "checkmark.circle.fill")
+      .font(.subheadline.bold())
+      .foregroundStyle(isOpen ? CoverageMap.amber : .green)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
 /// The floor scanned so far, from above: the floor grey, walls and things
 /// white, the phone a dot with its look. Up is where the camera looked when the
-/// session began.
+/// session began. Scan guide: open edges amber (the nearest bigger, with its
+/// distance), skipped ones grey, and an arrow from the phone along the way to
+/// the nearest.
 private struct CoverageMap: View {
+  static let amber = Color(red: 1, green: 0.72, blue: 0.1)
   let picture: Coverage.Picture
   let cell: Float
   let position: SIMD3<Float>?
   let forward: SIMD2<Float>?
+  var guide = ScanGuide.Result()
+  var skipped: [Coverage.Spot] = []
 
   var body: some View {
     Canvas { context, size in
-      let keys = picture.floor + picture.walls
-      guard !keys.isEmpty else {
+      let skippedKeys = skipped.map { Coverage.key($0.x, $0.z) }
+      let keys = picture.floor + picture.walls + skippedKeys
+      guard !picture.isEmpty else {
         context.draw(Text("The map grows here as you scan").font(.footnote).foregroundStyle(.secondary), at: CGPoint(x: size.width / 2, y: size.height / 2))
         return
       }
@@ -508,6 +542,31 @@ private struct CoverageMap: View {
       var walls = Path()
       for key in picture.walls { walls.addRect(rect(key)) }
       context.fill(walls, with: .color(.white))
+      func point(_ spot: Coverage.Spot) -> CGPoint {
+        CGPoint(x: left + (CGFloat(spot.x / cell) - CGFloat(minX)) * side, y: top + (CGFloat(spot.z / cell) - CGFloat(minZ)) * side)
+      }
+      // Skipped: grey, under the open edges.
+      var grey = Path()
+      for key in skippedKeys + guide.skipped.flatMap(\.cells) { grey.addRect(rect(key).insetBy(dx: -0.5, dy: -0.5)) }
+      context.fill(grey, with: .color(Color(white: 0.62)))
+      // Open edges: amber cells and a dot; the nearest one bigger, with its distance.
+      for (n, edge) in guide.open.enumerated().reversed() {
+        let grow: CGFloat = n == 0 ? 1.5 : 0.5
+        var line = Path()
+        for key in edge.cells { line.addRect(rect(key).insetBy(dx: -grow, dy: -grow)) }
+        context.fill(line, with: .color(Self.amber))
+        let dot = point(edge.middle), r: CGFloat = n == 0 ? 6 : 3.5
+        context.fill(Path(ellipseIn: CGRect(x: dot.x - r, y: dot.y - r, width: 2 * r, height: 2 * r)), with: .color(Self.amber))
+        if n == 0, let metres = edge.distance ?? edge.straight {
+          let label = Text("\(max(1, Int(metres.rounded()))) m").font(.caption.bold()).foregroundStyle(.black)
+          let resolved = context.resolve(label)
+          let box = resolved.measure(in: size)
+          let at = CGPoint(x: min(max(dot.x, box.width / 2 + 2), size.width - box.width / 2 - 2), y: max(dot.y - 15, box.height / 2 + 2))
+          let back = CGRect(x: at.x - box.width / 2 - 4, y: at.y - box.height / 2 - 1, width: box.width + 8, height: box.height + 2)
+          context.fill(Path(roundedRect: back, cornerRadius: 4), with: .color(Self.amber))
+          context.draw(resolved, at: at)
+        }
+      }
       if let position {
         let x = left + (CGFloat(position.x / cell) - CGFloat(minX)) * side
         let y = top + (CGFloat(position.z / cell) - CGFloat(minZ)) * side
@@ -520,10 +579,25 @@ private struct CoverageMap: View {
           look.closeSubpath()
           context.fill(look, with: .color(.cyan.opacity(0.45)))
         }
+        // The arrow to the nearest open edge, along the way there.
+        if let toward = guide.toward {
+          let to = point(toward)
+          let angle = atan2(to.y - y, to.x - x)
+          let length: CGFloat = 30
+          let tip = CGPoint(x: x + cos(angle) * length, y: y + sin(angle) * length)
+          var arrow = Path()
+          arrow.move(to: CGPoint(x: x, y: y))
+          arrow.addLine(to: tip)
+          arrow.move(to: CGPoint(x: tip.x - cos(angle - 0.5) * 9, y: tip.y - sin(angle - 0.5) * 9))
+          arrow.addLine(to: tip)
+          arrow.addLine(to: CGPoint(x: tip.x - cos(angle + 0.5) * 9, y: tip.y - sin(angle + 0.5) * 9))
+          context.stroke(arrow, with: .color(.black.opacity(0.6)), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+          context.stroke(arrow, with: .color(Self.amber), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+        }
         context.fill(Path(ellipseIn: CGRect(x: x - 5, y: y - 5, width: 10, height: 10)), with: .color(.cyan))
       }
     }
-    .accessibilityLabel("Map of the floor scanned so far, from above")
+    .accessibilityLabel("Map of the floor scanned so far, from above" + (guide.words.map { ". \($0)" } ?? ""))
   }
 }
 

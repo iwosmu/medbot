@@ -57,8 +57,59 @@ The app shows this card before a scan starts (`ScanTips` in
 4. Go through each door slowly and straight; look back into the room from the door.
 5. Glass and mirrors fool the depth sensor: walk past them, do not scan into them.
 6. Lights on. Aim at walls with things on them, not at blank walls.
-7. Watch the map on the right: fill the grey gaps before you leave a room.
+7. Follow the amber marks on the map: each is an open edge, where the scan stops. Go there until it goes. Stop only when the map says the floor is closed.
 8. One scan holds a floor of about 4,000 m²; when it is full, Start a new scan here: Send joins them.
+
+**Scan guide.** While a scan is on, the map on the right says where to scan
+more (`ScanGuide` in `phone/MedbotPhone/Scan/ScanGuide.swift`). It needs no
+laptop.
+
+- **Open edge** (amber line with a dot): floor the walker can reach that
+  touches cells nobody has seen, with no wall between. The nearest one is
+  bigger and shows its distance along the floor seen ("7 m"). An arrow at the
+  phone's dot points along the way there, 1.5 m on, so it leads round
+  corners. Walk there and look: the cells fill and the mark goes by itself.
+- **Wall end**: a wall line that stops with not-seen cells beyond it. It
+  joins the open edge beside it.
+- **One line of words**: "Scan more: 6 open edges. Nearest: 7 m, to your
+  left." / "Walls here are only seen low: tilt up." / "No open edge left:
+  this floor is closed. Press Stop scan."
+- **I cannot go there** (a locked door, a glass wall): the nearest edge turns
+  grey and the guide moves to the next. Skipped edges are saved in the scan's
+  facts (`skipped` in `<id>.json`) and shown grey, and not asked for again,
+  in later scans of the same saved place.
+
+The rules, on the 20 cm cells of the map:
+
+| Rule | Value | Status |
+|---|---|---|
+| A cell is floor | a point under floor + 0.25 m, none from 0.5 to 1.8 m | as the map (Coverage) |
+| A cell is a wall | a point from floor + 0.5 to 1.8 m | ceiling points above 1.8 m make no wall |
+| Floor the walker can reach | joined over floor cells from where the phone has been | floor seen through glass beyond a wall line is not reachable: no edge there |
+| Shortest edge shown | 0.8 m | ASSUMED |
+| A hole counted as seen | under 0.5 m², seen cells all round | ASSUMED |
+| Long edges cut in pieces of | about 3 m | ASSUMED |
+| "Walls seen low" | more than half the wall cells within 3 m that face the floor reached and have nothing seen behind them end under 2 m | ASSUMED |
+| "Closed" | no open edge (skipped ones not counted) and at least 4 m² of floor reached | |
+
+What counts as closed: only floor walled all round. A doorway into a room
+nobody entered stays an open edge until the room is scanned or the edge is
+skipped. A wall seen only below 0.5 m counts as floor, so its far side shows
+as an open edge: tilt up there.
+
+Cost: worked out at most once a second, on a background task, from a copy of
+the coverage the app already keeps; one at a time, a second that comes while
+one runs is skipped. The scan's own work is not changed. A floor of 44 × 55 m
+(about 62,000 cells): 1.5 ms built optimised, 50 ms built for debugging (the
+build that goes on the phone now), measured on the laptop
+(`tests/test_phone_guide.py`). On the phone: not measured yet; the state log
+line says `guide=<open>open/<skipped>skipped/<ms>ms` each second. The copy
+of the coverage costs the scan one copy of the cell table a second (about
+62,000 cells at most), as the map did before.
+
+A scan that goes on from a full one (Start a new scan here) keeps the full
+one's coverage, so the guide does not ask again for the floor the full scan
+has. "Floor seen" then counts the scans joined.
 
 **What one scan holds.** One point in each 4 cm cube, at most 8 M points
 (about 96 MB): a floor of about 4,000 m², or about 3,000 m² when it is all
