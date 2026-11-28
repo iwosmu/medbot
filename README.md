@@ -371,6 +371,20 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
 - **It comes back by itself.** Each direction is its own connection and is
   tried again every 3 s. Sound that brings no packet for 2.5 s is taken for
   dead and asked for again; the browser itself needs ten seconds to say so.
+- **A conversation tags the person on the map.** When the operator's page
+  gets the line to the phone, an "Injured person" tag goes where the robot
+  stands, made the way a dragged tag is made (`static/panel/voice/pin.js`).
+  The robot is the one the panel shows: the real one on its place on the map
+  (`--robot-odom`), else the simulated one, and the panel's line says which.
+  A real robot that is not on the map gets no tag, and never the simulated
+  one's place. With an Injured person tag already within 1.5 m (open or
+  confirmed), that tag is the conversation's and no second one is made. The
+  tag's note says how it got there ("Placed by the voice link where the
+  simulated Cerber stood") and gets "Voice interview iv_…", so the file can
+  be found from the map: the id, never the words. The operator drags, renames or removes it as
+  any tag. The card takes two functions from the panel's `api.js` for this,
+  the ones that make and change a tag, and a test holds it to those two:
+  `api.js` can also start real walks.
 - **The card stays out of the map's way.** A click on it does not send the
   twin walking, and while a tag is dragged from the menu it fades, so the tag
   lands on the floor the operator sees.
@@ -383,7 +397,9 @@ showed no camera and opened no connection but the twin's, and
 of the page that opens WebRTC connections, for sound and for the camera's
 picture. The test says so: only the files in `static/panel/voice/` may, they
 name the voice routes only (`/voice/...`), and every ban on the drive page's
-addresses still holds for them. The panel still cannot move the robot.
+addresses still holds for them. The card cannot move the robot. (Since then
+the panel itself can, with `--allow-walk`: see `docs/autonomy.md`. The card
+imports none of that.)
 
 **The phone is a stand-in.** The app in `phone/` has no sound yet. Until it
 has, http://127.0.0.1:8000/voice/phone in a second tab is the phone: it
@@ -416,6 +432,13 @@ will be, MediaMTX gives both sound paths as `opus/48000/2`: the phone must
 take the format from that answer, and send its own microphone under the same
 name. The camera was a drawn test picture, not Cerber's: Cerber's own
 picture in the card is not tried.
+
+The tag was seen with the simulated robot (made at its feet; none made a
+second time in the same place, by a second panel or in mock mode; a second
+one after the robot moved 3 m) and with a stand-in for the real robot's
+odometry (none while it was not on the map; one at its place once it was;
+"at Cerber's last known place" with no fresh odometry). Not with the real
+robot. The tag marks where the robot stood, not where the person lies.
 
 Not tried: a person's voice through real loudspeakers, Chrome, Safari, the
 real phone, the robot's wifi, the delay over a real network, the robot's
