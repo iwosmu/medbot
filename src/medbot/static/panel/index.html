@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>medbot · panel</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/panel/tokens.css">
+  <link rel="stylesheet" href="/static/panel/panel.css">
+  <!-- three.js is in this repo (static/vendor/three/README.md): the robot's wifi has no internet. Only scene/ and robot/ import it. -->
+  <script type="importmap">
+    {"imports": {"three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/"}}
+  </script>
+</head>
+<body>
+  <aside id="menu"></aside>
+  <main id="stage"><div id="scene"></div></main>
+  <script type="module" src="/static/panel/main.js"></script>
+</body>
+</html>

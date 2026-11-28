@@ -1,0 +1,39 @@
+/* The panel's layout: the menu on the left, the space on the right.
+   Only the two columns are here yet. The components (and the pins, which
+   the scene makes as .pin elements) come with the menu package. */
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  display: grid;
+  grid-template-columns: var(--menu-width) minmax(0, 1fr);
+  background: var(--surface);
+  color: var(--text);
+  font: 14px/1.4 var(--font);
+  overflow: hidden;
+}
+
+#menu {
+  min-height: 0;
+  overflow-y: auto;
+  padding: calc(var(--space) * 2);
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+#stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: var(--stage);
+}
+
+/* The scene fills the stage; what it puts in (a canvas, the pins) is placed against it. */
+#scene {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none; /* a drag here is the camera's, not the page's */
+}
