@@ -74,6 +74,18 @@ is seen with a person at the pad.
   `scripts/staged-link-loss.py` still stages a loss with the watchdog on the
   laptop.
   The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
+- **The phone on the robot holds the walk back (the watchdog's `--phone-link`).**
+  Off by default; bench only, no phone, cable or Jetson has run it. The phone
+  is on a USB cable to the Jetson; `onboard/phone_bridge.py` passes its state
+  on to the watchdog. When the link is lost while the phone interviews a
+  person, the robot stays until the interview ends (or the phone is silent for
+  10 s, or 600 s pass), then walks back. The page says "stays with the person:
+  interview" and offers "Drive now". Something near ahead, from the phone's
+  LiDAR, ends a leg that goes forward or a look forward; a normal walk back
+  goes backwards, where the phone does not look. The phone never starts a
+  movement. Contract and setup: [docs/phone-robot-link.md](docs/phone-robot-link.md).
+  medbot from this branch works with an older watchdog (it never sends
+  `hold`); an older medbot refuses to drive while a new watchdog holds.
 - **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
   the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
   See [docs/mapping.md](docs/mapping.md). Seen in Chrome and WebKit with the first real
@@ -763,6 +775,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
+| `scripts/fake-phone-link.py` | A stand-in for the phone app's end of the phone-robot link (docs/phone-robot-link.md). |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
 | `src/medbot/sim.py` | A robot on a flat floor and the real watchdog against it, on a fake clock. |
 | `src/medbot/floor.py` | The same on real UDP and in real time, for the page; a picture of the floor. |
@@ -776,6 +789,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/phonepose.py` | Listens for the phone's pose and puts it in the map's frame. |
 | `scripts/fake-phone.py` | A stand-in for the iPhone app: sends poses in the same format. |
 | `docs/position.md` | How to see the phone, and the robot's own odometry, on the map. |
+| `docs/phone-robot-link.md` | The phone on a USB cable to the Jetson: the transport, the protocol the app speaks, what the watchdog does with it (the robot stays during an interview), what the phone can and cannot protect, the setup steps. |
 | `src/medbot/nav/odom.py`, `src/medbot/static/robot.js` | The robot's own odometry (`--robot-odom`): the reader of its lines, its place on the map, its marker. |
 | `onboard/jetson_odom_reader.py` | Runs on the robot's Jetson: subscribes to the odometry topics and prints JSON lines. |
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
@@ -788,6 +802,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
 | `onboard/medbot_reports.py` | A relay for the robot's own reports. Not installed. |
+| `onboard/phone_bridge.py`, `medbot-phone-bridge.service` | Runs on the robot's Jetson: reads the phone over the USB cable (usbmuxd) and passes its state on to the watchdog (`--phone-link`). Not installed. |
 | `assess/` | Find a person in video and assess their state. |
 | `src/medbot/voice/` | The voice link's routes: the card's WebRTC requests, passed on to MediaMTX's two sound paths and the camera. And the interview as text: `rtsp.py` reads the paths, `ogg.py` wraps the sound, `stt.py` is Gradium, `interview.py` makes the turns and the file. |
 | `src/medbot/static/panel/voice/` | The panel's call card (the robot's camera, the voice link, the interview as text) and the stand-in phone. |

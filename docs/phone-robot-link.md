@@ -1,6 +1,7 @@
 # The phone and the robot: a direct link over a USB cable
 
-Status: **designed and built on the bench, not on the robot.** The bridge
+Status: **designed and built on the bench, not on the robot.** Seen end to
+end on a laptop (below). The bridge
 (`onboard/phone_bridge.py`), the watchdog's `--phone-link` and a stand-in phone
 (`scripts/fake-phone-link.py`) run on a laptop on 127.0.0.1. The app's side is
 not built yet: this document is its contract. Nothing here has touched the
@@ -33,7 +34,7 @@ Two ways to carry bytes over the cable were compared.
 
 | | (a) usbmuxd + a TCP port of the app | (b) the iPhone's USB network (Personal Hotspot over USB, `ipheth`) |
 |---|---|---|
-| IP network | none. usbmuxd carries one TCP connection to a port the app listens on | yes: the phone is a router, the Jetson gets `172.20.10.x` |
+| IP network | none. usbmuxd carries one TCP connection to a port the app listens on | yes: the phone is a router, and the Jetson gets an address from the phone's hotspot |
 | Mobile plan | not needed | needed: Personal Hotspot is on only when the carrier and the plan allow it (Apple support) |
 | The phone's settings | none | Personal Hotspot on, every time |
 | Jetson software | `usbmuxd` from Ubuntu's archive (also `libusbmuxd-tools` for `iproxy`, `libimobiledevice-utils` for `idevicepair`) | the kernel's `ipheth` module, **and** usbmuxd for the trust (ipheth needs a paired phone). NVIDIA's forum: Jetson kernels may lack `CONFIG_USB_IPHETH`; then the kernel must be rebuilt |
@@ -44,7 +45,7 @@ Two ways to carry bytes over the cable were compared.
 **Chosen: (a).** It needs no plan, no setting on the phone, no kernel
 module, and puts the Jetson on no new network. (b) stays possible: the bridge
 takes "a byte stream to the phone" (`--phone usbmux:47810` or
-`--phone tcp:172.20.10.1:47810`), so swapping is one option. `iproxy 47810 47810`
+`--phone tcp:<the phone's hotspot address>:47810`), so swapping is one option. `iproxy 47810 47810`
 with `--phone tcp:127.0.0.1:47810` is a third way, through libimobiledevice's
 own tool, if the bridge's own usbmuxd client fails on the robot.
 
@@ -258,6 +259,28 @@ corridor. And a report that is late or missing: the robot then walks as
 without the phone. The walk back's real protection is still that it goes over
 floor the robot walked in the last 10 s, slowly, in legs.
 
+## Seen on the bench (2026-11-28, a laptop, 127.0.0.1 only)
+
+`scripts/fake-robot.py` as the motion controller, the real watchdog
+(`--walk-back --phone-link`), the bridge (`--phone tcp:...`), the stand-in phone
+and medbot, each a process of its own (ports 43996 to 43998, 8310, 8320). The
+link was cut by killing medbot (`kill -9`) or freezing it (`SIGSTOP`, then
+`SIGCONT` brings it back). Driven from medbot's drive socket at 0.3 m/s.
+
+| Run | Seen |
+|---|---|
+| Cut while "interview running" | the stop 0.41 s after the cut, as without the phone; "hold" on the phone 2.5 s after the cut (after the 2 s pause); no walk back for 6 s; the walk back 0.05 s after "ended" |
+| The phone silent in the hold | the walk back 10.04 s after the phone went silent |
+| "running" for ever, `--interview-max-s 5` | the walk back 4.99 s after the hold began |
+| A look forward, then "ahead 0.4" | the stop 0.08 s later, no step forward after it, medbot drives again (the link held) |
+| Backed out 3 s (the walk back goes forward), "ahead 0.4" | no step forward for 6 s; "clear": the next leg at the end of the listen (`--listen-s 2`); "ahead 0.3" in that leg: the stop 0.15 s later |
+| The link back during a hold | medbot's status says `hold`, leg 0; "ended": `wait`; no step back at all |
+
+The first five are also tests: `tests/test_phone_link.py`. The watchdog's own:
+`HoldTest`, `BlockTest`, `PhoneNeverStartsTest` and `PhoneOffTest` in
+`onboard/test_watchdog.py` (standard library, also on the robot's Python).
+The bridge: `tests/test_phone_bridge.py`.
+
 ## Assumed, and not done
 
 - ASSUMED: `--interview-max-s` 600 s (no interview has been timed).
@@ -290,10 +313,9 @@ For a person at the robot. One action per step.
    `--walk-back --phone-link <its inner address>:43991 --phone-from <the Jetson's inner address>`.
 10. Look at the bridge's log: "watchdog: heard". The app shows "robot hears the phone".
 11. Pull the cable for 5 s, then plug it in again. The bridge logs "connecting again", then "phone: connected".
-12. To start the bridge at boot: put the address in `/etc/default/medbot-phone-bridge`
-    (`WATCHDOG=<motion computer's inner address>:43991`), install the service
-    (`sudo install -m 644 medbot-phone-bridge.service /etc/systemd/system/`),
-    then `sudo systemctl daemon-reload && sudo systemctl enable --now medbot-phone-bridge`.
+12. To start the bridge at boot, follow the lines at the top of
+    `medbot-phone-bridge.service`: the script to `/usr/local/lib/medbot/`, the
+    watchdog's address to `/etc/default/medbot-phone-bridge`, the service on.
 
 If step 8 says "the phone refused port 47810": the app is not open or not in
 front. If it says "no phone on the cable": check the cable and step 5. If
