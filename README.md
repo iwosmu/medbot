@@ -96,7 +96,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 897 tests, about 3 minutes, no robot needed
+uv run pytest                 # 1024 tests, about 3 minutes, no robot needed
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -219,6 +219,48 @@ a restart of medbot. What the packages are built against:
 [docs/panel/CONTRACTS.md](docs/panel/CONTRACTS.md). More pictures:
 [mid-walk](docs/panel/img/panel-walk.jpg), [a tag open for editing](docs/panel/img/panel-tags.jpg),
 [from the top](docs/panel/img/panel-top.jpg).
+
+### Connections (a card on the panel, a list on the drive page)
+
+The card answers one question: what is connected now. The laptop is on the
+left. A wire goes to each link, and each link has a word, not a colour
+only. A number stands beside it where medbot measures one. Under the
+picture is one sentence: what to do about the first link that is not up.
+The same facts are a short list on the drive page. A line under the panel's
+header names the first problem, and a click on it goes to the card.
+
+| Link | Up when | Measured number |
+|---|---|---|
+| Controller | never: medbot only sends to it. It reads "sent, no answer expected" | the address it sends to |
+| Watchdog (`--relay`) | the relay answered in the last 1.5 s | the age of the last answer |
+| Camera | MediaMTX streams to at least one page | viewers, and packets lost when MediaMTX reports it |
+| Odometry (`--robot-odom`) | a line came in the last 1 s | lines per second, age |
+| Phone pose (`--phone-pose`) | a pose came in the last 0.5 s and tracking is normal | poses per second, age |
+| Phone scan (`--phone-scan`) | the port listens | the last scan, or the bytes of the one that arrives |
+| Internet | the laptop has a route and 1.1.1.1:443 answers | the interface |
+
+The states are `up` ("connected"), `stale` ("late", up to 10 s), `down`
+("not connected"), `off` ("not set up": the option is not given) and
+`unknown` (no answer can come). Without the watchdog the controller is
+never green: a datagram that goes out tells medbot nothing.
+
+- **Source.** `GET /api/links` reads the states medbot already keeps. It
+  measures nothing a second time. The only new check is the internet: one
+  TCP connect to 1.1.1.1:443, at most every 15 s, and only while a page
+  asks. `MEDBOT_NO_NETWORK_CHECK=1` turns it off (the tests do this).
+- **Never an old green.** The page asks every second. When the last answer
+  is older than 2 s, every link reads "no answer from medbot". The page
+  never shows the last state it had.
+- **"since"** counts from the first request that saw the state, not from
+  the moment the link changed.
+
+Seen on 2026-11-28 in headless Chromium at 1440 × 900 and 390 × 844, with
+medbot on 127.0.0.1, `scripts/fake-robot.py` behind the real watchdog,
+`scripts/fake-phone.py` and a replayed odometry file: up, tracking
+limited, phone silent, and medbot gone. Not checked live: the camera's
+states (the tests cover them with a stand-in for MediaMTX), a real phone,
+the real robot, Safari and Firefox.
+
 
 ## The voice link (a card on the panel)
 
@@ -430,6 +472,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/drive.py` | One driver at a time, the dead-man, stops. |
 | `src/medbot/video.py` | Starts MediaMTX; passes the page's WebRTC request on. |
 | `src/medbot/app.py` | The web server. |
+| `src/medbot/links.py`, `src/medbot/static/panel/menu/links.js` | What is connected now: `GET /api/links`, the Connections card and the drive page's list. |
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |

@@ -234,6 +234,7 @@ event      {"seq":41,"ts":"2026-11-28T15:02:11Z","kind":"incident.created","data
 - `GET /api/events?after=<seq>&limit=200` → `{"events":[…],"last":41}`. `GET /api/events/export` → the whole log as a JSON file to download.
 - Event kinds from here: `incident.created`, `incident.updated` (with the changed fields), `incident.deleted`, `mission.started` (at each server start).
 - `GET /api/wifi` → `{"wifi": {"rssi":-52,"noise":-90,"ssid_known":true,"on_robot_net":false,"age_s":3.1,"source":"measured"} | null}`. A thread asks macOS every 10 s (`system_profiler SPAirPortDataType -json` takes about 4.5 s); `null` on other systems, when wifi is off, or before the first answer. Never the network's name or password in the answer or the log.
+- `GET /api/links` → `{"at": <unix s>, "links": [{"id","name","end","state","word","number","detail","todo","since_s"}, …], "first": {"id","name","state","todo"} | null}`. `state` is `up`, `stale`, `down`, `off` or `unknown`; `first` is the first link that is down (else stale) and has a `todo`. `Cache-Control: no-store`. Read only; the README's "Connections" section says what each link means (src/medbot/links.py).
 
 ## 6. The page (T4, T5, T6, T7)
 
