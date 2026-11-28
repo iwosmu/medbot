@@ -4,7 +4,7 @@ The Jetson publishes /leg_odom2 (nav_msgs/Odometry, odom -> base_link, about 80 
 second), /imu/data and /us_publisher/ultrasound_distance. onboard/jetson_odom_reader.py
 subscribes to them and prints one JSON line 10 times a second:
 
-    {"n": odometry messages so far, "st": the robot's stamp (s since its boot),
+    {"n": odometry messages so far, "st": the robot's stamp (s since its boot, or since 1970 once its clock is set),
      "x", "y", "z", "yaw": metres and radians in the odom frame,
      "vx", "vy", "wz": body velocity, "iyaw", "ax", "az", "gz": the IMU, "us": ultrasound m}
 
@@ -63,8 +63,11 @@ STAND_Z = 0.15  # lying, z is 0; standing, about 0.32 m
 MAX_LINE = 4096  # a line is about 230 bytes
 MAX_N = 2**53
 MAX_ABS = 1e6  # metres, radians, m/s: anything larger is not a reading
+MAX_STAMP = 1e11  # "st" is seconds since the robot's boot, or since 1970 once its clock is set (seen 2026-11-28)
 NUMBERS = ("st", "x", "y", "z", "yaw", "vx", "vy", "wz", "iyaw", "ax", "az", "gz", "us")
 POSE = ("x", "y", "z", "yaw")
+WALK_STEP_M = 0.02  # the walked distance grows in steps this long: a robot that stands and sways adds nothing
+WALK_JUMP_M = 1.5  # a step this long between two fresh lines is not a walk (the robot walks at 0.6 m/s at most): not counted
 
 
 class Noise(Exception):
@@ -135,7 +138,7 @@ def parse(line: str | bytes) -> OdomLine:
         v = obj.get(key)
         if v is None:
             continue
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or abs(v) > MAX_ABS:
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or abs(v) > (MAX_STAMP if key == "st" else MAX_ABS):
             raise BadLine(f"{key} is not a reading")
         values[key] = float(v)
     present = [k in values for k in POSE]
@@ -165,6 +168,8 @@ class RobotOdom:
         self.alignment: Alignment | None = None
         self.placed_by: str | None = None
         self.dropped_why: str | None = None  # why the last placement was dropped
+        self.walked = 0.0  # metres walked while standing, from the odometry (scaled), since medbot started
+        self._walk_from: tuple[float, float] | None = None  # the odom-frame point the next step is measured from
         self.ended: str | None = None  # the command's end, for the operator
         self._n: int | None = None
         self._total = 0  # odometry messages, over the reader's restarts
@@ -211,12 +216,30 @@ class RobotOdom:
             self._drop("the robot lay down: its odometry starts again when it stands up")
         self.standing = standing
         self.newest, self.at = m, now
+        self._walk(m)
         self._counts.append((now, self._total))
         while len(self._counts) > 2 and self._counts[1][0] <= now - 1.0:
             self._counts.popleft()
         return m
 
+    def _walk(self, m: OdomLine) -> None:
+        """Add the step since the last counted point to the walked distance. Only while standing, in one odom frame."""
+        if not self.standing:
+            self._walk_from = None
+            return
+        here = (self.scale * m.x, self.scale * m.y)
+        if self._walk_from is None:
+            self._walk_from = here
+            return
+        step = math.hypot(here[0] - self._walk_from[0], here[1] - self._walk_from[1])
+        if step >= WALK_JUMP_M:
+            self._walk_from = here  # a jump: start again from here
+        elif step >= WALK_STEP_M:
+            self.walked += step
+            self._walk_from = here
+
     def _drop(self, why: str) -> None:
+        self._walk_from = None  # a new odom frame: the next step starts from its first point
         if self.alignment is not None:
             self.dropped_why = why
         self.alignment = self.placed_by = None
@@ -310,6 +333,7 @@ class RobotOdom:
             "not_placed_why": self.why_not(now),
             "dropped_why": self.dropped_why,
             "pose": None if pose is None else {"x": pose[0], "y": pose[1], "heading": pose[2]},
+            "walked_m": round(self.walked, 2),  # walked while standing, from the odometry, since medbot started
             "lines": self.lines, "noise": self.noise, "invalid": self.invalid, "repeats": self.repeats, "restarts": self.restarts,
             "error": self.last_error,
             "ended": self.ended,

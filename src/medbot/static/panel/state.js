@@ -3,7 +3,7 @@
 // the menu, the scene and the robot read it and listen.
 //
 // After a part changed, an event with that part's name goes out:
-//   map cloud twin path incidents types events wifi selected layers online
+//   map cloud twin path incidents types events wifi selected layers online odom placing walk
 // The others carry what happened, as their data:
 //   floor-click {x, y}                    scene: a click on the floor, not a drag, not on a pin
 //   pin-click   {id}                      scene
@@ -28,7 +28,14 @@ export const state = {
   selected: null,     // an incident id
   layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true },
   online: false,      // /ws/twin is open
+  odom: null,         // /api/pose's "robot": the real robot's own odometry (medbot --robot-odom), null without it. See odom.js
+  placing: null,      // "The robot is here" under way: {at: null} until the first click, then {at: {x, y}}
+  walk: null,         // /api/walk's "walk" (src/medbot/nav/walk.py), then /ws/walk's messages; null from a medbot without real walks
+  walkNote: null,     // why the last plan or start was refused, or null; sent with the "walk" event
 };
+
+// The panel shows the real robot, not the twin: with its odometry (--robot-odom), or when real walks are allowed.
+export const isReal = () => !!(state.odom || (state.walk && state.walk.allowed));
 
 const listeners = new Map(); // name -> Set of functions
 

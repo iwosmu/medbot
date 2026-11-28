@@ -3,7 +3,10 @@
 The panel is a simulation and a viewer (docs/panel/CONTRACTS.md). Four
 things must hold whatever is built on it later:
 
-  1. the page never opens /ws/drive: everything the page loads is read here;
+  1. the page never opens /ws/drive: everything the page loads is read here.
+     Its one way to move the real robot is /ws/walk, a walk to a clicked point,
+     and medbot takes it only when started with --allow-walk (docs/autonomy.md;
+     tests/test_nav_walk.py holds that walk's rules);
   2. a whole session of twin commands sends the robot no datagram;
   3. the drive page (/) still drives with the panel open in another tab;
   4. every route that changes anything refuses a wrong Origin, and a wrong Host.
@@ -35,8 +38,19 @@ HOST = {"Host": "127.0.0.1:8000"}  # the test client's sockets do not take it fr
 EVIL = ({"Origin": "https://evil.example"}, {"Host": "evil.example"})  # another page in this browser; DNS rebinding
 CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 # What the panel's page may ask the server for. Nothing of the drive page's is here.
-PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin")
+# /api/pose: the real robot's odometry and its place on the map (--robot-odom). It tells medbot where the robot stands, nothing goes to the robot.
+# /api/walk, /ws/walk: a real walk to a clicked point; medbot refuses it without --allow-walk (tests/test_nav_walk.py).
+PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk")
 DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/whep")
+# The call card (issue #6, static/panel/voice/) is the one part of the page that opens WebRTC connections: the
+# voice link's sound to and from the phone on the robot, and the robot's camera picture. That is a change to
+# what the panel was: it showed no camera and carried no sound. What holds for the card's files:
+#   - they may open RTCPeerConnections, and no other file of the page may;
+#   - they name the voice routes only (/voice/...). /voice/operator/watch gives the same picture as the drive
+#     page's /whep (the same MediaMTX path), as a viewer; the drive page's own addresses stay banned here too;
+#   - the routes behind them reach MediaMTX only: src/medbot/voice/ imports no drive code (tests/test_voice.py).
+VOICE_FILES = "/static/panel/voice/"
+VOICE_ADDRESSES = ("/voice/",)
 
 
 def fake_robot_decode():
@@ -132,7 +146,7 @@ def test_the_page_never_opens_the_drive_socket(made):
     with TestClient(made, base_url=BASE) as client:
         loaded = everything_the_page_loads(client)
     # The whole page was read: the menu, the scene, the robot and three.js are all reached from main.js.
-    for part in ("main.js", "api.js", "state.js", "menu/index.js", "scene/index.js", "robot/index.js", "vendor/three/three.module.js"):
+    for part in ("main.js", "api.js", "state.js", "menu/index.js", "scene/index.js", "robot/index.js", "voice/index.js", "voice/link.js", "voice/camera.js", "vendor/three/three.module.js"):
         assert any(address.endswith(part) for address in loaded), part
     sockets = []
     for address, text in loaded.items():
@@ -145,10 +159,20 @@ def test_the_page_never_opens_the_drive_socket(made):
             assert named.startswith(PANEL_ADDRESSES), f"{address} asks for {named}"
         # Other ways out of a page: none is used.
         for way in ("EventSource", "sendBeacon", "RTCPeerConnection", "XMLHttpRequest"):
+            if way == "RTCPeerConnection" and address.startswith(VOICE_FILES):
+                continue  # sound and picture: the card's files only, see VOICE_FILES
             assert way + "(" not in code, f"{address} uses {way}"
+        # The voice routes are the card's, and the card's files name nothing else of this server.
+        voice_named = re.findall(r"""["'`](/voice\b[^"'`?]*)""", code)
+        if address.startswith(VOICE_FILES):
+            for named in re.findall(r"""["'`](/[a-z][^"'`?]*)""", code):
+                assert named.startswith(VOICE_ADDRESSES), f"{address} asks for {named}"
+        else:
+            assert not voice_named, f"{address} names {voice_named}: the voice routes are the card's"
         sockets += [(address, line.strip()) for line in code.splitlines() if "new WebSocket" in line]
-    # One socket in the whole page, and it is the twin's.
-    assert len(sockets) == 1 and sockets[0][0] == "/static/panel/api.js" and '"/ws/twin"' in sockets[0][1], sockets
+    # Two sockets in the whole page, both in api.js: the twin's, and the real walk's (refused without --allow-walk).
+    assert [a for a, _ in sockets] == ["/static/panel/api.js"] * 2, sockets
+    assert sorted(re.search(r'"(/ws/\w+)"', line).group(1) for _, line in sockets) == ["/ws/twin", "/ws/walk"], sockets
 
 
 # --- 2. a session of twin commands --------------------------------------------------------
@@ -268,7 +292,7 @@ def test_every_changing_route_refuses_a_wrong_origin(made, robot):
     sockets = [r.path for r in made.routes if isinstance(r, APIWebSocketRoute)]
     panel = {("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"),
              ("POST", "/api/incidents"), ("PATCH", "/api/incidents/{id}"), ("DELETE", "/api/incidents/{id}")}  # fmt: skip
-    assert panel <= set(routes) and {"/ws/twin", "/ws/drive"} == set(sockets), (routes, sockets)
+    assert panel <= set(routes) and {"/ws/twin", "/ws/drive", "/ws/walk"} == set(sockets), (routes, sockets)
     # A body each of them would take from its own page.
     bodies = {"/api/twin/goto": {"x": 4.0, "y": 3.0}, "/api/twin/teleport": {"x": 3.0, "y": 3.0, "yaw": 1.0}, "/api/incidents": {"type": "fire", "x": 2.0, "y": 2.0}, "/api/incidents/{id}": {"name": "taken over", "status": "false_alarm"}}
     driver, hub = made.state.driver, made.state.twin_hub

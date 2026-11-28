@@ -21,14 +21,18 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
+from .drive import POSTURE_PAUSE_S, STATES, Busy, Driver, Moving, NotWaiting, TooSoon
+from .events import Events
 from .files import MB, checked, read_text
 from .hub import mount_hub
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
-from .phonepose import PhonePose, add_routes as add_pose_routes
+from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
+from .nav.phone import PhoneMount
+from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
 from .video import SESSION_ID, Video
+from .voice import mount as mount_voice
 
 log = logging.getLogger("medbot")
 STATIC = Path(__file__).parent / "static"
@@ -259,8 +263,10 @@ def create_app(
     data_dir: Path | None = None,
     phone: PhonePose | None = None,
     robot: RobotOdom | None = None,
+    events: Events | None = None,
+    walk_rules: WalkRules | None = None,
 ) -> FastAPI:
-    driver = Driver(link, deadman_s=deadman_s)
+    driver = Driver(link, deadman_s=deadman_s, events=events)
     floor_map = load_map(map_file) if map_file else None
     cells_gz = gzip.compress(floor_map["cells"], 6) if floor_map else b""
     private = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}  # no other page may embed the map
@@ -297,6 +303,7 @@ def create_app(
                 phone.close()
             if robot:
                 robot.close()
+            await walk.close()  # a real walk ends with its stop before the Driver closes
             await driver.close()  # a stop goes out if the robot was moving
             await video.close()
             for end in ctx.shutdown:  # after the robot's stop: the panel's code never delays it
@@ -324,7 +331,10 @@ def create_app(
     async def status(request: Request) -> dict:
         guard(request)
         s = link.full_stick
+        state = link.robot_state if link.heard else None  # a state from before the link went says nothing
         return {
+            # After a lost link: what the watchdog does, and how much of what we send is acked.
+            "recovery": {"state": STATES[state] if state is not None and state < len(STATES) else None, "quality": link.quality},
             "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode, "relay": link.relay},
             # ok: the last write left this laptop on the robot's network.
             # heard: relay only, the watchdog on the robot acked lately.
@@ -366,6 +376,20 @@ def create_app(
 
     add_pose_routes(app, guard, phone, map_file, robot)  # the phone's position on the map: /api/pose; by itself on a map from our app
     add_robot_routes(app, guard, robot, phone)  # the robot's own odometry on the map: "The robot is here", "From the phone"
+    # A real walk to a clicked point (nav/walk.py): off unless walk_rules.allowed (--allow-walk).
+    walk_floor, walk_floor_why = None, None
+    if map_file is not None and (walk_rules or WalkRules()).allowed:
+        try:
+            from .nav.floor import FloorMap
+
+            walk_floor = FloorMap.load(map_file)
+        except ValueError as e:
+            walk_floor_why = f"the map cannot be planned on: {e}"
+    walk_place = read_place_frame(map_file) if walk_floor is not None else None
+    walk = RealWalk(driver, walk_floor, phone, robot, walk_rules or WalkRules(), emit=lambda kind, data: ctx.emit(kind, data),
+                    mount=robot.mount if robot else PhoneMount(), floor_why=walk_floor_why, map_file=map_file,
+                    map_place=walk_place.place if walk_place else None)  # fmt: skip
+    add_walk_routes(app, guard, trusted, walk)
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:
@@ -380,8 +404,31 @@ def create_app(
             sent = driver.stand_sit()
         except Moving:
             raise HTTPException(409, "the robot is walking: stop it first") from None
+        except Busy as e:
+            raise HTTPException(409, f"not now: {e}") from None
         except TooSoon:
             raise HTTPException(409, f"sent less than {POSTURE_PAUSE_S:.0f} s ago: wait for the robot") from None
+        return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
+
+    @app.post("/api/recovery/resume")
+    async def recovery_resume(request: Request) -> JSONResponse:
+        guard(request)
+        try:
+            sent = driver.resume()
+        except NotWaiting:
+            raise HTTPException(409, "the robot did not ask") from None
+        return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
+
+    @app.post("/api/recovery/probe")
+    async def recovery_probe(request: Request) -> JSONResponse:
+        guard(request)
+        try:
+            body = await request.json()
+            sent = driver.probe(body["vx"], body["vy"], body["seconds"])
+        except NotWaiting:
+            raise HTTPException(409, "the robot did not ask") from None
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(400, "vx and vy from -1 to 1, seconds from 1 to 10") from None
         return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
 
     @app.websocket("/ws/drive")
@@ -447,6 +494,9 @@ def create_app(
     async def whep_delete(request: Request, session: str) -> Response:
         return await _whep(request, "DELETE", session)
 
+    # The voice link, issue #6: the call card's routes, and the interview as text. The log is asked for at each
+    # event, not now: incidents puts the real one into ctx when the panel is mounted, below.
+    mount_voice(app, guard, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data))
     mount_panel(app, ctx)
     mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     return app
