@@ -90,6 +90,10 @@ def main() -> int:
                 rows.append({"case": case["name"], "elapsed_s": round(time.perf_counter() - started, 2), "not_assessed": str(e)})
                 print(f"{name}  {case['name']:14s} not assessed: {e}", flush=True)
                 continue
+            if result.error:  # an answer that could not be used: it is not six honest "cannot tell", so it gets no score
+                rows.append({"case": case["name"], "elapsed_s": result.elapsed_s, "not_assessed": result.error})
+                print(f"{name}  {case['name']:14s} not assessed: {result.error}", flush=True)
+                continue
             slug = name.replace("/", "_").replace(":", "_")
             (out / f"{case['name']}.{slug}.json").write_text(result.model_dump_json(indent=2))
             right = wrong_sure = cannot = 0

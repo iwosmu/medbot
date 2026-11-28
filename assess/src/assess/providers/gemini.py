@@ -118,8 +118,9 @@ def _client(timeout_s: float, env: Mapping[str, str] | None = None):
     mode = credential_mode(env)
     if mode is None:
         raise ProviderError(f"no Gemini credential: {HOW_TO}")
-    # HttpOptions.timeout is in milliseconds. One attempt: a retry would make the wait longer than the timeout says.
-    options = types.HttpOptions(timeout=round(timeout_s * 1000), retry_options=types.HttpRetryOptions(attempts=1))
+    # HttpOptions.timeout is in milliseconds, and 0 would mean "no timeout". One attempt: a retry would make the
+    # wait longer than the timeout says. The timeout is for the HTTP request; a credential lookup is not in it.
+    options = types.HttpOptions(timeout=max(1, round(timeout_s * 1000)), retry_options=types.HttpRetryOptions(attempts=1))
     key = None
     if mode == "vertex":
         missing = [name for name in (VERTEX_PROJECT, VERTEX_LOCATION) if not env.get(name, "").strip()]

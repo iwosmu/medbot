@@ -251,9 +251,10 @@ confirm the default or change it.
 
 ### Time and errors
 
-`--timeout S` gives up after S seconds (default 60). The provider makes
-one attempt and does not retry, so the wait is not longer than that. The
-time per assessment is printed and is `elapsed_s` in the report; the
+`--timeout S` gives up after about S seconds (default 60). The provider
+makes one attempt and does not retry. The timeout is for the HTTP request
+only: the search for Vertex AI credentials is not in it and took 9 s here
+when there were none. The time per assessment is printed and is `elapsed_s` in the report; the
 tokens used are printed after it.
 
 Each of these gives a note, exit code 4 and no assessment. None of them

@@ -258,9 +258,11 @@ def test_the_key_never_shows_in_an_error_text(env):
     assert KEY not in str(e.value)
 
 
-def test_a_timeout_that_is_not_positive_is_refused(env):
+def test_a_timeout_that_is_not_positive_is_refused_and_a_tiny_one_is_not_turned_off(env):
     with pytest.raises(ProviderError, match="more than 0"):
         provider_with(env, timeout_s=0)
+    _, client = provider_with(env, timeout_s=0.0001)
+    assert client.made_with["http_options"].timeout == 1  # 0 would mean "no timeout" to the SDK
 
 
 def test_an_answer_that_does_not_fit_the_schema_gives_no_findings(env, evidence):
