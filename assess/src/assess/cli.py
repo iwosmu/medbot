@@ -1,0 +1,158 @@
+"""The command line: find people in a video, assess the person found, write the report.
+
+    assess find SOURCE            people only: boxes, source images, speed
+    assess run SOURCE --provider mlx [--transcript FILE]
+                                  find, then a first assessment by a model
+    assess reassess REPORT_DIR --provider mlx [--model NAME] [--transcript FILE]
+                                  assess a report that find already wrote
+
+SOURCE is a video file or a stream address (rtsp://...). A stream needs
+--max-seconds or --max-frames. Reports go to ./reports/, which git ignores.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from . import providers
+from .find import DEFAULT_MODEL, DEFAULT_THRESHOLD, PersonDetector
+from .frames import is_live
+from .providers.base import ProviderError
+from .report import KEEP, add_assessment, find, public_source, read
+from .schema import FINDING_NAMES
+from .transcript import load as load_transcript
+
+EXIT_USAGE = 2
+EXIT_NO_PERSON = 3
+EXIT_NOT_ASSESSED = 4
+
+
+def default_out(source: str) -> Path:
+    name = re.sub(r"[^A-Za-z0-9]+", "-", Path(public_source(source).split("://")[-1]).stem or "stream").strip("-")[:40]
+    return Path("reports") / f"{datetime.now():%Y%m%d-%H%M%S}-{name or 'video'}"
+
+
+def _find_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("source", help="a video file, or a stream address such as rtsp://127.0.0.1:8554/phone")
+    p.add_argument("--out", type=Path, help="the report's directory (default: reports/<time>-<name>)")
+    p.add_argument("--every", type=float, default=0.5, metavar="S", help="look at one frame every S seconds (default 0.5)")
+    p.add_argument("--max-seconds", type=float, help="stop after this much video; a stream needs this or --max-frames")
+    p.add_argument("--max-frames", type=int, help="stop after this many sampled frames")
+    p.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help=f"lowest detector confidence kept (default {DEFAULT_THRESHOLD})")
+    p.add_argument("--detector", default=DEFAULT_MODEL, help=f"the detector's model (default {DEFAULT_MODEL})")
+    p.add_argument("--device", help="mps, cuda or cpu (default: the best there is)")
+    p.add_argument("--keep", choices=KEEP, default="detections", help="which source images to keep (default: frames with a person)")
+    p.add_argument("--evidence", type=int, default=4, metavar="N", help="how many pictures the assessment rests on (default 4)")
+
+
+def _assess_args(p: argparse.ArgumentParser, required: bool) -> None:
+    p.add_argument("--provider", choices=providers.NAMES, required=required, help="the vision-language model's provider")
+    p.add_argument("--model", help="the model's name at that provider (default: the provider's own)")
+    p.add_argument("--transcript", type=Path, help="the interview: a .txt file, or .json with 'text' and/or 'qa' pairs")
+
+
+def _run_find(args) -> tuple[Path, dict]:
+    if is_live(args.source) and args.max_seconds is None and args.max_frames is None:
+        print("a stream has no end: give --max-seconds or --max-frames", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
+    out = args.out or default_out(args.source)
+    detector = PersonDetector(args.detector, device=args.device, threshold=args.threshold)
+
+    def progress(frame, boxes):
+        best = f"{boxes[0].confidence:.2f}" if boxes else "-"
+        print(f"\r  t={frame.time_s:7.1f} s  people={len(boxes)}  best={best}   ", end="", file=sys.stderr, flush=True)
+
+    report = find(
+        args.source,
+        out,
+        detector,
+        every_s=args.every,
+        max_seconds=args.max_seconds,
+        max_frames=args.max_frames,
+        keep=args.keep,
+        evidence_count=args.evidence,
+        progress=progress,
+    )
+    print(file=sys.stderr)
+    f = report["find"]
+    s = f["speed"]
+    print(
+        f"find: {f['frames_with_person']} of {f['frames_sampled']} sampled frames have a person "
+        f"({f['frames_decoded']} decoded, {f['video']['codec']} {f['video']['width']}x{f['video']['height']}). "
+        f"Detector {s['detect_ms_median']} ms median, {s['detect_ms_p95']} ms p95 on {f['detector']['device']}; "
+        f"decode {s['decode_ms_per_sampled_frame']} ms per sampled frame; {s['wall_s']} s in all."
+    )
+    return out, report
+
+
+def _run_assess(args, out: Path, report: dict) -> int:
+    if not report.get("evidence"):
+        add_assessment(out, report, None, None)
+        print(f"no person found, nothing to assess. Report: {out / 'report.json'}")
+        return EXIT_NO_PERSON
+    transcript = load_transcript(args.transcript) if args.transcript else None
+    try:
+        provider = providers.get(args.provider, args.model)
+    except ProviderError as e:
+        report["assessment_note"] = f"not assessed: {e}"
+        add_assessment(out, report, None, transcript)
+        report["assessment_note"] = f"not assessed: {e}"
+        from .report import write
+
+        write(out, report)
+        print(f"not assessed: {e}", file=sys.stderr)
+        return EXIT_NOT_ASSESSED
+    result = add_assessment(out, report, provider, transcript)
+    if result is None:
+        print(report["assessment_note"], file=sys.stderr)
+        return EXIT_NOT_ASSESSED
+    print(f"assessment by {result.model.provider}:{result.model.name} in {result.elapsed_s} s")
+    if result.error:
+        print(f"  ERROR: {result.error}")
+    for name in FINDING_NAMES:
+        finding = getattr(result, name)
+        sure = f" ({finding.confidence})" if finding.confidence else ""
+        source = ", ".join(finding.images) + (" + transcript" if finding.transcript_quote else "")
+        print(f"  {name:22s} {finding.value}{sure}  [{source or 'no source'}]  {finding.reason}")
+    if result.summary:
+        print(f"  summary: {result.summary}")
+    for note in result.notes:
+        print(f"  note: {note}")
+    print(f"  {result.disclaimer}")
+    print(f"Report: {out / 'report.json'}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="assess", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_find = sub.add_parser("find", help="find people: boxes, source images, speed")
+    _find_args(p_find)
+    p_run = sub.add_parser("run", help="find, then assess the person with a model")
+    _find_args(p_run)
+    _assess_args(p_run, required=True)
+    p_re = sub.add_parser("reassess", help="assess a report that find already wrote")
+    p_re.add_argument("report", type=Path, help="the report's directory")
+    _assess_args(p_re, required=True)
+    args = parser.parse_args(argv)
+
+    if args.command == "find":
+        out, report = _run_find(args)
+        print(f"Report: {out / 'report.json'}")
+        return 0 if report["evidence"] else EXIT_NO_PERSON
+    if args.command == "run":
+        out, report = _run_find(args)
+        return _run_assess(args, out, report)
+    out = args.report
+    if not (out / "report.json").exists():
+        print(f"no report.json in {out}", file=sys.stderr)
+        return EXIT_USAGE
+    return _run_assess(args, out, read(out))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
