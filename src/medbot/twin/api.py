@@ -1,0 +1,256 @@
+"""The twin in the server: one ticker at 20 Hz, the socket /ws/twin and the REST routes.
+
+This is the only file of the package that knows about sockets and time.
+There is one Twin for the whole server: every tab gets the same messages,
+and a command from any tab is a command to that one twin.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import logging
+import time
+from typing import TYPE_CHECKING, Callable
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
+
+from . import params
+from .sim import Twin
+
+if TYPE_CHECKING:  # medbot.panel imports this package: the other way round only for the type
+    from ..panel import PanelContext
+
+log = logging.getLogger("medbot.twin")
+
+MAX_FRAME_BYTES = 4096  # inbound frames stay under this, CONTRACTS.md §4
+WAITING_MESSAGES = 256  # a tab that has this many unsent is not reading: its socket is closed, the page opens a new one
+TOO_SLOW = 1013  # the close code for that ("try again later")
+INVALID = {"t": "rejected", "id": None, "reason": "invalid", "nearest": None}  # a frame that is not one of ours, as /ws/drive answers it
+# As the map routes: no other page may embed the walkable cells.
+PRIVATE = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+
+
+class Tab:
+    """One /ws/twin socket: what waits to be sent to it."""
+
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+        self.waiting: asyncio.Queue[str] = asyncio.Queue(WAITING_MESSAGES)
+
+    async def pump(self) -> None:
+        """Send what waits, in order. It ends when the socket does."""
+        try:
+            while True:
+                await self.ws.send_text(await self.waiting.get())
+        except Exception:  # the socket is gone; the reading side sees it too and cleans up
+            return
+
+
+class Hub:
+    """The twin, its ticker and its tabs."""
+
+    def __init__(self, twin: Twin, clock: Callable[[], float] = time.monotonic):
+        self.twin = twin
+        self.clock = clock  # a test may put its own here
+        self.tabs: set[Tab] = set()
+        self.ticks = 0
+        self._task: asyncio.Task | None = None
+        self._walkable: tuple[int, bytes] | None = None
+
+    async def start(self) -> None:
+        self.twin.advance(self.clock())  # the twin's time starts when the server does
+        self._task = asyncio.create_task(self._run())
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+
+    async def _run(self) -> None:
+        period = 1.0 / params.TICK_HZ
+        loop = asyncio.get_running_loop()
+        due = loop.time()
+        while True:
+            due = max(due + period, loop.time())  # late ticks are lost, not made up in a burst
+            await asyncio.sleep(due - loop.time())
+            try:
+                self.tick()
+            except Exception:  # one bad tick must not end the ticker
+                log.exception("the twin's tick failed")
+
+    def tick(self) -> None:
+        self.ticks += 1
+        self.twin.advance(self.clock())
+        self.flush(state=self.ticks % params.STATE_EVERY_TICKS == 0)
+
+    # --- to the tabs ---
+
+    def _send(self, tab: Tab, message: dict | str) -> None:
+        try:
+            tab.waiting.put_nowait(message if isinstance(message, str) else json.dumps(message))
+        except asyncio.QueueFull:
+            self.leave(tab)
+            asyncio.create_task(self._close(tab))
+
+    @staticmethod
+    async def _close(tab: Tab) -> None:
+        try:
+            await tab.ws.close(code=TOO_SLOW)
+        except Exception:
+            pass
+
+    def flush(self, state: bool = False) -> None:
+        """Send every tab what the twin has to say, and the state too when asked."""
+        messages, self.twin.outbox = self.twin.outbox, []
+        if state and self.tabs:
+            messages.append(self.twin.state())
+        for message in messages:
+            text = json.dumps(message)
+            for tab in list(self.tabs):
+                self._send(tab, text)
+
+    def join(self, ws: WebSocket) -> Tab:
+        """A new tab: it hears hello, the walk under way if there is one, and the state."""
+        tab = Tab(ws)
+        self.tabs.add(tab)
+        self.twin.socket_opened()
+        for message in (self.twin.hello(), self.twin.path, self.twin.state()):
+            if message is not None:
+                self._send(tab, message)
+        return tab
+
+    def leave(self, tab: Tab) -> None:
+        if tab in self.tabs:
+            self.tabs.remove(tab)
+            self.twin.socket_closed(self.clock())
+
+    def hear(self, tab: Tab, raw: str | None) -> None:
+        """One frame from a tab."""
+        try:
+            if raw is None or len(raw.encode()) >= MAX_FRAME_BYTES:
+                raise ValueError("not a small text frame")
+            msg = json.loads(raw)
+            kind = msg.get("t")
+            if kind == "ping":  # it keeps proxies from closing the socket; nothing counts them
+                return
+            if kind == "goto":
+                id = msg.get("id")
+                if id is not None and (isinstance(id, bool) or not isinstance(id, int)):
+                    raise ValueError("id")
+                answer = self.twin.goto(msg["x"], msg["y"], id)
+                if answer["t"] == "rejected":  # only the tab that asked hears a no
+                    self._send(tab, answer)
+            elif kind == "stop":
+                self.twin.stop()
+            elif kind == "teleport":
+                answer = self.twin.teleport(msg["x"], msg["y"], msg.get("yaw", 0.0))
+                if answer is not None:
+                    self._send(tab, answer)
+            elif kind == "scale":
+                if not self.twin.set_scale(msg.get("value")):
+                    raise ValueError("scale")
+            else:
+                raise ValueError(kind)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            self._send(tab, INVALID)
+            return
+        self.flush(state=True)  # every tab sees it now, not at the next tick
+
+    def walkable_gz(self) -> bytes:
+        rev = self.twin.walkable_rev
+        if self._walkable is None or self._walkable[0] != rev:
+            self._walkable = (rev, gzip.compress(self.twin.walkable(), 6))
+        return self._walkable[1]
+
+
+def mount(app: FastAPI, ctx: PanelContext) -> None:
+    """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
+    # ctx.emit and ctx.access_point are looked up at each call: incidents may set them after this.
+    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point())
+    hub = Hub(twin)
+    app.state.twin_hub = hub
+    ctx.startup.append(hub.start)
+    ctx.shutdown.append(hub.close)
+
+    async def numbers(request: Request) -> dict:
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(422, "the body must be JSON, as {\"x\": 1.5, \"y\": -2}") from None
+        if not isinstance(data, dict):
+            raise HTTPException(422, "the body must be a JSON object, as {\"x\": 1.5, \"y\": -2}")
+        return data
+
+    def state() -> dict:
+        return twin.state() | {"path": twin.path}
+
+    @app.get("/api/twin/state")
+    async def twin_state(request: Request) -> dict:
+        """The "state" message of now, plus "path": the walk's "path" message, or null."""
+        ctx.guard(request)
+        return state()
+
+    @app.post("/api/twin/goto")
+    async def twin_goto(request: Request) -> dict:
+        """{x, y} -> the "path" message, or "rejected"."""
+        ctx.guard(request)
+        data = await numbers(request)
+        id = data.get("id")
+        if id is not None and (isinstance(id, bool) or not isinstance(id, int)):
+            raise HTTPException(422, "'id' must be a whole number")
+        try:
+            answer = twin.goto(data.get("x"), data.get("y"), id)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        hub.flush(state=True)
+        return answer
+
+    @app.post("/api/twin/stop")
+    async def twin_stop(request: Request) -> dict:
+        ctx.guard(request)
+        answer = twin.stop()
+        hub.flush(state=True)
+        return answer
+
+    @app.post("/api/twin/teleport")
+    async def twin_teleport(request: Request) -> dict:
+        """{x, y, yaw} -> the state as GET /api/twin/state gives it, or "rejected"."""
+        ctx.guard(request)
+        data = await numbers(request)
+        try:
+            answer = twin.teleport(data.get("x"), data.get("y"), data.get("yaw", 0.0))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        hub.flush(state=True)
+        return answer or state()
+
+    @app.get("/api/twin/walkable")
+    async def twin_walkable(request: Request) -> Response:
+        """One byte for each cell, the top row first: 0 not allowed, 1 allowed, 2 allowed and in the robot's area."""
+        ctx.guard(request)
+        if twin.grid is None:
+            raise HTTPException(404, "no map loaded: start medbot with --map")
+        return Response(hub.walkable_gz(), media_type="application/octet-stream", headers={**PRIVATE, "Content-Encoding": "gzip"})
+
+    @app.websocket("/ws/twin")
+    async def twin_socket(ws: WebSocket) -> None:
+        await ws.accept()
+        if not ctx.trusted(ws.headers):
+            await ws.close(code=4403)
+            return
+        tab = hub.join(ws)
+        pump = asyncio.create_task(tab.pump())
+        try:
+            while True:
+                frame = await ws.receive()
+                if frame["type"] == "websocket.disconnect":
+                    break
+                hub.hear(tab, frame.get("text"))
+        except (WebSocketDisconnect, RuntimeError):  # RuntimeError: read after the socket was closed for being too slow
+            pass
+        finally:
+            pump.cancel()
+            hub.leave(tab)
