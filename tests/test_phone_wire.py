@@ -4,6 +4,7 @@ import importlib.util
 import json
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -287,12 +288,14 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
         ["swiftc", "-swift-version", "6", "-o", str(binary),
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "Wire.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "FrontWindow.swift"),
+         str(ROOT / "phone" / "MedbotPhone" / "Scan" / "PointCloud.swift"),
          str(ROOT / "phone" / "Tests" / "WireSample" / "main.swift")],
         check=True,
     )
-    lines = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 18
-    lines, window = lines[:10], lines[10:]
+    scan = tmp_path / "scan.ply"
+    lines = subprocess.run([str(binary), str(scan)], check=True, capture_output=True, text=True).stdout.splitlines()
+    assert len(lines) == 20
+    lines, window, cloud = lines[:10], lines[10:18], lines[18:]
     poses = [rx.parse(line.encode()) for line in lines[:7]]
     assert [p.seq for p in poses] == list(range(7))
     assert {p.track for p in poses[:6]} == rx.TRACK_STATES
@@ -318,3 +321,25 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
         "far nil",                 # no return within range (zeros and NaN)
         "wide 0.805",              # full-width window sees the box on the left
     ]
+
+    # PointCloud: one point for each 2 cm cube, and a binary PLY that scripts/scan-to-map.py can read.
+    assert cloud[0] == "cloud 4"
+    blob = scan.read_bytes()
+    assert cloud[1] == f"ply {len(blob)}"
+    header, _, body = blob.partition(b"end_header\n")
+    assert header.decode("ascii").splitlines() == [
+        "ply",
+        "format binary_little_endian 1.0",
+        "comment made by the test",
+        "comment two lines",
+        "element vertex 4",
+        "property float x",
+        "property float y",
+        "property float z",
+    ]
+    assert len(body) == 4 * 12
+    points = [struct.unpack_from("<3f", body, 12 * i) for i in range(4)]
+    assert points[0] == pytest.approx((0.001, 0.001, 0.001))
+    assert points[1] == pytest.approx((0.021, 0.001, 0.001))
+    assert points[2] == pytest.approx((-0.001, 0.001, 0.001))
+    assert points[3] == (1.5, -2.25, 3.125)

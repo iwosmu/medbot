@@ -105,6 +105,24 @@ private struct ControlPanel: View {
         }
         .buttonStyle(.bordered)
 
+        HStack(spacing: 8) {
+          Button {
+            model.toggleScan()
+          } label: {
+            Text(model.scan.isOn ? "Stop scan" : "Scan for the map").frame(maxWidth: .infinity)
+          }
+          .tint(model.scan.isOn ? .red : nil)
+          .disabled(!model.isStreaming)
+
+          Button {
+            model.exportScan()
+          } label: {
+            Text("Export scan (PLY)").frame(maxWidth: .infinity)
+          }
+          .disabled(model.scan.points == 0)
+        }
+        .buttonStyle(.bordered)
+
         if let notice = model.notice {
           Label(notice, systemImage: "exclamationmark.triangle.fill")
             .foregroundStyle(.yellow)
@@ -115,6 +133,7 @@ private struct ControlPanel: View {
 
         Row("Tracking", tracking)
         Row("Place", place)
+        Row("Scan", scan)
         Row("Nearest thing ahead", front)
         Row("Sent", sent)
         Row("Last send error", sendError)
@@ -129,6 +148,9 @@ private struct ControlPanel: View {
     .scrollBounceBehavior(.basedOnSize)
     .frame(width: 350)
     .background(.regularMaterial, in: .rect(cornerRadius: 18))
+    .sheet(item: $model.exportedScan) { scan in
+      ShareSheet(url: scan.url)
+    }
   }
 
   private var tracking: String {
@@ -149,6 +171,17 @@ private struct ControlPanel: View {
     }
     if model.snapshot.map == .relocalized { return "In the saved place: the pose is in its frame" }
     return "New origin, not the saved place. Map: \(model.snapshot.mapping.plainWords). \(saved)."
+  }
+
+  private var scan: String {
+    let scan = model.scan
+    if scan.points == 0 { return scan.isOn ? "On. No points yet: it needs good tracking." : "Off" }
+    var words = "\(scan.points.formatted()) points" + (scan.isOn ? ", collecting" : "")
+    if scan.isFull { words += ". Full: export it." }
+    if model.isStreaming, model.snapshot.map != .relocalized {
+      words += ". Save this place before you export, or the map and the pose will not share a frame."
+    }
+    return words
   }
 
   private var front: String {

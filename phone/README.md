@@ -107,6 +107,39 @@ the same.
 After an interruption (a call, Control Centre) in a saved place, ARKit looks
 for the place again by itself and reports `limited:relocalizing` meanwhile.
 
+### Scan the place for the floor map
+
+The app collects the LiDAR's points in the same frame as the pose. A floor
+map made from them and the pose sent later then share one frame: no
+alignment by hand.
+
+1. Press Start, wait for "Tracking well", press **Scan for the map**.
+2. Walk the place slowly. Point the phone at the floor and the lower part of
+   the walls (the map is made from what is 0.2 to 0.5 m above the floor).
+   Keep within 4 m of what you scan.
+3. Press **Save this place**. Do this before the export: only then is the
+   scan's frame a frame that a later run can find again.
+4. Press **Stop scan**, then **Export scan (PLY)**. The share sheet opens:
+   AirDrop it to the laptop, or save it to Files and copy it over the cable.
+   Neither needs the internet.
+5. On the laptop (`scripts/scan-to-map.py` is on `main`):
+   ```bash
+   uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply --yaw 0
+   ```
+   `--yaw 0` keeps the scan's own x and y, so the map's axes stay the pose's
+   axes. That script's map x is the pose's x, and its map y is the pose's -z.
+
+The file is a binary PLY: `x y z` as 32-bit floats, little-endian, metres,
+ARKit's world frame (y up). Its header comments name the session and say
+`saved_place yes` or `no`. No colour.
+
+How the points are chosen: every 0.15 s one depth picture, every second
+pixel each way, high confidence only, nearer than 4 m, and only while
+tracking is normal. At most one point is kept in each 2 cm cube, and at most
+6 million points (about 72 MB); then the scan is full. The points are in the
+phone's memory only: a new origin (Start, Reset origin here, Load saved
+place) clears them, and so does closing the app. Stop does not.
+
 ### What the app does when something goes wrong
 
 - **Tracking limited or lost:** the pose still goes out, with `track` saying so.
@@ -187,7 +220,8 @@ A receiver must not rely on more than the format above.
 `tests/test_phone_wire.py` (`uv run pytest`). One of them compiles the app's
 encoder (`MedbotPhone/Wire/Wire.swift`) on the Mac and parses what it prints,
 so the two sides cannot drift apart unnoticed. The same test runs
-`FrontWindow` on made-up depth pictures.
+`FrontWindow` on made-up depth pictures and reads a PLY file that
+`PointCloud` wrote.
 
 ## Mount the phone on the robot
 
@@ -219,6 +253,9 @@ receiver must add the offset of the mount.
   angle than when it was saved. The robot carries the phone low: save the
   place from that height. Then press Reset origin here to go on without it.
 - **One saved place**, on this phone only. It is not sent anywhere.
+- **The scan is not corrected afterwards.** Each point is placed with the
+  pose of its moment. When ARKit's pose drifts on a long walk, walls come out
+  double. Walk a loop no longer than needed, and scan before you save.
 - **Drift.** ARKit's position drifts over distance, more in dark, smoky or
   featureless places, and on a walking robot that shakes the phone. How much
   on Cerber is not measured.
@@ -248,6 +285,8 @@ receiver must add the offset of the mount.
 | `MedbotPhone/Tracking/PlaceStore.swift` | The saved place (ARWorldMap) on the phone's disk. |
 | `MedbotPhone/Tracking/PoseStreamer.swift` | ARKit frames in, datagrams out. Sessions, rate, reset. |
 | `MedbotPhone/Tracking/CameraPreview.swift` | The camera picture on the screen. |
+| `MedbotPhone/Scan/PointCloud.swift` | Thinned points and the PLY file. Foundation only. |
+| `MedbotPhone/Scan/ScanCollector.swift` | LiDAR depth to points in the world frame. |
 | `MedbotPhone/App/` | The app, its state, the one screen. |
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
 | `receiver.py` | The laptop side: check, count, print, save. |
@@ -257,8 +296,5 @@ Room for what comes later (none of it is built):
 - **Camera picture to MediaMTX (issue #5):** a second consumer of the same
   `ARSession`, next to `PoseStreamer`, that encodes `ARFrame.capturedImage`.
   It needs its own type in `Net/`; `UDPLink` is for small datagrams only.
-- **Scanned points as the floor map's source:** scene depth and the mesh are
-  already on in the configuration. The export reads the session's mesh
-  anchors in the same world frame.
 - **Audio for the voice interview (issue #6):** its own module; it does not
   touch the AR session.

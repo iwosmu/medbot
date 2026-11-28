@@ -24,6 +24,14 @@ final class AppModel {
   /// The saved place on this phone's disk, if there is one.
   private(set) var savedPlace = PlaceStore.info
   private(set) var isSavingPlace = false
+  private(set) var scan = ScanCollector.Status()
+  /// A PLY file ready for the share sheet.
+  var exportedScan: ExportedScan?
+
+  struct ExportedScan: Identifiable {
+    let url: URL
+    var id: URL { url }
+  }
 
   let session = ARSession()
   private let streamer: PoseStreamer
@@ -88,6 +96,7 @@ final class AppModel {
       inSavedPlace: place != nil)
     session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
     isStreaming = true
+    scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
     log("start target=\(address):\(number) rate=\(rate) savedPlace=\(place != nil)")
     poll = Task { [weak self] in
@@ -110,6 +119,8 @@ final class AppModel {
     isStreaming = false
     UIApplication.shared.isIdleTimerDisabled = false
     snapshot = streamer.snapshot
+    streamer.scan.setOn(false)
+    scan = streamer.scan.status
     sentPerSecond = 0
     notice = reason
     log("stop reason=\(reason ?? "button")")
@@ -118,6 +129,7 @@ final class AppModel {
   func resetOrigin() {
     guard isStreaming else { return }
     streamer.resetOrigin()
+    scan = streamer.scan.status
     session.run(Tracking.makeConfiguration(), options: Tracking.freshStart)
     log("reset origin")
   }
@@ -156,11 +168,45 @@ final class AppModel {
     do {
       let place = try PlaceStore.load()
       streamer.lookForSavedPlace()
+      scan = streamer.scan.status
       session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
       notice = nil
       log("load saved place")
     } catch {
       notice = error.localizedDescription
+    }
+  }
+
+  func toggleScan() {
+    guard isStreaming else { return }
+    streamer.scan.setOn(!scan.isOn)
+    scan = streamer.scan.status
+    log("scan on=\(scan.isOn) points=\(scan.points)")
+  }
+
+  /// Writes the points collected so far as a binary PLY file and offers it
+  /// through the share sheet (AirDrop, Files, a cable: no internet needed).
+  func exportScan() {
+    let cloud = streamer.scan.cloud
+    guard cloud.count > 0 else { return }
+    let inSavedPlace = snapshot.map == .relocalized
+    let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
+    let url = URL.temporaryDirectory.appending(path: "medbot-scan-\(stamp).ply")
+    let data = cloud.ply(comments: [
+      "medbot phone scan, app \(Self.appVersion), \(Self.deviceModel)",
+      "frame: ARKit world, right-handed, y up along gravity, metres",
+      "session \(snapshot.session?.uuidString ?? "none")",
+      inSavedPlace
+        ? "saved_place yes: the same frame as poses sent with map relocalized"
+        : "saved_place no: the frame of this session only",
+      "points: LiDAR depth, high confidence, at most one in each \(PointCloud.voxel) m cube",
+    ])
+    do {
+      try data.write(to: url, options: .atomic)
+      exportedScan = ExportedScan(url: url)
+      log("scan exported points=\(cloud.count) bytes=\(data.count) savedPlace=\(inSavedPlace)")
+    } catch {
+      notice = "The scan could not be written: \(error.localizedDescription)"
     }
   }
 
@@ -175,6 +221,7 @@ final class AppModel {
   private func refresh(everySecond: Bool) {
     let new = streamer.snapshot
     snapshot = new
+    scan = streamer.scan.status
     let now = ProcessInfo.processInfo.systemUptime
     if let link = new.link {
       history.append((now, link.sent))
@@ -195,7 +242,7 @@ final class AppModel {
       "state track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
         + " link=\(link?.state ?? "-") lastError=\(link?.lastError ?? "none")"
-        + " interrupted=\(new.interrupted)")
+        + " interrupted=\(new.interrupted) scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
   }
 
   /// One line per second on stdout while streaming. With the phone on a

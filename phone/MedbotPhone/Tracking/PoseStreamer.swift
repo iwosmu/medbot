@@ -55,6 +55,8 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
 
   let delegateQueue = DispatchQueue(label: "medbot.phone.arkit", qos: .userInteractive)
   private let state = Mutex(State())
+  /// The point cloud for the floor map. Fed from here, with trusted frames only.
+  let scan = ScanCollector()
   private let device: String
   private let app: String
   /// The app is locked to this orientation (see project.yml).
@@ -81,7 +83,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.rate = rate
       state.window = window
       state.snapshot = StreamSnapshot()
-      Self.newSession(&state, place: inSavedPlace ? .looking : .none)
+      newSession(&state, place: inSavedPlace ? .looking : .none)
       return state.link
     }
     old?.close()
@@ -100,13 +102,13 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   /// A new origin: new session id, seq from 0. Call just before
   /// ARSession.run with Tracking.freshStart.
   func resetOrigin() {
-    state.withLock { Self.newSession(&$0, place: .none) }
+    state.withLock { newSession(&$0, place: .none) }
   }
 
   /// A new session that looks for the saved place. Call just before
   /// ARSession.run with the saved map and Tracking.freshStart.
   func lookForSavedPlace() {
-    state.withLock { Self.newSession(&$0, place: .looking) }
+    state.withLock { newSession(&$0, place: .looking) }
   }
 
   /// This session's map was just saved, so its frame is now the saved
@@ -131,7 +133,8 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     if let (link, data) = out { link.send(data, counted: false) }
   }
 
-  private static func newSession(_ state: inout State, place: Place) {
+  private func newSession(_ state: inout State, place: Place) {
+    scan.clear()  // its points are in the old origin's frame
     state.place = place
     state.snapshot.map = .none
     state.snapshot.lookingForPlace = place == .looking
@@ -165,7 +168,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     let position = SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
 
     // 1. Is a pose due for this frame? ARKit gives 60 frames a second.
-    let due: (session: UUID, window: FrontWindow, track: TrackState, map: MapState)? = state.withLock { state in
+    let now: (session: UUID, window: FrontWindow, track: TrackState, map: MapState, isDue: Bool, isLooking: Bool)? = state.withLock { state in
       guard state.link != nil, ts > state.notBefore else { return nil }
       var track = seen
       if state.place == .looking {
@@ -185,11 +188,17 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.snapshot.mapping = mapping
       state.snapshot.position = position
       let interval = 1.0 / Double(state.rate)
-      guard ts + 0.004 >= state.nextDue else { return nil }
-      state.nextDue = ts - state.nextDue > interval ? ts + interval : state.nextDue + interval
-      return (state.session, state.window, track, map)
+      let isDue = ts + 0.004 >= state.nextDue
+      if isDue {
+        state.nextDue = ts - state.nextDue > interval ? ts + interval : state.nextDue + interval
+      }
+      return (state.session, state.window, track, map, isDue, state.place == .looking)
     }
-    guard let due else { return }
+    guard let due = now else { return }
+
+    // The scan takes its own share of the frames, and only poses it can trust.
+    if due.track == .normal, !due.isLooking { scan.take(frame) }
+    guard due.isDue else { return }
 
     // 2. The depth picture, outside the lock. Only for frames that go out.
     let front = due.window.nearest(in: frame)
@@ -238,7 +247,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     let startAgain = state.withLock { state in
       state.snapshot.interrupted = false
       guard state.link != nil, state.place == .none else { return false }
-      Self.newSession(&state, place: .none)
+      newSession(&state, place: .none)
       return true
     }
     if startAgain { session.run(Tracking.makeConfiguration(), options: Tracking.freshStart) }
