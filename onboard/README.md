@@ -38,7 +38,12 @@ above is all it does.
 - Still silent: it walks back the way the robot came, the record backwards
   with every sign flipped. It stops **as soon as the link is back**: medbot
   heard 3 times within 1 s. If the link never returns, it stops when the
-  record is used up. So 10 s is the most it ever walks back.
+  record is used up. So 10 s of record is the most it ever walks back.
+- It walks by itself (back, or looking for connection) at 0.3 m/s at most,
+  whatever medbot asks: medbot's own cap for a look. A part driven faster is
+  walked back slower and for longer, over the same distance: at the 0.6 m/s
+  limit, 10 s of record takes 20 s. The 0.6 m/s limit stays for medbot's own
+  commands.
 - Then it waits for the person's answer and drops all driving until it
   comes. A key that is still held cannot send the robot back out.
   - "Stay in teleop": driving goes on.
@@ -53,7 +58,8 @@ above is all it does.
 - Every ack tells medbot which of these the watchdog is doing.
 
 The watchdog cannot tell a dead spot from a dead laptop. With `--walk-back`
-a crashed laptop also makes the robot walk back, for up to 10 s.
+a crashed laptop also makes the robot walk back: its last 10 s of record,
+for up to 20 s.
 
 ## Try it on the laptop
 
