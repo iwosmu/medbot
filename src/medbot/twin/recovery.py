@@ -19,7 +19,8 @@ defaults, as `--walk-back` starts it. This file only connects it to the twin:
 
 A search (twin/search.py, either start) is medbot's mission here: when the link goes, the
 watchdog wins. The twin's walk stops, the search pauses, and it goes on or goes back to report
-once the person answered and the link is up (search.py says which).
+once the person answered and the link is up (search.py says which). A lead to safety
+(twin/lead.py) pauses the same way; after a walk back it asks the operator.
 
 Off by default: the twin then walks as docs/panel/CONTRACTS.md §4 says and stops with
 "link" by itself. When it is on, the body moves only by what the watchdog passes on. The
@@ -249,7 +250,7 @@ class Recovery:
         self._said()
 
     def _check_link(self) -> None:
-        """With no link medbot gives up its walk, and when the link just went its search pauses. The robot hears nothing of that."""
+        """With no link medbot gives up its walk, and when the link just went its search or lead pauses. The robot hears nothing of that."""
         linked = self.linked()
         twin = self.twin
         if not linked and twin.follower is not None:
@@ -259,6 +260,8 @@ class Recovery:
         self._linked = linked
         if not linked and twin.search is not None and twin.search.active:
             twin.search.pause("link")  # also when it stood: it looked round, or waited at its report point
+        if not linked and twin.lead is not None and twin.lead.active:
+            twin.lead.pause("link")  # also when it stood and looked for the person (twin/lead.py)
 
     def _move(self, dt: float) -> None:
         twin = self.twin

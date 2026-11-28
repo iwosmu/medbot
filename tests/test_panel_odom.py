@@ -107,3 +107,11 @@ def test_walk_words_from_off_to_arrived():
 def test_a_refused_click_is_said_and_offers_no_walk():
     (w,) = run([["walkWords", WALK, "goal blocked: the goal is not seen by the scan"]])
     assert (w["line"], w["kind"], w["go"]) == ("Not possible: goal blocked: the goal is not seen by the scan.", "warn", False)
+
+
+def test_a_turn_on_the_spot_says_turning_and_turned_not_walking_0_m():
+    turning = WALK | {"state": "walking", "plan": {"id": 3, "turn": 3.1, "length_m": 0.0}, "progress": {"along_m": 0.0, "length_m": 0.0, "seconds": 2.0}}
+    turned = WALK | {"state": "ended", "result": {"outcome": "arrived", "reason": "it faces 178 deg, 3 deg from the heading asked", "turn": True}}
+    a, b = run([["walkWords", turning, None], ["walkWords", turned, None]])
+    assert a["title"] == "Turning on the spot" and a["kind"] == "live" and a["progress"] is None
+    assert b["title"] == "Turned on the spot" and b["kind"] == "done"

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
+from ..lead.exits import ways_out
 from ..mapfile import load_map
 from ..space import find_space
 from . import params
@@ -290,6 +291,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
             access_point_at=ap,
             people=lambda: ctx.sim_people(),
             report=lambda find: ctx.report_find(find),
+            exits=lambda: ways_out(ctx.map_file),
+            lead_rules=ctx.lead_rules,
             hidden_people=people,
         )
 
@@ -307,7 +310,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
             space, new = load_world()
         except (OSError, ValueError):
             space = None
-            hub.replace(Twin(None), ctx.map_version, ctx.model_rev)
+            hub.replace(Twin(None, exits=lambda: ways_out(ctx.map_file), lead_rules=ctx.lead_rules), ctx.map_version, ctx.model_rev)
             raise
         hub.replace(new, ctx.map_version, ctx.model_rev)
 
@@ -373,6 +376,23 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         ctx.guard(request)  # verification may have changed while the body was arriving
         try:
             answer = hub.twin.search_start(data.get("area", "room"), data.get("strategy", "gain"), data.get("budget_s", 600.0))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        hub.flush(state=True)
+        return answer
+
+    @app.post("/api/twin/lead")
+    async def twin_lead(request: Request) -> dict:
+        """Lead to safety with the simulated Cerber (twin/lead.py, docs/lead.md).
+
+        {"do": "plan"}: the nearest exit by path, its path and length; nothing moves. {"do": "go", "id", "person"}: the confirm.
+        {"do": "follows" | "back" | "on" | "end"}: the operator's buttons. {"do": "cancel"}: forget the plan. {"do": "clear"}: Done.
+        The "lead" message, or "rejected" with a reason and a detail for the operator.
+        """
+        ctx.guard(request)
+        data = await numbers(request)
+        try:
+            answer = hub.twin.lead_do(data.get("do"), data)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)

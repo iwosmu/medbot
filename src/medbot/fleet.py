@@ -34,7 +34,7 @@ PRIMARY = "cerber"
 # The stop routes (medbot.app, and the fleet's own stop of each real robot): they pass the sign-in, a stop never
 # waits for one. Here so app and fleet share it. A simulated robot's stop stays behind its verification.
 STOPS = frozenset(
-    {"/api/stop", "/api/walk/stop", "/api/search/stop"}
+    {"/api/stop", "/api/walk/stop", "/api/search/stop", "/api/lead/stop"}
     | {f"/api/fleet/{key}/stop" for key, site in SITES.items() if not site.simulated}
 )
 

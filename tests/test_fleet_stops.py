@@ -1,10 +1,11 @@
 """The medic fleet (--fleet, PR #38) never holds back a stop, and without --fleet there is no sign-in.
 
 The stop routes include the fleet's own stop of the real robot and a path with a trailing slash. A
-"stop" on the walk socket needs no verification. A real search checks it before each leg.
+"stop" on the walk socket needs no verification. A real search checks it before each leg, and a real lead before
+each leg and each turn.
 
 With --fleet every route needs a signed-in medic, and what moves the robot needs its verification.
-A stop needs neither: /api/stop, /api/walk/stop and /api/search/stop send the stop with no session
+A stop needs neither: /api/stop, /api/walk/stop, /api/search/stop and /api/lead/stop send the stop with no session
 and after the verification expired; the drive socket stops the robot when the verification ends
 (also on a stop message that comes after it), when it closes, and on the dead-man. The robot here is
 a UDP socket on this laptop (test_drive.FakeCerber), so each test counts the datagrams that arrive.
@@ -31,7 +32,7 @@ from test_drive import HOST, FakeCerber, link_to
 BASE = "http://127.0.0.1:8000"
 SOCKET = "ws://127.0.0.1:8000"
 STOP = [(320, 0.0), (325, 0.0), (321, -0.0)]  # vx, vy, yaw all zero: test_drive.py's reading of a stop
-STOP_ROUTES = ["/api/stop", "/api/walk/stop", "/api/search/stop", "/api/fleet/cerber/stop"]  # the last: the fleet's own, of the real robot
+STOP_ROUTES = ["/api/stop", "/api/walk/stop", "/api/search/stop", "/api/lead/stop", "/api/fleet/cerber/stop"]  # the last: the fleet's own, of the real robot
 DRIVE_SOCKETS = ["/ws/drive", "/ws/fleet/cerber/drive"]  # the console's, and the fleet's name for the same drive
 
 
@@ -97,6 +98,17 @@ def test_a_stop_from_another_page_is_still_refused_as_without_fleet(cerber, tmp_
         cerber.drain()
         assert client.post(route, headers={"Origin": "https://evil.example"}).status_code == 403
         assert cerber.drain() == []
+
+
+def test_the_lead_moves_the_robot_so_its_plan_and_buttons_need_the_robots_verification(cerber, tmp_path):
+    app, medic, _ = fleet(cerber, tmp_path)
+    with TestClient(app, base_url=BASE) as client:
+        medic.login(client)
+        assert client.post("/api/lead/plan").status_code == 403  # signed in, but the robot is not verified
+        assert client.post("/api/lead/do", json={"do": "on"}).status_code == 403
+        medic.connect(client, "cerber")
+        r = client.post("/api/lead/plan")
+        assert r.status_code == 409 and "--allow-lead" in r.json()["detail"]  # verified: now the lead's own answer
 
 
 @pytest.mark.parametrize("route", STOP_ROUTES)
@@ -276,6 +288,64 @@ def test_a_real_search_checks_the_verification_before_each_leg():
     s, walk = asyncio.run(go(ends_after_the_first_leg))
     assert s.halted == "Robot verification expired" and len(walk.legs) == 1
     assert given == [ends_after_the_first_leg]  # the leg's walk got it too
+
+
+def test_a_real_lead_checks_the_verification_before_each_leg_and_turn():
+    import asyncio
+
+    from test_lead_real import Walk, a_lead, until
+
+    given = []
+
+    class CheckedWalk(Walk):
+        """Takes the verification as RealWalk does, which checks it on each tick of the leg or the turn."""
+
+        def start(self, plan_id, owner, limits=None, *, verified=None):
+            given.append(("leg", verified))
+            super().start(plan_id, owner, limits)
+
+        def turn(self, heading, owner, limits=None, *, verified=None):
+            given.append(("turn", verified))
+            super().turn(heading, owner, limits)
+
+    async def go(ok, after=None):
+        lead, walk, _ = a_lead(sees=lambda: False, walk=CheckedWalk())  # nobody seen: it stands and looks after the first leg
+        plan = await lead.make_plan()
+        lead.start(plan["id"], "page", verified=ok)
+        if after:
+            await until(lead, after)
+            state["ok"] = False  # the verification ends while the robot looks back
+        await asyncio.wait_for(lead.task, 10)
+        return lead, walk
+
+    state = {"ok": True}
+    lead, walk = asyncio.run(go(lambda: False))
+    assert lead.machine.reason == "Robot verification expired" and walk.legs == [] and walk.turns == []
+
+    given.clear()
+    check = lambda: state["ok"]  # noqa: E731
+    lead, walk = asyncio.run(go(check, after="looking"))
+    assert lead.machine.reason == "Robot verification expired" and len(walk.legs) == 1 and len(walk.turns) == 1  # no new leg after it
+    assert given == [("leg", check), ("turn", check)]  # each leg and turn got it too
+
+
+def test_with_fleet_a_lead_is_stopped_with_no_session_and_after_the_verification_expired(cerber, tmp_path):
+    app, medic, clock = fleet(cerber, tmp_path)
+    told = []
+    app.state.lead.stop = lambda why: told.append(why) or True  # a lead that waits between two legs
+    with TestClient(app, base_url=BASE) as client:
+        assert client.post("/api/walk/stop").status_code == 200  # no session at all
+        assert client.post("/api/lead/stop").status_code == 200
+        medic.login(client)
+        medic.connect(client, "cerber")
+        with client.websocket_connect(SOCKET + "/ws/walk", headers=HOST) as ws:
+            assert ws.receive_json()["t"] == "walk"
+            clock.now += GRANT_SECONDS + 1  # the verification ended: the stop still reaches the lead
+            ws.send_text(json.dumps({"t": "stop"}))
+            with pytest.raises(WebSocketDisconnect):
+                for _ in range(20):
+                    ws.receive_json()
+    assert told[:3] == ["the stop route", "the lead's stop route", "Stop in the panel"]  # then medbot's own shutdown
 
 
 def test_a_cancelled_autopilot_is_told_after_the_stop_went_out():

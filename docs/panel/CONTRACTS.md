@@ -218,12 +218,13 @@ server → client
    "goal":{"x":3.2,"y":-1.5}|null,"path_id":7|null,"odometer_m":14.2,"scale":1,"walkable_rev":1,
    "battery":{"pct":93.1,"watts":75,"eta_min":96,"used_wh":8.7,"source":"sim"},
    "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"},
-   "search":{"area":"room|building","phase":"starting|walking|looking|facing|paused|returning|done|stopped", …}|null}   // 10 times a second; "search": twin/search.py report()
+   "search":{"area":"room|building","phase":"starting|walking|looking|facing|paused|returning|done|stopped", …}|null,   // 10 times a second; "search": twin/search.py report()
+   "lead":{"state":"idle|planned|walking|turning|looking|waiting|not_following|going_back|paused|at_exit|ended", …}}   // twin/lead.py report() (docs/lead.md)
   {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
   {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|blocked|out_of_map|no_map|recovery|link","nearest":{"x":3.0,"y":-1.2}|null}
   {"t":"rejected","id":null,"reason":"no_map|unreachable|recovery|link","nearest":null,"what":"search"}   // only to the tab that asked
   {"t":"recovery", …}                       // the walk back's state, as GET /api/twin/recovery
-  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map|search"}   // map: a new map came; search: the search stopped its own walk to turn to a person
+  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map|search|lead"}   // map: a new map came; search: the search stopped its own walk to turn to a person; lead: the lead stopped its own walk (the person is seen on its way back, or the operator ended it)
 ```
 
 `map` in `hello` is the panel's map version (0: the map medbot started
@@ -239,6 +240,7 @@ again. The tabs stay connected over a new map.
 - `GET /api/twin/search` → the last search's report, plus `explore_report` (nav.explore.Mission's own report: the track, the map's size) for Explore the building: the card's "Report JSON". 404 before the first search.
 - `GET /api/twin/search/grid` → gzip, one byte for each cell of Explore the building's growing map, top row first: `0` not seen, `1` seen by the simulated LiDAR, `2` looked at by the simulated camera, `3` a wall it found, `4` a frontier. Its size and place are the report's `explore.grid` (`width`, `height`, `resolution`, `origin`, `rev`); the page asks again when `rev` changes. 404 when the last search was not Explore the building.
 - Gone since the two searches became one (2026-11-28): the exploration's own routes `GET /api/twin/explore`, `POST /api/twin/explore/start`, `/stop`, `/reset`, `GET /api/twin/explore/report`, `/grid`, and its `{"t":"explore"}` message. Start with `search`, end with Stop.
+- `POST /api/twin/lead` `{"do": "plan" | "go" | "follows" | "back" | "on" | "end" | "cancel" | "clear", "id", "person"}` → `{"t":"lead", …the lead report}` or `{"t":"rejected","what":"lead","reason":"no_exit|unreachable|at_exit|busy|moving|gone|old|moved|none|not_now|no_map|recovery|link","detail":"…"}`. Lead to safety with the simulated Cerber (docs/lead.md). Stop, a goto of the operator's, a teleport and a search end a lead. Log kinds: `lead.planned`, `lead.refused`, `lead.started`, `lead.leg`, `lead.person_seen`, `lead.person_not_seen`, `lead.waiting`, `lead.going_back`, `lead.paused`, `lead.resumed`, `lead.arrived`, `lead.ended`, each with the pose and `"source":"sim"`.
 
 The search report (`state.search`): `area`, `phase`, `reason` (why it stopped),
 `seconds`, `paused_from` (the phase a pause holds), `points` and `next` (Search
@@ -279,7 +281,10 @@ watchdog has the robot. Once the watchdog drives again and the link is up
 back began), a search the watchdog did not move goes on where it was; one it
 walked back goes back to report (`returning`), as after its last place to
 look from. A search cannot start while the watchdog holds the robot or the
-link is down (`rejected` `recovery` or `link`). With the walk back off, a
+link is down (`rejected` `recovery` or `link`). A lead to safety
+pauses in the same way (`state: "paused"`); one the watchdog walked back
+asks the operator (`not_following` with `walked_back: true`), and a plan
+or a confirm is refused with `recovery` or `link` (docs/lead.md §5). With the walk back off, a
 search walks on where the link is gone and comes back: no `link` stop.
 
 ## 5. Incidents and the mission log (T3)
