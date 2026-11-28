@@ -9,6 +9,7 @@ from pathlib import Path
 import uvicorn
 
 from .app import create_app, load_map
+from .events import Events
 from .lite3 import FullStick, Lite3Link
 from .phonepose import PhonePose, listen
 
@@ -27,6 +28,7 @@ def main() -> None:
     p.add_argument("--no-auto-mode", action="store_true", help="do not switch the robot to auto mode; do it in the vendor's app")
     p.add_argument("--deadman-ms", type=int, default=300, help="no command for this long and the robot gets a stop")
     p.add_argument("--no-video", action="store_true", help="do not start MediaMTX")
+    p.add_argument("--events", type=Path, metavar="FILE", help="with --relay: append link events here, one JSON object a line (lost, back, what the robot did)")
     p.add_argument("--map", type=Path, metavar="FILE.yaml", help="a floor map to show next to the camera (made by scripts/scan-to-map.py, see docs/mapping.md)")
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
     a = p.parse_args()
@@ -51,7 +53,8 @@ def main() -> None:
     else:
         target = (a.host, a.cmd_port)
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
-    app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, phone=phone)
+    app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, phone=phone,
+                     events=Events(a.events))  # fmt: skip
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     if a.map:

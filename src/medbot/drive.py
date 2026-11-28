@@ -13,6 +13,7 @@ import logging
 import math
 import time
 
+from .events import Events
 from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, PROBE, WAIT, Lite3Link
 
 log = logging.getLogger("medbot.drive")
@@ -36,6 +37,8 @@ BUSY = {
     WAIT: "the robot waits for your answer",
     PROBE: "the robot is looking for connection",
 }
+# The watchdog's states, as they are written to the events and sent to the page.
+STATES = ("drive", "back", "wait", "probe")
 # How long the robot may look for connection, in seconds.
 PROBE_S = (1.0, 10.0)
 
@@ -56,8 +59,11 @@ def _stick(v) -> float:
 
 
 class Driver:
-    def __init__(self, link: Lite3Link, deadman_s: float = 0.3, tick_s: float = 0.05):
+    def __init__(self, link: Lite3Link, deadman_s: float = 0.3, tick_s: float = 0.05, events: Events | None = None):
         self.link = link
+        self.events = events or Events()
+        self._was_heard = False  # for the events: a normal start writes one link-heard and nothing else
+        self._was_state = DRIVE
         self.deadman_s = deadman_s
         self.tick_s = tick_s
         self.owner: object | None = None  # the socket that drives
@@ -224,6 +230,16 @@ class Driver:
             self._posture_at = now
         return self.link_ok
 
+    def _note_the_link(self, heard: bool) -> None:
+        """Write an event when the watchdog starts or stops answering, or does something else."""
+        if heard != self._was_heard:
+            self._was_heard = heard
+            self.events.write("link-heard" if heard else "link-silent")
+        state = self.link.robot_state
+        if heard and state != self._was_state and state is not None and state < len(STATES):
+            self._was_state = state
+            self.events.write("robot-state", state=STATES[state])
+
     async def _watch(self) -> None:
         next_ping = 0.0
         while True:
@@ -234,7 +250,7 @@ class Driver:
                     self._cancel_auto("the dead-man: no command in time")
                     self.stop()
                 if self.link.relay:
-                    self.link.heard  # reads the acks now: an ack counts from when it is read
+                    self._note_the_link(self.link.heard)  # reads the acks now: an ack counts from when it is read
                     if not self.moving and now >= next_ping:
                         next_ping = now + 0.2
                         self.link.ping()  # so the page shows whether the robot side answers

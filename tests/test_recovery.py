@@ -4,6 +4,8 @@ The watchdog here is a stand-in that only acks, with the state the test sets.
 The real one is tried in tests/test_watchdog.py and tests/test_walk_back_sim.py.
 """
 
+import asyncio
+import json
 import socket
 import struct
 import time
@@ -13,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from medbot.app import create_app
 from medbot.drive import Driver, NotWaiting
+from medbot.events import Events
 from medbot.lite3 import ACK, ACK_MAGIC, DRIVE, MANUAL_MODE, WAIT, FullStick, Lite3Link, command, simple
 
 
@@ -162,3 +165,23 @@ def test_the_autopilot_drives_while_the_watchdog_answers_and_not_while_it_waits(
     assert d.auto_command(token, 0.5, 0, 0) is False
     assert not d.moving
     assert "waits for your answer" in relay.link.last_error
+
+
+async def test_link_events_are_written(relay, tmp_path):
+    d = Driver(relay.link, tick_s=0.02, events=Events(tmp_path / "e.jsonl"))
+    d.start()
+    await asyncio.sleep(0.1)
+    relay.answer(DRIVE)
+    await asyncio.sleep(0.1)
+    await asyncio.sleep(1.7)  # no acks: ACK_FRESH_S is 1.5
+    relay.answer(WAIT)
+    await asyncio.sleep(0.1)
+    await d.close()
+    lines = [json.loads(line) for line in (tmp_path / "e.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in lines] == ["link-heard", "link-silent", "link-heard", "robot-state"]
+    assert lines[-1]["state"] == "wait"
+    assert all(isinstance(e["t"], float) for e in lines)
+
+
+def test_events_that_cannot_be_written_do_not_raise(tmp_path):
+    Events(tmp_path / "no-such-folder" / "e.jsonl").write("link-silent")  # the dead-man runs in the same loop

@@ -21,7 +21,8 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .drive import POSTURE_PAUSE_S, Driver, Moving, NotWaiting, TooSoon
+from .drive import POSTURE_PAUSE_S, STATES, Driver, Moving, NotWaiting, TooSoon
+from .events import Events
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
 from .phonepose import PhonePose, add_routes as add_pose_routes
@@ -29,8 +30,6 @@ from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
 STATIC = Path(__file__).parent / "static"
-# The watchdog's states, as the page gets them.
-STATES = ("drive", "back", "wait", "probe")
 # The largest request body medbot reads: a WebRTC offer is a few kB, the alignment under 200 bytes.
 MAX_BODY = 64 * 1024
 
@@ -255,9 +254,9 @@ def load_map(path: Path) -> dict:
 
 def create_app(
     link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
-    phone: PhonePose | None = None,
+    phone: PhonePose | None = None, events: Events | None = None,
 ) -> FastAPI:
-    driver = Driver(link, deadman_s=deadman_s)
+    driver = Driver(link, deadman_s=deadman_s, events=events)
     floor_map = load_map(map_file) if map_file else None
     cells_gz = gzip.compress(floor_map["cells"], 6) if floor_map else b""
     private = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}  # no other page may embed the map
