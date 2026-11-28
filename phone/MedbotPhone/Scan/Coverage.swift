@@ -83,6 +83,23 @@ nonisolated struct Coverage: Sendable {
     bands[Int32((point.y / Self.band).rounded(.down)), default: 0] += 1
   }
 
+  /// Adds what another scan in the same frame has seen: the same cells as
+  /// if its points had been added here.
+  mutating func merge(_ other: Coverage) {
+    for (key, span) in other.cells {
+      if var mine = cells[key] {
+        mine.low = min(mine.low, span.low)
+        mine.high = max(mine.high, span.high)
+        mine.bands |= span.bands
+        cells[key] = mine
+      } else {
+        cells[key] = span
+      }
+    }
+    for (band, n) in other.bands { bands[band, default: 0] += n }
+    if let low = other.lowest { lowest = min(lowest ?? low, low) }
+  }
+
   /// The floor's height, from the points themselves: the fullest 5 cm band
   /// in the lowest metre. Not ARKit's floor plane: that one is in the frame
   /// of the session running now, which may not be the scan's yet.

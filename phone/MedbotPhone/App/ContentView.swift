@@ -406,7 +406,7 @@ private struct SidePanel: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
-        if model.scan.points > 0 || model.scan.isOn {
+        if model.scan.points > 0 || model.scan.isOn || !model.coverage.isEmpty {
           Text(model.scan.isOn ? "Scanned so far" : "This scan").font(.headline)
           CoverageMap(
             picture: model.coverage, cell: Coverage.cell,
@@ -416,9 +416,9 @@ private struct SidePanel: View {
           )
           .frame(height: 190)
           .background(Color.black.opacity(0.55), in: .rect(cornerRadius: 10))
-          if model.scan.isOn, let words = model.guide.words {
-            GuideLine(words: words, isOpen: model.guide.nearest != nil || model.guide.lowWalls)
-            if model.guide.nearest != nil {
+          if model.scan.isOn || model.goOnRead != nil, let words = model.guideWords {
+            GuideLine(words: words, isOpen: model.goOnRead != nil || model.guide.nearest != nil || !model.guide.small.isEmpty || model.guide.lowWalls)
+            if model.goOnRead == nil, model.guide.nearest != nil {
               Button {
                 model.skipNearest()
               } label: {
@@ -549,6 +549,10 @@ private struct CoverageMap: View {
       var grey = Path()
       for key in skippedKeys + guide.skipped.flatMap(\.cells) { grey.addRect(rect(key).insetBy(dx: -0.5, dy: -0.5)) }
       context.fill(grey, with: .color(Color(white: 0.62)))
+      // Small gaps: amber, faint, no dot.
+      var gaps = Path()
+      for key in guide.small.flatMap(\.cells) { gaps.addRect(rect(key)) }
+      context.fill(gaps, with: .color(Self.amber.opacity(0.55)))
       // Open edges: amber cells and a dot; the nearest one bigger, with its distance.
       for (n, edge) in guide.open.enumerated().reversed() {
         let grow: CGFloat = n == 0 ? 1.5 : 0.5
@@ -639,6 +643,20 @@ private struct SavedScans: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
+          if scan.id != model.scan.id, scan.place != nil {
+            let why = model.whyNotGoOn(from: scan)
+            Button {
+              model.goOn(fromSaved: scan.id)
+            } label: {
+              Label("Go on from this scan", systemImage: "arrow.triangle.branch")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(why != nil)
+            if let why {
+              Text(why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+          }
         }
         .padding(.vertical, 4)
       }
@@ -672,7 +690,8 @@ private struct SavedScans: View {
   static func facts(_ scan: ScanInfo) -> String {
     let minutes = Int((scan.seconds / 60).rounded())
     let mb = Double(scan.points * ScanDisk.pointBytes) / 1_000_000
-    return "\(Int(scan.areaM2.rounded())) m² of floor, \(minutes) min, \(scan.points.formatted()) points, "
+    // A scan that goes on from others counts their floor too (its coverage holds theirs).
+    return "\(Int(scan.areaM2.rounded())) m² of floor\(scan.follows != nil ? " with the scans it goes on from" : ""), \(minutes) min, \(scan.points.formatted()) points, "
       + String(format: "%.0f MB", mb) + ". "
       + (scan.place != nil ? "In the saved place." : "Not in a saved place: the robot's pose will not match it.")
   }

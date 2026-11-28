@@ -71,6 +71,10 @@ nonisolated enum ScanGuide {
     var open: [Edge] = []
     /// Edges that match a cell skipped before ("I cannot go there").
     var skipped: [Edge] = []
+    /// Open edges shorter than minEdge, of two cells or more: small gaps (a
+    /// narrow door, a gap between posts). Not led to, but the floor is not
+    /// closed while there are any. A single cell alone is not counted.
+    var small: [Edge] = []
     /// Where the arrow at the phone points: the way to the nearest open edge, `lead` metres on.
     var toward: Coverage.Spot?
     var way: Way?
@@ -83,18 +87,23 @@ nonisolated enum ScanGuide {
 
     var nearest: Edge? { open.first }
 
-    /// The one line the app shows.
+    /// The line the app shows: the edges, then the hint to tilt up when walls are seen low.
     var words: String? {
-      if lowWalls { return "Walls here are only seen low: tilt up." }
+      let tilt = lowWalls ? "Walls here are only seen low: tilt up." : nil
+      var line: String?
       if let nearest {
-        var line = "Scan more: \(open.count) open edge\(open.count == 1 ? "" : "s")."
+        line = "Scan more: \(open.count) open edge\(open.count == 1 ? "" : "s")."
         if let metres = nearest.distance ?? nearest.straight {
-          line += " Nearest: \(max(1, Int(metres.rounded()))) m" + (way.map { ", \($0.words)." } ?? ".")
+          line! += " Nearest: \(max(1, Int(metres.rounded()))) m" + (way.map { ", \($0.words)." } ?? ".")
         }
-        return line
+        if !small.isEmpty { line! += " And \(small.count) small gap\(small.count == 1 ? "" : "s") under 0.8 m." }
+      } else if !small.isEmpty {
+        line = "\(small.count) small gap\(small.count == 1 ? "" : "s") left (under 0.8 m). Look into them or press Stop scan."
+      } else if floorM2 >= ScanGuide.closedFloor, !lowWalls {
+        line = "No open edge left: this floor is closed. Press Stop scan."
       }
-      if floorM2 >= ScanGuide.closedFloor { return "No open edge left: this floor is closed. Press Stop scan." }
-      return nil
+      let both = [line, tilt].compactMap { $0 }
+      return both.isEmpty ? nil : both.joined(separator: " ")
     }
   }
 
@@ -301,7 +310,16 @@ nonisolated enum ScanGuide {
       }
       let keys = group.map(key)
       let length = extent(keys) * cell
-      guard length >= minEdge - 0.001 else { continue }
+      guard length >= minEdge - 0.001 else {
+        // Two cells or more, and not skipped before.
+        if group.count >= 2, Float(keys.count { skippedKeys.contains($0) }) < skipShare * Float(keys.count) {
+          let s = Coverage.middle(middleKey(keys))
+          result.small.append(Edge(
+            cells: keys, middle: s, nearestCell: s, length: length, hasWallEnd: group.contains { wallEnd[$0] },
+            distance: nil, straight: phoneSpot.map { hypot(s.x - $0.x, s.z - $0.z) }))
+        }
+        continue
+      }
       for part in cut(keys, length: length) {
         let indices = part.compactMap(index)
         let target = indices.min { reachDistance($0) < reachDistance($1) } ?? indices[0]
