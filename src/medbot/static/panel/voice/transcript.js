@@ -12,8 +12,11 @@ const WHO = { scene: "The person", medic: "You" };
 // `interview(id)`: called once for each interview, when its id is known.
 export function createTranscript({ said, interview = () => {} }) {
   const note = h("p", { class: "call__quiet", id: "turns-note" });
+  // Said while an interview is on, and only then: the server sends both sound paths to the service.
+  const cloud = h("p", { class: "call__quiet", id: "turns-cloud", hidden: true,
+    text: "Written down by Gradium, a cloud service: while this is on, the sound of both of you leaves this laptop." });
   const list = h("ol", { class: "call__turns", id: "turns", "aria-label": "What was said" });
-  const box = h("div", { class: "call__said" }, note, list);
+  const box = h("div", { class: "call__said" }, cloud, note, list);
   const rows = new Map(); // a turn's id -> its row
   let asking = 0, problem = null, known = null;
 
@@ -42,6 +45,7 @@ export function createTranscript({ said, interview = () => {} }) {
       seen.add(turn.id);
     });
     for (const [id, row] of rows) if (!seen.has(id)) { row.item.remove(); rows.delete(id); }
+    cloud.hidden = !s.on;
     note.hidden = s.turns.length > 0 && !s.problem;
     put(note, s.problem || "What is said will be written here.");
     note.classList.toggle("is-bad", !!s.problem);

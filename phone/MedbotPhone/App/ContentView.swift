@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// One screen, for a tired person: a state line that says what is going on and
+/// what to do, the four steps of a session with the done ones ticked, and one
+/// big button for the next step. Everything else is smaller, below, or behind
+/// the Details fold. The camera picture stays behind it all.
 struct ContentView: View {
   @State private var model = AppModel()
   @Environment(\.scenePhase) private var scenePhase
@@ -13,9 +17,9 @@ struct ContentView: View {
         Color.black.opacity(0.75).ignoresSafeArea()
       }
       HStack(alignment: .top, spacing: 0) {
-        ControlPanel(model: model)
+        GuidePanel(model: model)
         Spacer(minLength: 8)
-        StatusPanel(model: model)
+        SidePanel(model: model)
       }
       .padding(.vertical, 8)
     }
@@ -27,194 +31,566 @@ struct ContentView: View {
   }
 }
 
-private struct ControlPanel: View {
+private struct GuidePanel: View {
   @Bindable var model: AppModel
   @FocusState private var typing: Bool
+  @State private var confirmClear = false
+  @State private var confirmNewPlace = false
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 10) {
-        Text("Medbot Phone").font(.headline)
+      VStack(alignment: .leading, spacing: 12) {
+        StateLine(model: model)
+        StepsRow(steps: model.steps)
 
-        HStack(spacing: 8) {
-          TextField("Laptop address (several: commas between; each gets every pose)", text: $model.host)
-            .keyboardType(.numbersAndPunctuation)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .focused($typing)
-            .accessibilityLabel("Laptop address")
-          TextField("Port", text: $model.port)
-            .keyboardType(.numbersAndPunctuation)
-            .focused($typing)
-            .frame(width: 76)
-            .accessibilityLabel("Port")
+        if !model.isStreaming { address }
+
+        Button {
+          typing = false
+          model.doNext()
+        } label: {
+          Label(nextTitle, systemImage: nextSymbol)
+            .font(.title3.bold())
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .textFieldStyle(.roundedBorder)
-        .submitLabel(.done)
-        .disabled(model.isStreaming)
+        .buttonStyle(.borderedProminent)
+        .controlSize(.extraLarge)
+        .tint(nextTint)
+        .disabled(!nextEnabled)
+        .accessibilityHint(model.stateLine.words)
 
+        secondary
+
+        if let send = model.scanSend, send.kind != .problem || model.next.step != .send {
+          Label(send.words, systemImage: send.kind == .done ? "checkmark.circle.fill" : send.kind == .problem ? "exclamationmark.triangle.fill" : "arrow.up.circle")
+            .foregroundStyle(send.kind == .done ? Color.green : send.kind == .problem ? .yellow : .primary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if model.scan.points == 0 && !model.scan.isOn {
+          ScanTips(expanded: model.next == .startScan)
+        }
+
+        SavedScans(model: model)
+
+        DisclosureGroup("Details and settings") {
+          settings
+            .padding(.top, 6)
+        }
+      }
+      .font(.body)
+      .padding(14)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(width: 380)
+    .background(.regularMaterial, in: .rect(cornerRadius: 18))
+    .sheet(item: $model.exportedScan) { scan in
+      ShareSheet(url: scan.url)
+    }
+    .confirmationDialog("Clear the scan?", isPresented: $confirmClear, titleVisibility: .visible) {
+      Button("New empty scan, keep this one in Saved scans") { model.clearScan(deleteToo: false) }
+      Button("New empty scan, delete this one", role: .destructive) { model.clearScan(deleteToo: true) }
+    } message: {
+      Text("Connect and Stop never clear the scan. It is saved on this phone every few seconds.")
+    }
+    .confirmationDialog("Start a new place here?", isPresented: $confirmNewPlace, titleVisibility: .visible) {
+      Button("New place here") { model.resetOrigin() }
+    } message: {
+      Text("The phone stops looking for the saved place. A map made from now on will not fit the robot's saved place until you save this one.")
+    }
+  }
+
+  // The laptop's address, while stopped: typed, or one tap on one that answered before.
+  private var address: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        TextField("Laptop address", text: $model.host)
+          .keyboardType(.numbersAndPunctuation)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .focused($typing)
+          .accessibilityLabel("Laptop address")
+        TextField("Port", text: $model.port)
+          .keyboardType(.numbersAndPunctuation)
+          .focused($typing)
+          .frame(minWidth: 80)
+          .fixedSize(horizontal: true, vertical: false)
+          .accessibilityLabel("Port")
+      }
+      .textFieldStyle(.roundedBorder)
+      .submitLabel(.done)
+      if !model.recentHosts.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            Text("Used before:").font(.footnote).foregroundStyle(.secondary)
+            ForEach(model.recentHosts, id: \.self) { host in
+              Button(host) {
+                typing = false
+                model.useRecent(host)
+              }
+              .buttonStyle(.bordered)
+              .buttonBorderShape(.capsule)
+              .tint(host == model.host ? .green : nil)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var secondary: some View {
+    let next = model.next
+    HStack(spacing: 8) {
+      if model.isStreaming {
+        Button("Stop") {
+          model.stopByHand()
+        }
+      }
+      switch next {
+      case .lookingForPlace:
+        Button("New place here…") { confirmNewPlace = true }
+      case .savePlace where model.savedPlace != nil:
+        Button("Load saved place") { model.loadPlace() }
+      case .send, .scanMore, .sending:
+        if next != .scanMore {
+          Button("Scan more") { model.toggleScan() }
+            .disabled(next == .sending)
+        }
+        Button("Clear scan…", role: .destructive) { confirmClear = true }
+          .disabled(next == .sending)
+      default:
+        EmptyView()
+      }
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.large)
+  }
+
+  private var nextTitle: String {
+    switch model.next {
+    case .cannotTrack: "Cannot track here"
+    case .typeAddress: "Type the address first"
+    case .finding: "Looking for the laptop…"
+    case .start: model.savedPlace != nil ? "Connect (in the saved place)" : "Connect"
+    case .lookingForPlace: "Finding the saved place…"
+    case .savePlace: "Save this place"
+    case .savingPlace: "Saving the place…"
+    case .startScan: "Start scan"
+    case .stopScan: "Stop scan"
+    case .send: "Send scan to laptop"
+    case .sending: "Sending…"
+    case .scanMore: "Scan more"
+    }
+  }
+
+  private var nextSymbol: String {
+    switch model.next {
+    case .cannotTrack: "xmark.octagon"
+    case .typeAddress: "keyboard"
+    case .finding: "magnifyingglass"
+    case .start: "antenna.radiowaves.left.and.right"
+    case .lookingForPlace, .savingPlace: "hourglass"
+    case .savePlace: "mappin.and.ellipse"
+    case .startScan: "viewfinder"
+    case .stopScan: "stop.fill"
+    case .send, .sending: "arrow.up.circle.fill"
+    case .scanMore: "plus.viewfinder"
+    }
+  }
+
+  private var nextTint: Color {
+    switch model.next {
+    case .stopScan: .red
+    case .startScan, .start: .green
+    default: .accentColor
+    }
+  }
+
+  private var nextEnabled: Bool {
+    switch model.next {
+    case .start, .startScan, .stopScan, .scanMore: true
+    case .savePlace(let can): can
+    case .send(let can): can
+    default: false
+    }
+  }
+
+  // The rest, for who needs it: as before, behind the fold.
+  @ViewBuilder private var settings: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Group {
         Toggle("Find the laptop by itself (no wifi needed)", isOn: $model.findsLaptop)
-          .disabled(model.isStreaming)
-
         Stepper(value: $model.rate, in: Wire.rateRange, step: 5) {
           Text("Send \(model.rate) poses per second")
         }
-        .disabled(model.isStreaming)
-
         HStack(spacing: 8) {
           Toggle("Camera picture to port", isOn: $model.sendsVideo)
           TextField("Port", text: $model.videoPort)
             .keyboardType(.numbersAndPunctuation)
             .textFieldStyle(.roundedBorder)
             .focused($typing)
-            .frame(width: 76)
+            .frame(width: 80)
             .disabled(!model.sendsVideo)
             .accessibilityLabel("Camera picture port")
         }
-        .disabled(model.isStreaming)
-
         DisclosureGroup("Obstacle corridor: \(model.corridorWidthCm) cm wide, up to \(model.corridorTopCm) cm; phone \(model.phoneHeightCm) cm up") {
-          Stepper("\(model.corridorWidthCm) cm wide", value: $model.corridorWidthCm,
-            in: AppModel.corridorWidthRange, step: 5)
-          Stepper("Up to \(model.corridorTopCm) cm above the floor", value: $model.corridorTopCm,
-            in: AppModel.corridorTopRange, step: 5)
-          Stepper("Phone \(model.phoneHeightCm) cm above the floor (robot about 40, hand about 120)",
-            value: $model.phoneHeightCm, in: AppModel.phoneHeightRange, step: 5)
+          Stepper("\(model.corridorWidthCm) cm wide", value: $model.corridorWidthCm, in: AppModel.corridorWidthRange, step: 5)
+          Stepper("Up to \(model.corridorTopCm) cm above the floor", value: $model.corridorTopCm, in: AppModel.corridorTopRange, step: 5)
+          Stepper("Phone \(model.phoneHeightCm) cm above the floor (robot about 40, hand about 120)", value: $model.phoneHeightCm, in: AppModel.phoneHeightRange, step: 5)
           Text("Used until ARKit finds the floor by itself.").font(.caption).foregroundStyle(.secondary)
         }
-        .disabled(model.isStreaming)
-
-        HStack(spacing: 8) {
-          Button {
-            typing = false
-            if model.isStreaming { model.stopByHand() } else { model.start() }
-          } label: {
-            Text(model.isStreaming ? "Stop" : "Start")
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.borderedProminent)
-          .tint(model.isStreaming ? .red : .green)
-          .disabled(!model.canTrack)
-
-          Button {
-            model.resetOrigin()
-          } label: {
-            Text("Reset origin here").frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.bordered)
-          .disabled(!model.isStreaming)
-        }
-        .controlSize(.large)
-
-        HStack(spacing: 8) {
-          Button {
-            model.savePlace()
-          } label: {
-            Text(model.isSavingPlace ? "Saving…" : "Save this place").frame(maxWidth: .infinity)
-          }
-          .disabled(!model.isStreaming || model.isSavingPlace || !model.snapshot.mapping.canSave)
-
-          Button {
-            typing = false
-            model.loadPlace()
-          } label: {
-            Text("Load saved place").frame(maxWidth: .infinity)
-          }
-          .disabled(model.savedPlace == nil || !model.canTrack)
-        }
-        .buttonStyle(.bordered)
-
-        HStack(spacing: 8) {
-          Button {
-            model.toggleScan()
-          } label: {
-            Text(model.scan.isOn ? "Stop scan" : "Scan for the map").frame(maxWidth: .infinity)
-          }
-          .tint(model.scan.isOn ? .red : nil)
-          .disabled(!model.isStreaming)
-
-          Button {
-            model.exportScan()
-          } label: {
-            Text("Export scan (PLY)").frame(maxWidth: .infinity)
-          }
-          .disabled(model.scan.points == 0)
-        }
-        .buttonStyle(.bordered)
-
-        // After Stop scan: the scan to medbot in one press (medbot --phone-scan makes the map).
-        if model.scan.points > 0 && !model.scan.isOn {
-          Button {
-            model.sendScan()
-          } label: {
-            Text(model.scanSend?.busy == true ? "Sending…" : "Send scan to laptop").frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.borderedProminent)
-          .disabled(!model.canSendScan)
-        }
-
-        if let send = model.scanSend {
-          Label(
-            send.words,
-            systemImage: send.kind == .done
-              ? "checkmark.circle.fill" : send.kind == .problem ? "exclamationmark.triangle.fill" : "arrow.up.circle"
-          )
-          .foregroundStyle(send.kind == .done ? Color.green : send.kind == .problem ? .yellow : .primary)
-          .fixedSize(horizontal: false, vertical: true)
-        }
-
-        if let notice = model.notice {
-          Label(notice, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(.yellow)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-
       }
-      .font(.subheadline)
-      .padding(14)
+      .disabled(model.isStreaming)
+
+      HStack(spacing: 8) {
+        Button("Reset origin here") { model.resetOrigin() }
+          .disabled(!model.isStreaming)
+        Button(model.isSavingPlace ? "Saving…" : "Save this place") { model.savePlace() }
+          .disabled(!model.isStreaming || model.isSavingPlace || !model.snapshot.mapping.canSave)
+      }
+      HStack(spacing: 8) {
+        Button("Load saved place") {
+          typing = false
+          model.loadPlace()
+        }
+        .disabled(model.savedPlace == nil || !model.canTrack)
+        Button("Clear scan…", role: .destructive) { confirmClear = true }
+          .disabled(model.scan.points == 0)
+      }
+      StatusRows(model: model)
     }
-    .scrollBounceBehavior(.basedOnSize)
-    .frame(width: 340)
-    .background(.regularMaterial, in: .rect(cornerRadius: 18))
-    .sheet(item: $model.exportedScan) { scan in
-      ShareSheet(url: scan.url)
+    .buttonStyle(.bordered)
+    .font(.subheadline)
+  }
+}
+
+/// The one line that says what is going on, and what to do when something is wrong.
+private struct StateLine: View {
+  let model: AppModel
+
+  var body: some View {
+    let line = model.stateLine
+    Label {
+      Text(line.words).fixedSize(horizontal: false, vertical: true)
+    } icon: {
+      Image(systemName: line.mood == .good ? "checkmark.circle.fill" : line.mood == .problem ? "exclamationmark.triangle.fill" : "info.circle.fill")
+    }
+    .font(.headline)
+    .foregroundStyle(line.mood == .working ? Color.primary : Color.black)
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(line.mood == .good ? Color.green : line.mood == .problem ? Color.yellow : Color.white.opacity(0.14), in: .rect(cornerRadius: 12))
+    .accessibilityAddTraits(.isHeader)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+/// 1 Connect, 2 Place, 3 Scan, 4 Send: the done ones ticked, the one to do now marked.
+private struct StepsRow: View {
+  let steps: [(step: AppModel.Step, state: AppModel.StepState)]
+
+  var body: some View {
+    // Large text: the numbers and ticks alone, the step's name under them for the one to do now.
+    ViewThatFits(in: .horizontal) {
+      row(names: true)
+      VStack(alignment: .leading, spacing: 4) {
+        row(names: false)
+        if let now = steps.first(where: { $0.state == .now }) {
+          Text("Step \(now.step.rawValue + 1): \(now.step.title)").bold()
+        }
+      }
+    }
+    .font(.subheadline)
+  }
+
+  private func row(names: Bool) -> some View {
+    HStack(spacing: 6) {
+      ForEach(steps, id: \.step) { item in
+        HStack(spacing: 4) {
+          Image(systemName: item.state == .done ? "checkmark.circle.fill" : "\(item.step.rawValue + 1).circle\(item.state == .now ? ".fill" : "")")
+            .foregroundStyle(item.state == .done ? Color.green : item.state == .now ? Color.accentColor : .secondary)
+          if names {
+            Text(item.step.title)
+              .fontWeight(item.state == .now ? .bold : .regular)
+              .foregroundStyle(item.state == .later ? .secondary : .primary)
+              .lineLimit(1)
+              .fixedSize()
+          }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Step \(item.step.rawValue + 1), \(item.step.title): \(item.state == .done ? "done" : item.state == .now ? "now" : "later")")
+      }
     }
   }
 }
 
-/// What the app is doing. Always in view: nothing here needs a scroll on the phone.
-private struct StatusPanel: View {
+/// How to scan a floor well. The same card is in docs/mapping.md.
+private struct ScanTips: View {
+  @State private var expanded: Bool
+
+  init(expanded: Bool) {
+    _expanded = State(initialValue: expanded)
+  }
+
+  static let lines = [
+    "Begin in the room where the place is saved; end there too, after a loop.",
+    "Walk slowly, half your normal pace, and turn slowly.",
+    "Hold the phone at chest height, tilted a little down: floor and wall feet in view.",
+    "Go through each door slowly and straight; look back into the room from the door.",
+    "Glass and mirrors fool the depth sensor: walk past them, do not scan into them.",
+    "Lights on. Aim at walls with things on them, not at blank walls.",
+    "Watch the map on the right: fill the grey gaps before you leave a room.",
+    "One scan holds a floor of about 800 m² (6 M points); the app warns before it is full.",
+  ]
+
+  var body: some View {
+    DisclosureGroup(isExpanded: $expanded) {
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(Array(Self.lines.enumerated()), id: \.offset) { index, line in
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+            Text(line).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+      .font(.subheadline)
+      .padding(.top, 4)
+    } label: {
+      Label("How to scan a floor well", systemImage: "lightbulb")
+        .font(.headline)
+    }
+  }
+}
+
+/// The right side: while there is a scan, the floor seen so far from above and
+/// its numbers; else what the phone is connected to.
+private struct SidePanel: View {
   let model: AppModel
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 7) {
-        Text(model.headline.words)
-          .font(.title3.bold())
-          .foregroundStyle(
-            model.headline.hearing == .heard ? Color.green : model.headline.hearing == .noAnswer ? .orange : .red)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityAddTraits(.isHeader)
-        Row("Tracking", tracking)
-        Row("Place", place)
-        Row("Camera picture", video)
-        Row("Scan", scan)
-        Row("Nearest thing ahead", front)
-        Row("Sent", sent)
-        Row("Last send error", sendError)
-        Row(model.snapshot.links.count > 1 ? "Laptop addresses (each gets every pose)" : "Network", network)
-        Row("This phone", model.phoneAddress ?? "No wifi address")
-        if let session = model.snapshot.session {
-          Row("Session", String(session.uuidString.prefix(8)))
+      VStack(alignment: .leading, spacing: 10) {
+        if model.scan.points > 0 || model.scan.isOn {
+          Text(model.scan.isOn ? "Scanned so far" : "This scan").font(.headline)
+          CoverageMap(
+            picture: model.coverage, cell: Coverage.cell,
+            position: model.isStreaming ? model.snapshot.position : nil,
+            forward: model.isStreaming ? model.snapshot.forward : nil
+          )
+          .frame(height: 190)
+          .background(Color.black.opacity(0.55), in: .rect(cornerRadius: 10))
+          numbers
+          ForEach(model.advice, id: \.self) { advice in
+            Label(advice, systemImage: "exclamationmark.triangle.fill")
+              .font(.subheadline.bold())
+              .foregroundStyle(.yellow)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        } else {
+          Row("Laptop", model.isStreaming ? model.headline.words : (model.host.isEmpty ? "No address yet" : "\(model.host), not connected"))
+          Row("Place", placeWords)
+          Row("This phone", model.phoneAddress.map { "On wifi, \($0)" } ?? "On no wifi")
         }
       }
-      .font(.footnote)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(12)
     }
     .scrollBounceBehavior(.basedOnSize)
-    .frame(width: 270)
+    .frame(width: 290)
     .background(.regularMaterial, in: .rect(cornerRadius: 18))
+  }
+
+  private var numbers: some View {
+    let scan = model.scan
+    let minutes = Int(scan.seconds) / 60
+    let seconds = Int(scan.seconds) % 60
+    let mb = Double(scan.points * ScanDisk.pointBytes) / 1_000_000
+    return Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
+      GridRow {
+        Text("Floor seen").foregroundStyle(.secondary)
+        Text("\(Int(model.floorArea.rounded())) m²").bold().monospacedDigit()
+      }
+      GridRow {
+        Text("Time").foregroundStyle(.secondary)
+        Text(String(format: "%d:%02d", minutes, seconds)).bold().monospacedDigit()
+      }
+      GridRow {
+        Text("Mesh blocks").foregroundStyle(.secondary)
+        Text("\(model.snapshot.meshBlocks)").bold().monospacedDigit()
+      }
+      GridRow {
+        Text("Points").foregroundStyle(.secondary)
+        Text(String(format: "%.1f M of %.0f M, %.0f MB", Double(scan.points) / 1e6, Double(PointCloud.maxPoints) / 1e6, mb))
+          .monospacedDigit()
+      }
+    }
+    .font(.subheadline)
+  }
+
+  private var placeWords: String {
+    guard model.isStreaming else {
+      return model.savedPlace.map { "Saved \($0.savedAt.formatted(date: .abbreviated, time: .shortened))" } ?? "No place saved yet"
+    }
+    if model.snapshot.lookingForPlace { return "Finding the saved place" }
+    return model.snapshot.map == .relocalized ? "In the saved place" : "A new place, not saved"
+  }
+}
+
+/// The floor scanned so far, from above: the floor grey, walls and things
+/// white, the phone a dot with its look. Up is where the camera looked when the
+/// session began.
+private struct CoverageMap: View {
+  let picture: Coverage.Picture
+  let cell: Float
+  let position: SIMD3<Float>?
+  let forward: SIMD2<Float>?
+
+  var body: some View {
+    Canvas { context, size in
+      let keys = picture.floor + picture.walls
+      guard !keys.isEmpty else {
+        context.draw(Text("The map grows here as you scan").font(.footnote).foregroundStyle(.secondary), at: CGPoint(x: size.width / 2, y: size.height / 2))
+        return
+      }
+      var minX = keys.map(\.x).min()!, maxX = keys.map(\.x).max()!
+      var minZ = keys.map(\.z).min()!, maxZ = keys.map(\.z).max()!
+      let phone = position.map { (x: Int32(($0.x / cell).rounded(.down)), z: Int32(($0.z / cell).rounded(.down))) }
+      if let phone {
+        minX = min(minX, phone.x); maxX = max(maxX, phone.x)
+        minZ = min(minZ, phone.z); maxZ = max(maxZ, phone.z)
+      }
+      let pad: CGFloat = 8
+      let columns = CGFloat(maxX - minX + 1), rows = CGFloat(maxZ - minZ + 1)
+      let side = min((size.width - 2 * pad) / columns, (size.height - 2 * pad) / rows)
+      let left = (size.width - side * columns) / 2, top = (size.height - side * rows) / 2
+      func rect(_ key: Coverage.Key) -> CGRect {
+        CGRect(x: left + CGFloat(key.x - minX) * side, y: top + CGFloat(key.z - minZ) * side, width: side + 0.3, height: side + 0.3)
+      }
+      var floor = Path()
+      for key in picture.floor { floor.addRect(rect(key)) }
+      context.fill(floor, with: .color(Color(white: 0.45)))
+      var walls = Path()
+      for key in picture.walls { walls.addRect(rect(key)) }
+      context.fill(walls, with: .color(.white))
+      if let position {
+        let x = left + (CGFloat(position.x / cell) - CGFloat(minX)) * side
+        let y = top + (CGFloat(position.z / cell) - CGFloat(minZ)) * side
+        if let forward {
+          var look = Path()
+          let length: CGFloat = 22
+          let angle = atan2(CGFloat(forward.y), CGFloat(forward.x))
+          look.move(to: CGPoint(x: x, y: y))
+          look.addArc(center: CGPoint(x: x, y: y), radius: length, startAngle: .radians(angle - 0.45), endAngle: .radians(angle + 0.45), clockwise: false)
+          look.closeSubpath()
+          context.fill(look, with: .color(.cyan.opacity(0.45)))
+        }
+        context.fill(Path(ellipseIn: CGRect(x: x - 5, y: y - 5, width: 10, height: 10)), with: .color(.cyan))
+      }
+    }
+    .accessibilityLabel("Map of the floor scanned so far, from above")
+  }
+}
+
+/// Every scan on this phone. Each can be sent (again), shared or deleted.
+private struct SavedScans: View {
+  let model: AppModel
+  @State private var deleting: ScanInfo?
+
+  var body: some View {
+    DisclosureGroup("Saved scans on this phone (\(model.savedScans.count))") {
+      if let why = model.whyNoSend, !model.savedScans.isEmpty {
+        Text(why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      if model.savedScans.isEmpty {
+        Text("None yet. A scan is saved here while you scan.").font(.caption).foregroundStyle(.secondary)
+      }
+      // Scans of one saved place share its frame: they can make one map together.
+      ForEach(Self.places(model.savedScans), id: \.place) { group in
+        Button {
+          model.sendScans(group.ids)
+        } label: {
+          Label("Send the \(group.ids.count) scans of one place as one map", systemImage: "square.stack.3d.up")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!model.canSendScans)
+      }
+      ForEach(model.savedScans) { scan in
+        VStack(alignment: .leading, spacing: 4) {
+          Text(Self.title(scan, inHand: scan.id == model.scan.id)).font(.subheadline.bold())
+          Text(Self.facts(scan)).font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 6) {
+            Button("Send") { model.sendScan(scan.id) }
+              .disabled(!model.canSendScans)
+            Button("Share") { model.exportScan(scan.id) }
+            Button("Delete", role: .destructive) { deleting = scan }
+              .disabled(scan.id == model.scan.id && model.scan.points > 0)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        .padding(.vertical, 4)
+      }
+    }
+    .confirmationDialog(
+      "Delete this scan from the phone?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+      titleVisibility: .visible, presenting: deleting
+    ) { scan in
+      Button("Delete", role: .destructive) { model.deleteScan(scan.id) }
+    } message: { scan in
+      Text("\(Self.title(scan, inHand: false)). A map the laptop made from it stays on the laptop.")
+    }
+  }
+
+  /// The saved places with two or more scans, the newest scans first.
+  static func places(_ scans: [ScanInfo]) -> [(place: UUID, ids: [UUID])] {
+    var order: [UUID] = []
+    var ids: [UUID: [UUID]] = [:]
+    for scan in scans {
+      guard let place = scan.place else { continue }
+      if ids[place] == nil { order.append(place) }
+      ids[place, default: []].append(scan.id)
+    }
+    return order.compactMap { place in ids[place].flatMap { $0.count > 1 ? (place, $0) : nil } }
+  }
+
+  static func title(_ scan: ScanInfo, inHand: Bool) -> String {
+    scan.started.formatted(date: .abbreviated, time: .shortened) + (inHand ? " (this scan)" : "")
+  }
+
+  static func facts(_ scan: ScanInfo) -> String {
+    let minutes = Int((scan.seconds / 60).rounded())
+    let mb = Double(scan.points * ScanDisk.pointBytes) / 1_000_000
+    return "\(Int(scan.areaM2.rounded())) m² of floor, \(minutes) min, \(scan.points.formatted()) points, "
+      + String(format: "%.0f MB", mb) + ". "
+      + (scan.place != nil ? "In the saved place." : "Not in a saved place: the robot's pose will not match it.")
+  }
+}
+
+/// Everything the app knows, for the person who wants it: behind the Details fold.
+private struct StatusRows: View {
+  let model: AppModel
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Row("Link", model.headline.words)
+      Row("Tracking", tracking)
+      Row("Place", place)
+      Row("Camera picture", video)
+      Row("Scan", scan)
+      Row("Nearest thing ahead", front)
+      Row("Sent", sent)
+      Row("Last send error", sendError)
+      Row(model.snapshot.links.count > 1 ? "Laptop addresses (each gets every pose)" : "Network", network)
+      Row("This phone", model.phoneAddress ?? "No wifi address")
+      if let session = model.snapshot.session {
+        Row("Session", String(session.uuidString.prefix(8)))
+      }
+    }
+    .font(.footnote)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private var tracking: String {
@@ -251,9 +627,9 @@ private struct StatusPanel: View {
     let scan = model.scan
     if scan.points == 0 { return scan.isOn ? "On. No points yet: it needs good tracking." : "Off" }
     var words = "\(scan.points.formatted()) points" + (scan.isOn ? ", collecting" : "")
-    if scan.isFull { words += ". Full: export it." }
-    if model.isStreaming, model.snapshot.map != .relocalized {
-      words += ". Save this place before you export, or the map and the pose will not share a frame."
+    if scan.isFull { words += ". Full: Stop scan, send it, then Clear scan for the next part." }
+    if scan.place == nil {
+      words += ". Press Save this place, or the map and the robot's pose will not share a frame."
     }
     return words
   }

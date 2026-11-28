@@ -8,6 +8,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_medbot-pose._udp</string>
+		<string>_medbot-laptop._udp</string>
 	</array>
 </dict>
 </plist>

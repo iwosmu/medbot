@@ -60,7 +60,7 @@ export function stoppedWords(reason) {
   }[reason] || null;
 }
 
-const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: "stopped: nobody watching", link: "stopped: simulated signal too weak" };
+const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: "stopped: nobody watching", link: "stopped: simulated signal too weak", map: "stopped: a new map came" };
 const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
@@ -96,6 +96,7 @@ export function createTeller(labelOf = plain) {
     const sim = isSimulated(kind, d), cerber = sim ? "Simulated Cerber" : "Cerber";
     switch (kind) {
       case "mission.started": return "Mission started";
+      case "map.changed": return "New map from the phone" + (d.map ? ": " + d.map : "");
       case "incident.created": return (d.name || "A tag") + " placed";
       case "incident.updated": {
         const c = changedIn(d);

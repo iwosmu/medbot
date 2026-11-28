@@ -66,8 +66,9 @@ class Hub:
         self.clock = clock  # a test may put its own here
         self.tabs: set[Tab] = set()
         self.ticks = 0
+        self.map = {"map": 0, "model": 0}  # the panel's map version and model revision, in each hello (PanelContext)
         self._task: asyncio.Task | None = None
-        self._walkable: tuple[int, bytes] | None = None
+        self._walkable: tuple[Twin, int, bytes] | None = None
 
     async def start(self) -> None:
         self.twin.start(self.clock())  # the twin's time starts when the server does
@@ -121,12 +122,44 @@ class Hub:
             for tab in list(self.tabs):
                 self._send(tab, text)
 
+    def hello(self) -> dict:
+        """The twin's hello, and which map and model the panel has now: a tab that holds another loads them."""
+        return self.twin.hello() | self.map
+
+    def replace(self, twin: Twin, version: int, model_rev: int) -> None:
+        """A new map: a new twin on it, which every tab hears as a "map" message, a hello and a state.
+
+        The old twin's walk ends there: its path was on the old map. The new twin starts where a twin
+        starts on that map, and its clock starts now. The tabs stay connected.
+        """
+        old = self.twin
+        if old.follower is not None:
+            old.stop("map")
+        self.twin = twin
+        self.map = {"map": version, "model": model_rev}
+        self._walkable = None
+        twin.start(self.clock())
+        for _ in self.tabs:
+            twin.socket_opened()
+        old.outbox = []  # the old twin's last words were about the old map
+        for message in ({"t": "map", "version": version, "model": model_rev}, self.hello(), twin.state()):
+            text = json.dumps(message)
+            for tab in list(self.tabs):
+                self._send(tab, text)
+
+    def model_changed(self, model_rev: int) -> None:
+        """The model beside the map was made after the map: every tab hears "model" and fetches it again."""
+        self.map = self.map | {"model": model_rev}
+        text = json.dumps({"t": "model", "model": model_rev})
+        for tab in list(self.tabs):
+            self._send(tab, text)
+
     def join(self, ws: WebSocket) -> Tab:
         """A new tab: it hears hello, the walk under way if there is one, and the state."""
         tab = Tab(ws)
         self.tabs.add(tab)
         self.twin.socket_opened()
-        for message in (self.twin.hello(), self.twin.path, self.twin.state()):
+        for message in (self.hello(), self.twin.path, self.twin.state()):
             if message is not None:
                 self._send(tab, message)
         return tab
@@ -166,10 +199,10 @@ class Hub:
         self.flush(state=True)  # every tab sees it now, not at the next tick
 
     def walkable_gz(self) -> bytes:
-        rev = self.twin.walkable_rev
-        if self._walkable is None or self._walkable[0] != rev:
-            self._walkable = (rev, gzip.compress(self.twin.walkable(), 6))
-        return self._walkable[1]
+        twin, rev = self.twin, self.twin.walkable_rev
+        if self._walkable is None or self._walkable[0] is not twin or self._walkable[1] != rev:
+            self._walkable = (twin, rev, gzip.compress(twin.walkable(), 6))
+        return self._walkable[2]
 
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
@@ -198,9 +231,18 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         access_point_at=ap,
     )
     hub = Hub(twin)
+    hub.map = {"map": ctx.map_version, "model": ctx.model_rev}
     app.state.twin_hub = hub
     ctx.startup.append(hub.start)
     ctx.shutdown.append(hub.close)
+
+    def new_map() -> None:
+        """A scan from the phone made a new map (medbot.phonescan): a new twin on it, with no restart."""
+        new = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked())
+        hub.replace(new, ctx.map_version, ctx.model_rev)
+
+    ctx.on_map.append(new_map)
+    ctx.on_model.append(lambda: hub.model_changed(ctx.model_rev))
 
     async def numbers(request: Request) -> dict:
         try:
@@ -212,7 +254,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         return data
 
     def state() -> dict:
-        return twin.state() | {"path": twin.path}
+        return hub.twin.state() | {"path": hub.twin.path}
 
     @app.get("/api/twin/state")
     async def twin_state(request: Request) -> dict:
@@ -226,7 +268,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         ctx.guard(request)
         data = await numbers(request)
         try:
-            answer = twin.goto(data.get("x"), data.get("y"), path_id(data.get("id")))
+            answer = hub.twin.goto(data.get("x"), data.get("y"), path_id(data.get("id")))
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
@@ -235,7 +277,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     @app.post("/api/twin/stop")
     async def twin_stop(request: Request) -> dict:
         ctx.guard(request)
-        answer = twin.stop()
+        answer = hub.twin.stop()
         hub.flush(state=True)
         return answer
 
@@ -245,7 +287,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         ctx.guard(request)
         data = await numbers(request)
         try:
-            answer = twin.teleport(data.get("x"), data.get("y"), data.get("yaw", 0.0))
+            answer = hub.twin.teleport(data.get("x"), data.get("y"), data.get("yaw", 0.0))
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
@@ -261,7 +303,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_walkable(request: Request) -> Response:
         """One byte for each cell, the top row first: 0 not allowed, 1 allowed, 2 allowed and in the robot's area."""
         ctx.guard(request)
-        if twin.grid is None:
+        if hub.twin.grid is None:
             raise HTTPException(404, "no map loaded: start medbot with --map")
         return Response(hub.walkable_gz(), media_type="application/octet-stream", headers={**PRIVATE, "Content-Encoding": "gzip"})
 
