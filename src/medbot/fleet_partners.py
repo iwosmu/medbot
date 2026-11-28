@@ -27,7 +27,13 @@ from .fleet_calendar import CALENDARS, date_rows
 
 MAX_PCM_BYTES = 24_000 * 2 * 12  # 12 seconds, mono 16-bit PCM.
 MAX_JPEG_BYTES = 1_000_000
-GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_MODEL = "gemini-4-neon"
+POSTURE_GUIDANCE = (
+    "Distinguish a person lying on the floor from lying face down (prone). "
+    "Describe face down, face up or on their side only when visible. "
+    "If the orientation is obscured, record it as unknown. "
+    "Posture alone cannot establish whether a person needs help. "
+)
 
 
 class PartnerError(Exception):
@@ -553,6 +559,7 @@ async def logistics_brief(
         "Summarize visible scene details and what the exercise operator reported. "
         "If a staged actor or mannequin is visible in F1, describe its visible posture "
         "and location relative to landmarks when clear. Cite F1 for what the image shows. "
+        f"{POSTURE_GUIDANCE}"
         "Attribute operator observations to their own evidence ID. Include legible entrances, "
         "supply labels and human-observed access conditions when relevant. "
         "Tie factual statements to source IDs inline and return the IDs in source_ids. "
@@ -639,6 +646,8 @@ async def simulation_report(
             "Write a handoff for the medic reviewing this fictional adult rescue drill. "
             "Quote or paraphrase what the actor explicitly asked for, using D evidence. "
             "Use the selected still, timestamped images and optional video to describe only visible staging. "
+            "Cite the specific frame or clip for posture and dialogue for an explicit request for help. "
+            f"{POSTURE_GUIDANCE}"
             "Cite at least one D and one F or V. Give this handoff a place in the medic's "
             "exercise review queue: review_now for a request for help or an unresolved concern, "
             "otherwise routine_review. The medic alone decides whether to send the simulated team. "

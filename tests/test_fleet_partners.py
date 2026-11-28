@@ -204,7 +204,7 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
 
     async def fake(service, url, headers, request):
-        assert url.endswith("gemini-4-hydrogen:generateContent")
+        assert url.endswith("gemini-4-neon:generateContent")
         assert "tools" not in request
         parts = request["contents"][0]["parts"]
         assert parts[2]["inlineData"] == {
@@ -212,6 +212,7 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
             "data": base64.b64encode(image).decode("ascii"),
         }
         instructions = request["systemInstruction"]["parts"][0]["text"]
+        assert "Posture alone cannot establish whether a person needs help" in instructions
         assert (
             "visible posture" in instructions
             and "Do not identify anyone" in instructions
@@ -247,7 +248,9 @@ async def test_handoff_rejects_invented_sources(monkeypatch, source, success):
         image_jpeg=image,
     )
     if success:
-        assert (await call)["source_ids"] == ["F1", "O1"]
+        brief = await call
+        assert brief["model"] == "gemini-4-neon"
+        assert brief["source_ids"] == ["F1", "O1"]
     else:
         with pytest.raises(partners.PartnerError, match="evidence"):
             await call

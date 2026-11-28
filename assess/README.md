@@ -240,24 +240,17 @@ export GOOGLE_GENAI_USE_VERTEXAI=true GOOGLE_CLOUD_PROJECT=<project> GOOGLE_CLOU
 
 ### The model
 
-`--model NAME`. The default is `gemini-4-hydrogen`
-(`DEFAULT_MODEL` in `providers/gemini.py`). It was checked against a live
-account on 2026-11-28:
+With `--provider gemini`, new assessments use `gemini-4-neon`. The report
+records the requested model. Use `--model NAME` to select a model for an
+individual run. From this directory, `uv run assess models --provider gemini`
+lists the models the current credential can access and their supported actions.
+Look for `models/gemini-4-neon` with `generateContent` before a live demo.
 
-- It is in the account's model list.
-- On the six comparison cases it matched 36 of 36 findings, with none
-  wrong, in 10 to 21 s per assessment (mean 14 s).
-- `gemini-3.8-flash`, tried as a faster model, was not faster: 16 to 19 s
-  on five cases (30 of 30 findings), and no answer on the sixth (a 504
-  from Google after 58.5 s).
-
-So the default stays. Six cases and one run each cannot rank models; this
-only shows that the default works and that the other one tried gave no
-reason to change. `uv run assess models --provider gemini` prints the
-models the account can use, from the live API, and says if the default is
-among them. On 2026-11-28 it printed 28 models, 26 of them with
-`generateContent`. Other models (Gemini 4 Carbon, Argon, Neon and the
-rest) were not tried.
+The November 28 comparison measured `gemini-4-hydrogen` and
+`gemini-3.8-flash`. Hydrogen matched 36 of 36 findings across six staged
+cases in 10 to 21 seconds each. Flash matched 30 of 30 across five cases in
+16 to 19 seconds each, and the sixth request timed out. Neon has no result
+in that comparison. The full results appear under **Assess** below.
 
 ### Time and errors
 
@@ -303,7 +296,7 @@ ignore it and a later release will refuse it.
 
 Seen on 2026-11-28 with a real API key (an event lab account, paid tier):
 
-- `assess models --provider gemini`: 28 models, the default among them.
+- `assess models --provider gemini`: 28 models, including the Hydrogen model used in this run.
 - `assess run` on the test clip (the CPR clip, seconds 9 to 21,
   `gemini-4-hydrogen`): an assessment in 11.1 s. Google accepted the
   answer schema; the answer needed no change by the checks (no notes).
@@ -370,7 +363,7 @@ prompt is English; a Polish transcript was not tried).
 | Find | RT-DETRv2 R50 (`PekingU/rtdetr_v2_r50vd`, revision `2824940…`) | Apache-2.0, code and weights (model card). Trained on COCO. | here, PyTorch on the Mac's GPU |
 | Assess, default | Qwen3.5 9B, 4-bit MLX build (`lmstudio-community/Qwen3.5-9B-MLX-4bit`) | Apache-2.0 (model card) | here, mlx-vlm (MIT) |
 | Assess, also tried | Gemma 4 12B, 4-bit MLX build (`lmstudio-community/gemma-4-12B-it-MLX-4bit`) | Apache-2.0 (model card) | here, `--model …` |
-| Assess, the team's choice | Gemini (`--provider gemini`, default `gemini-4-hydrogen`) | a paid service of Google, needs a credential. SDK: google-genai (Apache-2.0) | at Google; ran with an API key on 2026-11-28 |
+| Assess, the team's choice | Gemini (`--provider gemini`, default `gemini-4-neon`) | a paid service of Google, needs a credential. SDK: google-genai (Apache-2.0) | at Google. The November 28 benchmark used Hydrogen and Flash |
 | Assess, cloud | Claude (`--provider anthropic`) | a paid service, needs an API key | **not run: no key** |
 
 Licences were read from each model's Hugging Face card on 2026-11-28.
