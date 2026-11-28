@@ -18,6 +18,8 @@
 import { h } from "./dom.js";
 import { installIcons } from "./icons.js";
 import { createHeader, createReadings, createControls } from "./cerber.js";
+import { createExplore } from "./explore.js";
+import { createRecovery } from "./recovery.js";
 import { createTags } from "./tags.js";
 import { createWalk } from "./walk.js";
 import { createLinks, createLinksBar } from "./links.js";
@@ -34,6 +36,8 @@ export function createMenu(root) {
     createReadings(),
     createWalk(),
     createControls(),
+    createExplore(),
+    createRecovery(),
     createLinks(),
     createTags(),
     createIncidents(),

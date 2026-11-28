@@ -20,8 +20,10 @@ import numpy as np
 from . import params, planner, signal
 from .battery import Battery
 from .body import Pose, moved, wrap
+from .explore import ExploreSim
 from .follower import Follower
 from .grid import Grid, Mask
+from .recovery import RecoverySim
 
 log = logging.getLogger("medbot.twin")
 
@@ -74,6 +76,8 @@ class Twin:
         blocked: Callable[[], Iterable[Point]] | None = None,
         start: tuple[float, float, float] | None = None,
         access_point_at: Point | None = None,
+        people: Iterable[tuple[float, float, str]] = (),
+        on_person_found: Callable[[float, float, str, float], None] | None = None,
     ):
         """floor_map is what medbot.app.load_map returns, or None. `now` is the caller's clock, in seconds.
 
@@ -143,6 +147,12 @@ class Twin:
         self._link_armed = True  # a "link" stop is for a drop: after one, not again until the signal was good again
         self._ap = self._ap_default
         self._dbm, self._walls = signal.measure(self._walls_between, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
+        self.recovery = RecoverySim(enabled=False)
+        self.explore: ExploreSim | None = (
+            ExploreSim(self.grid.cells != 1, self.grid.res, (self.grid.origin_x, self.grid.origin_y), list(people), on_found=on_person_found)
+            if self.grid is not None
+            else None
+        )
 
     # --- the log and the access point: other packages' code, so nothing of theirs may stop the twin ---
 
@@ -358,7 +368,7 @@ class Twin:
         }  # fmt: skip
         self.outbox.append(self.path)
 
-    def goto(self, x, y, id: int | None = None) -> dict:
+    def goto(self, x, y, id: int | None = None, *, _internal: bool = False) -> dict:
         """Walk to (x, y). Answers the "path" message, or "rejected": then a walk under way goes on."""
         x, y = round(_number(x, "x"), 3), round(_number(y, "y"), 3)  # the millimetre the messages carry
         self._used = True
@@ -367,6 +377,10 @@ class Twin:
             id = self._own_ids
         if self.grid is None:
             return self._rejected("goto", id, x, y, "no_map", None)
+        if self.recovery.holds_motion():
+            return self._rejected("goto", id, x, y, "recovery", None)
+        if not _internal and self.explore is not None and self.explore.active:
+            self.explore.stop(self, "operator")
         self._find_blocked(walk=False)
         answer = self._route(x, y)
         if len(answer) == 2:
@@ -400,6 +414,13 @@ class Twin:
         `by`: what blocked it, when the log should say ("tag": a Blocked path tag with no way round).
         """
         self._used = True
+        if reason == "operator":
+            if self.explore is not None and self.explore.active:
+                self.explore.stop(self, "operator")
+            if self.recovery.holds_motion():
+                self.recovery.cut = False
+                self.recovery._to_drive(self, "operator stop")
+                self.recovery._flush(self)
         walking = self.follower is not None
         self.follower = self.goal = self.path_id = self.path = None
         self.v = self.w = 0.0
@@ -497,18 +518,20 @@ class Twin:
         """One step of simulated time."""
         dt = params.STEP_S
         self.v = self.w = 0.0
-        if self.follower is not None:
-            v, w = self.follower.command(self.pose, dt)
-            to = moved(self.pose, v, w, dt)
-            # The path's lines were checked when it was planned. This looks again, at each step.
-            if not self.may_stand(to.x, to.y):
-                self.stop("blocked")
-            else:
-                self.odometer += math.hypot(to.x - self.pose.x, to.y - self.pose.y)
-                self.pose, self.v, self.w = to, v, w
-                self.mode = "walking" if v > 0 else "turning"
-                if self.follower.done(to):
-                    self.stop("arrived")
+        if not self.recovery.step(self, dt):
+            if self.follower is not None:
+                v, w = self.follower.command(self.pose, dt)
+                to = moved(self.pose, v, w, dt)
+                # The path's lines were checked when it was planned. This looks again, at each step.
+                if not self.may_stand(to.x, to.y):
+                    self.stop("blocked")
+                else:
+                    self.odometer += math.hypot(to.x - self.pose.x, to.y - self.pose.y)
+                    self.pose, self.v, self.w = to, v, w
+                    self.mode = "walking" if v > 0 else "turning"
+                    if self.follower.done(to):
+                        self.stop("arrived")
+            self.recovery.record_step(self, dt)
         # The battery counts from the first page or command: a medbot left running with nobody at the
         # panel must not show a half-empty pack to the first one who opens it.
         if self._used:
@@ -521,7 +544,7 @@ class Twin:
         # The signal, smoothed over simulated time: behind furniture the count of walls changes every few centimetres.
         now, self._walls = signal.measure(self._walls_between, self._ap, (self.pose.x, self.pose.y))
         self._dbm += (now - self._dbm) * SMOOTHING
-        rssi = round(self._dbm)
+        rssi = -100 if self.recovery.cut else round(self._dbm)
         if rssi >= params.SIGNAL_LOW_DBM:
             self._signal_low_said = False
         elif not self._signal_low_said:  # once for each drop
@@ -534,8 +557,10 @@ class Twin:
             self._link_armed = True
         elif rssi <= params.SIGNAL_STOP_DBM and self._link_armed:
             self._link_armed = False
-            if self.follower is not None:
+            if not self.recovery.on_signal_drop(self) and self.follower is not None:
                 self.stop("link")
+        if self.explore is not None and self.explore.active:
+            self.explore.tick(self)
 
     # --- messages ---
 
@@ -545,13 +570,14 @@ class Twin:
     def state(self) -> dict:
         """A new "state" message: where the twin is now."""
         self.seq += 1
+        shown_dbm = -100.0 if self.recovery.cut else self._dbm
         return {
             "t": "state", "seq": self.seq, "ts": round(self.time, 2),
             "pose": {"x": _r(self.pose.x, 3), "y": _r(self.pose.y, 3), "yaw": _r(self.pose.yaw, 4)},
             "v": _r(self.v, 3), "w": _r(self.w, 3), "mode": self.mode,
             "goal": None if self.goal is None else {"x": round(self.goal[0], 3), "y": round(self.goal[1], 3)},
             "path_id": self.path_id, "odometer_m": round(self.odometer, 2), "scale": self.scale, "walkable_rev": self.walkable_rev,
-            "battery": self.battery.report(self.v), "signal": signal.report(self._dbm, self._walls),
+            "battery": self.battery.report(self.v), "signal": signal.report(shown_dbm, self._walls),
         }  # fmt: skip
 
     def walkable(self) -> bytes:

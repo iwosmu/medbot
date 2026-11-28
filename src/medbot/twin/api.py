@@ -11,6 +11,7 @@ import asyncio
 import gzip
 import json
 import logging
+import math
 import time
 from typing import TYPE_CHECKING, Callable
 
@@ -69,6 +70,7 @@ class Hub:
         self.map = {"map": 0, "model": 0}  # the panel's map version and model revision, in each hello (PanelContext)
         self._task: asyncio.Task | None = None
         self._walkable: tuple[Twin, int, bytes] | None = None
+        self._explore_grid: tuple[Twin, int, bytes] | None = None
 
     async def start(self) -> None:
         self.twin.start(self.clock())  # the twin's time starts when the server does
@@ -138,6 +140,7 @@ class Hub:
         self.twin = twin
         self.map = {"map": version, "model": model_rev}
         self._walkable = None
+        self._explore_grid = None
         twin.start(self.clock())
         for _ in self.tabs:
             twin.socket_opened()
@@ -204,6 +207,15 @@ class Hub:
             self._walkable = (twin, rev, gzip.compress(twin.walkable(), 6))
         return self._walkable[2]
 
+    def explore_grid_gz(self) -> bytes:
+        twin = self.twin
+        if twin.explore is None or twin.explore.mission is None:
+            return b""
+        rev = twin.explore.rev
+        if self._explore_grid is None or self._explore_grid[0] is not twin or self._explore_grid[1] != rev:
+            self._explore_grid = (twin, rev, gzip.compress(twin.explore.grid_bytes(), 6))
+        return self._explore_grid[2]
+
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
@@ -220,6 +232,17 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         world = load_map(space.closed_map)
         if (world["width"], world["height"], world["resolution"], world["origin"][:2]) != (ctx.floor_map["width"], ctx.floor_map["height"], ctx.floor_map["resolution"], ctx.floor_map["origin"][:2]):
             raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")
+    people = [] if space is None else [(p.x, p.y, p.name) for p in space.people]
+
+    def on_person_found(x: float, y: float, name: str, t_s: float) -> None:
+        store = getattr(app.state, "incidents", None)
+        if store is None:
+            return
+        for inc in store.list_incidents():
+            if inc["type"] == "casualty" and inc["status"] in ("open", "confirmed") and math.hypot(inc["x"] - x, inc["y"] - y) < 1.5:
+                return
+        store.create("casualty", round(x, 2), round(y, 2), name=f"Found: {name}", note=f"Found by simulated exploration at {t_s:.1f} s.")
+
     # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
     twin = Twin(
         world,
@@ -229,6 +252,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         blocked=lambda: ctx.blocked(),
         start=start,
         access_point_at=ap,
+        people=people,
+        on_person_found=on_person_found,
     )
     hub = Hub(twin)
     hub.map = {"map": ctx.map_version, "model": ctx.model_rev}
@@ -306,6 +331,117 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         if hub.twin.grid is None:
             raise HTTPException(404, "no map loaded: start medbot with --map")
         return Response(hub.walkable_gz(), media_type="application/octet-stream", headers={**PRIVATE, "Content-Encoding": "gzip"})
+
+    # --- simulated automated exploration (#30) on the unified space ---
+
+    async def optional_json(request: Request) -> dict:
+        raw = await request.body()
+        if not raw.strip():
+            return {}
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise HTTPException(422, "the body must be JSON") from None
+        if not isinstance(data, dict):
+            raise HTTPException(422, "the body must be a JSON object")
+        return data
+
+    @app.get("/api/twin/explore")
+    async def twin_explore(request: Request) -> dict:
+        ctx.guard(request)
+        if hub.twin.explore is None:
+            return {"active": False, "phase": "idle", "reason": "no map", "strategy": "gain", "rev": 0, "found": [], "people_total": 0, "hidden_people": [], "frontiers": [], "not_reached": [], "grid": None, "source": "sim"}
+        return hub.twin.explore.snapshot()
+
+    @app.get("/api/twin/explore/grid")
+    async def twin_explore_grid(request: Request) -> Response:
+        ctx.guard(request)
+        if hub.twin.explore is None or hub.twin.explore.mission is None:
+            raise HTTPException(404, "no exploration grid yet")
+        return Response(hub.explore_grid_gz(), media_type="application/octet-stream", headers={**PRIVATE, "Content-Encoding": "gzip"})
+
+    @app.get("/api/twin/explore/report")
+    async def twin_explore_report(request: Request) -> dict:
+        ctx.guard(request)
+        if hub.twin.explore is None or hub.twin.explore.mission is None:
+            raise HTTPException(404, "no exploration run yet")
+        return hub.twin.explore.report()
+
+    @app.post("/api/twin/explore/start")
+    async def twin_explore_start(request: Request) -> dict:
+        ctx.guard(request)
+        if hub.twin.explore is None:
+            raise HTTPException(409, "no map loaded: start medbot with --map")
+        data = await optional_json(request)
+        try:
+            snap = hub.twin.explore.start(
+                hub.twin,
+                strategy=data.get("strategy", "gain"),
+                budget_s=data.get("budget_s", 300.0),
+                return_when_found=data.get("return_when_found", True),
+                sensor_range=data.get("sensor_range", 4.0),
+                detect_range=data.get("detect_range", 3.0),
+            )
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        hub.flush(state=True)
+        return snap
+
+    @app.post("/api/twin/explore/stop")
+    async def twin_explore_stop(request: Request) -> dict:
+        ctx.guard(request)
+        if hub.twin.explore is None:
+            return {"active": False, "phase": "idle", "source": "sim"}
+        snap = hub.twin.explore.stop(hub.twin, "operator")
+        hub.twin.stop("operator")
+        hub.flush(state=True)
+        return snap
+
+    @app.post("/api/twin/explore/reset")
+    async def twin_explore_reset(request: Request) -> dict:
+        ctx.guard(request)
+        if hub.twin.explore is None:
+            return {"active": False, "phase": "idle", "source": "sim"}
+        hub.twin.stop("operator")
+        snap = hub.twin.explore.reset(hub.twin)
+        hub.flush(state=True)
+        return snap
+
+    # --- simulated link-loss & walk-back in legs (#11) ---
+
+    @app.get("/api/twin/recovery")
+    async def twin_recovery(request: Request) -> dict:
+        ctx.guard(request)
+        return hub.twin.recovery.snapshot()
+
+    @app.post("/api/twin/recovery/config")
+    async def twin_recovery_config(request: Request) -> dict:
+        ctx.guard(request)
+        data = await optional_json(request)
+        snap = hub.twin.recovery.configure(hub.twin, walk_back=data.get("walk_back"), cut=data.get("cut"))
+        hub.flush(state=True)
+        return snap
+
+    @app.post("/api/twin/recovery/resume")
+    async def twin_recovery_resume(request: Request) -> dict:
+        ctx.guard(request)
+        try:
+            snap = hub.twin.recovery.resume(hub.twin)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+        hub.flush(state=True)
+        return snap
+
+    @app.post("/api/twin/recovery/probe")
+    async def twin_recovery_probe(request: Request) -> dict:
+        ctx.guard(request)
+        data = await numbers(request)
+        try:
+            snap = hub.twin.recovery.probe(hub.twin, data.get("vx", 0.0), data.get("vy", 0.0), data.get("seconds", 3.0))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        hub.flush(state=True)
+        return snap
 
     @app.websocket("/ws/twin")
     async def twin_socket(ws: WebSocket) -> None:

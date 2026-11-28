@@ -155,6 +155,8 @@ function real() {
         if (state.path) set("path", null);
         pullSoon();
       } else if (m.t === "state") set("twin", m);
+      else if (m.t === "explore") { const { t, ...explore } = m; set("explore", explore); pullSoon(); }
+      else if (m.t === "recovery") { const { t, ...recovery } = m; set("recovery", recovery); pullSoon(); }
       else if (m.t === "path") { set("path", m); pullSoon(); }
       else if (m.t === "rejected") { emit("rejected", m); pullSoon(); }
       else if (m.t === "map") { mapSaid(m.version, m.model); pullSoon(); }
@@ -239,6 +241,8 @@ function real() {
         load("cloud", "/api/map/cloud", (j) => j.cloud),
         load("types", "/api/incident-types", (j) => j),
         load("wifi", "/api/wifi", (j) => j.wifi),
+        ask("GET", "/api/twin/explore").then((j) => set("explore", j), () => {}),
+        ask("GET", "/api/twin/recovery").then((j) => set("recovery", j), () => {}),
         loadIncidents(),
         pullEvents(),
       ]);
@@ -288,6 +292,36 @@ function real() {
     stop: () => tell({ t: "stop" }),
     teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
     setScale: (value) => tell({ t: "scale", value }),
+    async startExplore(opts = {}) {
+      const answer = await change("start exploration", "POST", "/api/twin/explore/start", opts);
+      if (answer) set("explore", answer);
+      return answer;
+    },
+    async stopExplore() {
+      const answer = await change("stop exploration", "POST", "/api/twin/explore/stop", {});
+      if (answer) set("explore", answer);
+      return answer;
+    },
+    async resetExplore() {
+      const answer = await change("reset exploration", "POST", "/api/twin/explore/reset", {});
+      if (answer) set("explore", answer);
+      return answer;
+    },
+    async setRecovery(opts = {}) {
+      const answer = await change("update link-loss simulation", "POST", "/api/twin/recovery/config", opts);
+      if (answer) set("recovery", answer);
+      return answer;
+    },
+    async resumeRecovery() {
+      const answer = await change("stay here", "POST", "/api/twin/recovery/resume", {});
+      if (answer) set("recovery", answer);
+      return answer;
+    },
+    async probeRecovery(vx, vy, seconds = 3) {
+      const answer = await change("look for connection", "POST", "/api/twin/recovery/probe", { vx, vy, seconds });
+      if (answer) set("recovery", answer);
+      return answer;
+    },
     async createIncident({ type, x, y, name }) {
       const incident = await change("add the tag", "POST", "/api/incidents", name ? { type, x, y, name } : { type, x, y });
       if (incident) putIncident(incident);
@@ -564,6 +598,12 @@ function mock() {
     async stopWalk() {},
     async forgetWalk() {},
     async placeRobotFromPhone() { say("The mock has no real robot.", "warn"); return false; },
+    async startExplore() { say("Exploration needs the medbot server.", "warn"); return null; },
+    async stopExplore() { return null; },
+    async resetExplore() { return null; },
+    async setRecovery() { say("Link-loss simulation needs the medbot server.", "warn"); return null; },
+    async resumeRecovery() { return null; },
+    async probeRecovery() { return null; },
     async createIncident({ type, x, y, name }) {
       // Only one access point: a second one moves the first.
       const first = type === "access_point" && state.incidents.find((i) => i.type === type);
@@ -601,6 +641,12 @@ export function goto(x, y) { backend.goto(x, y); }
 export function stop() { backend.stop(); }
 export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
 export function setScale(v) { backend.setScale(v); }
+export async function startExplore(opts) { return backend.startExplore(opts); }
+export async function stopExplore() { return backend.stopExplore(); }
+export async function resetExplore() { return backend.resetExplore(); }
+export async function setRecovery(opts) { return backend.setRecovery(opts); }
+export async function resumeRecovery() { return backend.resumeRecovery(); }
+export async function probeRecovery(vx, vy, seconds) { return backend.probeRecovery(vx, vy, seconds); }
 
 // The real robot (medbot --robot-odom): where it stands on the map, now. Each resolves to true,
 // or to false after a `say` with the server's reason. Nothing goes to the robot itself.

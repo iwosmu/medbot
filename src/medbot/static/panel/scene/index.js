@@ -25,6 +25,7 @@ import { createMesh } from "./mesh.js";
 import { createModel, CUT_M } from "./model.js";
 import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
+import { createExploreOverlay } from "./explore.js";
 import { createPins } from "./pins.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
@@ -82,6 +83,7 @@ export function createScene(container) {
   const marks = createMarks();
   let frame = 0, last = 0, disposed = false;
   const requestRender = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
+  const exploreOverlay = createExploreOverlay(requestRender);
   const rig = createRig(canvas, { onChange: requestRender, onRest: requestRender });
   const placeLabels = () => labels.render(scene, rig.camera);
 
@@ -105,7 +107,7 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, pins.object);
+  scene.add(floor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, pins.object);
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -556,20 +558,32 @@ export function createScene(container) {
   // --- what the scene listens to -------------------------------------------------------------
   // With the real robot the path is the real walk's plan; the twin's is not shown.
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
+  const showSimOverlays = () => {
+    const r = isReal();
+    exploreOverlay.setExplore(state.explore, { visible: state.layers.explore !== false, showHiddenPeople: !!state.layers.hiddenPeople, real: r });
+    exploreOverlay.setRecovery(state.recovery, { real: r });
+    requestRender();
+  };
   const off = [
     on("map", loadMap),
     on("map", loadMesh),
     on("map", loadModel),
+    on("map", showSimOverlays),
     on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
     on("cloud", loadCloud),
     on("twin", onTwin),
+    on("explore", showSimOverlays),
+    on("recovery", showSimOverlays),
     on("odom", onOdom),
+    on("odom", showSimOverlays),
     on("walk", onWalk),
+    on("walk", showSimOverlays),
     on("placing", () => { hover = null; canvas.style.cursor = state.placing ? "crosshair" : "default"; requestRender(); }),
     on("online", requestRender),
     on("path", showPath),
     on("layers", () => {
       floor.setTint(state.layers.walkable);
+      showSimOverlays();
       showPath(); // the cloud's layers are read at each picture; the labels layer is the menu's and panel.css's
     }),
     on("fly-to", ({ x, y }) => rig.flyTo(x, y)),
@@ -583,6 +597,7 @@ export function createScene(container) {
   if (state.cloud) loadCloud();
   if (state.twin) onTwin(state.twin);
   if (state.odom) onOdom(state.odom);
+  showSimOverlays();
   showPath();
 
   return {
@@ -615,6 +630,7 @@ export function createScene(container) {
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
       rig.dispose();
+      exploreOverlay.dispose();
       cloud.dispose();
       mesh.dispose();
       model.dispose();

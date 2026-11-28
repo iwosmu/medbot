@@ -27,8 +27,10 @@ export const state = {
   events: [],         // the mission log, oldest first
   wifi: null,         // /api/wifi's "wifi"
   selected: null,     // an incident id
-  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true },
+  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true, explore: true, hiddenPeople: false },
   online: false,      // /ws/twin is open
+  explore: null,      // /api/twin/explore & WS "explore" messages (simulated exploration #30)
+  recovery: null,     // /api/twin/recovery & WS "recovery" messages (simulated link-loss walk-back #11)
   odom: null,         // /api/pose's "robot": the real robot's own odometry (medbot --robot-odom), null without it. See odom.js
   placing: null,      // "The robot is here" under way: {at: null} until the first click, then {at: {x, y}}
   walk: null,         // /api/walk's "walk" (src/medbot/nav/walk.py), then /ws/walk's messages; null from a medbot without real walks
