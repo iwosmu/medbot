@@ -136,7 +136,8 @@ ODOM_JUMP_M = 0.2  # ASSUMED: two readings further apart than this, plus 1 m/s o
 ODOM_JUMP_RAD = 0.5  # ASSUMED: the same for the yaw, plus 2 rad/s of the time between them
 ODOM_LIE_M = 0.15  # ASSUMED: the body this much lower than where the record began: the robot lies down
 ODOM_AHEAD_M = 0.25  # the walk back by odometry steers to the point of the path this far back
-ODOM_REACH_M = 0.05  # a point of the path is reached this near; the start of the record too
+ODOM_REACH_M = 0.05  # a point of the path is reached this near
+ODOM_END_M = 0.02  # the start of the record is reached this near (or when the robot is past it)
 ODOM_REACH_RAD = 0.3  # and with the heading of that point this near (a turn on the spot is a point too)
 ODOM_TURN_FIRST = 0.5  # rad: off the path's heading by more than this, the robot turns before it walks
 ODOM_TURN_GAIN = 1.5  # rad/s of turn per rad off the path's heading
@@ -509,7 +510,7 @@ class Watchdog:
             return
         now = self.clock()
         if self.odom_at is None or now - self.odom_at > 1.0:
-            log("the odometry is heard (%s)" % (sender,))
+            log("the odometry is heard, from %s" % (sender[0],))
             if self.odom_at is not None:
                 self._void_path("the odometry was silent for %.1f s" % (now - self.odom_at))
         elif self.odom_seq is not None and (self.odom_seq - seq) & 0xFFFFFFFF < 16:
@@ -621,7 +622,7 @@ class Watchdog:
             sx, sy = tx - fx, ty - fy
             seg = math.hypot(sx, sy)
             last = len(p) == 2  # the start of the record: never past it, heading or not
-            near = math.hypot(tx - x, ty - y) <= ODOM_REACH_M and (last or abs(wrap(tyaw - yaw)) <= ODOM_REACH_RAD)
+            near = math.hypot(tx - x, ty - y) <= (ODOM_END_M if last else ODOM_REACH_M) and (last or abs(wrap(tyaw - yaw)) <= ODOM_REACH_RAD)
             past = seg > 1e-6 and ((x - fx) * sx + (y - fy) * sy) / seg >= seg and (last or abs(wrap(tyaw - yaw)) <= ODOM_REACH_RAD)
             if not (near or past):
                 return
@@ -670,8 +671,12 @@ class Watchdog:
             d = math.hypot(x - lx, y - ly)
             self.leg_walked += d
             if self.odom_asked >= 0.05 and now > lt:
+                # Below 0.9 the robot is still getting going (it follows a command with a lag), or it
+                # walks slower than asked, which needs no correction: only a robot that does at least
+                # what it was asked counts. So the first second of the first leg can be faster than
+                # back_mps by the robot's gain, until it is measured.
                 ratio = d / (self.odom_asked * (now - lt))
-                if 0.3 < ratio < 3.0:
+                if 0.9 <= ratio <= 3.0:
                     self.odom_gain = ratio if self.odom_gain is None else 0.8 * self.odom_gain + 0.2 * ratio
         self._path_reached(x, y, yaw)
         self.odom_last = (x, y, now)
@@ -954,7 +959,7 @@ class Watchdog:
     def _gain_words(self):
         if self.odom_gain is None:
             return ""
-        return "; %.2f m of ground per m/s asked" % self.odom_gain
+        return "; it walked %.2f times what it was asked" % self.odom_gain
 
     def _model(self, now, command):
         """The robot's speed as the record sees it: it follows the command with ramp_s (from
