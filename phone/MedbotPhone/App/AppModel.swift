@@ -344,6 +344,12 @@ final class AppModel {
 
   func toggleScan() {
     guard isStreaming else { return }
+    if !scan.isOn, scan.isFull {
+      // "Start a new scan here": the full scan is kept and the new one goes on
+      // from it, in the same place; Send joins them into one map.
+      streamer.scan.startNew(continuing: true)
+      log("scan full: a new scan goes on from it")
+    }
     streamer.scan.setOn(!scan.isOn)
     scan = streamer.scan.status
     if !scan.isOn {
@@ -463,8 +469,34 @@ final class AppModel {
   /// The laptop makes the map and says its size. The scan stays here, and
   /// can be sent again, as often as needed. nil: the scan in hand.
   func sendScan(_ id: UUID? = nil) {
-    sendScans([id ?? scan.id])
+    sendScans(chain(of: id ?? scan.id))
   }
+
+  /// The scan and the full scans it goes on from, the oldest first: one map
+  /// of the whole floor. Only scans of one saved place (one frame) are joined.
+  func chain(of id: UUID) -> [UUID] {
+    var ids = [id]
+    let first: (follows: UUID?, place: UUID?)? =
+      id == scan.id ? (scan.follows, scan.place) : savedScans.first { $0.id == id }.map { ($0.follows, $0.place) }
+    guard let place = first?.place else { return ids }
+    var follows = first?.follows
+    while let before = follows, !ids.contains(before), let info = savedScans.first(where: { $0.id == before }), info.place == place {
+      ids.insert(before, at: 0)
+      follows = info.follows
+    }
+    return ids
+  }
+
+  /// How full the scan in hand is, for the banner and the haptic.
+  enum ScanFill: Equatable { case room, nearly, full }
+
+  var scanFill: ScanFill {
+    if scan.isFull { return .full }
+    return scan.points > PointCloud.maxPoints * 85 / 100 ? .nearly : .room
+  }
+
+  static let fullWords = "This scan is full. Press Stop scan, then Start a new scan here: the two are joined."
+  static let nearlyWords = "This scan is 85 % full. When it is full, press Stop scan, then Start a new scan here: the two are joined."
 
   /// Several saved scans of one saved place, joined into one PLY on the way:
   /// one map of all of them (ScanDisk.upload refuses scans in different frames).
@@ -810,12 +842,14 @@ final class AppModel {
     case send(can: Bool)
     case sending
     case scanMore
+    /// The scan is full: a new one goes on from it.
+    case continueScan
 
     var step: Step {
       switch self {
       case .cannotTrack, .typeAddress, .finding, .start: .connect
       case .lookingForPlace, .savePlace, .savingPlace: .place
-      case .startScan, .stopScan: .scan
+      case .startScan, .stopScan, .continueScan: .scan
       case .send, .sending, .scanMore: .send
       }
     }
@@ -827,6 +861,7 @@ final class AppModel {
     if scan.isOn { return .stopScan }
     if scanSend?.busy == true { return .sending }
     if scan.points > 0 {
+      if scan.isFull { return .continueScan }
       if scanSend?.kind == .done, scanSend?.scan == scan.id { return .scanMore }
       return .send(can: canSendScans && headline.hearing == .heard)
     }
@@ -846,7 +881,7 @@ final class AppModel {
     case .savePlace(true): savePlace()
     case .startScan, .stopScan: toggleScan()
     case .send(true): sendScan()
-    case .scanMore: toggleScan()
+    case .scanMore, .continueScan: toggleScan()
     default: break
     }
   }
@@ -886,6 +921,7 @@ final class AppModel {
     case .send: return (.good, "Scan stopped and saved on this phone. Press Send to make the map on the laptop.")
     case .sending: return (.working, scanSend?.words ?? "Sending…")
     case .scanMore: return (.good, scanSend?.words ?? "Map made.")
+    case .continueScan: return (.problem, Self.fullWords)
     default: return (.good, headline.words)
     }
   }
@@ -926,10 +962,10 @@ final class AppModel {
     if snapshot.speed > Self.fastWalk { words.append("Walk slower: half your normal pace.") }
     if snapshot.turn > Self.fastTurn { words.append("Turn slower: the map smears when you swing the phone.") }
     if let light = snapshot.light, light < Self.darkLight { words.append("Too dark: switch the lights on.") }
-    if scan.isFull {
-      words.append("The scan is full. Press Stop scan and Send; then Clear scan for the next part.")
-    } else if scan.points > PointCloud.maxPoints * 85 / 100 {
-      words.append("The scan is nearly full. Finish this part soon: Stop scan, Send, then Clear scan.")
+    switch scanFill {
+    case .full: words.insert(Self.fullWords, at: 0)  // the most urgent: nothing more is added
+    case .nearly: words.append(Self.nearlyWords)
+    case .room: break
     }
     return words
   }

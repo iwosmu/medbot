@@ -58,11 +58,47 @@ The app shows this card before a scan starts (`ScanTips` in
 5. Glass and mirrors fool the depth sensor: walk past them, do not scan into them.
 6. Lights on. Aim at walls with things on them, not at blank walls.
 7. Watch the map on the right: fill the grey gaps before you leave a room.
-8. One scan holds a floor of about 800 m² (6 M points); the app warns before it is full.
+8. One scan holds a floor of about 4,000 m²; when it is full, Start a new scan here: Send joins them.
 
-Why 800 m²: the first real floor scan (2026-11-28) gave 1.69 M points for
-about 226 m² of floor in 2 minutes, so 6 M points is about 800 m². The
-app warns at 85 % and stops adding at 100 %.
+**What one scan holds.** One point in each 4 cm cube, at most 8 M points
+(about 96 MB): a floor of about 4,000 m², or about 3,000 m² when it is all
+narrow corridors with high walls. Measured: the second floor scan of
+2026-11-28 reached the old cap (6 M points in 2 cm cubes) at 872 m²; thinned
+to 4 cm cubes it keeps 29 % of its points (1.74 M), so 8 M points hold
+about 872 × 8 / 1.74 ≈ 4,000 m². A generated corridor ring 2 m wide with
+2.6 m walls filled 8 M points at 3,061 m². Until 2026-11-28 the app kept a
+point in each 2 cm cube and stopped at 6 M points, about 800 m²: the
+whole-floor walk ran full after 448 s and lost its end.
+
+**When a scan is full** a red bar across the whole screen says "This scan
+is full. Press Stop scan, then Start a new scan here: the two are joined",
+and the phone gives an error haptic. At 85 % an amber bar and a warning
+haptic say it first. After Stop scan the big button is **Start a new scan
+here**: the full scan stays saved, and the new one goes on from it in the
+same saved place (it keeps the full one's id, `follows`). **Send** then
+sends the new scan and every full scan before it as one map (up to 300 MB:
+three full scans).
+
+**4 cm cubes give the same map and model** (2026-11-28, the two real floor
+scans thinned from 2 cm to 4 cm, `scan-to-map.py` with `--yaw` fixed, then
+`scan-to-model.py`):
+
+| | 2 cm (old) | 4 cm (now) |
+|---|---|---|
+| 2206 scan, points | 6,000,000 | 1,742,802 |
+| map: wall cells | 17,321 | 14,044 (99.0 % of the 2 cm wall cells have one within 5 cm) |
+| map: free floor | 569 m² | 614 m² (97 % of the 2 cm free cells are free) |
+| model: walls | 137, 164 m | 139, 173 m |
+| model: floor | 734 m² | 775 m² |
+| scan-to-model memory | 1.18 GB | 0.71 GB |
+| 2146 scan, model walls | 50, 63 m | 49, 65 m |
+
+A floor is one layer of points: a 5 cm cell holds about 6 of them at 2 cm
+and 1.5 at 4 cm. So `scan-to-map.py` reads the cube from the scan's header
+("at most one in each 0.04 m cube") and lets a floor cell count with 1 point
+in cubes over 2 cm; a wall cell (the 0.2 to 0.5 m slice, several layers)
+still needs 3. Without that, the 4 cm floor would lose 43 % of its free
+cells. Older scans (2 cm) are read as before.
 
 Why tip 3 tilts up: the clean 3D model needs the walls seen to 2 m or more,
 or the walls come out low. Section 7, "How to scan so the model comes out
@@ -1068,13 +1104,17 @@ reaches 91 m²). Not checked against the building.
   listener, map included, over loopback: 72 MB in 2.5 s, 144 MB in 5.9 s. Over
   wifi at the 13 Mbit/s seen on 2026-11-28: about 45 s for 72 MB. medbot's
   limits (300 MB, 15 min for the upload, 20 s with no data, 300 s for the
-  map) leave room for both. On the phone, 6 M points take about 320 MB of
-  memory (measured with the app's `PointCloud` and `Coverage` on the Mac).
-- **One scan holds about 6 M points.** Past that the app adds nothing and
-  says so; it warns at 85 %. A bigger floor: Stop scan, Clear scan, and scan
-  the rest in the same saved place. Under Saved scans, **Send the N scans of
-  one place as one map** joins them on the way into one PLY (one header, then
-  each scan's points) and medbot makes one map. The app refuses to join scans
+  map) leave room for both. On the phone, 6 M points took about 320 MB of
+  memory and 8 M points (the cap since 2026-11-28) take 473 MB at peak,
+  0.04 µs for each point offered (measured with the app's `PointCloud` and
+  `Coverage` on the Mac).
+- **One scan holds 8 M points, a floor of about 4,000 m²** (section 1, "What
+  one scan holds"). Past that the app adds nothing, and a red bar and a
+  haptic say so; at 85 % an amber bar. A bigger floor: Stop scan, then
+  **Start a new scan here**; Send joins the full scans and the new one. Under
+  Saved scans, **Send the N scans of one place as one map** also joins them
+  on the way into one PLY (one header, then each scan's points) and medbot
+  makes one map. The app refuses to join scans
   of different saved places, or a scan not in a saved place: their frames
   differ. Up to 300 MB together (medbot's limit), about 25 M points.
 - **How well joined scans line up is not measured.** Each scan's session

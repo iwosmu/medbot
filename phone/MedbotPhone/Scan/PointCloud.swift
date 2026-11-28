@@ -3,11 +3,15 @@ import Foundation
 /// Points in one world frame, thinned so that each small cube of space holds
 /// at most one. Foundation only, so the laptop can compile and test it.
 nonisolated struct PointCloud: Sendable {
-  /// The cube's edge in metres. scripts/scan-to-map.py wants 3 or more points
-  /// in a 5 cm cell; 2 cm cubes give a flat floor about 6.
-  static let voxel: Float = 0.02
-  /// About 72 MB of points. Past this nothing is added.
-  static let maxPoints = 6_000_000
+  /// The cube's edge in metres. The map and the model use 5 cm cells, so 2 cm
+  /// cubes (until 2026-11-28) were finer than needed: one scan held only about
+  /// 800 m² of floor. 4 cm cubes keep 29 % of the points (measured on the two
+  /// real floor scans of 2026-11-28) and give the same map and model;
+  /// scripts/scan-to-map.py reads the cube from the PLY header and lets a floor
+  /// cell count with 1 point (see floor_points there).
+  static let voxel: Float = 0.04
+  /// About 96 MB of points, a floor of about 4,000 m². Past this nothing is added.
+  static let maxPoints = 8_000_000
 
   /// x, y, z, x, y, z, ... in metres.
   private(set) var xyz: [Float] = []

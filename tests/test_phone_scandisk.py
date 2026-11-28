@@ -166,3 +166,13 @@ def test_when_no_route_answers_the_scan_is_unreachable_and_says_each_why(sample,
     points, said, snap = _send(sample, tmp_path, "100000", f"only-dead:{_closed_port()}")
     assert said.splitlines()[-1] == "unreachable the wifi (127.0.0.1): Connection refused"
     assert list((tmp_path / "data" / "scans").glob("*.ply")) == []
+
+
+def test_a_scan_that_goes_on_from_a_full_one_says_so_on_the_disk(sample, tmp_path):
+    out = subprocess.run([str(sample), "follows", str(tmp_path)], check=True, capture_output=True, text=True).stdout.splitlines()
+    assert out[:2] == [
+        "scan 11111111-2222-4333-8444-555555555555 follows 6BA7B810-9DAD-11D1-80B4-00C04FD430C8",
+        "scan 6BA7B810-9DAD-11D1-80B4-00C04FD430C8 follows nothing",
+    ]
+    # 4 cm cubes, 8 M points: about 4,000 m² of floor in one scan (docs/mapping.md).
+    assert out[2] == "voxel 0.04 max 8000000"

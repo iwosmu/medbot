@@ -9,6 +9,7 @@ import Synchronization
 //   scan-sample disk <folder>
 //   scan-sample send <folder> <points.f32> <session> <port> [<chunk points> [split | dead:<port> | only-dead:<port>]]
 //   scan-sample routes <folder>
+//   scan-sample follows <folder>
 
 let args = CommandLine.arguments
 let folder = URL(fileURLWithPath: args[2])
@@ -128,6 +129,19 @@ case "send":
   case .unreachable(let why): say("unreachable \(why)")
   case .unreadable(let why): say("unreadable \(why)")
   }
+
+case "follows":
+  // A scan that goes on from a full one keeps that one's id on the disk (Send joins them).
+  var second = info
+  second.id = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
+  second.follows = id
+  try await disk.write(ScanPiece(info: info, from: 0, xyz: [0, 0, 0]))
+  try await disk.write(ScanPiece(info: second, from: 0, xyz: [1, 1, 1]))
+  let saved = await disk.list()
+  for one in saved.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+    say("scan \(one.id.uuidString) follows \(one.follows?.uuidString ?? "nothing")")
+  }
+  say("voxel \(PointCloud.voxel) max \(PointCloud.maxPoints)")
 
 case "routes":
   // The choosing of the scan's way to the laptop (Routes.swift).

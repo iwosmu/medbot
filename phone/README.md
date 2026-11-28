@@ -181,8 +181,13 @@ the saved place's id. No colour.
 
 How the points are chosen: every 0.15 s one depth picture, every second
 pixel each way, high confidence only, nearer than 4 m, and only while
-tracking is normal. At most one point is kept in each 2 cm cube, and at most
-6 million points (about 72 MB); then the scan is full (a warning at 85 %).
+tracking is normal. At most one point is kept in each 4 cm cube, and at most
+8 million points (about 96 MB, a floor of about 4,000 m²); then the scan is
+full: a red bar across the screen and an error haptic, an amber bar and a
+warning haptic at 85 %. **Start a new scan here** then goes on in a new scan
+that keeps the full one's id (`follows` in its facts); Send sends them as
+one map. Until 2026-11-28: 2 cm cubes and 6 M points, about 800 m², which a
+whole-floor walk filled in 448 s (docs/mapping.md, "What one scan holds").
 
 **Saved scans.** Every 5 s, and at every stop, the scan's new points are
 appended to `Documents/Scans/<id>.xyz` (raw little-endian floats) and its
@@ -742,8 +747,8 @@ robot.
   (or the phone's hotspot serves the cable).
 - **Landscape only.** The mount, the pose's `mount` and the camera picture
   assume landscape right; the screen is not laid out for portrait.
-- **One scan holds 6 M points** (about 72 MB on disk, about 320 MB of memory
-  while scanning). Several scans of one saved place can be sent as one map
+- **One scan holds 8 M points** (about 96 MB on disk, 473 MB of memory at
+  peak while scanning, measured on the Mac), a floor of about 4,000 m². Several scans of one saved place can be sent as one map
   (Saved scans); how well their frames line up on a real floor is not
   measured (docs/mapping.md, Limits). The scan port has no
   field on the screen: it is the pose port + 1 unless `-scanPort` says another.
