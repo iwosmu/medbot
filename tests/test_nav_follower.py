@@ -289,7 +289,11 @@ async def test_the_deadman_covers_the_follower():
         while r.driver.moving:
             await asyncio.sleep(0.01)
         assert 0.25 < time.monotonic() - hung < 0.5
-        assert velocities(r.runner.received)[-3:] == [(VX, 0.0), (VY, 0.0), (YAW, 0.0)]
+        stop = [(VX, 0.0), (VY, 0.0), (YAW, 0.0)]
+        on_the_way = time.monotonic() + 0.2  # the stop's last datagrams may not have reached the stand-in yet
+        while velocities(r.runner.received)[-3:] != stop and time.monotonic() < on_the_way:
+            await asyncio.sleep(0.01)
+        assert velocities(r.runner.received)[-3:] == stop
         result = f.step()  # the follower wakes up: its goal is gone, nothing is sent
         assert result.outcome is Outcome.CANCELLED and "dead-man" in result.reason
         assert velocities(await settle(r)) == []
