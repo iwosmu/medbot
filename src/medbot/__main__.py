@@ -18,6 +18,7 @@ from .nav.odom import RobotOdom
 from .nav.phone import PhoneMount
 from .panel.mesh import load_mesh
 from .phonepose import PhonePose, listen
+from . import phonescan
 
 
 def main() -> None:
@@ -42,7 +43,10 @@ def main() -> None:
     p.add_argument("--robot-odom-scale", type=float, default=1.0, metavar="K", help="multiply the odometry's x and y by this (default 1.0: the scale is not measured yet)")
     p.add_argument("--phone-mount", default="0,0,0", metavar="FWD,LEFT,DEG", help='where the phone sits on the robot, for "From the phone": metres forward and left of the robot\'s centre, and its look in degrees (default 0,0,0)')
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
+    p.add_argument("--phone-scan", metavar="[HOST:]PORT", help="listen on this TCP port for a scan from the phone app (Send scan to laptop), make it into a map in maps/ and show it on the page, e.g. 47801; needs --phone-pose (see docs/mapping.md)")
     a = p.parse_args()
+    if a.phone_scan and not a.phone_pose:
+        p.error("--phone-scan needs --phone-pose: medbot takes a scan only from a phone that sends its pose")
     if a.map:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
@@ -55,6 +59,14 @@ def main() -> None:
     if a.phone_pose:
         try:
             phone = PhonePose(listen(a.phone_pose))  # a taken port stops medbot here
+        except ValueError as e:
+            p.error(str(e))
+    scan = None
+    if a.phone_scan:
+        if not phonescan.SCRIPT.is_file():
+            p.error(f"--phone-scan: {phonescan.SCRIPT} is not there; run medbot from the repository")
+        try:
+            scan = phonescan.PhoneScan(phonescan.listen(a.phone_scan), phone, a.data_dir.expanduser() / "scans", Path("maps").resolve())
         except ValueError as e:
             p.error(str(e))
 
@@ -78,14 +90,17 @@ def main() -> None:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot)
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
+    phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     if a.map:
         print(f"medbot: map {m['name']}, {m['width']} x {m['height']} cells of {m['resolution']} m", flush=True)
     if phone:
-        print(f"medbot: listening for the phone's pose on UDP {phone.address}" + ("" if a.map else " (give --map to see it on the page)"), flush=True)
+        print(f"medbot: listening for the phone's pose on UDP {phone.address}" + ("" if a.map or a.phone_scan else " (give --map to see it on the page)"), flush=True)
     if robot:
         print(f"medbot: reading the robot's odometry from {robot.kind}" + (f", scale {robot.scale}" if robot.scale != 1 else ""), flush=True)
+    if scan:
+        print(f"medbot: listening for scans from the phone on TCP {scan.address}; scans go to {scan.scans_dir}, maps to {scan.maps_dir}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)
 
 
