@@ -134,6 +134,11 @@ Cerber on 2026-11-26.
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
+- **The medic fleet (`--fleet`, PR #38), off by default.** With `--fleet` a medic signs in with a
+  password and a Vonage SMS code, and verifies each robot with a second code before driving it;
+  a fleet workspace at `/` adds two simulated robots, Gemini, Gradium, Tavily and an event spool.
+  A stop never waits for the sign-in. Without `--fleet` nothing of this is on, and the drive page
+  is at `/` as before. See [docs/FLEET_SETUP.md](docs/FLEET_SETUP.md).
 
 The protocol notes are in `src/medbot/lite3.py`.
 

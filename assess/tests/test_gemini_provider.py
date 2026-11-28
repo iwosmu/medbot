@@ -115,7 +115,7 @@ def test_an_api_key_makes_a_developer_api_client_with_the_timeout_in_ms_and_no_r
     assert "project" not in client.made_with
     options = client.made_with["http_options"]
     assert options.timeout == 12500 and options.retry_options.attempts == 1
-    assert provider.provider == "gemini" and provider.model == gemini.DEFAULT_MODEL and provider.licence is None
+    assert provider.provider == "gemini" and provider.model == "gemini-4-neon" and provider.licence is None
 
 
 def test_the_vertex_switch_wins_over_a_key_and_uses_project_and_location(env):

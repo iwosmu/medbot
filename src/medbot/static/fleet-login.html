@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>Medic sign in · MedBot</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/fleet-login.css">
+  <script defer src="/static/fleet-login.js"></script>
+</head>
+<body class="fleet-login">
+  <div class="login-brand"><span class="login-mark" aria-hidden="true"></span>MedBot<span class="login-product">Fleet console</span></div>
+  <main class="login-main">
+    <section class="login-card" aria-labelledby="login-title">
+      <nav class="login-progress" aria-label="Sign-in progress">
+        <span id="step-password" aria-current="step">Password</span>
+        <span id="step-code">Verification</span>
+      </nav>
+      <h1 id="login-title">Medic sign in</h1>
+      <p id="login-hint">Sign in with your enrolled medic account.</p>
+      <form id="password-form" method="post">
+        <fieldset disabled>
+          <label for="username">Username</label>
+          <input id="username" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="128" required>
+          <label for="password">Password</label>
+          <input id="password" type="password" name="password" autocomplete="current-password" maxlength="512" required>
+          <button type="submit">Continue</button>
+        </fieldset>
+      </form>
+      <form id="code-form" method="post" hidden>
+        <fieldset disabled>
+          <label for="code">Six-digit code</label>
+          <input id="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" spellcheck="false" required>
+          <button type="submit">Verify and sign in</button>
+        </fieldset>
+      </form>
+      <p class="login-state" id="login-state" role="status" aria-live="polite"></p>
+      <noscript>Enable JavaScript to sign in to the fleet console.</noscript>
+    </section>
+  </main>
+</body>
+</html>

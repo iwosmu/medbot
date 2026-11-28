@@ -97,6 +97,18 @@ nonisolated final class ScanCollector: Sendable {
     }
   }
 
+  /// "Go on from the saved scans of this place": what they saw is added to
+  /// the scan in hand's coverage, and the scan goes on from the newest of
+  /// them (Send joins them). false when the scan in hand changed meanwhile.
+  func goOn(with seen: Coverage, follows: UUID?, scan: UUID) -> Bool {
+    state.withLock { state in
+      guard state.info.id == scan else { return false }
+      state.coverage.merge(seen)
+      if state.info.follows == nil, let follows, follows != scan { state.info.follows = follows }
+      return true
+    }
+  }
+
   /// Scan guide: the walker cannot go to these cells. Saved with the scan's facts.
   func skip(_ spots: [Coverage.Spot]) {
     state.withLock { $0.info.skipped = ($0.info.skipped ?? []) + spots }
@@ -128,7 +140,10 @@ nonisolated final class ScanCollector: Sendable {
     // scan guide must not ask for the floor the full scan has.
     if follows == nil { state.coverage = Coverage() }
     state.drained = 0
+    let skipped = state.info.skipped
     state.info = Self.newInfo(app: app, device: device, session: session, place: place, follows: follows)
+    // Skipped edges go on with the coverage, at once (the full scan's facts reach Saved scans only at the next write).
+    if follows != nil { state.info.skipped = skipped }
   }
 
   /// The points not handed out yet, and the scan's facts.
