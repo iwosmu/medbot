@@ -9,12 +9,13 @@ const ASK_MS = 700;
 const WHO = { scene: "The person", medic: "You" };
 
 // `said(text)`: one line for the operator, on the panel's own line at the foot of the menu.
-export function createTranscript({ said }) {
+// `interview(id)`: called once for each interview, when its id is known.
+export function createTranscript({ said, interview = () => {} }) {
   const note = h("p", { class: "call__quiet", id: "turns-note" });
   const list = h("ol", { class: "call__turns", id: "turns", "aria-label": "What was said" });
   const box = h("div", { class: "call__said" }, note, list);
   const rows = new Map(); // a turn's id -> its row
-  let asking = 0, problem = null;
+  let asking = 0, problem = null, known = null;
 
   async function ask(on) {
     const r = await fetch("/voice/operator/transcript", on === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
@@ -23,6 +24,7 @@ export function createTranscript({ said }) {
   }
 
   function draw(s) {
+    if (s.id && s.on && s.id !== known) { known = s.id; interview(s.id); }
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24; // the reader is at the end: stay there
     const seen = new Set();
     s.turns.forEach((turn, i) => {
@@ -49,7 +51,7 @@ export function createTranscript({ said }) {
     problem = s.problem;
   }
 
-  function forget() { rows.clear(); list.replaceChildren(); problem = null; }
+  function forget() { rows.clear(); list.replaceChildren(); problem = null; known = null; }
 
   return {
     node: box,
