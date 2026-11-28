@@ -17,7 +17,7 @@
 // moves. pickFloor is plane math: a line from the eye against z = 0, never
 // a test against the points. The pixel ratio is 2 at most.
 
-import { DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from "three";
+import { Color, DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from "three";
 import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit } from "../state.js";
 import { createCloud } from "./cloud.js";
@@ -29,6 +29,7 @@ import { createPins } from "./pins.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
+import { odomNow } from "../odom.js";
 
 const JUMP_M = 0.75;     // a pose this far from the last one is a teleport: shown at once, not glided to
 const STALE_MS = 500;    // no `twin` event for this long: the robot is not known to move any more
@@ -300,42 +301,101 @@ export function createScene(container) {
   // The twin's poses come 10 times a second. Each one is glided to from the
   // pose drawn now, over the time the last two were apart: the robot moves
   // every frame, one message behind, and never jumps.
+  //
+  // With the real robot's odometry (state.odom, medbot --robot-odom) the model
+  // is the real robot: it stands at the odometry's place on the map, glided to
+  // the same way, and the twin's poses are not shown. Not on the map: no model.
+  // No fresh odometry: a grey, see-through model at the last place. While the
+  // operator places it ("The robot is here"), a light model stands at the click
+  // and turns toward the pointer.
   let robot = null;
   let shown = null, from = null, to = null, glideStart = 0, glideSpan = 100;
   let lastTwin = 0, lastV = 0, lastW = 0;
   let lastWalk = 0; // the last frame in which the robot moved over the floor
+  let real = false, realLook = ""; // the model shows the real robot; how it was drawn last
+  let hover = null; // the floor under the mouse while the operator places the robot
 
   function onTwin(t) {
     if (t.walkable_rev !== walkableRev) {
       walkableRev = t.walkable_rev;
       loadWalkable();
     }
-    const now = performance.now(), p = t.pose;
-    const gap = lastTwin ? now - lastTwin : 100;
-    lastTwin = now;
-    const aim = to || shown;
-    const same = aim && aim.x === p.x && aim.y === p.y && aim.yaw === p.yaw;
-    if (!shown || Math.hypot(p.x - shown.x, p.y - shown.y) > JUMP_M) {
-      shown = { ...p };
-      from = to = null;
-      requestRender();
-    } else if (!same) {
-      from = { ...shown };
-      to = { ...p };
-      glideStart = now;
-      glideSpan = clamp(gap, 50, 250);
-      requestRender();
-    } else if (t.v !== lastV || t.w !== lastW) requestRender(); // it starts or stops on the spot: the model's gait changes
+    if (state.odom) return; // the model is the real robot's
+    aimAt(t.pose);
+    if (same && (t.v !== lastV || t.w !== lastW)) requestRender(); // it starts or stops on the spot: the model's gait changes
     lastV = t.v;
     lastW = t.w;
     // A twin that stands still sends the same pose 10 times a second: no picture is drawn for those.
   }
 
+  function onOdom(o) {
+    if (!o) return;
+    if (!real) { real = true; shown = from = to = null; } // from the twin's place to the real one: no glide between them
+    const look = odomNow(o, performance.now()).look;
+    if (look !== realLook) { realLook = look; requestRender(); }
+    if (!o.pose) { shown = from = to = null; return; }
+    aimAt({ x: o.pose.x, y: o.pose.y, yaw: o.pose.heading });
+  }
+
+  // A new pose to show: at once after a jump, else glided to. Sets `same` when nothing changed.
+  let same = false;
+  function aimAt(p) {
+    const now = performance.now();
+    const gap = lastTwin ? now - lastTwin : 100;
+    lastTwin = now;
+    const aim = to || shown;
+    same = !!aim && aim.x === p.x && aim.y === p.y && aim.yaw === p.yaw;
+    if (!shown || Math.hypot(p.x - shown.x, p.y - shown.y) > JUMP_M) {
+      shown = { x: p.x, y: p.y, yaw: p.yaw };
+      from = to = null;
+      same = false;
+      requestRender();
+    } else if (!same) {
+      from = { ...shown };
+      to = { x: p.x, y: p.y, yaw: p.yaw };
+      glideStart = now;
+      glideSpan = clamp(gap, 50, 250);
+      requestRender();
+    }
+  }
+
+  // Where the light model stands while the operator places the robot, or null.
+  function ghostPose() {
+    const p = state.placing;
+    if (!p || !p.at) return null;
+    const far = hover && Math.hypot(hover.x - p.at.x, hover.y - p.at.y) > 0.05;
+    return { x: p.at.x, y: p.at.y, yaw: far ? Math.atan2(hover.y - p.at.y, hover.x - p.at.x) : 0 };
+  }
+
+  // How the model's materials look: "live" as built, "stale" grey and see-through, "ghost" light and see-through.
+  const GREY = new Color(0x9a9aa0);
+  let lookShown = "live", materials = [];
+  function setLook(look) {
+    if (look === lookShown || !robot) return;
+    lookShown = look;
+    for (const m of materials) {
+      const was = m.userData.was;
+      if (look === "live") Object.assign(m, { transparent: was.transparent, opacity: was.opacity, depthWrite: was.depthWrite });
+      else Object.assign(m, { transparent: true, opacity: look === "ghost" ? 0.45 : 0.35, depthWrite: false });
+      if (m.color) m.color.copy(was.color).lerp(GREY, look === "stale" ? 0.75 : 0);
+      m.needsUpdate = true;
+    }
+  }
+  function keepMaterials(object) {
+    const found = new Set();
+    object.traverse((part) => { for (const m of [].concat(part.material || [])) found.add(m); });
+    materials = [...found];
+    for (const m of materials) m.userData.was = { transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite, color: m.color ? m.color.clone() : null };
+    lookShown = "live";
+  }
+
   // Each frame. True while the robot still moves.
   function moveRobot(now, dt) {
-    const t = state.twin;
-    if (robot) robot.object.visible = !!(t && shown); // no pose yet (the twin has not spoken): no robot, not one at the map's origin
-    if (!t || !shown) {
+    const t = state.twin, odom = state.odom, ghost = ghostPose();
+    // No pose yet (the twin has not spoken, the real robot is not on the map): no robot, not one at the map's origin.
+    const there = !!ghost || (odom ? !!(odom.pose && shown) : !!(t && shown));
+    if (robot) robot.object.visible = there;
+    if (!there) {
       marks.setRobot(null);
       return false;
     }
@@ -346,13 +406,16 @@ export function createScene(container) {
       if (k >= 1) to = null;
       else gliding = true;
     }
-    const fresh = now - lastTwin < STALE_MS;
-    const walking = gliding || (fresh && (t.v !== 0 || t.w !== 0));
+    // The real robot's speed is not told: the model walks while its pose moves (robot/index.js, CREEP).
+    const fresh = !odom && now - lastTwin < STALE_MS;
+    const walking = !ghost && (gliding || (fresh && (t.v !== 0 || t.w !== 0)));
     if (walking) lastWalk = now;
-    marks.setRobot(shown, state.robot ? state.robot.radius : 0.4);
+    const pose = ghost || shown;
+    setLook(ghost ? "ghost" : odom && odomNow(odom, performance.now()).look !== "live" ? "stale" : "live");
+    marks.setRobot(pose, state.robot ? state.robot.radius : 0.4);
     let alive = false;
     if (robot) {
-      robot.setPose(shown.x, shown.y, shown.yaw);
+      robot.setPose(pose.x, pose.y, pose.yaw);
       robot.setMotion(fresh ? t.v : 0, fresh ? t.w : 0);
       alive = !!robot.update(dt);
     }
@@ -438,7 +501,13 @@ export function createScene(container) {
   const onMove = (e) => {
     if (e.pointerType !== "mouse") return;
     const at = e.buttons ? null : pickFloor(e.clientX, e.clientY);
-    canvas.style.cursor = e.buttons ? "grabbing" : at && floor.walkableAt(at.x, at.y) === 2 ? "pointer" : "default";
+    if (state.placing) {
+      canvas.style.cursor = e.buttons ? "grabbing" : "crosshair";
+      if (at && state.placing.at) { hover = at; requestRender(); } // the light model turns toward the pointer
+      return;
+    }
+    // With the real robot a click walks nothing: no hand.
+    canvas.style.cursor = e.buttons ? "grabbing" : !state.odom && at && floor.walkableAt(at.x, at.y) === 2 ? "pointer" : "default";
   };
   // The wheel over a pin or its name is the camera's too: the pins lie over the canvas, and on a map
   // with many tags the zoom would stop wherever the pointer met one.
@@ -461,6 +530,8 @@ export function createScene(container) {
     on("map", loadModel),
     on("cloud", loadCloud),
     on("twin", onTwin),
+    on("odom", onOdom),
+    on("placing", () => { hover = null; canvas.style.cursor = state.placing ? "crosshair" : "default"; requestRender(); }),
     on("online", requestRender),
     on("path", showPath),
     on("layers", () => {
@@ -477,6 +548,7 @@ export function createScene(container) {
   if (state.map) loadModel();
   if (state.cloud) loadCloud();
   if (state.twin) onTwin(state.twin);
+  if (state.odom) onOdom(state.odom);
   showPath();
 
   return {
@@ -487,6 +559,7 @@ export function createScene(container) {
       if (robot) scene.remove(robot.object);
       robot = next;
       if (robot) {
+        keepMaterials(robot.object);
         robot.object.visible = !!(state.twin && shown);
         scene.add(robot.object);
       }

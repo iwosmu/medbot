@@ -35,7 +35,8 @@ HOST = {"Host": "127.0.0.1:8000"}  # the test client's sockets do not take it fr
 EVIL = ({"Origin": "https://evil.example"}, {"Host": "evil.example"})  # another page in this browser; DNS rebinding
 CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 # What the panel's page may ask the server for. Nothing of the drive page's is here.
-PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin")
+# /api/pose: the real robot's odometry and its place on the map (--robot-odom). It tells medbot where the robot stands, nothing goes to the robot.
+PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose")
 DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/whep")
 
 

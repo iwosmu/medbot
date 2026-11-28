@@ -3,7 +3,7 @@
 // the menu, the scene and the robot read it and listen.
 //
 // After a part changed, an event with that part's name goes out:
-//   map cloud twin path incidents types events wifi selected layers online
+//   map cloud twin path incidents types events wifi selected layers online odom placing
 // The others carry what happened, as their data:
 //   floor-click {x, y}                    scene: a click on the floor, not a drag, not on a pin
 //   pin-click   {id}                      scene
@@ -28,6 +28,8 @@ export const state = {
   selected: null,     // an incident id
   layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true },
   online: false,      // /ws/twin is open
+  odom: null,         // /api/pose's "robot": the real robot's own odometry (medbot --robot-odom), null without it. See odom.js
+  placing: null,      // "The robot is here" under way: {at: null} until the first click, then {at: {x, y}}
 };
 
 const listeners = new Map(); // name -> Set of functions

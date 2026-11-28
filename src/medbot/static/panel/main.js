@@ -3,6 +3,8 @@
 // themselves, from `state` and its events (docs/panel/CONTRACTS.md §6).
 //
 // It is a simulation and a viewer: a click walks the twin, never Cerber.
+// With the real robot's odometry (state.odom) a click walks nothing: it places
+// the real robot on the map while "The robot is here" is under way.
 
 import { state, on, emit } from "./state.js";
 import * as api from "./api.js";
@@ -21,8 +23,20 @@ scene.setRobot(createRobot({ breathe: false }));
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {
   if (pressClosedNameBox()) return; // that press said "never mind" to the name box: it is not a wish to walk there
+  // "The robot is here": the first click is its place, the second where it faces.
+  const p = state.placing;
+  if (p) {
+    if (!p.at) return api.setPlacing({ at: { x, y } });
+    api.setPlacing(null);
+    api.placeRobot(p.at.x, p.at.y, Math.atan2(y - p.at.y, x - p.at.x));
+    return;
+  }
+  if (state.odom) return emit("say", { text: "The panel shows the real robot and does not walk it. Use the Drive page to walk it.", kind: "info" });
   asked = { x, y, at: performance.now() };
   api.goto(x, y);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.placing) api.setPlacing(null);
 });
 on("pin-move", ({ id, x, y }) => api.updateIncident(id, { x, y }));
 on("pin-click", ({ id }) => api.select(id));

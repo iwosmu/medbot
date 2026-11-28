@@ -189,6 +189,32 @@ def test_the_scale_stretches_the_walk():
         od.RobotOdom(scale=0.0)
 
 
+def test_the_walked_distance_counts_the_walk_and_not_the_sway():
+    o = fed(ROWS[: STAND + 1])
+    assert o.walked == 0.0  # lying, then the first line standing: nothing walked yet
+    o = fed()
+    standing = [r for r in ROWS if r["z"] > 0.15 and r.get("n")]
+    path = sum(math.hypot(b["x"] - a["x"], b["y"] - a["y"]) for a, b in zip(standing, standing[1:]))
+    assert 1.2 < o.walked <= path + 1e-9  # the first walk of the fixture, about 1.5 m with a turn
+    assert o.snapshot(t(ROWS[-1]))["walked_m"] == round(o.walked, 2)
+    twice = fed(scale=2.0)
+    assert twice.walked == pytest.approx(2 * o.walked, rel=0.05)
+
+
+def test_the_walked_distance_skips_the_sway_a_jump_and_lying():
+    o = od.RobotOdom()
+    for k in range(50):  # standing, swaying by 5 mm
+        o.feed(line(n=k + 1, x=0.005 * (k % 2), y=0, z=0.32, yaw=0), k * 0.1)
+    assert o.walked == 0.0
+    o.feed(line(n=60, x=1.0, y=0, z=0.32, yaw=0), 6.0)  # 1 m in one line: walked
+    o.feed(line(n=61, x=3.0, y=0, z=0.32, yaw=0), 6.1)  # 2 m in 0.1 s: a jump, not a walk
+    assert o.walked == pytest.approx(1.0)
+    o.feed(line(n=62, x=0, y=0, z=0.0, yaw=0), 6.2)  # lies down: x and y go to 0, not a walk
+    o.feed(line(n=63, x=0.5, y=0, z=0.32, yaw=0), 6.3)  # stands up again somewhere else in its frame
+    o.feed(line(n=64, x=0.6, y=0, z=0.32, yaw=0), 6.4)
+    assert o.walked == pytest.approx(1.1)
+
+
 def test_lying_down_or_standing_up_again_drops_the_place():
     o = fed()
     end = t(ROWS[-1])
