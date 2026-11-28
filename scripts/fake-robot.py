@@ -108,7 +108,7 @@ class StandIn:
 
     def __init__(
         self, *, start=(0.0, 0.0, 0.0), odom_start=(0.0, 0.0, 0.0), drift_scale=1.0, drift_yaw=0.0, noise=0.0,
-        cmd_timeout_s=0.5, response_s=0.15, require_auto=True, seed=0,
+        cmd_timeout_s=0.5, response_s=0.15, require_auto=True, seed=0, back_gain=1.0,
         phone_scale=1.0, phone_drift_yaw=0.0, phone_loss=None, phone_reset_at=None,
         phone_mount=(0.0, 0.0, 0.0), phone_height=0.45, phone_tilt=0.0, phone_obstacle=None, phone_front_free=None, phone_front_cut=None,
         phone_place=None, phone_place_id=None, phone_sectors=False, phone_things=(), phone_person=None,
@@ -120,6 +120,7 @@ class StandIn:
         self.odom = Pose2D(*odom_start)
         self.drift_scale, self.drift_yaw, self.noise = drift_scale, drift_yaw, noise  # drift_yaw: radians per metre walked
         self.cmd_timeout_s, self.response_s, self.require_auto = cmd_timeout_s, response_s, require_auto
+        self.back_gain = back_gain  # ground walked backwards per m/s asked: Cerber did 1.14-1.20 at 0.3 m/s (2026-11-28)
         self.rng = random.Random(seed)
         self.auto = False
         self.cmd = [0.0, 0.0, 0.0]  # vx, vy, yaw rate (left positive)
@@ -201,6 +202,8 @@ class StandIn:
         k = 1.0 if self.response_s <= 0 else min(1.0, dt / self.response_s)
         self.vel = [v + (t - v) * k for v, t in zip(self.vel, target)]
         vx, vy, w = self.vel
+        if vx < 0:
+            vx *= self.back_gain
         step = math.hypot(vx, vy) * dt
         if step > 1e-7 or abs(w) > 1e-4:
             if self.moved_at is None:
@@ -446,7 +449,8 @@ def main() -> None:
     g.add_argument("--drift-yaw", type=float, default=0.0, metavar="DEG_PER_M", help="odometry heading error per metre walked")
     g.add_argument("--noise", type=float, default=0.0, metavar="M", help="jitter on each reported position, one sigma")
     g.add_argument("--cmd-timeout", type=float, default=0.5, metavar="S", help="it stops this long after the last velocity (ASSUMED)")
-    g.add_argument("--response", type=float, default=0.15, metavar="S", help="how fast the body follows a new velocity")
+    g.add_argument("--response", type=float, default=0.15, metavar="S", help="how fast the body follows a new velocity (Cerber: about 0.3)")
+    g.add_argument("--back-gain", type=float, default=1.0, help="ground walked backwards per m/s asked (Cerber: 1.14-1.20 at 0.3 m/s)")
     g.add_argument("--reports-cut-after", type=float, metavar="S", help="the reports stop this long after the first movement")
     g.add_argument("--phone-to", type=_address, metavar="HOST:PORT", help="send 'medbot phone pose v1' here")
     g.add_argument("--phone-hz", type=float, default=30.0)
@@ -490,7 +494,7 @@ def main() -> None:
     if a.reports_to or a.phone_to:
         robot = StandIn(
             start=a.start, odom_start=a.odom_start, drift_scale=a.drift_scale, drift_yaw=math.radians(a.drift_yaw), noise=a.noise,
-            cmd_timeout_s=a.cmd_timeout, response_s=a.response, seed=a.seed, phone_scale=a.phone_scale,
+            cmd_timeout_s=a.cmd_timeout, response_s=a.response, seed=a.seed, back_gain=a.back_gain, phone_scale=a.phone_scale,
             phone_drift_yaw=math.radians(a.phone_drift_yaw), phone_loss=a.phone_loss, phone_reset_at=a.phone_reset_at,
             phone_mount=a.phone_mount, phone_tilt=math.radians(a.phone_tilt), phone_obstacle=a.phone_obstacle, phone_front_free=a.phone_front_free, phone_front_cut=a.phone_front_cut_after,
             phone_place=a.phone_place, phone_place_id=a.phone_place_id,

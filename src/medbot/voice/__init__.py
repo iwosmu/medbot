@@ -18,6 +18,14 @@ What is said is also written down (interview.py): while an interview is
 on, this server reads the two sound paths itself and has them turned into
 text (stt.py). The card asks for the text at /voice/operator/transcript.
 
+When the medic has stopped talking, the robot can talk with the person by
+itself (robot.py): the operator hands the conversation over with a switch
+(/voice/operator/handover). Its voice goes out on a third path,
+
+    phone-robot    the robot's own voice; the phone plays it, and so does the operator's page
+
+which this server sends on itself.
+
 Nothing here imports medbot.drive or medbot.lite3: sound never moves the robot.
 """
 
@@ -34,6 +42,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from ..video import PATH as CAMERA, SESSION_ID
 from .interview import Transcripts
+from .robot import PATH as ROBOT, Robot
 
 log = logging.getLogger("medbot.voice")
 
@@ -43,10 +52,10 @@ API = "http://127.0.0.1:9997"
 MIC, SPEAKER = "phone-mic", "phone-speaker"
 # Which path each end listens to and talks into. The operator also watches the robot's camera.
 ENDS = {
-    "operator": {"listen": MIC, "talk": SPEAKER, "watch": CAMERA},
-    "phone": {"listen": SPEAKER, "talk": MIC},  # the stand-in tab
+    "operator": {"listen": MIC, "talk": SPEAKER, "watch": CAMERA, "robot": ROBOT},
+    "phone": {"listen": SPEAKER, "talk": MIC, "robot": ROBOT},  # the stand-in tab
 }
-PROTOCOL = {"listen": "whep", "talk": "whip", "watch": "whep"}
+PROTOCOL = {"listen": "whep", "talk": "whip", "watch": "whep", "robot": "whep"}
 NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -67,8 +76,23 @@ def mount(
     http = httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     shutdown.append(http.aclose)
     transcripts = Transcripts(Path(data_dir) / "interviews", emit)
+    robot = Robot(transcripts, emit)
+    shutdown.append(robot.stop)
     shutdown.append(transcripts.stop)  # the interview in hand is saved when medbot stops
     app.state.transcripts = transcripts
+    app.state.robot = robot
+
+    def said() -> dict:
+        return transcripts.snapshot() | {"robot": robot.snapshot()}
+
+    async def on_or_off(request: Request) -> bool:
+        try:
+            on = json.loads(await request.body())["on"]
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(422, 'the body must be {"on": true} or {"on": false}') from None
+        if not isinstance(on, bool):
+            raise HTTPException(422, '"on" must be true or false')
+        return on
 
     def target(end: str, way: str) -> str:
         if end not in ENDS or way not in ENDS[end]:
@@ -135,24 +159,30 @@ def mount(
 
     @app.get("/voice/operator/transcript")
     async def transcript(request: Request) -> dict:
-        """The interview so far: its turns in the order they were spoken, the one being spoken too ("final": false)."""
+        """The interview so far: its turns in the order they were spoken, the one being spoken too ("final": false).
+        With it, under "robot", what the robot's own side of the conversation is doing."""
         guard(request)
         transcripts.asked()
-        return transcripts.snapshot()
+        return said()
 
     @app.post("/voice/operator/transcript")
     async def transcript_on_off(request: Request) -> dict:
         """{"on": true} starts an interview with the operator's link, {"on": false} ends and saves it."""
         guard(request)
-        try:
-            body = json.loads(await request.body())
-            on = body["on"]
-        except (ValueError, KeyError, TypeError):
-            raise HTTPException(422, 'the body must be {"on": true} or {"on": false}') from None
-        if not isinstance(on, bool):
-            raise HTTPException(422, '"on" must be true or false')
-        await (transcripts.start() if on else transcripts.stop())
-        return transcripts.snapshot()
+        if await on_or_off(request):
+            await transcripts.start()
+        else:
+            await robot.stop("interview_ended")  # the robot's conversation is part of the interview
+            await transcripts.stop()
+        return said()
+
+    @app.post("/voice/operator/handover")
+    async def handover(request: Request) -> dict:
+        """{"on": true}: the robot talks with the person whenever the medic is silent. {"on": false}: it stops,
+        in the middle of its word. Only a person's press on the operator's page asks for this."""
+        guard(request)
+        await (robot.start() if await on_or_off(request) else robot.stop())
+        return said()
 
     @app.post("/voice/{end}/{way}")
     async def offer(request: Request, end: str, way: str) -> Response:
@@ -168,10 +198,10 @@ def mount(
 
     @app.get("/api/voice")
     async def status(request: Request) -> dict:
-        """What MediaMTX has on the two paths: is anyone sending, in which format, and how many listen."""
+        """What MediaMTX has on the sound paths: is anyone sending, in which format, and how many listen."""
         guard(request)
         out: dict = {"ok": True}
-        for name in (MIC, SPEAKER):
+        for name in (MIC, SPEAKER, ROBOT):
             try:
                 r = await http.get(f"{API}/v3/paths/get/{name}", timeout=1.0)
             except httpx.HTTPError:

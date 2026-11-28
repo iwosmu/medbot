@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/static/panel/tokens.css">
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/ahead.css">
+  <link rel="stylesheet" href="/static/places.css">
 </head>
 <body>
   <!-- The controls, on the left as in the panel. On a phone the page stacks and STOP stays at the top. -->
@@ -17,8 +18,8 @@
     <header class="head">
       <h1>Cerber</h1>
       <!-- The operator panel: the map in 3D and a simulated Cerber. It opens in this tab, so this page lets go of the drive. -->
-      <a class="away" href="/panel">Panel</a>
-      <p class="head__row"><span id="link" class="pill">…</span></p>
+      <a class="away" href="/panel">3D panel</a>
+      <p class="head__row"><span id="link" class="pill">…</span><a id="fleet-link" href="/?site=cerber" hidden>Fleet workspace</a></p>
       <p class="head__row"><span id="session" class="pill">…</span><span id="robot" class="muted"></span></p>
       <!-- What is connected now: one line per link (drive-links.js, GET /api/links). -->
       <div id="links"></div>
@@ -85,6 +86,7 @@
       <div class="rail">
         <h2>Camera</h2>
         <p class="facts" id="facts"></p>
+        <fleet-clips robot-id="cerber"></fleet-clips>
       </div>
     </section>
 
@@ -148,5 +150,7 @@
   <script src="/static/robot.js"></script>
   <script type="module" src="/static/drive-links.js"></script>
   <script type="module" src="/static/ahead.js"></script>
+  <script type="module" src="/static/places-map.js"></script>
+  <script src="/static/fleet-clips.js" defer></script>
 </body>
 </html>

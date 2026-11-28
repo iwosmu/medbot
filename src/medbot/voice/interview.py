@@ -12,6 +12,11 @@ docs/ARCHITECTURE.md: "scene" is the phone on the robot (the person), and
 microphone also hears the operator: those words then come up as the
 person's too. Not solved here; the times are kept so it can be.
 
+A third channel, "robot", is what the robot itself said when it talks with
+the person (robot.py). Those words are not heard: they are the text the
+voice was made from, put in when its sound went out. While that sound goes
+out the phone's path is not listened to, so the robot does not hear itself.
+
 The text is a person's words about their own state. It goes into one file
 in the mission folder, readable by this user only, and never into the
 mission log: the log gets the interview's id and how many turns it has.
@@ -36,7 +41,8 @@ from .rtsp import Lost, NotThere, opus_packets
 
 log = logging.getLogger("medbot.voice")
 
-SCENE, MEDIC = "scene", "medic"
+SCENE, MEDIC, ROBOT = "scene", "medic", "robot"
+ASKS = (MEDIC, ROBOT)  # whose turns are the questions, in the file assess/ reads
 PATHS = {SCENE: "phone-mic", MEDIC: "phone-speaker"}
 RTSP = "rtsp://127.0.0.1:8554"  # medbot's own MediaMTX, see mediamtx.yml
 SCHEMA = "medbot.interview/1"
@@ -107,18 +113,24 @@ class Interview:
             self.turns.sort(key=lambda t: t["started"])
         turn["ended"] = max(turn["ended"], at)
 
-    def close(self, channel: str) -> dict | None:
-        """The channel's turn is whole. Returns it, or None when the channel was in no turn."""
+    def close(self, channel: str, at: float | None = None) -> dict | None:
+        """The channel's turn is whole (and ended at 'at', when given). Returns it, or None when the channel was in no turn."""
         turn = self._open.pop(channel, None)
         if turn is not None:
             turn["final"] = True
+            if at is not None:
+                turn["ended"] = max(turn["ended"], at)
         return turn
+
+    def speaking(self, channel: str) -> bool:
+        """Is the channel in the middle of a turn?"""
+        return channel in self._open
 
     def pairs(self) -> tuple[str, list[dict], list[str]]:
         """The whole turns as assess/ reads an interview: (text, question and answer pairs, questions with no answer).
 
-        A question is what the operator said until the person spoke; its answer
-        is what the person said until the operator spoke again. What the person
+        A question is what the operator or the robot said until the person spoke; its answer
+        is what the person said until one of them spoke again. What the person
         said before any question is the text. A question nobody answered is in
         no pair: an empty answer would say "the person did not answer", and all
         this code knows is that no answer was heard (issue #19: silence is unknown).
@@ -130,7 +142,7 @@ class Interview:
         for turn in self.turns:
             if not turn["final"]:
                 continue
-            if turn["channel"] == MEDIC:
+            if turn["channel"] in ASKS:
                 if answer:
                     pairs.append({"question": " ".join(question), "answer": " ".join(answer)})
                     question, answer = [], []
@@ -157,7 +169,8 @@ class Interview:
             "language": self.language,
             "provider": self.provider,
             "note": "Made by speech to text: it can mishear. Who spoke is told by the sound path alone: "
-            "scene is the phone on the robot, medic is the operator's page.",
+            "scene is the phone on the robot, medic is the operator's page. robot is what the robot's own "
+            "automatic voice said: that is its text, not something heard.",
             # These two keys are what assess/ reads (assess/src/assess/transcript.py).
             "text": text,
             "qa": pairs,
@@ -173,11 +186,11 @@ class Interview:
 class Transcripts:
     """Starts and ends interviews, and says what the current one holds. One for each app."""
 
-    def __init__(self, folder: Path, emit: Callable[[str, dict], None], *, now: Callable[[], float] = time.time, rtsp: str = RTSP) -> None:
+    def __init__(self, folder: Path, emit: Callable[[str, dict], None], *, now: Callable[[], float] = time.time, rtsp: str | None = None) -> None:
         self.folder = Path(folder)
         self._emit = emit
         self._now = now
-        self._rtsp = rtsp
+        self._rtsp = rtsp or RTSP
         language = os.environ.get(LANGUAGE_ENV, "en").strip().lower()
         self.language = language if language in LANGUAGES else "en"
         self.on = False
@@ -188,6 +201,8 @@ class Transcripts:
         self._provider = None
         self._tasks: list[asyncio.Task] = []
         self._operator_at = 0.0
+        self.medic_at = 0.0  # when the operator's page last sent sound that was not silence: the medic is talking
+        self.scene_deaf: Callable[[float], bool] = lambda at: False  # robot.py: the phone hears the robot's own voice now
         self._lock = asyncio.Lock()
 
     # --- start and end --------------------------------------------------------------
@@ -208,6 +223,7 @@ class Transcripts:
             self.on = True
             self.states = {SCENE: "waiting", MEDIC: "waiting"}
             self._operator_at = self._now()
+            self.medic_at = 0.0
             self._emit("voice.interview_started", {"interview_id": self.interview.id, "language": self.language, "provider": self._provider.name})
             self._tasks = [asyncio.create_task(self._listen(channel)) for channel in (SCENE, MEDIC)]
             self._tasks.append(asyncio.create_task(self._end_when_idle()))
@@ -226,20 +242,22 @@ class Transcripts:
             for channel in (SCENE, MEDIC):
                 interview.close(channel)
                 self.states[channel] = "off"
+            interview.close(ROBOT)
             interview.ended = self._now()
-            self._save()
+            self.save()
             turns = [t for t in interview.turns if t["final"]]
             self._emit("voice.interview_saved", {
                 "interview_id": interview.id,
                 "turns": len(turns),
                 "scene_turns": sum(t["channel"] == SCENE for t in turns),
                 "medic_turns": sum(t["channel"] == MEDIC for t in turns),
+                "robot_turns": sum(t["channel"] == ROBOT for t in turns),
                 "chars": sum(len(t["text"]) for t in turns),  # how much was said, never what
                 "seconds": round(interview.ended - interview.started),
                 "saved": self.file is not None,
             })  # fmt: skip
 
-    def _save(self) -> None:
+    def save(self) -> None:
         """Write the interview's whole turns to its file. An interview with none leaves no file."""
         interview = self.interview
         if interview is None or not any(t["final"] for t in interview.turns):
@@ -304,14 +322,20 @@ class Transcripts:
                                 self.problem = None
                         if channel == MEDIC:
                             self._operator_at = now
+                            if len(packet) > len(SILENCE):  # a muted microphone sends packets of silence, an open one sends sound
+                                self.medic_at = now
                         position = (timestamp - first) & 0xFFFFFFFF
                         if position - sent > JUMP_S * RATE:
                             raise Lost("the packets' clock jumped")
+                        if channel == SCENE and self.scene_deaf(now):
+                            # The robot's own voice, come back through the phone's microphone: silence takes its place.
+                            position += samples(packet)
+                            packet = None
                     while position - sent >= SILENCE_SAMPLES:
                         sent += SILENCE_SAMPLES
                         pending += ogg.page(SILENCE, sent)
                         pages += 1
-                    if item is not None:
+                    if item is not None and packet is not None:
                         sent += samples(packet)
                         pending += ogg.page(packet, sent)
                         pages += 1
@@ -340,7 +364,7 @@ class Transcripts:
                     with contextlib.suppress(Exception):
                         await session.close()
                 if self.interview.close(channel):  # the stream is over: so is the turn it was in
-                    self._save()
+                    self.save()
             await asyncio.sleep(wait)
 
     @staticmethod
@@ -366,7 +390,7 @@ class Transcripts:
             elif event[0] == "heard" and last is not None and event[1] - last >= GAP_S:
                 last = None
                 if interview.close(channel):
-                    self._save()
+                    self.save()
 
     def asked(self) -> None:
         """A card asked for the text: an operator is there, also one who only listens (no microphone, or a second page)."""

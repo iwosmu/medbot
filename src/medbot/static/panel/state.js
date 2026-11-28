@@ -15,6 +15,8 @@
 //   stopped     the twin's "stopped" message       api
 //   fly-to      {x, y}                    menu: turn the camera to this place
 //   say         {text, kind: "info" | "warn"}      anyone: one line for the operator
+//   places placeKinds placeGroups placeEditable placeSelected placeAdding nearest    places.js
+//   place-drop  {kind, x, y, clientX, clientY}   places.js: the floor was clicked for a new place; the menu asks its name
 
 export const state = {
   map: null,          // /api/map's "map" or null
@@ -27,12 +29,19 @@ export const state = {
   events: [],         // the mission log, oldest first
   wifi: null,         // /api/wifi's "wifi"
   selected: null,     // an incident id
-  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true },
+  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true, places: true },
   online: false,      // /ws/twin is open
   odom: null,         // /api/pose's "robot": the real robot's own odometry (medbot --robot-odom), null without it. See odom.js
   placing: null,      // "The robot is here" under way: {at: null} until the first click, then {at: {x, y}}
   walk: null,         // /api/walk's "walk" (src/medbot/nav/walk.py), then /ws/walk's messages; null from a medbot without real walks
   walkNote: null,     // why the last plan or start was refused, or null; sent with the "walk" event
+  // The places of the map (exits, ways in, AEDs): places.js writes these, beside api.js. docs/places.md.
+  places: [], placeKinds: [], placeGroups: {}, placeEditable: false,
+  placeSelected: null, // a place's id
+  placeAdding: null,   // {kind} or {move: id}: the next click on the floor is that place's
+  nearest: null,       // {from: {x, y, name, person}, aed, bleed, exit}: /api/places/nearest's answers
+  nearestShown: null,  // the one of them whose path the scene draws: a click on its line
+  placeError: null,    // GET /api/places' "error": the places file cannot be read; medbot started with no places
 };
 
 // The panel shows the real robot, not the twin: with its odometry (--robot-odom), or when real walks are allowed.

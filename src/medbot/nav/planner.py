@@ -22,6 +22,7 @@ import numpy as np
 from .floor import ROBOT_RADIUS_M, FloorMap
 
 Point = tuple[float, float]
+TOO_LONG = object()  # _search gave up: max_steps cells looked at
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Plan:
 
     ok: bool
     path: list[Point] = field(default_factory=list)
-    reason: str = ""  # "start blocked" | "goal blocked" | "no path" | "start off the map" | "goal off the map"
+    reason: str = ""  # "start blocked" | "goal blocked" | "no path" | "start off the map" | "goal off the map" | "too long"
     detail: str = ""
 
     @property
@@ -60,8 +61,19 @@ class GridPlanner:
         clear = floor.clearance(self.inflate_m + self.comfort_m + floor.resolution)
         return clear > self.inflate_m, clear
 
-    def plan(self, floor: FloorMap, start: Point, goal: Point) -> Plan:
-        ok, clear = self.allowed(floor)
+    def prepare(self, ok: np.ndarray, clear: np.ndarray) -> tuple[list, list]:
+        """The search's own lists of the map (free cells, each cell's cost), for a caller that plans many times on one map."""
+        # 1 where there is room to spare, up to 1 + comfort_cost right at the limit
+        tight = np.clip((self.inflate_m + self.comfort_m - clear) / self.comfort_m, 0.0, 1.0)
+        return ok.tolist(), (1.0 + self.comfort_cost * tight * tight).tolist()
+
+    def plan(
+        self, floor: FloorMap, start: Point, goal: Point, allowed: tuple[np.ndarray, np.ndarray] | None = None,
+        prepared: tuple[list, list] | None = None, max_steps: int | None = None,
+    ) -> Plan:  # fmt: skip
+        """`allowed`: what self.allowed(floor) returns, `prepared`: what self.prepare gives for it, when the caller keeps them
+        for many plans on one map (medbot.places). `max_steps`: give up after this many cells looked at ("too long")."""
+        ok, clear = allowed if allowed is not None else self.allowed(floor)
         s, g = floor.cell(*start), floor.cell(*goal)
         if not floor.inside(*s):
             return Plan(False, reason="start off the map")
@@ -75,7 +87,9 @@ class GridPlanner:
             if near is None:
                 return Plan(False, reason="start blocked", detail=f"no allowed floor within {self.start_snap_m:.2f} m of the start")
             s = near
-        cells = self._search(ok, clear, s, g, floor.resolution)
+        cells = self._search(ok, clear, s, g, floor.resolution, prepared, max_steps)
+        if cells is TOO_LONG:
+            return Plan(False, reason="too long", detail=f"no path found within {max_steps} cells")
         if cells is None:
             return Plan(False, reason="no path", detail=f"start and goal are not joined by floor wide enough for {2 * self.inflate_m:.2f} m")
         points = [floor.point(*c) for c in self._shortcut(cells, clear)]
@@ -93,12 +107,10 @@ class GridPlanner:
                     best, best_d = (r, c), d
         return best
 
-    def _search(self, ok, clear, start, goal, resolution):
+    def _search(self, ok, clear, start, goal, resolution, prepared=None, max_steps=None):
         h, w = ok.shape
-        # 1 where there is room to spare, up to 1 + comfort_cost right at the limit
-        tight = np.clip((self.inflate_m + self.comfort_m - clear) / self.comfort_m, 0.0, 1.0)
-        weight = (1.0 + self.comfort_cost * tight * tight).tolist()
-        free = ok.tolist()
+        free, weight = prepared if prepared is not None else self.prepare(ok, clear)
+        steps = 0
         moves = [(-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0), (-1, -1, 1.4142), (-1, 1, 1.4142), (1, -1, 1.4142), (1, 1, 1.4142)]
         gr, gc = goal
         best = {start: 0.0}
@@ -114,6 +126,9 @@ class GridPlanner:
                 return out[::-1]
             if cost > best.get(cur, math.inf):
                 continue
+            steps += 1
+            if max_steps is not None and steps > max_steps:
+                return TOO_LONG
             r, c = cur
             for dr, dc, step in moves:
                 nr, nc = r + dr, c + dc

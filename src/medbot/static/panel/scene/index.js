@@ -10,6 +10,7 @@
 //   mesh.js    the scan's surface (glb.js reads it)
 //   cloud.js   the points, one draw call        floor.js   the floor's picture, the blocks
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
+//   places.js  the places' signs (exits, AEDs), and the routes to the nearest way out and AED
 //   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
 //
@@ -28,6 +29,8 @@ import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
 import { createSearchMarks } from "./search.js";
 import { createPins } from "./pins.js";
+import { createPlaceSigns } from "./places.js";
+import { createExerciseCamera, createExerciseFigures } from "./encounters.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
@@ -65,7 +68,7 @@ export function createScene(container) {
   } catch (e) {
     console.error(e);
     note.textContent = "This browser cannot draw the 3D view (no WebGL).";
-    return { pickFloor: () => null, setRobot() {}, dispose: removeDom };
+    return { pickFloor: () => null, setRobot() {}, setPeople() {}, renderEncounter: () => false, captureEncounter: () => null, dispose: removeDom };
   }
   renderer.setClearColor(colourOf("--stage", "#FAFAFA"));
   const labels = new CSS2DRenderer({ element: labelLayer });
@@ -108,7 +111,20 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object);
+  const places = createPlaceSigns({ placeLabels, requestRender }); // exits, ways in, AEDs, and the routes to the nearest
+  const figures = createExerciseFigures(), drillCamera = createExerciseCamera(renderer, scene);
+  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object, figures.object);
+  function setPeople(people) {
+    figures.set(people);
+    requestRender();
+  }
+
+  function renderEncounter(personId, canvas) {
+    if (!state.online) return false;
+    return drillCamera.render(figures.get(personId), state.twin?.pose, canvas, [
+      robot?.object, marks.object, pins.object, model.loaded || mesh.loaded ? floor.object : null,
+    ]);
+  }
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -179,23 +195,26 @@ export function createScene(container) {
       || (m && [m.origin[0], m.origin[1], m.origin[0] + m.width * m.resolution, m.origin[1] + m.height * m.resolution])
       || (c && [c.min[0], c.min[1], c.max[0], c.max[1]]);
     if (!b) return;
-    rig.setBox({ x0: b[0], y0: b[1], x1: b[2], y1: b[3], top: c ? Math.min(c.max[2], c.ceiling_z ?? c.max[2]) : model.loaded ? CUT_M : BLOCK_M });
+    rig.setBox({ x0: b[0], y0: b[1], x1: b[2], y1: b[3], top: c ? Math.min(c.max[2], c.ceiling_z ?? c.max[2]) : model.loaded ? CUT_M : BLOCK_M, startView: m?.startView });
   }
 
   async function loadMap() {
     const m = state.map;
+    rig.reset();
+    lookWanted = null;
     floor.setMap(null);
     searchMarks.setMap(null);
-    note.textContent = m ? "" : "No map. Start medbot with --map, or open /panel?mock=1.";
+    note.textContent = m ? "" : (state.scanMessage || "No map. Start medbot with --map, or open /panel?mock=1.");
     refit();
     requestRender();
     if (!m) return;
     let cells;
     try {
-      cells = new Uint8Array(await bytesAt(m.cells));
+      cells = new Uint8Array(await bytesAt(m.cells, m.signal));
       if (cells.length !== m.width * m.height) throw new Error("the cells do not fit the map");
     } catch (e) {
-      if (state.map === m) note.textContent = "The map's cells did not load.";
+      if (state.map !== m || disposed || m.signal?.aborted) return;
+      note.textContent = "The map's cells did not load.";
       return console.error(e);
     }
     if (state.map !== m || disposed) return; // another map came meanwhile
@@ -210,7 +229,10 @@ export function createScene(container) {
   // The twin's mask. Asked again when the twin says its area changed (`walkable_rev`, after a teleport).
   async function loadWalkable() {
     const m = state.map, ask = ++walkableAsk;
-    if (!m || !m.walkable || !floor.ready) return;
+    if (!m || !m.walkable || !floor.ready) {
+      if (floor.ready) { floor.setWalkable(null); requestRender(); }
+      return;
+    }
     let mask;
     try {
       mask = new Uint8Array(await bytesAt(m.walkable));
@@ -229,11 +251,11 @@ export function createScene(container) {
     requestRender();
     if (!facts) return;
     try {
-      const buffer = await bytesAt(facts.points);
+      const buffer = await bytesAt(facts.points, facts.signal);
       if (state.cloud !== facts || disposed) return;
       cloud.load(facts, buffer);
     } catch (e) {
-      if (state.cloud !== facts) return;
+      if (state.cloud !== facts || disposed || facts.signal?.aborted) return;
       console.error(e);
       emit("say", { text: "The point cloud did not load: " + e.message + ". The walls are shown as blocks.", kind: "warn" });
     }
@@ -253,9 +275,12 @@ export function createScene(container) {
     requestRender();
     if (!m || typeof m.cells !== "string" || !m.cells.startsWith("/")) return;
     try {
-      const r = await fetch("/api/map/mesh");
-      if (!r.ok) return; // a server from before the model: no such address
-      const facts = (await r.json()).mesh;
+      let facts = m.scanAssets?.mesh;
+      if (!m.scanAssets) {
+        const r = await fetch("/api/map/mesh");
+        if (!r.ok) return;
+        facts = (await r.json()).mesh;
+      }
       if (!facts || ask !== meshAsk || disposed) return;
       meshFacts = facts;
     } catch (e) {
@@ -271,7 +296,7 @@ export function createScene(container) {
     if (!meshFacts || meshBytes || mesh.loaded) return;
     if (modelLoading || (model.loaded && lookWanted !== "solid")) return;
     const facts = meshFacts, ask = meshAsk;
-    meshBytes = bytesAt(facts.mesh).then((buffer) => {
+    meshBytes = bytesAt(facts.mesh, state.map?.signal).then((buffer) => {
       if (ask !== meshAsk || disposed) return;
       mesh.load(facts, buffer, requestRender);
     }).catch((e) => {
@@ -292,8 +317,11 @@ export function createScene(container) {
     requestRender();
     if (!modelLoading) return;
     try {
-      const r = await fetch("/api/map/model");
-      const facts = r.ok ? (await r.json()).model : null; // not ok: a server from before the clean model
+      let facts = m.scanAssets?.model;
+      if (!m.scanAssets) {
+        const r = await fetch("/api/map/model");
+        facts = r.ok ? (await r.json()).model : null;
+      }
       if (ask !== modelAsk || disposed) return;
       if (facts) model.load(facts);
       if (facts && typeof facts.note === "string") modelNote = facts.note;
@@ -327,6 +355,15 @@ export function createScene(container) {
   let hover = null; // the floor under the mouse while the operator places the robot
 
   function onTwin(t) {
+    if (!t?.pose) {
+      shown = from = to = null;
+      walkableRev = undefined;
+      lastV = lastW = 0;
+      marks.setRobot(null);
+      if (robot) robot.object.visible = false;
+      requestRender();
+      return;
+    }
     if (t.walkable_rev !== walkableRev) {
       walkableRev = t.walkable_rev;
       loadWalkable();
@@ -462,22 +499,25 @@ export function createScene(container) {
   let slow = false, streak = 0, pace = 0;    // pace: the smoothed time between frames while the robot walks
 
   function draw() {
+    figures.object.visible = !!state.online;
     // One look of the space at a time: the clean model when the map has one, else the scan's surface, else its points.
     // Nothing of the scan while the clean model is still asked for: the points would flash before it.
     const look = modelLoading ? "" : lookNow(), solid = look === "solid", clean = look === "clean";
+    const measuredFloor = look === "points" && !!state.map?.scanAssets;
     // The clean model's walls are cut low, as a doll's house; the Ceiling layer gives them their full height.
     model.show({ on: clean, full: state.layers.ceiling });
     mesh.show({ on: solid, ceiling: state.layers.ceiling, colour: state.layers.color, flatFloor: floor.ready });
     // Both models have a floor of their own. The floor's picture is then only the green of the walkable area over it.
-    floor.setGlass(solid || clean);
+    floor.setGlass(solid || clean || measuredFloor);
     markLook(look);
     const said = clean ? modelNote : "";
     if (caption.textContent !== said) caption.textContent = said;
     caption.hidden = !said;
-    cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready });
+    cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready && !measuredFloor });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
+    places.update(rig.camera, height * ratio, ratio);
     markView();
     const began = performance.now();
     renderer.render(scene, rig.camera);
@@ -530,7 +570,11 @@ export function createScene(container) {
     press = null;
     if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_PX || e.timeStamp - p.at > CLICK_MS) return;
     const at = pickFloor(e.clientX, e.clientY);
-    if (at) emit("floor-click", at);
+    if (at) {
+      const person = state.online && figures.at(at);
+      if (person) emit("exercise-person", person.id);
+      emit("floor-click", person?.approach || at);
+    }
   };
   const onCancel = () => { press = null; };
   // The pointer's look says where a click sends the robot: a hand over its area, an arrow elsewhere.
@@ -577,12 +621,14 @@ export function createScene(container) {
     on("map", loadMesh),
     on("map", loadModel),
     on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
+    on("walkable", loadWalkable),
     on("cloud", loadCloud),
     on("twin", onTwin),
     on("odom", onOdom),
     on("walk", onWalk),
     on("placing", () => { hover = null; canvas.style.cursor = state.placing ? "crosshair" : "default"; requestRender(); }),
     on("online", requestRender),
+    on("exercise-people", setPeople),
     on("path", showPath),
     on("layers", () => {
       floor.setTint(state.layers.walkable);
@@ -608,6 +654,14 @@ export function createScene(container) {
 
   return {
     pickFloor,
+    setPeople,
+    renderEncounter,
+    captureEncounter(personId) {
+      const canvas = document.createElement("canvas");
+      return renderEncounter(personId, canvas) ? canvas.toDataURL("image/jpeg", .84) : null;
+    },
+    adjustView: (yaw, pitch, scale) => rig.adjust(yaw, pitch, scale),
+    homeView: () => rig.view("home"),
 
     // What createRobot() returns. The scene owns its motion: setPose, setMotion and update(dt), each frame while it moves.
     setRobot(next) {
@@ -635,6 +689,9 @@ export function createScene(container) {
       labelLayer.removeEventListener("wheel", onPinWheel);
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
+      places.dispose();
+      figures.dispose();
+      drillCamera.dispose();
       rig.dispose();
       cloud.dispose();
       mesh.dispose();

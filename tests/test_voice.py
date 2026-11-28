@@ -166,6 +166,7 @@ def test_the_status_says_who_sends_and_who_listens(client, mtx):
         "ok": True,
         "phone-mic": {"sending": True, "tracks": ["Opus"], "listeners": 1},
         "phone-speaker": {"sending": False, "tracks": [], "listeners": 0},  # nobody has published there: MediaMTX answers 404
+        "phone-robot": {"sending": False, "tracks": [], "listeners": 0},  # the robot's own voice: only while it talks
     }
 
 
@@ -194,6 +195,7 @@ def test_the_sound_paths_are_in_medbots_mediamtx_config():
     config = yaml.safe_load(MEDIAMTX_CONFIG.read_text())
     assert config["paths"][voice.MIC] == {"source": "publisher"}  # the phone that comes back takes its path again
     assert config["paths"][voice.SPEAKER] == {"source": "publisher", "overridePublisher": False}  # one operator at a time
+    assert config["paths"][voice.ROBOT] == {"source": "publisher", "overridePublisher": False}  # the robot's voice: one sender, this server
     # The voice link opens no door: RTSP and the WebRTC signalling still listen on this laptop only.
     assert config["rtspAddress"].startswith("127.0.0.1:") and config["webrtcAddress"].startswith("127.0.0.1:")
 

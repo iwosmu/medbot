@@ -111,10 +111,27 @@ export function createRig(dom, { onChange, onRest }) {
     changed();
   }
 
+  function startView() {
+    const view = box.startView;
+    if (view && view.x >= box.x0 && view.x <= box.x1 && view.y >= box.y0 && view.y <= box.y1) return view;
+    return fitted(THREE_QUARTER);
+  }
+
   return {
     camera,
     controls,
     get moving() { return moving || !!glide; },
+    reset() {
+      glide = null;
+      touched = false;
+      box = null;
+      rest();
+    },
+    adjust(yaw, pitch, scale) {
+      if (!box) return;
+      const v = here();
+      this.look({ azimuth: v.azimuth + yaw, polar: v.polar + pitch, distance: v.distance / scale });
+    },
 
     // What Fit shows, in the map's frame. The first one also sets the start: three-quarter, fitted.
     // Until the operator touched the camera, a better box (the cells came) sets it again.
@@ -127,18 +144,19 @@ export function createRig(dom, { onChange, onRest }) {
       controls.maxTargetRadius = 0.6 * size + 1;
       camera.far = 2 * controls.maxDistance + size;
       camera.updateProjectionMatrix();
-      if (!touched) { place(fitted(THREE_QUARTER)); controls.update(); changed(); }
+      if (!touched) { place(startView()); controls.update(); changed(); }
     },
 
     resize(width, height) {
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
-      if (box && !touched) { place(fitted(THREE_QUARTER)); controls.update(); } // still the start view: fit it to the new shape
+      if (box && !touched) { place(startView()); controls.update(); }
     },
 
     // The three buttons, and fly-to.
     view(name) {
       if (!box) return;
+      if (name === "home") return glideTo(startView());
       const now = here();
       if (name === "fit") return glideTo(fitted({ azimuth: now.azimuth, polar: now.polar }));
       const angles = name === "top" ? { azimuth: 0, polar: TOP_POLAR } : THREE_QUARTER;

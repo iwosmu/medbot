@@ -7,13 +7,7 @@
 // the slow distance. Amber: inside it, the robot slows. Red: inside the stop
 // distance, the robot stands. Grey: the phone does not see that sector now.
 
-const NS = "http://www.w3.org/2000/svg";
 const PX_PER_M = 36, SHOW_M = 2.0;
-const svg = (tag, attrs = {}) => {
-  const n = document.createElementNS(NS, tag);
-  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-  return n;
-};
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -24,10 +18,12 @@ const put = (n, text) => { if (n.textContent !== text) n.textContent = text; };
 
 export function createAhead() {
   const node = el("div", "ahead");
-  const fan = svg("svg", { class: "ahead__fan", viewBox: "-52 -78 104 94", role: "img", "aria-label": "What the phone sees ahead of the robot" });
-  const wedges = svg("g");
-  const body = svg("rect", { class: "ahead__body" });
-  fan.append(wedges, body);
+  // Made by the HTML parser, which puts <svg> and what is in it in the SVG namespace.
+  const holder = document.createElement("div");
+  holder.innerHTML = '<svg class="ahead__fan" viewBox="-52 -78 104 94" role="img" aria-label="What the phone sees ahead of the robot">' +
+    '<g></g><rect class="ahead__body"/></svg>';
+  const fan = holder.firstElementChild;
+  const wedges = fan.querySelector("g"), body = fan.querySelector("rect");
   const warn = el("p", "ahead__warn");
   warn.setAttribute("role", "alert");
   const person = el("p", "ahead__person", "A person is ahead");
@@ -48,7 +44,7 @@ export function createAhead() {
     const key = JSON.stringify([a.sectors, m]);
     if (key !== drawn) {
       drawn = key;
-      wedges.replaceChildren();
+      let paths = "";
       for (const s of a.sectors || []) {
         const r = Math.min(SHOW_M, s.r == null ? SHOW_M : s.r) * PX_PER_M;
         const t0 = s.b + m.look - s.hw, t1 = s.b + m.look + s.hw;
@@ -56,11 +52,13 @@ export function createAhead() {
         const [x0, y0] = p(t1), [x1, y1] = p(t0);  // left edge first: the arc runs clockwise on the screen
         const d = "M" + ox.toFixed(1) + " " + oy.toFixed(1) + "L" + x0.toFixed(1) + " " + y0.toFixed(1) +
           "A" + r.toFixed(1) + " " + r.toFixed(1) + " 0 0 1 " + x1.toFixed(1) + " " + y1.toFixed(1) + "Z";
-        wedges.append(svg("path", { d, class: "ahead__wedge is-" + s.colour }));
+        const colour = ["green", "amber", "red", "grey"].includes(s.colour) ? s.colour : "grey";
+        paths += '<path class="ahead__wedge is-' + colour + '" d="' + d + '"/>';
         if (s.obstacle && s.r != null && s.r <= SHOW_M) {
-          wedges.append(svg("path", { d: "M" + x0.toFixed(1) + " " + y0.toFixed(1) + "A" + r.toFixed(1) + " " + r.toFixed(1) + " 0 0 1 " + x1.toFixed(1) + " " + y1.toFixed(1), class: "ahead__edge is-" + s.colour }));
+          paths += '<path class="ahead__edge is-' + colour + '" d="M' + x0.toFixed(1) + " " + y0.toFixed(1) + "A" + r.toFixed(1) + " " + r.toFixed(1) + " 0 0 1 " + x1.toFixed(1) + " " + y1.toFixed(1) + '"/>';
         }
       }
+      wedges.innerHTML = paths;
     }
     fan.classList.toggle("is-unseen", !a.seen);
     warn.hidden = !a.warning;

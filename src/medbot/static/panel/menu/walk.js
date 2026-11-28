@@ -8,7 +8,7 @@ import { state, on, isReal } from "../state.js";
 import * as api from "../api.js";
 import { h, put } from "./dom.js";
 import { walkWords } from "../odom.js";
-import { createAhead, pollAhead } from "/static/ahead.js";
+import { createAhead, pollAhead } from "../../ahead.js";
 
 export function createWalk() {
   const title = h("p", { class: "mode", text: "Walk" });
