@@ -446,7 +446,7 @@ class Routes:
             cell = (int(rr[i]), int(cc[i]))
             q = self.floor.point(*cell)
             way = math.atan2(q[1] - p[1], q[0] - p[0])
-            if any(abs(math.remainder(way - w, math.tau)) < SIDE_RAD for w in ways):
+            if any(abs(math.remainder(way - w, math.tau)) < SIDE_RAD for w in ways):  # nosemgrep: python.lang.compatibility.python37.python37-compatibility-math1 (medbot needs Python 3.12; math.remainder is there since 3.7)
                 continue  # this side has its nearest cell already
             if self._clear(p, cell):
                 out.append(cell)

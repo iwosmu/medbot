@@ -48,6 +48,29 @@ Not merged from PR #38, and why:
   the voice link (`phone-mic`, `phone-speaker`, and the interview's RTSP reads) would have lost its sound.
   MediaMTX keeps its loopback-only anonymous user, as before. PR #38's log redaction of camera URLs is merged.
 
+Merged from PR #43, and still only with `--fleet`: the mission notebook, venue research (Tavily, Wikimedia
+landmarks, the station's GPS fix), Gemini mission notes, handoffs and the final review, mission events in SQLite
+with the ClickHouse export, the fleet workspace's camera and voice turns. With `--fleet` the mission log
+(`/api/incidents`, `/api/events`), `/api/links`, `/api/search` and the call (`/voice/`, `/api/voice`) need
+Cerber 01's verification, reads too. A probe after a walk back that a medic started stops when the verification
+ends first. Stops stay as above.
+
+Not merged from PR #43, and why:
+
+- **The sign-in on main's own routes without `--fleet`**, and `/api/walk/stop` behind the verification: plain
+  `medbot` has no sign-in, and a stop never waits for one.
+- **The per-process MediaMTX credential for the call** (`video.py`, `voice/`, `voice/rtsp.py`, `voice/interview.py`).
+  It allowed the camera, `phone-mic` and `phone-speaker`, not `phone-robot` ("Cerber talks by itself"), and it
+  answered 503 whenever medbot had not started MediaMTX itself (`--no-video`, the phone's own MediaMTX). The call
+  keeps main's loopback-only MediaMTX. With `--fleet` the call needs the verification to start; a call already open
+  is not cut when the verification ends (PR #43 cut it; that needs the credential model).
+- **The call card's changes in `/panel`**: the opt-in transcript box (off by default, so the transcript and
+  "Cerber talks by itself" would stop unless ticked), the card shown only for a verified station site
+  (`fleet-panel.js`), and the shared camera receiver in the card. The card is main's. The fleet workspace's camera
+  uses the shared receiver (`camera-receiver.js`, `panel/voice/receiver.js`); the drive page keeps its own.
+- **The panel's site selector** (`fleet-panel.js`, `main.js`, `menu/index.js`), as in PR #38's round.
+- **The search bench through the sign-in** (`nav/bench_walk.py`): main's bench is kept.
+
 The Mac preview runs three simulated robots. Each starts at its assigned place in the processed LiDAR map and has its own mission, movement history and robot-access check. The three Berlin pins identify public venues for research. The fleet workspace supports click-to-walk.
 
 ## Try the app on a Mac
