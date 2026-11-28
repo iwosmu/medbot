@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from medbot.app import create_app
 from medbot.drive import Busy, Driver, NotWaiting
 from medbot.events import Events
-from medbot.lite3 import ACK, ACK_MAGIC, BACK, DRIVE, MANUAL_MODE, PROBE, WAIT, FullStick, Lite3Link, command, simple
+from medbot.lite3 import ACK, ACK_MAGIC, BACK, DRIVE, LISTEN, MANUAL_MODE, PROBE, WAIT, FullStick, Lite3Link, command, simple
 
 
 class FakeRelay:
@@ -311,3 +311,67 @@ def test_a_look_is_never_faster_than_the_speed_it_was_tried_at(relay):
     assert d.probe(1, 0, 3) and d.probe(-0.25, 0, 3) and d.probe(0, -1, 3)
     looks = [struct.unpack("<8sdddd", frame)[1:3] for frame in relay.answer(WAIT)]
     assert looks == [(0.3, 0.0), (-0.15, 0.0), (0.0, -0.3)]  # 0.3 m/s at most; a slower one is left alone
+
+
+def leg(state, n):
+    """The ack's state field in a walk back: the leg in the high byte."""
+    return state | n << 8
+
+
+def test_the_leg_of_a_walk_back_is_read_from_the_ack(relay):
+    d, me = driver(relay, leg(LISTEN, 2))
+    relay.link.heard  # reads the ack
+    assert relay.link.robot_state == LISTEN and relay.link.robot_leg == 2
+    assert d.command(me, 1, 0, 0) is False
+    assert "listens for the link" in relay.link.last_error
+    with pytest.raises(Busy):
+        d.stand_sit()
+    relay.link.ping()
+    relay.answer(leg(BACK, 3))
+    relay.link.heard
+    assert relay.link.robot_state == BACK and relay.link.robot_leg == 3
+
+
+def test_closing_the_tab_in_a_listen_stops_the_robot(relay):
+    d, me = driver(relay, leg(LISTEN, 1))
+    d.leave(me)  # the listen ends in a leg: the stop goes out
+    assert relay.answer(DRIVE) == STOP
+
+
+async def test_legs_and_listens_are_written_as_events(relay, tmp_path):
+    d = Driver(relay.link, tick_s=0.02, events=Events(tmp_path / "e.jsonl"))
+    d.start()
+    for state in (DRIVE, leg(BACK, 1), leg(LISTEN, 1), leg(BACK, 2), WAIT):
+        await asyncio.sleep(0.1)
+        relay.answer(state)
+    await asyncio.sleep(0.1)
+    await d.close()
+    lines = [json.loads(line) for line in (tmp_path / "e.jsonl").read_text().splitlines()]
+    states = [(e.get("state"), e.get("leg")) for e in lines if e["event"] == "robot-state"]
+    assert states == [("back", 1), ("listen", 1), ("back", 2), ("wait", None)]
+
+
+def test_the_status_says_the_leg(relay):
+    app = create_app(relay.link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        relay.link.ping()
+        relay.answer(leg(BACK, 2))
+        assert client.get("/api/status").json()["recovery"] | {"quality": None} == {"state": "back", "leg": 2, "quality": None}
+        relay.link.ping()
+        relay.answer(leg(LISTEN, 2))
+        assert client.get("/api/status").json()["recovery"]["state"] == "listen"
+
+
+async def test_pings_come_fast_in_a_listen(relay):
+    d = Driver(relay.link, tick_s=0.01)
+    d.start()
+    relay.answer(DRIVE)
+    for _ in range(3):
+        await asyncio.sleep(0.1)
+        relay.answer(leg(LISTEN, 1))
+    t0, n0 = time.monotonic(), relay.count
+    await asyncio.sleep(1.0)
+    relay.answer(leg(LISTEN, 1))
+    rate = (relay.count - n0) / (time.monotonic() - t0)
+    await d.close()
+    assert rate >= 9, rate

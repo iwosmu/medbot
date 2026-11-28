@@ -337,7 +337,8 @@ def create_app(
         state = link.robot_state if link.heard else None  # a state from before the link went says nothing
         return {
             # After a lost link: what the watchdog does, and how much of what we send is acked.
-            "recovery": {"state": STATES[state] if state is not None and state < len(STATES) else None, "quality": link.quality},
+            # leg: the leg of a walk back ("back", "listen"); 0 in the pause before the first leg, and in the other states.
+            "recovery": {"state": STATES[state] if state is not None and state < len(STATES) else None, "leg": link.robot_leg if state is not None else 0, "quality": link.quality},
             "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode, "relay": link.relay},
             # ok: the last write left this laptop on the robot's network.
             # heard: relay only, the watchdog on the robot acked lately.

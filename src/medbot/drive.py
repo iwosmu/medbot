@@ -14,7 +14,7 @@ import math
 import time
 
 from .events import Events
-from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, PROBE, WAIT, Lite3Link
+from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, LISTEN, PROBE, WAIT, Lite3Link
 
 log = logging.getLogger("medbot.drive")
 
@@ -40,9 +40,12 @@ BUSY = {
     BACK: "the robot is walking back",
     WAIT: "the robot waits for your answer",
     PROBE: "the robot is looking for connection",
+    LISTEN: "the robot listens for the link between two legs of its walk back",
 }
 # The watchdog's states, as they are written to the events and sent to the page.
-STATES = ("drive", "back", "wait", "probe")
+STATES = ("drive", "back", "wait", "probe", "listen")
+# The states in which the watchdog walks the robot by itself, or will again (a listen ends in a leg).
+OWN_WALK = (BACK, PROBE, LISTEN)
 # The fastest "look for connection", in m/s. In simulation a look comes back up to this speed
 # (scripts/walk-back-sweep.py); faster ones did not. The Speed slider goes to twice that.
 PROBE_MPS = 0.3
@@ -77,7 +80,7 @@ class Driver:
         self.link = link
         self.events = events or Events()
         self._was_heard = False  # for the events: a normal start writes one link-heard and nothing else
-        self._was_state = DRIVE
+        self._was_state = (DRIVE, 0)
         self.deadman_s = deadman_s
         self.tick_s = tick_s
         self.owner: object | None = None  # the socket that drives
@@ -215,7 +218,7 @@ class Driver:
         if not self.link.relay:
             return False
         self.link.heard  # reads the acks that came, so the state is the newest one
-        return self.link.robot_state in (BACK, PROBE)  # also a stale one: a stop into silence costs nothing
+        return self.link.robot_state in OWN_WALK  # also a stale one: a stop into silence costs nothing
 
     def _must_wait(self) -> None:
         if not (self.link.relay and self.link.heard_within(ACK_FRESH_S) and self.link.robot_state == WAIT):
@@ -266,10 +269,13 @@ class Driver:
         if heard != self._was_heard:
             self._was_heard = heard
             self.events.write("link-heard" if heard else "link-silent")
-        state = self.link.robot_state
-        if heard and state != self._was_state and state is not None and state < len(STATES):
-            self._was_state = state
-            self.events.write("robot-state", state=STATES[state])
+        state, leg = self.link.robot_state, self.link.robot_leg
+        if heard and (state, leg) != self._was_state and state is not None and state < len(STATES):
+            self._was_state = (state, leg)
+            if state in (BACK, LISTEN):
+                self.events.write("robot-state", state=STATES[state], leg=leg)  # leg 0: the pause before the first leg
+            else:
+                self.events.write("robot-state", state=STATES[state])
 
     async def _watch(self) -> None:
         next_ping = 0.0
@@ -283,7 +289,7 @@ class Driver:
                 if self.link.relay:
                     self._note_the_link(self.link.heard)  # reads the acks now: an ack counts from when it is read
                     if not self.moving and now >= next_ping:
-                        settled = self.link.heard_within(ACK_DRIVE_S) and self.link.robot_state not in (BACK, PROBE)
+                        settled = self.link.heard_within(ACK_DRIVE_S) and self.link.robot_state not in OWN_WALK
                         next_ping = now + (PING_S if settled else PING_SILENT_S)
                         self.link.ping()  # so the page shows whether the robot side answers
             except Exception:  # one bad tick must not end the dead-man for the rest of the run

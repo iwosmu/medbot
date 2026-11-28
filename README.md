@@ -42,8 +42,10 @@ Cerber on 2026-11-26.
   Built and tested on the laptop; not yet on the robot.
 - **Walking back after a lost link (the watchdog's `--walk-back`, issue #11).**
   The robot stops after 500 ms of silence. After 2 s more of silence it walks
-  back the way it came, from a record of its last 10 s of movement, and stops
-  as soon as the link is back. Then the page asks the person: stay in teleop,
+  back the way it came, from a record of its last 10 s of movement: slowly
+  (0.15 m/s), in legs of about 1 m with a 5 s listen for the link after each,
+  and never farther than the robot can have walked forward. It stops as soon
+  as the link is back. Then the page asks the person: stay in teleop,
   or let the robot look for connection for 3 s in a direction they choose (it
   comes back if it finds none). Until the answer, nothing drives the robot: a
   key that is still held does nothing, and Stand / Sit is refused. A rest of
@@ -51,11 +53,14 @@ Cerber on 2026-11-26.
   a place where it stood and heard us. With the watchdog, medbot also stops
   sending when the watchdog has not answered for 0.5 s, and `--events FILE`
   writes each loss and what the robot did, one JSON object a line.
-  **Seen in simulation only** (below), in Chrome: not on Cerber. The
-  watchdog is not installed on the robot's own computer yet (we have its
-  login since 2026-11-28; the steps are Part B of the plan). Until then,
-  `scripts/staged-link-loss.py` runs it on the laptop with the real robot
-  and stages the loss; a real wifi loss is not handled that way.
+  **On Cerber once, 2026-11-28, with a staged cut over Tailscale** (the
+  watchdog on the robot's motion computer; the relay's datagrams dropped on
+  the Jetson, both ways; not a real wifi loss). The stop came 0.4 s after
+  the cut, and the walk back ran and then waited. But it went 3.34 m back
+  after 2.47 m forward. The legs, the slow pace and the honest record above
+  are the fix. They are seen end to end on the laptop, not yet on Cerber.
+  `scripts/staged-link-loss.py` still stages a loss with the watchdog on the
+  laptop.
   The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
 - **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
   the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
@@ -513,9 +518,9 @@ From robot-bridge's first run, still open:
 
 - What the robot does when commands stop with no zero (medbot crashed, wifi
   lost). Find out with `scripts/silence-test.py`, the robot on the stand.
-- Whether the real Lite3 comes back the same way when its commands are replayed
-  backwards, and how much it turns by itself while it walks. Until that is
-  measured, the walk back is a result from simulation.
+- How far the real Lite3 walks backwards at the walk back's 0.15 m/s. At 0.3 m/s
+  it covered 1.14-1.20 times the ground asked (2026-11-28, one run); the
+  watchdog assumes 1.25. How much it turns by itself on a long walk.
 - Whether the robot minds the heartbeat numbers the watchdog sends by itself
   during a walk back, and whether the vendor's pad wins against a walk back.
 - Whether the camera's address is the same over the Ethernet cable.

@@ -6,9 +6,15 @@
 
 `link-silent` and `link-heard`: the watchdog on the robot stopped or started
 answering. `robot-state`: what the watchdog does changed: "back" (walking
-back), "wait" (asks the person), "probe" (looks for connection), "drive".
-While the link is silent medbot cannot see the state, so "back" is often
-missed and the next thing seen is "wait".
+back), "listen" (stands between two legs of the walk back and listens for
+the link), "wait" (asks the person), "probe" (looks for connection),
+"drive". "back" and "listen" carry "leg": 1, 2, ... (0: the pause before
+the first leg).
+
+    {"t": 1764345610.02, "event": "robot-state", "state": "listen", "leg": 1}
+
+While the link is silent medbot cannot see the state, so "back" and
+"listen" are often missed and the next thing seen is "wait".
 """
 
 from __future__ import annotations
