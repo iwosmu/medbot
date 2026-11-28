@@ -180,6 +180,9 @@ nonisolated final class UDPLink: Sendable {
     if peerToPeer {
       parameters.includePeerToPeer = true
       parameters.prohibitedInterfaceTypes = [.cellular]
+    } else if case .hostPort(let host, _) = endpoint, Wire.isTailnet("\(host)") {
+      // A Tailscale address: the packets must go into the Tailscale tunnel
+      // (a utun interface), so pin no interface. Tailscale picks its path.
     } else {
       // The laptop is on the same wifi. Never try the mobile network.
       parameters.requiredInterfaceType = .wifi

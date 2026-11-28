@@ -109,6 +109,15 @@ for packet in packetizer.packets(nal: Data([0x65] + Array(10...18)), timestamp: 
 print("framed \(hex(RTPPacketizer.interleaved(Data([1, 2, 3]), channel: 0)))")
 print("sdp \(RTPPacketizer.sdp(sps: Data([0x67, 0x42, 0xC0, 0x1F, 0xAA]), pps: Data([0x68, 0xCE])).split(separator: "\r\n")[7])")
 
+// Wire.isTailnet: which targets may leave the wifi for the Tailscale tunnel.
+let hosts = [
+  "100.64.0.1", "100.101.2.3", "100.127.255.255", "phone.example-tailnet.ts.net", "Laptop.TS.NET.",
+  "fd7a:115c:a1e0::1", "[fd7a:115c:a1e0:ab12::5]",
+  "100.63.255.255", "100.128.0.1", "192.168.1.10", "10.0.0.2", "100.64.0", "100.64.0.1.5",
+  "100.064x.0.1", "ts.net.example.com", "laptop.local", "",
+]
+print("tailnet " + hosts.map { Wire.isTailnet($0) ? "1" : "0" }.joined())
+
 // AckMessage: every further argument is one datagram from the laptop.
 for text in CommandLine.arguments.dropFirst(2) {
   if let ack = AckMessage(datagram: Data(text.utf8)) {

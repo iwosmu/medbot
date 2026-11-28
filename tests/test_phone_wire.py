@@ -319,8 +319,12 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
         "junk",
     ]
     lines = subprocess.run([str(binary), str(scan), *acks], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 26 + len(acks)
-    lines, window, cloud, rtp, heard = lines[:10], lines[10:18], lines[18:20], lines[20:26], lines[26:]
+    assert len(lines) == 27 + len(acks)
+    lines, window, cloud, rtp, tailnet, heard = (
+        lines[:10], lines[10:18], lines[18:20], lines[20:26], lines[26], lines[27:])
+    # Which targets the app sends through the Tailscale tunnel, not pinned to the wifi:
+    # 7 tailnet addresses and names, then 10 that are not.
+    assert tailnet == "tailnet " + "1" * 7 + "0" * 10
     # The app's reading of the laptop's ack.
     assert heard == [f"ack {SESSION} 412 30 1795875000.5", f"ack {SESSION} 0 0 1.0"] + ["ack nil"] * 7
     poses = [rx.parse(line.encode()) for line in lines[:7]]

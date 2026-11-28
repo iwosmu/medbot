@@ -14,6 +14,27 @@ nonisolated enum Wire {
   /// for the link that needs no shared wifi.
   static let bonjourType = "_medbot-pose._udp"
   static let bonjourName = "medbot"
+
+  /// True for a Tailscale address: IPv4 in 100.64.0.0/10, IPv6 in
+  /// fd7a:115c:a1e0::/48, or a MagicDNS name that ends in ".ts.net".
+  /// Packets to it must go through the Tailscale tunnel (a utun interface),
+  /// so the app must not pin its sockets to the wifi for such a target.
+  static func isTailnet(_ host: String) -> Bool {
+    var name = host.trimmingCharacters(in: .whitespaces).lowercased()
+    if name.hasPrefix("[") && name.hasSuffix("]") { name = String(name.dropFirst().dropLast()) }
+    if let percent = name.firstIndex(of: "%") { name = String(name[..<percent]) }
+    if name.hasSuffix(".") { name = String(name.dropLast()) }
+    if name.hasSuffix(".ts.net") { return true }
+    if name.hasPrefix("fd7a:115c:a1e0:") { return true }
+    let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 4 else { return false }
+    let numbers = parts.compactMap { part -> Int? in
+      guard !part.isEmpty, part.count <= 3, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber) else { return nil }
+      return Int(part).flatMap { (0...255).contains($0) ? $0 : nil }
+    }
+    guard numbers.count == 4 else { return false }
+    return numbers[0] == 100 && (64...127).contains(numbers[1])
+  }
 }
 
 nonisolated enum TrackState: String, Sendable, CaseIterable {
