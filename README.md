@@ -193,6 +193,34 @@ larger picture size (960, 1280) or a lower confidence moves these by a few
 points, not more. So the robot has to come close, or the detector has to be
 trained for such pictures.
 
+**Next to the detectors of `assess/`.** `assess/` on `main` finds people
+with RT-DETRv2 r50 at threshold 0.5, and can use RT-DETRv2 r18 and D-FINE.
+`scripts/compare-assess-detectors.py` ran its detector code on the same
+pictures with the same rule (2026-11-28). A confidence of one family is not
+the confidence of the other, so each model is shown where it makes about 2
+to 6 boxes in 100 pictures with nobody. PST900, all 885 pictures, a loose
+box counted (IoU 0.3):
+
+| Model (threshold) | Survivors found | Small | Medium | Large | Boxes in pictures with nobody, per 100 |
+|---|---|---|---|---|---|
+| `yolo26x` (0.15) | 56.9 % | 16 % | 48 % | 94 % | 4.4 |
+| RT-DETRv2 r50 (0.5), the default of `assess/` | 51.9 % | 16 % | 41 % | 87 % | 4.3 |
+| `yolo26x` (0.35) | 51.9 % | 10 % | 42 % | 90 % | 2.0 |
+| D-FINE large (0.5) | 47.8 % | 13 % | 31 % | 87 % | 4.8 |
+| `yolo26m` (0.15) | 47.2 % | 11 % | 37 % | 82 % | 6.1 |
+| `yolo26m` (0.35), the spotter's default | 40.8 % | 6 % | 29 % | 75 % | 2.0 |
+| D-FINE small (0.5) | 39.7 % | 13 % | 19 % | 76 % | 6.3 |
+| RT-DETRv2 r18 (0.5) | 33.6 % | 7 % | 22 % | 62 % | 5.7 |
+
+RT-DETRv2 r50 is between `yolo26m` and `yolo26x`. On E-FPDS's test set it
+boxes 91.0 % of the fallen people and 99.3 % of the upright ones, with 11.1
+boxes on no labelled person per 100 pictures (`yolo26x` at 0.35: 91.3 %,
+99.8 %, 6.2; `yolo26m`: 88.7 %, 99.2 %, 7.4). A lower threshold does not
+help it: at 0.15 it marks 90 % of the pictures with a survivor and makes 119
+boxes in 100 pictures with nobody. The code and weights of RT-DETRv2 and
+D-FINE are Apache-2.0. None of these four was trained further; the one
+below was.
+
 **A detector trained for the mine.** `scripts/train-spotter.py` trains
 `yolo26m.pt` a little further on PST900's training recordings with a third of
 E-FPDS's training pictures mixed in (20 epochs, 8 minutes on an RTX 4090).
@@ -281,6 +309,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
 | `scripts/eval-spotter.py` | Measures person detectors on the E-FPDS and PST900 pictures (issue #5). |
 | `scripts/sweep-spotter.py` | PST900 in more detail: by picture size and by the survivor's size. |
+| `scripts/compare-assess-detectors.py` | The detectors of `assess/` on the same pictures, with the same rule. |
 | `scripts/train-spotter.py` | Trains a detector further on PST900 and E-FPDS, on a machine with a strong GPU. |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
 | `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
