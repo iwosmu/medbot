@@ -15,10 +15,10 @@ everyday test video, no robot and no phone:
 - **Find** runs on real video and on a live RTSP stream.
 - **Assess** runs end to end with a local model. No key, no account, no
   network after the first download.
-- **Gemini** is the model the team chose for the assessment (#12). The
-  provider is written and tested with a fake client. **It has never run
-  against a live account: there is no credential yet.** See
-  [Gemini](#gemini).
+- **Gemini** is the model the team chose for the assessment (#12). It ran
+  against a live account with an API key: the model list, the test clip,
+  and the six comparison cases. The Vertex AI path has not run with real
+  credentials. See [Gemini](#gemini).
 - **Phone stream:** the MediaMTX side is proven from this Mac. The iPhone
   step is not tried. See [PHONE.md](PHONE.md).
 
@@ -241,13 +241,23 @@ export GOOGLE_GENAI_USE_VERTEXAI=true GOOGLE_CLOUD_PROJECT=<project> GOOGLE_CLOU
 ### The model
 
 `--model NAME`. The default is `gemini-4-hydrogen`
-(`DEFAULT_MODEL` in `providers/gemini.py`). **The default is not checked
-against a live account.** It comes from Google's model page as read on
-2026-11-28, which lists it as the fast, efficient model of the current
-family and uses it in its own examples. With a credential, run
-`uv run assess models --provider gemini`: it prints the models the account
-can use, from the live API, and says if the default is among them. Then
-confirm the default or change it.
+(`DEFAULT_MODEL` in `providers/gemini.py`). It was checked against a live
+account on 2026-11-28:
+
+- It is in the account's model list.
+- On the six comparison cases it matched 36 of 36 findings, with none
+  wrong, in 10 to 21 s per assessment (mean 14 s).
+- `gemini-3.8-flash`, tried as a faster model, was not faster: 16 to 19 s
+  on five cases (30 of 30 findings), and no answer on the sixth (a 504
+  from Google after 58.5 s).
+
+So the default stays. Six cases and one run each cannot rank models; this
+only shows that the default works and that the other one tried gave no
+reason to change. `uv run assess models --provider gemini` prints the
+models the account can use, from the live API, and says if the default is
+among them. On 2026-11-28 it printed 28 models, 26 of them with
+`generateContent`. Other models (Gemini 4 Carbon, Argon, Neon and the
+rest) were not tried.
 
 ### Time and errors
 
@@ -291,8 +301,25 @@ ignore it and a later release will refuse it.
 
 ### What was seen, and what was not
 
-Seen on 2026-11-28, with the real SDK and the real network, on the test
-clip's report:
+Seen on 2026-11-28 with a real API key (an event lab account, paid tier):
+
+- `assess models --provider gemini`: 28 models, the default among them.
+- `assess run` on the test clip (the CPR clip, seconds 9 to 21,
+  `gemini-4-hydrogen`): an assessment in 11.1 s. Google accepted the
+  answer schema; the answer needed no change by the checks (no notes).
+  It said: conscious no (high), responds cannot_tell, breathing
+  cannot_tell, bleeding or injuries no (medium), position lying (high),
+  trapped no (high). It used 9,456 prompt tokens, 1,247 thinking tokens
+  and 431 answer tokens.
+- The comparison, six cases, two Gemini models: see "Assess" under "What
+  was seen". 11 of 12 calls gave an assessment.
+- One real error: `gemini-3.8-flash` on the street case got
+  `504 DEADLINE_EXCEEDED` from Google after 58.5 s. It became the note
+  "the Gemini API did not answer in time", a "not assessed" row, and the
+  run went on.
+
+Seen the same day without a credential, with the real SDK and the real
+network, on the test clip's report:
 
 - No credential: the note names the variables, exit code 4, `assessment`
   stays `null`.
@@ -308,13 +335,18 @@ clip's report:
 - The comparison with no credential: a "not run" row for Gemini, and the
   script ends normally.
 
-**Not seen, because no real call has returned:** an assessment by Gemini,
-its quality, its time per assessment, the model list, whether the default
-model exists for the account, whether Google accepts this answer schema,
-and the real shape of a quota error, a block or a cut-off answer. Those
-paths run in the tests only, against a fake client fed with the SDK's own
-response and error classes. Losing the network mid-call was not tried
-either.
+**Not seen:**
+
+- Vertex AI with real credentials. Only the API key path ran.
+- A quota error, a blocked request or answer, a cut-off or empty answer,
+  and an answer that does not fit the schema. Google sent none of these
+  in 13 calls. These paths run in the tests only, against a fake client
+  fed with the SDK's own response and error classes.
+- Losing the network in the middle of a call, and a second internet link
+  next to the robot's wifi.
+- Anything but staged test video: see "Limits".
+- What the calls cost. The account is shared and its billing was not
+  read.
 
 ## The transcript, and the open join with the interview (#6)
 
@@ -338,7 +370,7 @@ prompt is English; a Polish transcript was not tried).
 | Find | RT-DETRv2 R50 (`PekingU/rtdetr_v2_r50vd`, revision `2824940…`) | Apache-2.0, code and weights (model card). Trained on COCO. | here, PyTorch on the Mac's GPU |
 | Assess, default | Qwen3.5 9B, 4-bit MLX build (`lmstudio-community/Qwen3.5-9B-MLX-4bit`) | Apache-2.0 (model card) | here, mlx-vlm (MIT) |
 | Assess, also tried | Gemma 4 12B, 4-bit MLX build (`lmstudio-community/gemma-4-12B-it-MLX-4bit`) | Apache-2.0 (model card) | here, `--model …` |
-| Assess, the team's choice | Gemini (`--provider gemini`, default `gemini-4-hydrogen`, not checked) | a paid service of Google, needs a credential. SDK: google-genai (Apache-2.0) | **not run: no credential** |
+| Assess, the team's choice | Gemini (`--provider gemini`, default `gemini-4-hydrogen`) | a paid service of Google, needs a credential. SDK: google-genai (Apache-2.0) | at Google; ran with an API key on 2026-11-28 |
 | Assess, cloud | Claude (`--provider anthropic`) | a paid service, needs an API key | **not run: no key** |
 
 Licences were read from each model's Hugging Face card on 2026-11-28.
@@ -356,8 +388,8 @@ be given, so nobody sends pictures to Google without saying so. The
 robot's wifi has no internet, so Gemini needs a second link during a
 mission. Pictures of a casualty are health data: with the local model they
 stay on the laptop; with Gemini or Claude they go to a third party. All
-three sit behind one interface (`src/assess/providers/base.py`). Only the
-local one has run.
+three sit behind one interface (`src/assess/providers/base.py`). The
+local one and Gemini have run; Claude has not.
 
 ## What was seen
 
@@ -395,17 +427,25 @@ No numbers on accuracy: nobody labelled the frames.
 `scripts/compare-models.py` runs each model on the same six cases
 (`compare/cases.json`): three moments of the CPR clip, the street, and two
 of them again with a transcript. The accepted answers are our own reading
-of the pictures, not a medical truth. Gemini is the third model in it. It
-runs only when a credential is set, so **the table below has no Gemini
-row: it has not run.**
+of the pictures, not a medical truth. Gemini is the third model in it and
+runs only when a credential is set. The table is one run of each model on
+2026-11-28.
 
 | Model | Findings matching | Wrong with "high" confidence | Time per assessment | Peak memory |
 |---|---|---|---|---|
-| Qwen3.5 9B 4-bit | 36 of 36 | 0 | 15 to 19 s | 7.8 GB |
-| Gemma 4 12B 4-bit | 35 of 36 | 1 | 17 to 21 s | 8.5 GB |
+| Qwen3.5 9B 4-bit (local) | 36 of 36 | 0 | 13 to 17 s | 7.8 GB |
+| Gemma 4 12B 4-bit (local) | 35 of 36 | 1 | 17 to 21 s | 8.5 GB |
+| Gemini 4 Hydrogen (Google) | 36 of 36 | 0 | 10 to 21 s, mean 14 s | none here |
+| Gemini 3.8 Flash (Google) | 30 of 30; one case not assessed (504 after 58.5 s) | 0 | 16 to 19 s | none here |
 
 Peak memory is what MLX reported for one assessment, each model alone in
-its own process.
+its own process, in an earlier run. Gemini's time includes the network
+from this laptop on the event's wifi.
+
+Gemini 4 Hydrogen was no faster than the local Qwen model here (both 14 s
+mean) and matched the same number of findings. It differed in one way: it
+said "no" for bleeding and for trapped where Qwen said `cannot_tell`.
+Both count as accepted answers in `cases.json`.
 
 Read these numbers with care:
 
@@ -454,7 +494,7 @@ Read these numbers with care:
 - **The detector knows people from everyday photos (COCO).** People lying,
   partly hidden or seen from odd angles are found less often. Small or
   far-away people were not tried.
-- **Speed.** 15 to 20 s per assessment with the local model (Gemini's time is not known). Fine for a report, too slow for
+- **Speed.** 15 to 20 s per assessment with the local model, 10 to 21 s with Gemini. Fine for a report, too slow for
   live use.
 - **A live stream is read in one thread.** If detection were slower than
   the stream, frames would queue up. At 15 frames a second against 2
@@ -464,8 +504,10 @@ Read these numbers with care:
 ## Not tried
 
 - The iPhone, and anything on the robot or its wifi ([PHONE.md](PHONE.md)).
-- Gemini with a live credential: no assessment, no model list, no time, no
-  comparison row. See [Gemini](#gemini) for what was seen without one.
+- Gemini through Vertex AI with real credentials, and Gemini models other
+  than the two in the table.
+- A lower thinking level for Gemini, which could cut the time (1,200 to
+  3,400 thinking tokens per assessment were seen).
 - A second internet link next to the robot's wifi.
 - The Claude provider (no key).
 - The 8-bit builds of both models, and larger models. One flag away:
@@ -510,7 +552,7 @@ first video is a staged first-aid lesson with an actor.
 | `src/assess/evidence.py` | Which pictures an assessment rests on. |
 | `src/assess/schema.py` | The assessment: findings, values, the transcript. |
 | `src/assess/assess.py` | The prompt, and the checks on the model's answer. |
-| `src/assess/providers/` | The models: `mlx` (local), `gemini` (Google, not run with a credential), `anthropic` (cloud, not run). |
+| `src/assess/providers/` | The models: `mlx` (local), `gemini` (Google), `anthropic` (cloud, not run). |
 | `src/assess/transcript.py` | Reads the interview. |
 | `src/assess/report.py` | Runs it all and writes the report. |
 | `src/assess/cli.py` | The command line. |

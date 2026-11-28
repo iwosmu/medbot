@@ -18,7 +18,9 @@ does not use it: it stores each request on Google's side by default, and its
 error classes are not public in this SDK version. Every call here was checked
 against google-genai 3.6.1 as installed and the documentation of 2026-11-28.
 
-NOT RUN YET against a live account: there is no credential. See the README.
+Ran against a live account on 2026-11-28 with an API key (the Gemini
+Developer API). The Vertex AI path has not run with real credentials. See
+the README for what was seen.
 """
 
 from __future__ import annotations
@@ -30,8 +32,8 @@ from collections.abc import Mapping
 
 from .base import LabelledImage, ProviderError
 
-# From Google's model page, read 2026-11-28 ("speed and efficiency for everyday" work; the page's own examples use it).
-# NOT CHECKED AGAINST A LIVE ACCOUNT: run `assess models --provider gemini` with a credential, then confirm or change it.
+# Checked against a live account on 2026-11-28: it is in the account's model list, it matched 36 of 36 findings on
+# the six comparison cases in 10 to 21 s each, and gemini-3.8-flash was not faster (16 to 19 s, one 504). See the README.
 DEFAULT_MODEL = "gemini-4-hydrogen"
 DEFAULT_TIMEOUT_S = 60.0
 # The model thinks before it answers and those tokens count too, so the limit is generous.
