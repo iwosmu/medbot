@@ -10,6 +10,7 @@
 //   mesh.js    the scan's surface (glb.js reads it)
 //   cloud.js   the points, one draw call        floor.js   the floor's picture, the blocks
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
+//   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
 //
 // Cheap by design. A picture is drawn only when something changed
@@ -25,6 +26,7 @@ import { createMesh } from "./mesh.js";
 import { createModel, CUT_M } from "./model.js";
 import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
+import { createSearchMarks } from "./search.js";
 import { createPins } from "./pins.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
@@ -77,6 +79,7 @@ export function createScene(container) {
   const model = createModel();
   const floor = createFloor(renderer.capabilities.getMaxAnisotropy());
   const marks = createMarks();
+  const searchMarks = createSearchMarks();
   let frame = 0, last = 0, disposed = false;
   const requestRender = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
   const rig = createRig(canvas, { onChange: requestRender, onRest: requestRender });
@@ -102,7 +105,7 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, pins.object);
+  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object);
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -178,6 +181,7 @@ export function createScene(container) {
   async function loadMap() {
     const m = state.map;
     floor.setMap(null);
+    searchMarks.setMap(null);
     note.textContent = m ? "" : "No map. Start medbot with --map, or open /panel?mock=1.";
     refit();
     requestRender();
@@ -192,6 +196,7 @@ export function createScene(container) {
     }
     if (state.map !== m || disposed) return; // another map came meanwhile
     floor.setMap(m, cells);
+    searchMarks.setMap(m, cells);
     floor.setTint(state.layers.walkable);
     refit();
     requestRender();
@@ -434,6 +439,7 @@ export function createScene(container) {
     const pose = ghost || shown;
     setLook(ghost ? "ghost" : odom && odomNow(odom, performance.now()).look !== "live" ? "stale" : "live");
     marks.setRobot(pose, state.robot ? state.robot.radius : 0.4);
+    searchMarks.setRobot(realNow || ghost ? null : pose);
     let alive = false;
     if (robot) {
       robot.setPose(pose.x, pose.y, pose.yaw);
@@ -546,6 +552,16 @@ export function createScene(container) {
 
   // --- what the scene listens to -------------------------------------------------------------
   // With the real robot the path is the real walk's plan; the twin's is not shown.
+  // The simulated search's marks: the twin's report, and the radius of each incident that has one.
+  let searchShown = null;
+  function showSearch() {
+    const s = state.twin ? state.twin.search : null, key = [s, state.incidents, isReal()];
+    if (searchShown && key.every((v, i) => v === searchShown[i])) return;
+    searchShown = key;
+    searchMarks.setSearch(s, isReal());
+    searchMarks.setIncidents(state.incidents);
+    requestRender();
+  }
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
   const off = [
     on("map", loadMap),
@@ -563,6 +579,10 @@ export function createScene(container) {
       showPath(); // the cloud's layers are read at each picture; the labels layer is the menu's and panel.css's
     }),
     on("fly-to", ({ x, y }) => rig.flyTo(x, y)),
+    on("twin", showSearch),
+    on("incidents", showSearch),
+    on("walk", showSearch),
+    on("odom", showSearch),
   ];
   const watch = new ResizeObserver(resize);
   watch.observe(container);
@@ -574,6 +594,7 @@ export function createScene(container) {
   if (state.twin) onTwin(state.twin);
   if (state.odom) onOdom(state.odom);
   showPath();
+  showSearch();
 
   return {
     pickFloor,
@@ -610,6 +631,7 @@ export function createScene(container) {
       model.dispose();
       floor.dispose();
       marks.dispose();
+      searchMarks.dispose();
       renderer.dispose();
       removeDom();
     },

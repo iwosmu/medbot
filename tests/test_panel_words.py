@@ -105,3 +105,56 @@ def test_the_log_says_a_real_walk_in_its_own_words_and_marks_what_went_wrong():
         ("Real Cerber: walk refused: goal off the map", True, False),
         ("Real Cerber started walking, 1.0 m, no odometry to check against", False, False),
     ]  # fmt: skip
+
+
+def test_the_search_says_each_step_and_says_it_is_simulated():
+    sim = {"source": "sim"}
+    lines = tell([
+        {"kind": "search.started", "data": {"viewpoints": 3, "covered": 0.953} | sim},
+        {"kind": "search.found", "data": {"x": -6.2, "y": -1.1, "radius": 0.56, "how": "depth"} | sim},
+        {"kind": "search.returning", "data": {"x": -2.7, "y": 0.4, "dbm": -66.3, "to": "signal", "metres": 4.1} | sim},
+        {"kind": "search.returning", "data": {"x": -2.7, "y": 0.4, "dbm": -61, "to": "signal", "metres": 0.0} | sim},
+        {"kind": "search.returning", "data": {"x": 0, "y": 0, "dbm": -38, "to": "start", "metres": None} | sim},
+        {"kind": "search.reported", "data": {"held_s": 5.3} | sim},
+        {"kind": "search.returned", "data": {"seconds": 71.0, "found": True} | sim},
+        {"kind": "search.returned", "data": {"seconds": 81.6, "found": False} | sim},
+        {"kind": "search.stopped", "data": {"reason": "operator"} | sim},
+        {"kind": "search.stopped", "data": {"reason": "blocked"}},  # an old line with no source: still the simulation's
+    ])  # fmt: skip
+    assert [line["text"] for line in lines] == [
+        "Simulated search started: 3 viewpoints, 95 % of the floor in view",
+        "Simulated search found a person at −6.2, −1.1, within 0.6 m",
+        "Simulated Cerber goes back to report, to −2.7, 0.4 (simulated signal −66 dBm)",
+        "Simulated Cerber reports from where it stands (simulated signal −61 dBm)",
+        "Simulated Cerber goes back to report, to 0.0, 0.0 (its start)",
+        "Injured person reported, 5 s after the find",
+        "Simulated search done in 71 s: person found and reported",
+        "Simulated search done in 82 s: nobody found",
+        "Simulated search stopped by the operator",
+        "Simulated search stopped: the way is blocked",
+    ]  # fmt: skip
+    assert all(line["sim"] for line in lines)
+    assert [line["warn"] for line in lines] == [False, True, False, False, False, False, False, False, False, True]
+
+
+def test_the_search_block_reads_the_twins_report():
+    out = words("""
+      const report = { phase: "walking", seconds: 12.4, points: [[0, 0], [1, 1], [2, 2]], next: 1, covered: 0.95, report_dbm: -70,
+                       find: null, reported: null, report_to: null };
+      const found = { ...report, phase: "returning", find: { x: -6.2, y: -1.1, radius: 0.56, how: "depth", seen: 11 },
+                      report_to: { x: -2.7, y: 0.4, dbm: -66.3, why: "signal", metres: 4.1 } };
+      const done = { ...found, phase: "done", seconds: 71.2, reported: { id: "c1", at_s: 70.9 } };
+      return [w.searchWords(null), w.searchWords(report), w.searchWords({ ...report, phase: "facing" }), w.searchWords(found), w.searchWords(done),
+              w.searchWords({ ...report, phase: "stopped", reason: "operator" }), w.searchRefusedWords("no_map"), w.searchRefusedWords("what")];
+    """)
+    ready, walking, facing, returning, done, stopped, no_map, other = out
+    assert ready["title"] == "Ready" and ready["button"] == "Search this room"
+    assert walking["line"] == "Viewpoint 2 of 3 · 95 % of the floor in view · 12 s" and walking["progress"] == 1 / 3 and walking["button"] is None
+    assert facing["title"] == "Person seen: turning to it" and facing["button"] is None
+    assert returning["title"] == "Person found: going back to report"
+    assert returning["find"] == "Person at −6.2, −1.1 m, within 0.6 m · range from depth"
+    assert returning["line"].startswith("To −2.7, 0.4, the nearest place with −66 dBm")
+    assert returning["report"] == "Held on the robot until the simulated signal is −70 dBm or better"
+    assert done["title"] == "Person found and reported" and done["report"] == "Reported as an Injured person at 71 s" and done["button"] == "Search again"
+    assert stopped["title"] == "Search stopped" and stopped["line"] == "Stopped by the operator · after 12 s"
+    assert no_map == "There is no map to search." and other == "The search could not start."

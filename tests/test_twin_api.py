@@ -24,7 +24,7 @@ BASE = "http://127.0.0.1:8000"
 HOST = {"Host": "127.0.0.1:8000"}  # the test client's sockets do not take it from BASE
 CHANGES = ["/api/twin/goto", "/api/twin/stop", "/api/twin/teleport"]
 HUGE = "1" + "0" * 400  # a whole number too large for a float
-STATE_KEYS = {"t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "odometer_m", "scale", "walkable_rev", "battery", "signal"}
+STATE_KEYS = {"t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "odometer_m", "scale", "walkable_rev", "battery", "signal", "search"}
 
 
 def app(map_file=None):

@@ -150,6 +150,10 @@ class Hub:
                     self._send(tab, answer)
             elif kind == "stop":
                 self.twin.stop()
+            elif kind == "search":  # Search this room (search.py); a no goes to the tab that asked
+                answer = self.twin.search_start()
+                if answer["t"] == "rejected":
+                    self._send(tab, answer)
             elif kind == "teleport":
                 answer = self.twin.teleport(msg["x"], msg["y"], msg.get("yaw", 0.0))
                 if answer is not None:
@@ -174,7 +178,8 @@ class Hub:
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
     # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
-    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked())
+    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked(),
+                people=lambda: ctx.sim_people(), report=lambda find: ctx.report_find(find))  # fmt: skip
     hub = Hub(twin)
     app.state.twin_hub = hub
     ctx.startup.append(hub.start)
@@ -214,6 +219,14 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_stop(request: Request) -> dict:
         ctx.guard(request)
         answer = twin.stop()
+        hub.flush(state=True)
+        return answer
+
+    @app.post("/api/twin/search")
+    async def twin_search(request: Request) -> dict:
+        """Search this room with the simulated Cerber: the "search" message (its plan), or "rejected"."""
+        ctx.guard(request)
+        answer = twin.search_start()
         hub.flush(state=True)
         return answer
 
