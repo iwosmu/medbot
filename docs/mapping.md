@@ -62,6 +62,10 @@ Why 800 m²: the first real floor scan (2026-11-28) gave 1.69 M points for
 about 226 m² of floor in 2 minutes, so 6 M points is about 800 m². The
 app warns at 85 % and stops adding at 100 %.
 
+For a good clean 3D model, the walls must also be seen to 2 m or more: at
+each wall, tilt the phone up once to the top of the wall. Section 7, "How to
+scan so the model comes out well". (The card in the app does not say this yet.)
+
 
 **With another app**, as for the first scan:
 
@@ -858,6 +862,71 @@ a 10 s orbit come in under 16.7 ms.
   low blocks, not walls. On the first scan (another app, the ceiling seen)
   some long walls that the scan clearly has are not found, for example
   where shelves stand along them. `--compare` shows where.
+
+### Remake a model by hand
+
+Any saved scan, one line, from the folder medbot runs in:
+
+```bash
+uv run scripts/scan-to-model.py ~/medbot-data/missions/scans/scan-<time>.ply --map maps/scan-<time>.yaml --compare maps/scan-<time>.compare.png
+```
+
+- medbot keeps each scan the phone sends in `<data dir>/scans/`
+  (`--data-dir`, `~/medbot-data/missions` by default) and its map in
+  `maps/`, with the same `scan-<time>` name.
+- The script writes `maps/scan-<time>.model.json` over the old one, and
+  prints the same report as medbot's log.
+- `--compare` is optional: the scan and the model from above, side by
+  side. Look at it before you trust the model.
+- `--wall-top 1.5` reads walls as what stands to above 1.5 m. Leave it
+  out: the script lowers it by itself when the scan is low, and says so.
+- A running medbot does not see a model made by hand. Restart it with
+  `--map maps/scan-<time>.yaml`, or send a new scan from the phone.
+
+### How to scan so the model comes out well
+
+The model finds a wall where the scan has an upright surface to above the
+wall top: 2 m by default. The map needs only the band from 0.2 to 0.5 m
+above the floor. So a scan can make a good map and a poor model.
+
+What the two real scans show:
+
+| | first app scan (phone held low) | first scan (another app) |
+|---|---|---|
+| reach (99.5% of points lower) | 1.39 m | 3.24 m |
+| points above 1.5 m | 0.1% | 42% |
+| wall cells: half are seen no higher than | 0.77 m | 2.61 m |
+| wall cells seen to above 1 m | 38% | 74% |
+| wall cells seen to above 1.5 m | 6% | 71% |
+| wall cells seen to above 2 m | none | 68% |
+| model | walls read to above 1.1 m; most walls are low blocks | walls read to above 2 m; 51 walls |
+
+"Wall cells" are the 5 cm cells where the scan has points 0.2 to 0.5 m
+high: what the map blocks, walls and furniture both. On the app scan the
+phone looked down at the floor and the foot of the walls, and almost
+never at the walls above chest height. (Measured with the script's own
+reader, over all points of each file.)
+
+So, when you scan for the model:
+
+1. Hold the phone at chest or head height. Tilt it up from time to time,
+   so the camera sees each wall to the ceiling, or at least to 2.2 m.
+2. Walk slowly along each wall, about 1 to 2 m from it. LiDAR on the
+   phone sees to about 5 m; far walls come out thin and ragged.
+3. Scan interior walls from both rooms. A wall seen from both sides is
+   one wall in the model; a wall seen from one side only is still found,
+   but its thickness is a guess.
+4. Sweep low too, for the map: the floor and the foot of every wall,
+   furniture included.
+5. Save the place first (section 1), so the next runs line up with this
+   scan.
+6. After the send, open the panel. A low scan says so in one line at the
+   top left of the 3D view. Then make the compare picture (above) and
+   look where walls are missing.
+
+A scan that reaches 1.4 m still gives a model: walls are read lower and
+the panel says so. But things taller than the reach (a cabinet, a shelf,
+a door leaf) then look like short walls. Only a high scan tells them apart.
 
 ## Limits
 
