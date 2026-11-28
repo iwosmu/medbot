@@ -266,7 +266,7 @@ yet**: nothing speaks it.
 | STOP during a wait and a leg, teleop, a page silent for 3 s | tests only | tests only | **never** |
 | A page that closes | tests only | not tested on its own: the socket's close calls the same stop | **never** |
 | Mobile size (390 × 844) | seen | | |
-| Pause on a lost link and go on (walk back on), walked back then the operator chooses | tests only (`tests/test_twin_lead.py`) | not in the real lead | **never** |
+| Pause on a lost link and go on (walk back on), walked back then the operator chooses | seen (pause, walked back, Go on to the exit); a short loss that goes on: tests only | not in the real lead | **never** |
 
 The campus map: the twin starts in a small closed pocket of
 `campus-floor-v1`, where no exit can be reached. Put Cerber at
@@ -297,4 +297,3 @@ The bench needs the detector model: `scripts/get-person-model.sh`.
   counts.
 - The real lead does not pause on a link loss: it ends. Only the twin
   pauses, with the walk back switched on.
-- The twin's pause was not looked at in the browser; tests only.
