@@ -305,3 +305,88 @@ def test_command_line(tmp_path, scan, capsys):
     assert read_png(tmp_path / "m.png").shape[1] > 50
     assert s2m.main([str(tmp_path / "missing.ply")]) == 1
     assert "scan-to-map:" in capsys.readouterr().err
+
+
+# --- a scan from our own app: the map carries the place frame -------------------------
+
+APP_HEADER = [  # as phone/MedbotPhone/App/AppModel.swift (exportScan) writes it
+    "medbot phone scan, app 0.1.0, iPhone17,2",
+    "frame: ARKit world, right-handed, y up along gravity, metres",
+    "session 3F2504E0-4F89-41D3-9A0C-0305E82C3301",
+    "saved_place yes: the same frame as poses sent with map relocalized",
+    "points: LiDAR depth, high confidence, at most one in each 0.02 m cube",
+]
+
+
+def app_ply(path, points, comments=APP_HEADER):
+    """A binary PLY as the app's PointCloud.ply writes it: the comments, then x y z as little-endian floats."""
+    header = "ply\nformat binary_little_endian 1.0\n" + "".join(f"comment {c}\n" for c in comments)
+    header += f"element vertex {len(points)}\nproperty float x\nproperty float y\nproperty float z\nend_header\n"
+    path.write_bytes(header.encode() + np.asarray(points, dtype="<f4").tobytes())
+    return path
+
+
+def test_the_apps_header_is_recognised():
+    app = s2m.app_scan(APP_HEADER)
+    assert app.source.startswith("medbot phone scan") and app.y_up_metres
+    assert (app.session, app.saved_place, app.place) == ("3f2504e0-4f89-41d3-9a0c-0305e82c3301", True, None)
+    no = s2m.app_scan([*APP_HEADER[:3], "saved_place no: the frame of this session only", "session none"])
+    assert no.saved_place is False and no.session is None
+    with_place = s2m.app_scan([*APP_HEADER, "place 9B2C4F1A-0000-4000-8000-000000000001"])
+    assert with_place.place == "9b2c4f1a-0000-4000-8000-000000000001"
+    for other in ([], ["PCL generated"], ["a generated room"], ["Scaniverse export", "session 3F2504E0-4F89-41D3-9A0C-0305E82C3301"]):
+        assert s2m.app_scan(other) is None
+
+
+def test_a_map_from_the_app_carries_the_transform_from_the_place_frame(tmp_path, scan, capsys):
+    app_ply(tmp_path / "medbot-scan.ply", scan)
+    assert s2m.main([str(tmp_path / "medbot-scan.ply"), "-o", str(tmp_path / "m"), "--yaw", "37"]) == 0
+    out = capsys.readouterr().out
+    assert "our phone app" in out and "the saved place's frame" in out
+    assert "up axis    +y (from the scan's header)" in out and "units      m (from the scan's header)" in out
+    meta = yaml.safe_load((tmp_path / "m.yaml").read_text())
+    # Additive: map_server's keys are all there, as before, and one more.
+    assert set(meta) == {"image", "resolution", "origin", "negate", "occupied_thresh", "free_thresh", "medbot_place"}
+    place = meta["medbot_place"]
+    assert place["frame"] == "arkit_world" and place["saved_place"] is True and place["place"] is None
+    assert place["session"] == "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
+    assert (place["up"], place["map_x"], place["map_y"], place["turn_deg"], place["metres_per_unit"]) == ("+y", "+x", "-z", pytest.approx(37.0), 1)
+    # The matrix is the one the points went through: a table leg seen in the scan lands on its cell.
+    fm = s2m.build_map(scan, up="+y", units="m", yaw=37)
+    m = np.array(place["matrix"])
+    assert np.allclose(m, fm.matrix, atol=1e-8)
+    leg = np.array([R.TABLE[0] + R.LEG / 2, R.TABLE[2] + R.LEG / 2, 0.35])
+    x, y, height, _ = m @ np.append(R.as_phone_scan(leg[None], YAW, SHIFT, EYE)[0], 1.0)
+    assert abs(height - 0.35) < 0.02 and s2m.OCCUPIED in around(fm, x, y)
+
+
+@pytest.mark.parametrize("yaw", [None, 0.0, -75.0])
+def test_the_words_in_medbot_place_match_what_the_script_did(scan, yaw):
+    fm = s2m.build_map(scan, up="+y", units="m", yaw=yaw)
+    lines = s2m.place_lines(fm, s2m.app_scan(APP_HEADER))
+    place = yaml.safe_load("\n".join(lines))["medbot_place"]
+    # Rebuild the floor part of the matrix from the words alone: map = turn(turn_deg) . (scan map_x, scan map_y).
+    t = np.radians(place["turn_deg"])
+    rows = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]]) @ np.stack([s2m.axis_vector(place["map_x"]), s2m.axis_vector(place["map_y"])])
+    assert np.allclose(rows, np.array(place["matrix"])[:2, :3], atol=1e-8)
+    if yaw is None:
+        assert place["turn_deg"] == pytest.approx(np.degrees(fm.axes["turn"]))  # the turn the script found
+
+
+def test_a_scan_not_in_a_saved_place_says_so_and_other_scans_get_no_key(tmp_path, scan, capsys):
+    header = [*APP_HEADER[:3], "saved_place no: the frame of this session only", APP_HEADER[4]]
+    app_ply(tmp_path / "loose.ply", scan, header)
+    assert s2m.main([str(tmp_path / "loose.ply"), "-o", str(tmp_path / "loose")]) == 0
+    assert "medbot cannot place the phone by itself" in capsys.readouterr().out
+    assert yaml.safe_load((tmp_path / "loose.yaml").read_text())["medbot_place"]["saved_place"] is False
+    R.write_ply(tmp_path / "other.ply", scan)  # "comment a generated room": not our app
+    assert s2m.main([str(tmp_path / "other.ply"), "-o", str(tmp_path / "other")]) == 0
+    assert "medbot_place" not in (tmp_path / "other.yaml").read_text()
+
+
+def test_up_given_by_hand_wins_over_the_header_and_is_flagged(tmp_path, scan, capsys):
+    app_ply(tmp_path / "s.ply", scan)
+    assert s2m.main([str(tmp_path / "s.ply"), "-o", str(tmp_path / "s"), "--up=-y"]) == 0
+    out = capsys.readouterr().out
+    assert "up axis    -y (given with --up)" in out and "will not place the phone by itself" in out
+    assert yaml.safe_load((tmp_path / "s.yaml").read_text())["medbot_place"]["up"] == "-y"

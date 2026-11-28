@@ -34,9 +34,9 @@ class Clock:
         return self.now
 
 
-def app(phone=None):
+def app(phone=None, map_file=None):
     link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
-    return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, phone=phone)
+    return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, phone=phone, map_file=map_file)
 
 
 @pytest.fixture
@@ -143,3 +143,50 @@ def test_medbot_refuses_to_start_when_the_port_is_taken():
         spec = "127.0.0.1:%d" % taken.getsockname()[1]
         r = subprocess.run([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--phone-pose", spec], capture_output=True, text=True, timeout=30, cwd=ROOT)
     assert r.returncode == 2 and f"cannot listen on UDP {spec}" in r.stderr
+
+
+@pytest.fixture(scope="module")
+def place_map(tmp_path_factory):
+    """A map made the way a person makes it from a scan in our app: fake-phone.py --write-scan, then scan-to-map.py."""
+    tmp = tmp_path_factory.mktemp("place")
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "fake-phone.py"), "--write-scan", str(tmp / "place.ply")], check=True, capture_output=True, timeout=60)
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "scan-to-map.py"), str(tmp / "place.ply"), "-o", str(tmp / "place")], check=True, capture_output=True, timeout=60)
+    return tmp / "place.yaml"
+
+
+def test_on_a_map_from_our_app_the_phone_places_itself(phone, place_map):
+    feed = lambda *a, **k: phone.tracker.feed(datagram(*a, **k), phone.clock())  # noqa: E731
+    with TestClient(app(phone, place_map), base_url=BASE) as client:
+        s = client.get("/api/pose").json()["phone"]
+        assert s["place"]["usable"] is True and s["place"]["problem"] is None
+        # Looking for the saved place: no position on the map, and the page is told why.
+        feed(0, track="limited:relocalizing")
+        s = client.get("/api/pose").json()["phone"]
+        assert s["pose"] is None and s["placed_by"] is None and s["not_placed_why"] == "place_not_found"
+        # Found: on the map with no click.
+        feed(1, map="relocalized", p=(0.5, 0.0, -1.0))
+        s = client.get("/api/pose").json()["phone"]
+        assert s["placed_by"] == "place" and s["aligned"] is True and s["pose"] is not None
+        auto = s["pose"]
+        # The operator says otherwise: the operator wins.
+        r = client.post("/api/pose/alignment", json={"x": 1.0, "y": 1.0, "heading": 0.0, "session": SESSION.lower()})
+        assert r.status_code == 200 and r.json()["phone"]["placed_by"] == "operator"
+        assert r.json()["phone"]["pose"] == pytest.approx({"x": 1.0, "y": 1.0, "heading": 0.0})
+        feed(2, map="relocalized", p=(0.5, 0.0, -1.0))
+        assert client.get("/api/pose").json()["phone"]["placed_by"] == "operator"
+        # "Use the saved place" clears the operator's: the place again, at the same spot as before.
+        s = client.delete("/api/pose/alignment").json()["phone"]
+        assert s["placed_by"] == "place" and s["pose"] == pytest.approx(auto)
+        # A new session that has not found the place yet: back to asking.
+        feed(0, session=OTHER, track="limited:relocalizing")
+        assert client.get("/api/pose").json()["phone"]["not_placed_why"] == "place_not_found"
+
+
+def test_the_page_names_who_placed_the_phone():
+    js = (ROOT / "src" / "medbot" / "static" / "map.js").read_text()
+    for words in ("placed by itself from the saved place", "placed by the operator",
+                  "The phone has not found the saved place yet: press Load saved place in the app and look around."):  # fmt: skip
+        assert words in js
+    for why in (pp.WHY_NOT_FOUND, pp.WHY_NO_SAVED_PLACE, pp.WHY_OTHER_PLACE, pp.WHY_BAD_FRAME):  # every reason has its sentence
+        assert why + ":" in js
+    assert '<button id="pose-auto" class="small quiet" hidden' in (ROOT / "src" / "medbot" / "static" / "index.html").read_text()

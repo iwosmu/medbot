@@ -1,12 +1,15 @@
 """The phone's position: listen for "medbot phone pose v1" and put the pose on the floor map.
 
 An iPhone with our app (phone/) sends its ARKit pose over UDP, 30 times a
-second. This module has four parts:
+second. This module has these parts:
 
   parse()        one datagram -> Pose or Hello. Strict. It accepts and refuses
                  the same datagrams as the app's reference parser, phone/receiver.py.
   floor_pose()   the 6-DoF pose -> x, y and heading on the floor, in the phone's frame.
   Alignment      a turn about up plus a shift: the phone's floor frame -> the map's frame.
+  PlaceFrame     a map made from a scan by our app carries the transform from the app's
+                 saved place to the map (scan-to-map.py writes it as medbot_place). Then a
+                 pose with "map":"relocalized" goes on the map with no click.
   PhonePose      the listener, the newest pose and its counts, and the routes.
 
 It only listens. Nothing is sent to the phone, and nothing here reaches the robot.
@@ -26,9 +29,11 @@ import socket
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
+import yaml
 from fastapi import FastAPI, HTTPException, Request
 
 DEFAULT_PORT = 47800
@@ -70,6 +75,8 @@ class Pose:
     track: str
     map: str
     front: float | None = None  # metres to the nearest thing ahead; None = no reading or not sent
+    place: str | None = None  # the saved place's id, if the app sends one (not in the app yet); a bad value counts as none
+    said_session: str = field(default="", compare=False)  # "session" as the datagram spelled it
 
 
 @dataclass(frozen=True)
@@ -156,7 +163,15 @@ def parse(datagram: bytes) -> Pose | Hello:
             front = _number(obj, "front")
             if front < 0:
                 raise WireError('"front" must not be negative')
-        return Pose(seq, _session(obj), _number(obj, "ts"), _number(obj, "wall"), _vector(obj, "p", 3), q, track, map_state, front)
+        place = None
+        if isinstance(obj.get("place"), str):  # optional and lenient: receiver.py does not know the key, so it never refuses a datagram
+            try:
+                place = str(uuid.UUID(obj["place"]))
+            except ValueError:
+                pass
+        return Pose(
+            seq, _session(obj), _number(obj, "ts"), _number(obj, "wall"), _vector(obj, "p", 3), q, track, map_state, front, place, obj["session"]
+        )
     if kind == "hello":
         rate = _number(obj, "rate")
         if rate <= 0:
@@ -214,6 +229,87 @@ class Alignment:
         return c * floor[0] - s * floor[1] + self.tx, s * floor[0] + c * floor[1] + self.ty, wrap(floor[2] + self.theta)
 
 
+# --- a map made in our app's place frame ---------------------------------------------
+
+PLACE_KEY = "medbot_place"
+
+
+@dataclass(frozen=True)
+class PlaceFrame:
+    """The medbot_place key of a map: the map was made from a scan by our app.
+
+    alignment is the transform from the phone's floor frame (ARKit x, -z) to the map, taken from
+    the matrix. None, with 'problem' saying why, when the matrix is not a turn and a shift of that
+    floor frame (another up axis, other units, a mirror): then medbot does not place by itself.
+    """
+
+    saved_place: bool | None
+    session: str | None
+    place: str | None
+    alignment: Alignment | None
+    problem: str | None = None
+
+
+def place_frame(meta: dict) -> PlaceFrame | None:
+    """The medbot_place key of a map's YAML, already read. None when the map has none (any other scan)."""
+    raw = meta.get(PLACE_KEY) if isinstance(meta, dict) else None
+    if raw is None:
+        return None
+
+    def uid(v) -> str | None:
+        try:
+            return str(uuid.UUID(v)) if isinstance(v, str) else None
+        except ValueError:
+            return None
+
+    if not isinstance(raw, dict):
+        return PlaceFrame(None, None, None, None, f"{PLACE_KEY} is not a mapping")
+    saved = raw.get("saved_place") if isinstance(raw.get("saved_place"), bool) else None
+    session, place = uid(raw.get("session")), uid(raw.get("place"))
+
+    def bad(why: str) -> PlaceFrame:
+        return PlaceFrame(saved, session, place, None, why)
+
+    if raw.get("frame") != "arkit_world":
+        return bad(f"the frame is {raw.get('frame')!r}, not arkit_world")
+    m = raw.get("matrix")
+    if not (isinstance(m, list) and len(m) >= 2 and all(isinstance(r, list) and len(r) == 4 for r in m[:2])):
+        return bad("no 4 x 4 matrix")
+    rows = m[:2]
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for r in rows for v in r):
+        return bad("the matrix has a value that is not a number")
+    # map x, y = rows @ [ARKit x, y, z, 1]. ARKit's y (up) must not move the point on the map, and the
+    # floor point is (x, -z): so map = B @ (x, -z) + t, and B must be a turn (no scale, no mirror).
+    (a, b, c, tx), (d, e, f, ty) = rows
+    if abs(b) > 1e-3 or abs(e) > 1e-3:
+        return bad("the map's up is not the phone's up (ARKit +y); make the map again without --up")
+    b00, b01, b10, b11 = a, -c, d, -f
+    det, size = b00 * b11 - b01 * b10, math.hypot(b00, b10)
+    if det < 0:
+        return bad("the map is a mirror of the phone's frame")
+    if abs(size - 1) > 1e-3 or abs(b00 - b11) > 1e-3 or abs(b01 + b10) > 1e-3:
+        return bad(f"the map's scale is {size:.4g} m for the phone's metre; make the map again without --units")
+    return PlaceFrame(saved, session, place, Alignment(math.atan2(b10, b00), float(tx), float(ty)))
+
+
+def read_place_frame(path: Path | None) -> PlaceFrame | None:
+    """place_frame() of a map file. None without a map or without the key. The map loader has checked the file."""
+    if path is None:
+        return None
+    try:
+        return place_frame(yaml.safe_load(Path(path).read_text()))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+
+
+# Why the phone is not placed by itself: a word for the page, which has the sentences.
+WHY_NO_MAP_PLACE = "map_has_no_place"  # the map is not from our app: the operator places it
+WHY_BAD_FRAME = "place_frame_unusable"  # the map's medbot_place cannot be used: see 'problem'
+WHY_NO_SAVED_PLACE = "scan_not_in_saved_place"  # the scan was exported without a saved place
+WHY_NOT_FOUND = "place_not_found"  # the phone's pose says "map":"none": it has not found the saved place yet
+WHY_OTHER_PLACE = "other_place"  # the pose names another place than the map
+
+
 # --- the newest pose and its counts ------------------------------------------------
 
 
@@ -235,25 +331,44 @@ class Tracker:
         self.last_error = ""
         self.hello: Hello | None = None
         self.sender: str | None = None
-        self.alignment: Alignment | None = None
+        self.alignment: Alignment | None = None  # the operator's ("The phone is here"); it wins over the place's
+        self.place: PlaceFrame | None = None  # from the map, when it was made in our app's place frame
 
-    def feed(self, datagram: bytes, now: float, sender: str | None = None) -> None:
+    def placed(self) -> tuple[Alignment | None, str | None, str | None]:
+        """The alignment in use, who set it ("operator" or "place"), and why there is none (a WHY_ word)."""
+        if self.alignment is not None:
+            return self.alignment, "operator", None
+        pf, pose = self.place, self.pose
+        if pf is None:
+            return None, None, WHY_NO_MAP_PLACE
+        if pf.alignment is None:
+            return None, None, WHY_BAD_FRAME
+        if pf.saved_place is not True:
+            return None, None, WHY_NO_SAVED_PLACE
+        if pose is None or pose.map != "relocalized":
+            return None, None, WHY_NOT_FOUND
+        if pf.place and pose.place and pf.place != pose.place:
+            return None, None, WHY_OTHER_PLACE
+        return pf.alignment, "place", None
+
+    def feed(self, datagram: bytes, now: float, sender: str | None = None) -> Pose | None:
+        """Take one datagram. Returns the pose when it passed the decoder (even a late one), else None."""
         try:
             message = parse(datagram)
         except Foreign:
             self.foreign += 1
-            return
+            return None
         except WireError as error:
             self.invalid += 1
             self.last_error = str(error)
-            return
+            return None
         if isinstance(message, Hello):
             self.hello = message  # a greeting never starts a session: only a pose does
-            return
+            return None
         if message.session != self.session:
             if message.session in self.gone:
                 self.late += 1
-                return
+                return message
             if self.session is not None:
                 self.gone.append(self.session)
             # A new session is a new origin: the old alignment is wrong for it, and seq starts again.
@@ -262,7 +377,7 @@ class Tracker:
             self.sessions += 1
         if self.next_seq is not None and message.seq < self.next_seq:
             self.late += 1  # out of order or a repeat: never newer than what we have
-            return
+            return message
         if self.next_seq is not None:
             self.lost += message.seq - self.next_seq
         self.next_seq = message.seq + 1
@@ -270,6 +385,7 @@ class Tracker:
         self.pose, self.at, self.sender = message, now, sender
         self.arrivals.append(now)
         self.rate(now)  # keeps the list to one second, also when no page asks
+        return message
 
     def rate(self, now: float) -> float:
         """Poses in the last second."""
@@ -291,7 +407,9 @@ class Tracker:
         return self.alignment
 
     def snapshot(self, now: float) -> dict:
-        pose, a = self.pose, self.alignment
+        pose = self.pose
+        a, source, why = self.placed()
+        pf = self.place
         age = None if self.at is None else max(0.0, now - self.at)
         floor = floor_pose(pose.p, pose.q) if pose else None
         on_map = a.apply(floor) if a and floor else None
@@ -321,9 +439,20 @@ class Tracker:
             "sender": self.sender,
             "floor": dict(zip(names, floor)) if floor else None,  # in the phone's own frame
             "height": pose.p[1] if pose else None,
+            "map": pose.map if pose else None,  # "relocalized": the pose is in the app's saved place
             "aligned": a is not None,
-            "alignment": {"theta": a.theta, "x": a.tx, "y": a.ty} if a else None,
-            "pose": dict(zip(names, on_map)) if on_map else None,  # on the map; None until "The phone is here"
+            "alignment": {"theta": a.theta, "x": a.tx, "y": a.ty, "source": source} if a else None,
+            "placed_by": source,  # "place": by itself, from the saved place. "operator": "The phone is here". None: not placed
+            "not_placed_why": why,  # a WHY_ word when not placed (or placed by the operator, why the place could not)
+            "place": None if pf is None else {  # the map's medbot_place, when it has one
+                "usable": pf.alignment is not None and pf.saved_place is True,
+                "problem": pf.problem,
+                "saved_place": pf.saved_place,
+                "place": pf.place,
+                "pose_place": pose.place if pose else None,
+                "same_session": (pose is not None and pf.session == self.session) if pf.session else None,  # the scan's own session: the same frame for sure
+            },
+            "pose": dict(zip(names, on_map)) if on_map else None,  # on the map; None until placed
         }
 
 
@@ -382,8 +511,13 @@ class PhonePose:
         return {"listening": self.address} | self.tracker.snapshot(self.clock())
 
 
-def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None) -> None:
-    """/api/pose and the alignment, behind the same guard as medbot's other routes."""
+def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None, map_file: Path | None = None) -> None:
+    """/api/pose and the alignment, behind the same guard as medbot's other routes.
+
+    map_file: the map medbot shows. When it was made in our app's place frame, the phone is
+    placed on it by itself (PlaceFrame)."""
+    if phone is not None and map_file is not None:
+        phone.tracker.place = read_place_frame(map_file)
 
     def the_phone(request: Request) -> PhonePose:
         guard(request)
@@ -418,6 +552,7 @@ def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None) -> None:
 
     @app.delete("/api/pose/alignment")
     async def clear_alignment(request: Request) -> dict:
+        """Forget the operator's alignment. On a map from our app the saved place takes over again, if it can."""
         p = the_phone(request)
         p.tracker.alignment = None
         return {"phone": p.snapshot()}

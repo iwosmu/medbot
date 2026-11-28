@@ -9,6 +9,17 @@ map. medbot shows the map next to the camera.
 
 ## 1. Scan
 
+**With our app (`phone/`), the better way.** The scan is in the same frame
+as the phone's pose. Then the phone's dot is on the map with no click.
+
+1. Start, wait for "Tracking well", press **Scan for the map**, walk the place.
+2. Press **Save this place**. Do it before the export.
+3. Press **Stop scan**, then **Export scan (PLY)**. Copy the file to the laptop.
+4. `uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply`. No options needed.
+5. In the app, **Load saved place** before each run. docs/position.md has the rest.
+
+**With another app**, as for the first scan:
+
 - Phone: iPhone 16 Pro Max. App: **3d Scanner App**.
 - Walk the space slowly. Point the phone at the lower part of the walls and
   at the floor: the map is made from what is 0.2 to 0.5 m above the floor.
@@ -120,6 +131,46 @@ file hold what was detected and a 4×4 matrix that takes a point of the scan
 to the map: `[x, y, height above the floor, 1] = M @ [scan x, scan y, scan z, 1]`.
 Later work needs it to put something seen in the scan's frame on the map.
 
+### A scan from our app: `medbot_place`
+
+The script knows our app's PLY by its header comments:
+
+```
+comment medbot phone scan, app 0.1.0, iPhone17,2
+comment frame: ARKit world, right-handed, y up along gravity, metres
+comment session 3F2504E0-4F89-41D3-9A0C-0305E82C3301
+comment saved_place yes: the same frame as poses sent with map relocalized
+```
+
+Then it takes up as +y and the units as metres from the header (`--up` and
+`--units` still win), and it adds one key to the YAML:
+
+```yaml
+medbot_place:
+  frame: arkit_world          # the scan's points are in the app's ARKit world frame
+  app: "medbot phone scan, app 0.1.0, iPhone17,2"
+  saved_place: true           # the header said "saved_place yes": the saved place's frame
+  session: "3f2504e0-..."     # the AR session that made the scan
+  place: null                 # the saved place's id: the app does not write one yet
+  up: "+y"                    # the scan axis that is up
+  map_x: "+x"                 # the scan axes that became map x and y, before the turn
+  map_y: "-z"
+  turn_deg: -21.1             # the turn about up the script made (from +x toward +y)
+  metres_per_unit: 1
+  matrix:                     # map [x, y, height, 1] = matrix @ [ARKit x, y, z, 1]
+    - [0.933, 0.0, 0.360, 0.0]
+    - ...
+```
+
+- The matrix is the one the points went through. The words are checked
+  against it before the file is written. A reader needs only the matrix.
+- Levelling a leaning floor changes only the height row. `--yaw` and the
+  turn found for square walls are in the matrix.
+- `map_server` and medbot's map loader ignore the key. Other scans get no key.
+- `saved_place: false`: the scan was exported before "Save this place".
+  Its frame was one session's only, so medbot does not place the phone by
+  itself on that map.
+
 ## 4. The map on the page
 
 ```bash
@@ -170,14 +221,22 @@ place in metres.
   Compare one feature that is not symmetric, a door or a corner, with the
   real space before you trust the map for directions.
 - **One floor only.** Stairs and a second level are not handled.
-- **The position needs a click.** The map's frame is the scan's frame. The
-  phone's frame is tied to it by the operator, with "The phone is here" on
-  the page (docs/position.md).
+- **The position needs a click on maps from other apps.** The map's frame is
+  the scan's frame. The phone's frame is tied to it by the operator, with
+  "The phone is here" on the page (docs/position.md). A map from our app,
+  scanned in a saved place, needs no click.
+- **A place saved again makes the map's place frame wrong.** The app has
+  one saved place. Saving it again in a new session makes a new frame, and
+  nothing in the files tells. Make the scan and the map again after that.
 - **Drift is not measured.** Whether a phone scan stays true over a whole
   floor is still open (issue #1). The first scan is one piece, 25 × 22 m.
 - **Memory.** The whole cloud is in memory: about 110 bytes for each point.
 
 ## Try it without a scan
+
+`scripts/fake-phone.py --write-scan scans/bench-place.ply` writes a scan as
+our app exports it, header and all (docs/position.md, "Try it without a
+phone").
 
 ```bash
 uv run python tests/room.py scans/room.ply      # a generated room, as a phone would give it

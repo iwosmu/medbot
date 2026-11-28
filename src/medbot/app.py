@@ -287,7 +287,7 @@ def create_app(
         # Not under /static: these routes have the guard.
         return FileResponse(the_map(request)["file"], media_type="image/png", headers=private)
 
-    add_pose_routes(app, guard, phone)  # the phone's position on the map: /api/pose
+    add_pose_routes(app, guard, phone, map_file)  # the phone's position on the map: /api/pose; by itself on a map from our app
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:

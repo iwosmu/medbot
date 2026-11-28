@@ -11,6 +11,30 @@ phone on the floor map: a marker with a heading, and a trail.
 Today the phone is in a person's hand. Later it is fixed to Cerber, and its
 position is the robot's (docs/PLAN.md, section 3a).
 
+## The short path: the phone places itself
+
+When the map was made from a scan in our app, in a saved place, nobody
+clicks. The map and the phone's pose are in one frame.
+
+1. In the app: Start, wait for "Tracking well", **Scan for the map**. Walk
+   the place slowly. Look at the floor and the lower walls.
+2. Press **Save this place**. Do it before the export.
+3. Press **Stop scan**, then **Export scan (PLY)**. Copy the file to the laptop.
+4. Make the map. No options are needed: the script reads the file's header.
+   ```bash
+   uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply
+   ```
+   It prints `place      map x is scan +x, map y is scan -z, ...`. That line
+   says the map knows the place's frame.
+5. Start medbot with that map and the listener (step 1 below).
+6. In the app, press **Load saved place** and look around. When the app has
+   found the place, the dot is on the map by itself. The status line says
+   **placed by itself from the saved place**.
+
+You can still press **The phone is here** on such a map. The operator's
+place wins until the phone starts a new session. **Use the saved place**
+forgets the operator's place and goes back to the saved place.
+
 ## See the phone on the map
 
 You need: the floor map of the place (docs/mapping.md), the app on the phone
@@ -50,6 +74,17 @@ them at any time.
 | Hollow, grey dashes | No position for N s | Nothing came for more than 0.5 s. The marker stays at the last place. |
 | No marker | Needs "The phone is here" | medbot does not know where the phone's frame is on the map. |
 
+The status line also says who placed the phone:
+
+| Status line | What it means |
+|---|---|
+| … placed by itself from the saved place | The map is from our app, and the phone has found the saved place. |
+| … placed by the operator | Somebody pressed "The phone is here". It wins over the saved place. |
+| The phone has not found the saved place yet: press Load saved place in the app and look around. | The map is from our app, but the pose says `"map":"none"`. Load the place, or press "The phone is here". |
+| This map was scanned without a saved place … | The scan was exported before "Save this place". Make the scan again, or press "The phone is here". |
+| The phone is in another saved place than this map … | The map and the pose name different places. Only when the app sends a place id (not yet). |
+| This map cannot place the phone by itself. | The map's place frame is not a turn and a shift of the phone's frame, for example after `--up` or `--units` by hand. Move the pointer over the status line for the reason. |
+
 - **The dotted line with a bar** in front of the marker is `front`: the
   distance to the nearest thing ahead, from the phone's LiDAR, drawn to the
   map's scale. The status line gives it in metres. "No reading ahead" means
@@ -64,6 +99,10 @@ after the camera was interrupted. A new session has a new origin, so the old
 alignment is wrong. medbot drops it, the marker and the trail go, and the
 page asks for "The phone is here" again. A restart of medbot drops the
 alignment too: it is kept in memory only.
+
+In a saved place this does not matter. Every session that has found the
+place sends `"map":"relocalized"`, and its frame is the place's. On a map
+from our app the dot comes back by itself.
 
 ## How it works
 
@@ -86,13 +125,23 @@ alignment too: it is kept in memory only.
   a heading from +x toward +y. Walking forward moves the marker the way it
   points. A left turn turns it left. `tests/test_phonepose.py` checks both
   from what ARKit says about its frame.
+- **From the saved place to the map.** `PlaceFrame`. `scan-to-map.py` writes
+  the key `medbot_place` into the map's YAML when the scan comes from our
+  app (docs/mapping.md). Its matrix takes an ARKit point to the map. medbot
+  checks that the matrix is a turn about up and a shift of the floor frame
+  (x, -z): no scale, no mirror, ARKit's y is up. Then it is an `Alignment`.
+  It is used for a pose that says `"map":"relocalized"`, when the scan said
+  `saved_place yes`, and when no operator's alignment is set. It is not
+  stored: a pose that says `"map":"none"` again is not placed.
+  `tests/test_place_chain.py` checks it in the map's cells: from the
+  marker, the walls must be as far ahead, left and right as in the room.
 - **The routes**, behind the same Host/Origin check as the others:
 
   | Route | What |
   |---|---|
-  | `GET /api/pose` | `{"phone": null}` without `--phone-pose`. With it: `state` (`waiting`, `ok`, `limited`, `stale`), `age` in seconds on the laptop's clock, `track`, `front`, `session`, `rate`, `lost`, `floor` (x, y, heading in the phone's frame), `aligned`, `alignment`, and `pose`: x, y in the map's metres and heading in radians, or null with no alignment. |
+  | `GET /api/pose` | `{"phone": null}` without `--phone-pose`. With it: `state` (`waiting`, `ok`, `limited`, `stale`), `age` in seconds on the laptop's clock, `track`, `front`, `session`, `rate`, `lost`, `floor` (x, y, heading in the phone's frame), `map` (the pose's `none` or `relocalized`), `aligned`, `alignment` (with `source`), `placed_by` (`place`, `operator` or null), `not_placed_why` (a word: `place_not_found`, `scan_not_in_saved_place`, `other_place`, `place_frame_unusable`, `map_has_no_place`), `place` (the map's place frame, or null), and `pose`: x, y in the map's metres and heading in radians, or null when not placed. |
   | `POST /api/pose/alignment` | `{"x", "y", "heading", "session"}`: the phone is at this map place, looking this way. 409 with the reason when there is no fresh pose, the tracking is limited, or the session is not the one that sends now. |
-  | `DELETE /api/pose/alignment` | Forget the alignment. |
+  | `DELETE /api/pose/alignment` | Forget the operator's alignment. On a map from our app the saved place takes over again. |
 
 - **Polling, not a WebSocket.** The page asks `/api/pose` 15 times a second
   and moves the marker toward each answer on every frame, so it moves
@@ -130,9 +179,34 @@ another, in the map's metres.
 | `--front METRES` or `none` | A fixed `front`. With `--map` and without this, `front` is the distance to the map's nearest wall ahead, up to 5 m. |
 | `--drop PERCENT` | Datagrams lost at random. |
 | `--to HOST:PORT`, `--speed`, `--rate`, `--seconds` | Where to send, how fast to walk, poses a second, when to stop. |
+| `--write-scan FILE.ply` | Write the scan the app would export in a saved place: a small room, the app's PLY header. Then stop. `--saved-place no` writes the other header. |
+| `--place` | Send as the app does in a saved place: `"map":"relocalized"`, the pose in the place's frame. `--path` is then in the room's metres. |
+| `--find-place SECONDS` | With `--place`: the first seconds of each session the place is not found yet (`"map":"none"`, `limited:relocalizing`). |
+| `--place-frame TURN,X,Y` | Where the place's frame lies in the room. Give the same to `--write-scan` and `--place`. |
+| `--place-id UUID` | Write `place <uuid>` into the scan and send `"place"` with the poses: the key medbot asks the app for. |
+
+The whole chain with no phone and no scan, no click:
+
+```bash
+uv run scripts/fake-phone.py --write-scan scans/bench-place.ply
+uv run scripts/scan-to-map.py scans/bench-place.ply
+uv run medbot --host 127.0.0.1 --no-video --map maps/bench-place.yaml --phone-pose 47800   # terminal 1
+uv run scripts/fake-phone.py --place --find-place 10 --map maps/bench-place.yaml             # terminal 2
+```
+
+For 10 s the page says the phone has not found the saved place. Then the
+dot is on the map by itself. fake-phone.py prints where it should be
+("marker should be at map x … y …").
 
 ## Limits
 
+- **Placing by itself was tried on the bench only** (2026-11-28): with
+  fake-phone.py's scan and poses, in Chrome. No real scan from the app and
+  no real `"map":"relocalized"` pose has gone through it.
+- **A place saved again after the map was made breaks it, unseen.** "Save
+  this place" in a new session makes a new frame. The old map then puts the
+  dot in the wrong place, and medbot cannot tell: the app sends no place id
+  yet. After you save the place again, scan and make the map again.
 - **Not seen with a real phone yet.** The page was tried in Chrome against
   `fake-phone.py` and the first real scan's map, 2026-11-28. No datagram from
   the app has gone through it.

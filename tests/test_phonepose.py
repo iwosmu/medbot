@@ -104,6 +104,8 @@ def test_the_same_verdicts_as_the_apps_reference_parser():
     sys.modules[spec.name] = rx
     spec.loader.exec_module(rx)
 
+    reference_fields = {"Pose": set(rx.Pose.__dataclass_fields__), "Hello": set(rx.Hello.__dataclass_fields__)}
+
     def verdict(module, datagram):
         try:
             got = module.parse(datagram)
@@ -111,9 +113,10 @@ def test_the_same_verdicts_as_the_apps_reference_parser():
             return "foreign"
         except module.WireError:
             return "refused"
-        return type(got).__name__, tuple(sorted(vars(got).items()))
+        kind = type(got).__name__  # medbot keeps more ("place", "said_session"): compare what both have
+        return kind, tuple(sorted((k, v) for k, v in vars(got).items() if k in reference_fields[kind]))
 
-    corpus = [raw(m) for m in GOOD + FOREIGN + BROKEN] + NOT_MESSAGES
+    corpus = [raw(m) for m in GOOD + FOREIGN + BROKEN] + NOT_MESSAGES + [raw(pose(place=OTHER)), raw(pose(place="junk")), raw(pose(place=5))]
     for datagram in corpus:
         assert verdict(pp, datagram) == verdict(rx, datagram), datagram
     assert pp.TRACK_STATES == rx.TRACK_STATES and pp.DEFAULT_PORT == rx.DEFAULT_PORT
@@ -291,6 +294,106 @@ def test_listen_binds_and_a_taken_port_is_an_error():
     everywhere = pp.listen("0")
     assert everywhere.getsockname()[0] == "0.0.0.0"  # no host: every interface, the phone is another machine
     everywhere.close()
+
+
+# --- a map made in our app's place frame -------------------------------------------------
+
+
+def place_meta(matrix=None, **changes) -> dict:
+    t = math.radians(30)
+    c, s = math.cos(t), math.sin(t)
+    # map = turn(30 deg) . (ARKit x, -ARKit z) + (2, -1): rows of [x, y, z, 1].
+    matrix = matrix or [[c, 0, s, 2.0], [s, 0, -c, -1.0], [0, 1, 0, 1.3], [0, 0, 0, 1]]
+    key = {"frame": "arkit_world", "saved_place": True, "session": SESSION, "place": None, "matrix": matrix} | changes
+    return {"image": "m.png", "resolution": 0.05, "origin": [0, 0, 0], "medbot_place": key}
+
+
+def test_the_place_frame_becomes_an_alignment():
+    pf = pp.place_frame(place_meta())
+    assert pf.problem is None and pf.saved_place is True and pf.session == SESSION.lower()
+    assert (pf.alignment.theta, pf.alignment.tx, pf.alignment.ty) == pytest.approx((math.radians(30), 2.0, -1.0))
+    # The phone at the place's origin, looking along -z, is at (2, -1) on the map, looking 30 + 90 degrees.
+    assert pf.alignment.apply(pp.floor_pose((0, 0, 0), (0, 0, 0, 1))) == pytest.approx((2.0, -1.0, math.radians(120)))
+    assert pp.place_frame({"image": "m.png"}) is None  # any other map: no key, nothing changes
+
+
+@pytest.mark.parametrize(
+    "meta, says",
+    [
+        (place_meta([[1, 0, 0, 0], [0, 0, 1, 0]]), "mirror"),  # map y = +z: a mirror of the floor frame (x, -z)
+        (place_meta([[0.01, 0, 0, 0], [0, 0, -0.01, 0]]), "scale"),  # centimetres
+        (place_meta([[1, 0, 0, 0], [0, 1, 0, 0]]), "up"),  # the map's up is ARKit z
+        (place_meta([[1, 0, 0]]), "matrix"),
+        (place_meta([[1, 0, 0, "x"], [0, 0, -1, 0]]), "not a number"),
+        (place_meta(frame="scaniverse"), "frame"),
+        ({"medbot_place": "yes"}, "mapping"),
+    ],
+)
+def test_a_place_frame_that_is_not_a_turn_and_a_shift_is_not_used(meta, says):
+    pf = pp.place_frame(meta)
+    assert pf.alignment is None and says in pf.problem
+
+
+def test_place_in_a_pose_is_optional_and_lenient():
+    assert pp.parse(raw(pose())).place is None
+    assert pp.parse(raw(pose(place=OTHER))).place == OTHER.lower()
+    for odd in ("not-a-uuid", 5, None, ""):  # never a reason to refuse: phone/receiver.py does not know the key
+        assert pp.parse(raw(pose(place=odd))).place is None
+    assert pp.parse(raw(pose())).said_session == SESSION  # as the phone spelled it
+
+
+def placed_tracker(**key) -> pp.Tracker:
+    t = pp.Tracker()
+    t.place = pp.place_frame(place_meta(**key))
+    return t
+
+
+def test_relocalized_on_a_place_map_is_placed_with_no_click():
+    t = placed_tracker()
+    t.feed(raw(pose(map="none", track="limited:relocalizing")), now=100.0)
+    s = t.snapshot(100.0)
+    assert s["aligned"] is False and s["pose"] is None and s["placed_by"] is None and s["not_placed_why"] == pp.WHY_NOT_FOUND
+    t.feed(raw(pose(seq=1, map="relocalized", p=[0, 0, 0])), now=100.1)
+    s = t.snapshot(100.1)
+    assert s["placed_by"] == "place" and s["alignment"]["source"] == "place" and s["map"] == "relocalized"
+    assert s["pose"] == pytest.approx({"x": 2.0, "y": -1.0, "heading": math.radians(120)})
+    assert s["place"]["usable"] is True and s["place"]["same_session"] is True
+    # The place is not stored as an alignment: a pose that says "none" again is not placed.
+    t.feed(raw(pose(seq=2, map="none", track="limited:relocalizing")), now=100.2)
+    assert t.snapshot(100.2)["pose"] is None and t.alignment is None
+
+
+def test_the_operator_wins_until_the_session_changes_or_it_is_cleared():
+    t = placed_tracker()
+    t.feed(raw(pose(map="relocalized", p=[0, 0, 0])), now=100.0)
+    t.set_alignment(10.0, 10.0, 0.0, None, now=100.0)
+    s = t.snapshot(100.0)
+    assert s["placed_by"] == "operator" and s["pose"] == pytest.approx({"x": 10.0, "y": 10.0, "heading": 0.0})
+    t.alignment = None  # what DELETE /api/pose/alignment does
+    assert t.snapshot(100.0)["placed_by"] == "place"
+    t.set_alignment(10.0, 10.0, 0.0, None, now=100.0)
+    t.feed(raw(pose(session=OTHER, map="relocalized", p=[0, 0, 0])), now=100.1)  # a new session: the place again
+    assert t.snapshot(100.1)["placed_by"] == "place"
+
+
+def test_no_auto_place_from_a_scan_outside_a_saved_place_or_from_another_place():
+    t = placed_tracker(saved_place=False)
+    t.feed(raw(pose(map="relocalized")), now=100.0)
+    assert t.snapshot(100.0)["not_placed_why"] == pp.WHY_NO_SAVED_PLACE and t.snapshot(100.0)["pose"] is None
+    t = placed_tracker(place=SESSION)  # the map names its place
+    t.feed(raw(pose(map="relocalized", place=OTHER)), now=100.0)
+    assert t.snapshot(100.0)["not_placed_why"] == pp.WHY_OTHER_PLACE and t.snapshot(100.0)["pose"] is None
+    t.feed(raw(pose(seq=1, map="relocalized", place=SESSION)), now=100.1)
+    assert t.snapshot(100.1)["placed_by"] == "place"
+    t.feed(raw(pose(seq=2, map="relocalized")), now=100.2)  # a pose with no place: it cannot be compared, so the map's is taken
+    assert t.snapshot(100.2)["placed_by"] == "place"
+    t = placed_tracker(matrix=[[1, 0, 0, 0], [0, 0, 1, 0]])
+    t.feed(raw(pose(map="relocalized")), now=100.0)
+    s = t.snapshot(100.0)
+    assert s["not_placed_why"] == pp.WHY_BAD_FRAME and "mirror" in s["place"]["problem"]
+    plain = pp.Tracker()
+    plain.feed(raw(pose(map="relocalized")), now=100.0)
+    assert plain.snapshot(100.0)["not_placed_why"] == pp.WHY_NO_MAP_PLACE and plain.snapshot(100.0)["place"] is None
 
 
 # --- scripts/fake-phone.py: the bench sender speaks the real format ---------------------
