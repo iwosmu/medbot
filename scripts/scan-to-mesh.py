@@ -284,7 +284,7 @@ def build_surface(
     report.append(f"{'points':<11}{int(good.sum()):,} of {len(points):,} with a normal, inside the map; one for each {voxel:g} m cube: {len(kept):,} ({took()})")
 
     # Poisson: the surface whose normals fit the points' normals best. depth 10 is cells of 1/1024 of the cloud's size.
-    # One thread: with more, this open3d (0.19, 0.20) stops on a large scan with "Failed to close loop".
+    # One thread: with more, open3d 0.20 stopped on the first scan with "Failed to close loop".
     surface, _ = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(cloud, depth=depth, n_threads=1)
     made = len(surface.triangles)
     # The solver closes every hole with a guess. A vertex with no scan point near is such a guess: cut it away.

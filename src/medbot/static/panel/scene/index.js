@@ -127,7 +127,8 @@ export function createScene(container) {
   }
   const solidWanted = () => (typeof state.layers.solid === "boolean" ? state.layers.solid : !pointsWanted);
   function markLook(solid) {
-    const offer = mesh.loaded && state.layers.cloud && typeof state.layers.solid !== "boolean";
+    // Two looks to choose from: a map with a model and no cloud has one.
+    const offer = mesh.loaded && cloud.loaded && state.layers.cloud && typeof state.layers.solid !== "boolean";
     const key = offer ? (solid ? "solid" : "points") : "";
     if (key === shownLook) return;
     shownLook = key;
@@ -312,7 +313,7 @@ export function createScene(container) {
     const cloudOn = state.layers.cloud && cloud.loaded && !solid;
     cloud.show({ on: cloudOn, thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
-    floor.showBlocks(!(state.layers.cloud && (cloud.loaded || cloudLoading)));
+    floor.showBlocks(!(state.layers.cloud && (solid || cloud.loaded || cloudLoading)));
     marks.update(rig.camera, height * ratio, ratio);
     markView();
     const began = performance.now();

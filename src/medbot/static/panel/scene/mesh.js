@@ -12,7 +12,7 @@
 // light from above, so walls, tables and people have a shape. With the
 // Colour layer off the same surfaces are drawn in one pale tone: a clay
 // model of the place. A surface seen from behind (a wall from outside the
-// room) is that tone too: the scan does not know what is there.
+// room) is drawn half-way to that tone: the scan saw one side only.
 
 import { CanvasTexture, DoubleSide, Group, LinearMipmapLinearFilter, Mesh, ShaderMaterial, Vector3 } from "three";
 import { readGlb } from "./glb.js";
