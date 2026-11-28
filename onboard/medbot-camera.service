@@ -1,0 +1,13 @@
+[Unit]
+Description=medbot: keep the camera stream alive (starts the vendor's sender again when the USB camera drops)
+After=network.target
+
+[Service]
+ExecStart=/bin/sh -c 'while true; do gst-launch-1.0 -q v4l2src device=/dev/video0 ! image/jpeg,width=1280,height=720,framerate=30/1 ! jpegdec ! videoconvert ! mpph264enc ! rtspclientsink location=rtsp://127.0.0.1:8554/test latency=10; sleep 2; done'
+Restart=always
+RestartSec=5
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
