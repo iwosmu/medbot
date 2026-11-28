@@ -91,9 +91,10 @@ def test_full_stick_is_the_watchdogs_clamp():
     assert (s.vx, s.vy, s.yaw) == limits == (0.6, 0.3, 1.0)
 
 
-def test_command_line_defaults_are_full_stick(monkeypatch):
+def test_command_line_defaults_are_full_stick(monkeypatch, tmp_path):
     served = []
-    monkeypatch.setattr(sys, "argv", ["medbot", "--host", "127.0.0.1", "--no-video"])
+    # Its own data folder: with none, medbot opens the operator's real mission log.
+    monkeypatch.setattr(sys, "argv", ["medbot", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path)])
     monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: served.append(app))
     cli.main()
     assert served[0].state.driver.link.full_stick == FullStick()
