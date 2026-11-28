@@ -11,6 +11,7 @@ import uvicorn
 from .app import create_app, load_map
 from .lite3 import FullStick, Lite3Link
 from .panel import load_cloud
+from .panel.mesh import load_mesh
 from .phonepose import PhonePose, listen
 
 
@@ -36,6 +37,7 @@ def main() -> None:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
             load_cloud(a.map)  # and so does a bad point cloud beside it
+            load_mesh(a.map)  # and a bad solid model
         except ValueError as e:
             p.error(str(e))
 
