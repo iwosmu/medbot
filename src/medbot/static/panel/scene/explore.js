@@ -1,8 +1,12 @@
-// 3D floor overlay for unified simulation features on /panel:
-//   - Automated exploration growing map (unknown, LiDAR-seen 4 m, camera-searched 3 m,
-//     discovered walls, active frontiers) fetched from /api/twin/explore/grid
-//   - Optional hidden-people preview rings (space.people)
-//   - Simulated link-loss walk-back 10 s breadcrumb trail
+// The simulated mission's map layers, flat on the floor (search.js draws the rest of the search:
+// viewpoints, the camera's view, the find's ring, the report point; nothing is drawn by both):
+//   - Explore the building's growing map (twin/explore.py): not seen, seen by the simulated LiDAR,
+//     looked at by the simulated camera, walls it found, frontiers. GET /api/twin/search/grid, asked
+//     again when the search report's explore.grid.rev changes. The layer "Exploration map".
+//   - The space's hidden people (state.spacePeople, from the twin's hello), only with the layer
+//     "Hidden people" on: purple, green once the search's find is on one of them. The Person
+//     (simulation) tags are pins already and are not drawn here.
+//   - The simulated walk back's trail (the watchdog's record, recovery.py).
 //
 // Drawn flat above the walkable floor tint (0.012 m) and under the path line (0.03 m).
 
@@ -17,11 +21,11 @@ const GRID_LIFT_M = 0.012;
 const TRAIL_LIFT_M = 0.036;
 const MARK_LIFT_M = 0.022;
 
-// RGBA per cell value (0..4) of GET /api/twin/explore/grid
+// RGBA per cell value (0..4) of GET /api/twin/search/grid
 const PALETTE = [
   [142, 142, 147, 72],   // 0: unknown (soft fog so unseen areas stand out)
-  [10, 132, 255, 86],    // 1: LiDAR-seen floor, not yet camera-searched (3-4 m)
-  [30, 158, 82, 92],     // 2: camera-searched floor (<= 3 m)
+  [10, 132, 255, 86],    // 1: floor the LiDAR has seen, the camera not looked at yet
+  [30, 158, 82, 92],     // 2: floor the camera has looked at
   [29, 29, 31, 185],     // 3: discovered wall
   [255, 159, 10, 225],   // 4: active frontier
 ];
@@ -112,7 +116,7 @@ export function createExploreOverlay(onUpdate) {
   async function fetchGrid(meta) {
     const ask = ++gridAsk;
     try {
-      const r = await fetch("/api/twin/explore/grid", { cache: "no-store" });
+      const r = await fetch("/api/twin/search/grid", { cache: "no-store" });
       if (!r.ok || ask !== gridAsk) return;
       const bytes = new Uint8Array(await r.arrayBuffer());
       if (ask !== gridAsk) return;
@@ -163,21 +167,29 @@ export function createExploreOverlay(onUpdate) {
 
   return {
     object,
-    setExplore(exp, { visible = true, showHiddenPeople = false, real = false } = {}) {
+    // The twin's search report (state.twin.search) or null, and the space's hidden people [{x, y, name}].
+    setSearch(search, people, { visible = true, showHiddenPeople = false, real = false } = {}) {
       showExplore = !!visible && !real;
       showPeople = !!showHiddenPeople && !real;
-      if (real || !exp || !exp.grid) {
-        if (hasGrid) clearGrid();
-        updatePeople(real || !exp ? [] : exp.hidden_people);
-        onUpdate?.();
+      const f = search && search.find, list = real ? [] : (people || []).map((p) => ({
+        x: p.x, y: p.y, name: p.name,
+        // Found: the search's find lies on this person, within its error radius (half a body at least).
+        found: !!f && Math.hypot(f.x - p.x, f.y - p.y) <= Math.max(1, f.radius || 0),
+      }));
+      updatePeople(list);
+      const grid = search && search.explore && search.explore.grid;
+      if (real || !grid) {
+        if (hasGrid) {
+          clearGrid();
+          onUpdate?.();
+        }
         return;
       }
       plane.visible = showExplore && hasGrid;
-      if (exp.grid.rev !== gridRev) {
-        gridRev = exp.grid.rev;
-        fetchGrid(exp.grid);
+      if (grid.rev !== gridRev) {
+        gridRev = grid.rev;
+        fetchGrid(grid);
       }
-      updatePeople(exp.hidden_people);
     },
     setRecovery(rec, { real = false } = {}) {
       updateTrail(rec, real);

@@ -20,7 +20,6 @@ import numpy as np
 from . import params, planner, signal
 from .battery import Battery
 from .body import Pose, moved, wrap
-from .explore import ExploreSim
 from .follower import Follower
 from .grid import Grid, Mask
 from .recovery import Recovery
@@ -91,10 +90,11 @@ class Twin:
         model. With none it is the map's own count (signal.walls_between):
         runs of in-the-way cells, furniture too. `blocked` gives the
         places of the Blocked path tags: the twin keeps away from each.
-        `people` gives the places of the Person (simulation) tags, for the
-        simulated search (search.py); `report` makes its find an incident.
+        `people` gives the places of the Person (simulation) tags, and
         `hidden_people` (x, y, name) are the space's test people (space.json), hidden from the
-        operator, for the simulated exploration (explore.py): its finds stay in its own state.
+        operator. Both are the one list the simulated search looks for (Twin.people), from either
+        of its starts, Search this room and Explore the building (search.py). `report` makes its
+        find an Injured person incident, marked as simulated.
         """
         self.grid = Grid.from_map(floor_map) if floor_map else None
         if walls is None and self.grid is not None:
@@ -105,8 +105,9 @@ class Twin:
         self._access_point = access_point
         self._blocked = blocked
         self._people = people or (lambda: [])
+        self.hidden_people = [(_number(x, "x"), _number(y, "y"), str(name)) for x, y, name in hidden_people]
         self._report = report
-        self.search = None  # the simulated search (search.py), the last one; .active while it runs
+        self.search = None  # the simulated search (search.py), the last one, of either start; .active while it runs
         self._spin = 0.0  # radians still to turn on the spot (a search looks around)
         self.tags: tuple[Point, ...] = ()  # the Blocked path tags, as last heard: the twin's centre keeps params.BLOCKED_KEEP_M from each
         self.mask: Mask | None = None  # the cells allowed for the robot's radius
@@ -157,12 +158,6 @@ class Twin:
         self._ap = self._ap_default
         self._dbm, self._walls = signal.measure(self._walls_between, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
         self.recovery = Recovery(self)  # the real watchdog on the twin's clock; off until the panel switches it on
-        # The space's hidden people, for the simulated exploration. What it finds stays in its own state: never an incident.
-        self.explore: ExploreSim | None = (
-            ExploreSim(self.grid.cells != 1, self.grid.res, (self.grid.origin_x, self.grid.origin_y), list(hidden_people))
-            if self.grid is not None
-            else None
-        )
 
     # --- the log and the access point: other packages' code, so nothing of theirs may stop the twin ---
 
@@ -175,6 +170,15 @@ class Twin:
             self._emit(kind, data | {"source": "sim"})
         except Exception:
             log.exception("the mission log refused %s", kind)
+
+    def people(self) -> list[Point]:
+        """Every simulated person the search may see: the space's hidden ones, then the Person (simulation) tags."""
+        try:
+            tags = [(_number(x, "x"), _number(y, "y")) for x, y in self._people()]
+        except Exception:
+            log.exception("no Person (simulation) tags from the incidents")
+            tags = []
+        return [(x, y) for x, y, _ in self.hidden_people] + tags
 
     def _find_access_point(self) -> None:
         self._ap = self._ap_default
@@ -381,8 +385,8 @@ class Twin:
     def goto(self, x, y, id: int | None = None, own: bool = False) -> dict:
         """Walk to (x, y). Answers the "path" message, or "rejected": then a walk under way goes on.
 
-        `own`: the twin's own mission sends the robot (the search, search.py, or the exploration,
-        explore.py). The operator's goto ends a search or an exploration under way.
+        `own`: the twin's own mission sends the robot (the search, search.py, from either start).
+        The operator's goto ends a search under way.
         """
         x, y = round(_number(x, "x"), 3), round(_number(y, "y"), 3)  # the millimetre the messages carry
         self._used = True
@@ -396,8 +400,6 @@ class Twin:
         refused = self.recovery.refuses()  # the watchdog walks or waits, or the simulated link is down
         if refused:
             return self._rejected("goto", id, x, y, refused, None)
-        if not own and self.explore is not None and self.explore.active:
-            self.explore.stop(self, "operator")
         self._find_blocked(walk=False)
         answer = self._route(x, y)
         if len(answer) == 2:
@@ -431,32 +433,56 @@ class Twin:
         self._spin = float(angle) if math.isfinite(angle) else 0.0
         self.mode = "turning" if self._spin != 0 else self.mode
 
-    def search_start(self) -> dict:
-        """Search this room (search.py): the "search" message with the plan, or "rejected"."""
+    @property
+    def spinning(self) -> bool:
+        """Turning on the spot: the search looks round, or turns to a person."""
+        return self.follower is None and self._spin != 0
+
+    def _turned(self, turn: float) -> None:
+        """The body turned this much (radians, to the left) while it was to turn on the spot: that much less to turn."""
+        if turn * self._spin <= 0:
+            return
+        self._spin -= math.copysign(min(abs(turn), abs(self._spin)), self._spin)
+        if abs(self._spin) <= 1e-6:
+            self._spin = 0.0
+            if not self.recovery.enabled:  # with the watchdog the body's mode follows what the controller was told
+                self.mode = "idle"
+            if self.search is not None:
+                self.search.spun()
+
+    def search_start(self, area: str = "room", strategy: str = "gain", budget_s: float = 600.0) -> dict:
+        """Start the simulated search (search.py): "room" is Search this room, "building" is Explore the building.
+
+        The "search" message with the search's report, or "rejected" (with "what": "search"). A search
+        under way, of either start, ends ("replaced"). Raises ValueError for a start that is not one.
+        """
         self._used = True
         if self.grid is None:
             return self._rejected("search", None, self.pose.x, self.pose.y, "no_map", None) | {"what": "search"}
+        refused = self.recovery.refuses()  # the watchdog walks or waits, or the simulated link is down
+        if refused:
+            return self._rejected("search", None, self.pose.x, self.pose.y, refused, None) | {"what": "search"}
         self._find_blocked(walk=False)
         if self._start() is None:
             return self._rejected("search", None, self.pose.x, self.pose.y, "unreachable", None) | {"what": "search"}
-        if self.search is not None and self.search.active:
-            self.search.end("replaced")
         from .search import TwinSearch  # here: it imports medbot.search, which needs nothing of this module at import
 
-        self.search = TwinSearch(self, self._people, self._report)
-        self.search.begin()
-        return {"t": "search"} | self.search.report()
+        search = TwinSearch(self, self.people, self._report, area=area, strategy=strategy, budget_s=budget_s)  # raises first: the old one goes on
+        if self.search is not None and self.search.active:
+            self.search.end("replaced")
+        self.search = search
+        search.begin()
+        return {"t": "search"} | search.report()
 
     def stop(self, reason: str = "operator", by: str | None = None) -> dict:
         """Speed zero now, the path gone. Every tab hears it when a walk ended, or when the operator asked.
 
         `by`: what blocked it, when the log should say ("tag": a Blocked path tag with no way round).
         reason "search": the search itself stopped the walk (it saw a person and turns to it); the search goes on.
+        reason "link" with the walk back switched on: the watchdog has the robot now, and the search pauses.
         """
         self._used = True
         if reason == "operator":
-            if self.explore is not None and self.explore.active:
-                self.explore.stop(self, "operator")
             self.recovery.operator_stop()  # medbot's stop to the watchdog: it reaches it only over the link, and never changes the link
         walking = self.follower is not None or self._spin != 0
         self._spin = 0.0
@@ -476,6 +502,8 @@ class Twin:
         if self.search is not None and self.search.active:
             if reason == "arrived":
                 self.search.arrived()
+            elif reason == "link" and self.recovery.enabled:
+                self.search.pause("link")
             elif reason not in ("replaced", "search"):
                 self.search.end(reason)
         return message
@@ -564,8 +592,11 @@ class Twin:
         """One step of simulated time."""
         dt = params.STEP_S
         self.v = self.w = 0.0
-        if self.recovery.enabled:  # the follower's velocities go through the real watchdog, which moves the body
+        if self.recovery.enabled:  # the follower's velocities, and a turn on the spot, go through the real watchdog, which moves the body
+            yaw, spinning = self.pose.yaw, self.spinning
             self.recovery.step(dt)
+            if spinning and self.spinning:  # a turn that began in this step (a walk arrived) has not turned yet
+                self._turned(wrap(self.pose.yaw - yaw))
         elif self.follower is not None:
             v, w = self.follower.command(self.pose, dt)
             to = moved(self.pose, v, w, dt)
@@ -578,17 +609,12 @@ class Twin:
                 self.mode = "walking" if v > 0 else "turning"
                 if self.follower.done(to):
                     self.stop("arrived")
-        if self.follower is None and self._spin != 0 and not self.recovery.holds_motion():  # looking around on the spot; to the right when negative
+        if self.spinning and not self.recovery.enabled:  # looking around on the spot; to the right when negative
             turn = math.copysign(min(params.W_MAX_RADPS * dt, abs(self._spin)), self._spin)
             self.pose = Pose(self.pose.x, self.pose.y, wrap(self.pose.yaw + turn))
-            self._spin -= turn
             self.w = turn / dt
             self.mode = "turning"
-            if abs(self._spin) <= 1e-9:
-                self._spin = 0.0
-                self.mode = "idle"
-                if self.search is not None:
-                    self.search.spun()
+            self._turned(turn)
         # The battery counts from the first page or command: a medbot left running with nobody at the
         # panel must not show a half-empty pack to the first one who opens it.
         if self._used:
@@ -616,19 +642,20 @@ class Twin:
             self._link_armed = True
         elif rssi <= params.SIGNAL_STOP_DBM and self._link_armed:
             self._link_armed = False
-            # A search runs on the robot in this model (search.py): it walks on where the link is gone, and comes back.
-            # With the walk back switched on the watchdog does it instead (recovery.py), as on Cerber.
+            # A search, from either start, runs on the robot in this model (search.py): it walks on where the link
+            # is gone, and comes back. With the walk back switched on the watchdog wins instead (recovery.py), as
+            # on Cerber: it stops the walk, and the search pauses until the person answers.
             if not self.recovery.enabled and self.follower is not None and not searching:
                 self.stop("link")
         if searching:
             self.search.tick()
-        if self.explore is not None and self.explore.active:
-            self.explore.tick(self)
 
     # --- messages ---
 
     def hello(self) -> dict:
-        return {"t": "hello", "v": 1, "robot": ROBOT, "scale": self.scale}
+        """The hello; "hidden_people" are the space's test people, for the panel's Hidden people layer (shown only when switched on)."""
+        hidden = [{"x": round(x, 3), "y": round(y, 3), "name": name} for x, y, name in self.hidden_people]
+        return {"t": "hello", "v": 1, "robot": ROBOT, "scale": self.scale, "hidden_people": hidden}
 
     def state(self) -> dict:
         """A new "state" message: where the twin is now."""

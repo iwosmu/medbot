@@ -11,6 +11,7 @@
 //   cloud.js   the points, one draw call        floor.js   the floor's picture, the blocks
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
 //   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
+//   explore.js the simulated search's map layers: Explore the building's growing map, the hidden people, the walk back's trail
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
 //
 // setEye(canvas) also draws what the simulated Cerber would see, into a small 2D canvas: the call
@@ -635,13 +636,15 @@ export function createScene(container) {
     searchShown = key;
     searchMarks.setSearch(s, isReal());
     searchMarks.setIncidents(state.incidents);
+    searchLayers(); // the exploration's map, asked again when its rev changes; the found person turns green
     requestRender();
   }
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
+  const searchLayers = () => exploreOverlay.setSearch(state.twin ? state.twin.search : null, state.spacePeople,
+    { visible: state.layers.explore !== false, showHiddenPeople: !!state.layers.hiddenPeople, real: isReal() });
   const showSimOverlays = () => {
-    const r = isReal();
-    exploreOverlay.setExplore(state.explore, { visible: state.layers.explore !== false, showHiddenPeople: !!state.layers.hiddenPeople, real: r });
-    exploreOverlay.setRecovery(state.recovery, { real: r });
+    searchLayers();
+    exploreOverlay.setRecovery(state.recovery, { real: isReal() });
     requestRender();
   };
   const off = [
@@ -652,7 +655,7 @@ export function createScene(container) {
     on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
     on("cloud", loadCloud),
     on("twin", onTwin),
-    on("explore", showSimOverlays),
+    on("spacePeople", showSimOverlays),
     on("recovery", showSimOverlays),
     on("odom", onOdom),
     on("odom", showSimOverlays),

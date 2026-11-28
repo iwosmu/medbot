@@ -12,7 +12,8 @@ What exists, on branch `iwosmu/search-mission`:
 | Where the person is | `src/medbot/search/locate.py` | Built. The camera's numbers are **ASSUMED**. |
 | The sweep (viewpoints) | `src/medbot/search/sweep.py` | Built. |
 | Where to report from | `src/medbot/search/ret.py` | Built. The threshold is **ASSUMED**. |
-| The mission with the simulated Cerber | `src/medbot/twin/search.py`, panel | Built and seen in the browser. |
+| The mission with the simulated Cerber | `src/medbot/twin/search.py`, panel | Built and seen in the browser (Search this room). Explore the building and the pause for the walk back were added on 2026-11-28 and checked by reading only. |
+| Exploring the unknown (issue #30) | `src/medbot/twin/explore.py` with `nav/explore.py` | The second start of the same simulated mission. |
 | The mission with the real robot | `src/medbot/search/real.py` | Wired behind `--allow-search`. **Off by default. No real mission was run.** Seen on the bench only. |
 | The mission on the Jetson | | Not built. What must move there is below. |
 
@@ -119,13 +120,54 @@ How it fits with the search:
 Run it:
 
 ```bash
-uv run medbot --host 127.0.0.1 --no-video --map maps/your-map.yaml   # then http://127.0.0.1:8000/panel
+uv run scripts/sim-live.py                                          # space-v1, its hidden people, the stand-in robot; then /panel
+uv run medbot --host 127.0.0.1 --no-video --map maps/your-map.yaml   # or any map; then http://127.0.0.1:8000/panel
 ```
 
-1. Drag **Person (simulation)** onto the map, one or more.
+1. Optional: drag **Person (simulation)** onto the map, one or more. A map
+   with a space beside it (docs/mapping.md, section 8) has its own hidden
+   test people too; the layer **Hidden people** shows them.
 2. Optional: drag **Access point** away from the robot, so that some of the
    floor has a weak simulated signal.
-3. Press **Search this room** in the menu. Stop and Space end it.
+3. Press **Search this room** or **Explore the building** on the Search
+   card. Stop, Space and a click on the floor end it. Starting one ends the
+   other.
+
+**One mission, two starts.** They differ only in where the robot goes to
+look from. Search this room walks the viewpoints of a sweep of the map it
+has (below). Explore the building knows nothing at the start: it walks to
+frontiers, the edge of what it has seen (`twin/explore.py`, using
+`nav/explore.py`'s growing map and `Mission`, issue #30), with a choice of
+"most new floor a second" or "nearest first" and a time budget. Its
+simulated LiDAR (360°, 4 m) maps where it can walk; only the simulated
+camera's look (its field of view, 4 m) makes floor "searched", so it also
+goes to look at floor it has mapped but not looked at. The card's legend
+says the colours of that map. When nothing is left worth a walk, or only
+the time for the way back is left, it goes back to report, as the sweep
+does after its last viewpoint. Everything below is the same for both.
+
+**One list of people.** The search sees the space's hidden people
+(`<map>.space.json`, "people") and the Person (simulation) tags in force,
+with the same camera model.
+
+**The walk back** (the Link-loss walk-back card, `twin/recovery.py`). With
+"Walk back in legs" off, a search walks on where the simulated link is
+gone and comes back (below): in this model the mission runs on the robot.
+With it on, the robot's watchdog wins, as on Cerber: when the link goes the
+twin's walk stops, the watchdog walks it back and waits for the person,
+and the search pauses ("Paused: the watchdog has Cerber"; log
+`search.paused`). When the watchdog drives again and the link is up:
+
+- the watchdog had not moved the robot (the link came back within its
+  pause, or the robot stood): the search goes on where it was;
+- the watchdog walked it back and the person answered "Stay here": the
+  search does not walk into the dead place again. It goes back to report
+  what it holds, as after its last viewpoint (log `search.resumed` with
+  `walked_back`, then `search.returning`).
+
+Stop ends it at any time. A search does not start while the watchdog holds
+the robot or the link is down. Its turns on the spot go through the
+watchdog too, as the walk does.
 
 What it does:
 
@@ -154,13 +196,17 @@ What it does:
   the nearest such place, along the floor (`ret.report_point`), or back
   to its start when the signal is good everywhere (or nowhere). The
   simulated link stop of a plain walk is off during a search: in this
-  model the mission runs on the robot.
-- **The incident.** An Injured person with `radius` and a note that says
-  it is simulated and how sure it is.
-- **The log.** `search.started`, `search.found` (where, the radius, how the
-  range was found), `search.returning`, `search.reported` (how long the
-  find was held), `search.returned` (how long, how far),
-  `search.stopped`. Each says `"source": "sim"`.
+  model the mission runs on the robot. With the walk back on, see above.
+- **The incident.** An Injured person with `radius`, `"source": "sim"`
+  and a note that starts "SIMULATION, not a real person", names the start,
+  and says how sure it is. The list and the pin call it "(simulated)".
+- **The log.** `search.started` (with `area`: room or building),
+  `search.found` (where, the radius, how the range was found),
+  `search.returning`, `search.reported` (how long the find was held),
+  `search.returned` (how long, how far), `search.stopped`,
+  `search.paused`, `search.resumed`. Each says `"source": "sim"`. The old
+  exploration's own lines (`explore.*`) and routes are gone: it is a start
+  of this search now, and its finds are incidents like the sweep's.
 
 Seen in the browser on 2026-11-28 (Chromium, 1440 × 900): medbot on
 127.0.0.1 with its own port and data folder, the map `phone-scan-144612`,
@@ -307,6 +353,10 @@ report, the way back.
 - The signal model and the −70 dBm threshold against the robot's real wifi.
 - A whole real mission, the Jetson part, and PR #23 together with it.
 - Many people at once: the simulated search stops at the first confirmed
-  find.
+  find, from either start.
+- Explore the building's way back to report is planned on the twin's whole
+  map, not only on what the exploration has seen: the twin's planner knows
+  the closed space. Its stop on a frontier is a full turn, 12.6 s at the
+  twin's turning speed.
 - A sweep across several rooms joined by narrow doors: the twin uses the
   robot's own connected area; a viewpoint outside it is never chosen.

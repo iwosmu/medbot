@@ -113,6 +113,9 @@ class PanelContext:
     shutdown: list[Callable[[], Awaitable[None]]]
     emit: Callable[[str, dict], None]           # append to the mission log; a no-op until incidents sets it
     access_point: Callable[[], tuple[float, float] | None]   # where the Access point tag is; None until incidents sets it
+    blocked: Callable[[], list[tuple[float, float]]]          # the Blocked path tags in force; set by incidents
+    sim_people: Callable[[], list[tuple[float, float]]]       # the Person (simulation) tags in force; set by incidents
+    report_find: Callable[[dict], dict | None]                # a search's find {x, y, radius, note, source} as an Injured person; set by incidents
 
 def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
     incidents.mount(app, ctx)   # sets ctx.emit and ctx.access_point
@@ -185,7 +188,9 @@ started inside a dead spot goes on.
 
 **Events** through `ctx.emit(kind, data)`: `twin.goto`, `twin.arrived`,
 `twin.stopped`, `twin.rejected`, `twin.blocked`, `twin.teleport`,
-`battery.low` (once, at 20 %), `signal.low` (once per drop under −75).
+`battery.low` (once, at 20 %), `signal.low` (once per drop under −75), the
+search's `search.*` and the walk back's `recovery.*` (below). Each says
+`"source": "sim"`.
 
 ### `WS /ws/twin`
 
@@ -198,11 +203,13 @@ client → server
   {"t":"stop"}
   {"t":"teleport","x":0,"y":0,"yaw":0}      // put the robot somewhere allowed; snapped like a goal
   {"t":"scale","value":4}
-  {"t":"search"}                            // Search this room with the simulated Cerber (docs/search.md)
+  {"t":"search"}                            // the simulated search (docs/search.md): Search this room, as {"t":"search","area":"room"}
+  {"t":"search","area":"building","strategy":"gain|nearest","budget_s":600}   // Explore the building; budget 10 to 3600 s of twin time
   {"t":"ping"}                              // once a second; the server ignores it (it keeps proxies from closing the socket)
 
 server → client
-  {"t":"hello","v":1,"robot":{"radius":0.4,"length":0.61,"width":0.37,"v_max":0.3,"w_max":0.5},"scale":1,"map":0,"model":0}
+  {"t":"hello","v":1,"robot":{"radius":0.4,"length":0.61,"width":0.37,"v_max":0.3,"w_max":0.5},"scale":1,"map":0,"model":0,
+   "hidden_people":[{"x":14.475,"y":2.825,"name":"person 1"}]}   // the space's test people (space.json), for the Hidden people layer
   {"t":"map","version":1,"model":1}         // a scan from the phone made a new map: load /api/map and the cloud again; a new twin follows (hello, state)
   {"t":"model","model":2}                   // the model beside the map was made after it: fetch /api/map/model again
   {"t":"state","seq":120,"ts":12.35,
@@ -211,10 +218,11 @@ server → client
    "goal":{"x":3.2,"y":-1.5}|null,"path_id":7|null,"odometer_m":14.2,"scale":1,"walkable_rev":1,
    "battery":{"pct":93.1,"watts":75,"eta_min":96,"used_wh":8.7,"source":"sim"},
    "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"},
-   "search":{"phase":"walking|looking|facing|returning|done|stopped", …}|null}   // 10 times a second; "search": twin/search.py report()
+   "search":{"area":"room|building","phase":"starting|walking|looking|facing|paused|returning|done|stopped", …}|null}   // 10 times a second; "search": twin/search.py report()
   {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
   {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|blocked|out_of_map|no_map|recovery|link","nearest":{"x":3.0,"y":-1.2}|null}
-  {"t":"rejected","id":null,"reason":"no_map|unreachable","nearest":null,"what":"search"}   // only to the tab that asked
+  {"t":"rejected","id":null,"reason":"no_map|unreachable|recovery|link","nearest":null,"what":"search"}   // only to the tab that asked
+  {"t":"recovery", …}                       // the walk back's state, as GET /api/twin/recovery
   {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map|search"}   // map: a new map came; search: the search stopped its own walk to turn to a person
 ```
 
@@ -227,7 +235,26 @@ again. The tabs stay connected over a new map.
 
 - `GET /api/twin/state` → the last `state` message plus `"path"` (the last `path` message or null).
 - `POST /api/twin/goto` `{x, y}` → the `path` or `rejected` message. `POST /api/twin/stop`. `POST /api/twin/teleport` `{x, y, yaw}`.
-- `POST /api/twin/search` → `{"t":"search", …the search report}` or `rejected`. Stop, a goto of the operator's and a teleport end a search. The search's log kinds: `search.started`, `search.found`, `search.returning`, `search.reported`, `search.returned`, `search.stopped`, each with `"source":"sim"`. docs/search.md has the rest.
+- `POST /api/twin/search`, body `{}` or `{"area":"room"}` (Search this room) or `{"area":"building","strategy":"gain","budget_s":600}` (Explore the building) → `{"t":"search", …the search report}` or `rejected`; a start that is not one is 422. One search at a time: a start ends the one under way (`replaced`). Stop, a goto of the operator's and a teleport end it.
+- `GET /api/twin/search` → the last search's report, plus `explore_report` (nav.explore.Mission's own report: the track, the map's size) for Explore the building: the card's "Report JSON". 404 before the first search.
+- `GET /api/twin/search/grid` → gzip, one byte for each cell of Explore the building's growing map, top row first: `0` not seen, `1` seen by the simulated LiDAR, `2` looked at by the simulated camera, `3` a wall it found, `4` a frontier. Its size and place are the report's `explore.grid` (`width`, `height`, `resolution`, `origin`, `rev`); the page asks again when `rev` changes. 404 when the last search was not Explore the building.
+- Gone since the two searches became one (2026-11-28): the exploration's own routes `GET /api/twin/explore`, `POST /api/twin/explore/start`, `/stop`, `/reset`, `GET /api/twin/explore/report`, `/grid`, and its `{"t":"explore"}` message. Start with `search`, end with Stop.
+
+The search report (`state.search`): `area`, `phase`, `reason` (why it stopped),
+`seconds`, `paused_from` (the phase a pause holds), `points` and `next` (Search
+this room's viewpoints; `[]` for a building), `covered`, `goal` (the frontier it
+walks to), `why_back`, `explore` (Explore the building's numbers:
+`strategy`, `budget_s`, `time_s`, `walked_m`, `seen_m2`, `searched_m2`,
+`seen_fraction`, `frontiers`, `not_reached`, `grid`; null for a room), `see_m`,
+`hfov_deg`, `looks`, `people` (how many simulated people there are to see),
+`find`, `reported`, `report_to`, `start`, `report_dbm`. The log's kinds:
+`search.started` (with `area`), `search.found`, `search.returning`,
+`search.reported`, `search.returned`, `search.stopped`, `search.paused`,
+`search.resumed`, each with `"source":"sim"`. docs/search.md has the rest.
+
+The search looks for one list of simulated people: the space's hidden people
+(`hidden_people`) and the Person (simulation) tags in force. A find becomes an
+Injured person incident with `radius` and `"source":"sim"` (§5), from either start.
 - `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look.
 
 Without `--map` the twin answers `no_map` and sends `state` with `mode: "idle"` at (0, 0).
@@ -245,6 +272,16 @@ numbers (`watchdog`). `POST /api/twin/recovery/config` `{walk_back, cut}`,
 `/resume`, `/probe` `{vx, vy, seconds}` are the card's buttons; an answer the
 robot did not ask for, or one with the link down, is 409.
 
+With the walk back on, a search's turn on the spot goes through the watchdog
+too, and when the link goes the search pauses (`phase: "paused"`): the
+watchdog has the robot. Once the watchdog drives again and the link is up
+(the person answered "Stay here", or the link came back before the walk
+back began), a search the watchdog did not move goes on where it was; one it
+walked back goes back to report (`returning`), as after its last place to
+look from. A search cannot start while the watchdog holds the robot or the
+link is down (`rejected` `recovery` or `link`). With the walk back off, a
+search walks on where the link is gone and comes back: no `link` stop.
+
 ## 5. Incidents and the mission log (T3)
 
 Stored under `ctx.data_dir` as an append-only JSONL file, behind a small
@@ -256,6 +293,7 @@ incident   {"id":"k3f9","type":"fire","name":"Fire 1","note":"","x":3.2,"y":-1.5
             "status":"open","outcome":"","created_at":"2026-11-28T15:02:11Z","updated_at":"…"}
 type       fire · casualty · hazard · blocked · access_point · note · sim_person
 radius     metres, only on an incident a search made: the find's error radius (the panel draws it as a ring)
+source     "sim" on a find of the simulated search: the list and the pin say "(simulated)", the note says SIMULATION
 status     open · confirmed · resolved · false_alarm
 event      {"seq":41,"ts":"2026-11-28T15:02:11Z","kind":"incident.created","data":{…}}
 ```
@@ -298,8 +336,10 @@ export const state = {
   events: [],         // the mission log, oldest first
   wifi: null,         // /api/wifi's "wifi"
   selected: null,     // an incident id
-  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true },
+  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true, explore: true, hiddenPeople: false },
   online: false,      // /ws/twin is open
+  spacePeople: [],    // "hello".hidden_people: the space's test people the simulated search looks for
+  recovery: null,     // GET /api/twin/recovery and the "recovery" messages: the simulated walk back
   odom: null,         // /api/pose's "robot" (medbot --robot-odom), plus heard_at and phone; null without the option
   placing: null,      // "The robot is here" under way: {at: null}, then {at: {x, y}}
   walk: null,         // /api/walk's "walk", then /ws/walk's messages (src/medbot/nav/walk.py); null from a medbot without real walks
@@ -311,7 +351,7 @@ export function emit(name, data)
 ```
 
 Events: `map` `cloud` `twin` `path` `incidents` `types` `events` `wifi`
-`selected` `layers` `online` `odom` `placing` `walk` after the matching part of `state` changed;
+`selected` `layers` `online` `odom` `placing` `walk` `spacePeople` `recovery` after the matching part of `state` changed;
 and these, which carry what happened:
 
 | Event | From | Data |
@@ -332,6 +372,8 @@ and these, which carry what happened:
 ```js
 export async function start()                       // loads everything, opens /ws/twin, fills state
 export function goto(x, y)   export function stop()   export function teleport(x, y, yaw)   export function setScale(v)
+export function search(opts)                        // {area: "room"} or {area: "building", strategy, budget_s}: the twin's search, over /ws/twin
+export async function setRecovery({walk_back, cut})   resumeRecovery()   probeRecovery(vx, vy, seconds)   // the link-loss card
 export async function createIncident({type, x, y, name})   updateIncident(id, patch)   deleteIncident(id)
 export function setLayer(name, on)    export function select(id)    export function setPlacing(p)
 export async function placeRobot(x, y, heading)    placeRobotFromPhone()   // the real robot's place on the map; nothing goes to the robot
