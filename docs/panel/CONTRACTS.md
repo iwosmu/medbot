@@ -663,5 +663,7 @@ in), `.named(text)`. A bad file stops medbot at the start.
 Mission log: an event whose data has `x` and `y` (and no `area` of its own)
 gets `area`: the name of the area the point is in. The tags' own events too
 (`incident.created`, and `incident.updated` when it moves); `area` is not a
-field of the tag. Read only in this version; the page writes `state.areas`,
+field of the tag. An event that already has `area` keeps its own: the simulated search's
+`search.*` events use it for their scope (`room` or `building`), and the log does not say
+"in" for them. Read only in this version; the page writes `state.areas`,
 `areaKinds`, `areasMadeFrom`, `areaSelected` and `layers.areas` (only with areas).
