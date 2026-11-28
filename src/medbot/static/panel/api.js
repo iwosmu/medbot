@@ -298,6 +298,25 @@ function real() {
     },
     placeRobot: (x, y, heading) => placed("place the robot", "/api/pose/robot/alignment", { x, y, heading }),
     placeRobotFromPhone: () => placed("place the robot from the phone", "/api/pose/robot/alignment/phone"),
+    // Lead to safety (docs/lead.md). The simulated Cerber: POST /api/twin/lead. The real one (--allow-lead): the plan
+    // over REST, the confirm over /ws/walk (this page then owns every leg, as for a walk), the buttons over REST.
+    // Resolves to the answer: a lead report, or {t: "rejected", detail} with why not.
+    async lead(body, real) {
+      try {
+        if (!real) return await ask("POST", "/api/twin/lead", body);
+        if (body.do === "go") {
+          if (!tellWalk({ t: "lead", id: body.id })) return { t: "rejected", detail: "the walk socket is closed: wait a moment and try again" };
+          return { t: "lead" };
+        }
+        const answer = await ask("POST", body.do === "plan" ? "/api/lead/plan" : "/api/lead/do", body);
+        if (answer && answer.walk) set("walk", answer.walk);
+        return { t: "lead", ...(answer && answer.walk ? answer.walk.lead : {}) };
+      } catch (e) {
+        return { t: "rejected", detail: e.message };
+      } finally {
+        pullSoon();
+      }
+    },
     goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
     stop: () => tell({ t: "stop" }),
     search: (opts = {}) => tell({ ...opts, t: "search" }),
@@ -638,6 +657,10 @@ export function stop() { backend.stop(); }
 // The simulated search (docs/search.md), one mission with two starts. {} or {area: "room"}: Search this room.
 // {area: "building", strategy: "gain" | "nearest", budget_s}: Explore the building. Its progress comes in state.twin.search.
 export function search(opts) { backend.search(opts); }
+// Lead to safety: {do: "plan" | "go" | "follows" | "back" | "on" | "end" | "cancel" | "clear", id, person}; real: the real robot's.
+export async function lead(body, real = false) {
+  return backend.lead ? backend.lead(body, real) : { t: "rejected", detail: "Lead to safety needs medbot: not in the mock" };
+}
 export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
 export function setScale(v) { backend.setScale(v); }
 export async function setRecovery(opts) { return backend.setRecovery(opts); }

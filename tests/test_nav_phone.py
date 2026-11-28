@@ -57,7 +57,7 @@ def test_nav_has_no_phone_parser_and_no_phone_socket_of_its_own():
     for source in nav.glob("*.py"):
         text = source.read_text()
         if source.name != "reports.py":  # the robot's own reports have their listener there
-            assert "create_datagram_endpoint" not in text and "socket.socket(" not in text.replace("socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s", ""), source.name
+            assert "create_datagram_endpoint" not in text and "socket.socket(" not in text.replace("socket.socket(socket.AF_INET, kind) as s", ""), source.name  # bench.free_port: bind, read, close
         assert "json.loads(data" not in text, source.name
 
 

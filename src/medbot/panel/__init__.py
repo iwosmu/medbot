@@ -60,6 +60,7 @@ class PanelContext:
     blocked: Callable[[], list[tuple[float, float]]] = list  # where the Blocked path tags in force are; none until incidents sets it
     sim_people: Callable[[], list[tuple[float, float]]] = list  # where the Person (simulation) tags are, for the simulated search
     report_find: Callable[[dict], dict | None] = lambda find: None  # a search's find {x, y, radius, note} as an Injured person incident; set by incidents
+    lead_rules: Any = None  # the lead to safety's numbers (lead/machine.py LeadRules) from the command line; None: the defaults
     # The map can change while medbot runs: a scan from the phone (medbot.phonescan) makes a new one. Each part
     # that holds something of the map puts its reload into on_map (the cloud, the model, the mesh, the twin), and
     # what holds the model into on_model too: the model is made after the map, a few seconds later.

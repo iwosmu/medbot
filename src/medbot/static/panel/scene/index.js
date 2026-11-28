@@ -13,6 +13,7 @@
 //   places.js  the places' signs (exits, AEDs), and the routes to the nearest way out and AED
 //   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
 //   explore.js the simulated search's map layers: Explore the building's growing map, the hidden people, the walk back's trail
+//   lead.js    Lead to safety: the path to the exit, the legs, the exit, the simulated person
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
 //
 // setEye(canvas) also draws what the simulated Cerber would see, into a small 2D canvas: the call
@@ -36,6 +37,7 @@ import { createAreaLabels } from "./areas.js";
 import { createMarks } from "./marks.js";
 import { createExploreOverlay } from "./explore.js";
 import { createSearchMarks } from "./search.js";
+import { createLeadMarks } from "./lead.js";
 import { createPins } from "./pins.js";
 import { createPlaceSigns } from "./places.js";
 import { createPathFx } from "./fx/paths.js";
@@ -107,6 +109,7 @@ export function createScene(container) {
   const planFloor = createPlanFloor();
   const marks = createMarks();
   const searchMarks = createSearchMarks();
+  const leadMarks = createLeadMarks();
   let frame = 0, last = 0, disposed = false;
   let eyeDirty = true; // something the simulated view shows changed since it was last drawn (setEye)
   // A picture for the main camera's moves only: the simulated view is the same after those.
@@ -188,7 +191,7 @@ export function createScene(container) {
   const fx = [createPathFx({ placeLabels, requestRender }), createDrillFx({ placeLabels, requestRender, container, model })];
   let fxWait = -1, fxTimer = 0;
   const figures = createExerciseFigures(), drillCamera = createExerciseCamera(renderer, scene);
-  scene.add(floor.object, planFloor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object, figures.object, areas.object, ...fx.map((f) => f.object));
+  scene.add(floor.object, planFloor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object, figures.object, areas.object, ...fx.map((f) => f.object));
   function setPeople(people) {
     figures.set(people);
     requestRender();
@@ -707,6 +710,16 @@ export function createScene(container) {
     searchLayers(); // the exploration's map, asked again when its rev changes; the found person turns green
     requestRender();
   }
+  // Lead to safety: the real robot's lead when the panel shows it, else the twin's.
+  let leadShown = null;
+  function showLead() {
+    const r = isReal() ? (state.walk ? state.walk.lead : null) : (state.twin ? state.twin.lead : null);
+    const key = JSON.stringify(r && r.state !== "idle" ? [r.state, r.path, r.exit, r.person] : null);
+    if (key === leadShown) return;
+    leadShown = key;
+    leadMarks.setLead(r);
+    requestRender();
+  }
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
   const searchLayers = () => exploreOverlay.setSearch(state.twin ? state.twin.search : null, state.spacePeople,
     { visible: state.layers.explore !== false, showHiddenPeople: !!state.layers.hiddenPeople, real: isReal() });
@@ -749,6 +762,8 @@ export function createScene(container) {
     on("incidents", showSearch),
     on("walk", showSearch),
     on("odom", showSearch),
+    on("twin", showLead),
+    on("walk", showLead),
   ];
   const watch = new ResizeObserver(resize);
   watch.observe(container);
@@ -829,6 +844,7 @@ export function createScene(container) {
       planFloor.dispose();
       marks.dispose();
       searchMarks.dispose();
+      leadMarks.dispose();
       renderer.dispose();
       removeDom();
     },
