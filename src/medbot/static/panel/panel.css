@@ -82,8 +82,8 @@ button { cursor: pointer; }
 .head h1 { font-size: 22px; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; }
 
 /* The link to the drive page: beside the name, quiet. */
-.head__away { position: absolute; top: var(--space-5); right: var(--pad); line-height: 26px; color: var(--text-2); }
-.head__away:hover { color: var(--text); }
+.head .head__away { position: absolute; top: var(--space-5); right: var(--pad); line-height: 26px; color: var(--text-2); }
+.head .head__away:hover { color: var(--text); }
 
 .head__status {
   display: flex;
