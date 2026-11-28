@@ -1,0 +1,48 @@
+[project]
+name = "medbot-assess"
+version = "0.1.0"
+description = "Find a person in video and give a first, structured assessment of their state (medbot issue #5)"
+requires-python = ">=3.12"
+dependencies = [
+    # 18.1.1 has the memory-safety fixes (freed and out-of-range reads); no 19.x release has them yet (19.0.2 is the newest).
+    "av>=18.1.1,!=19.0.0,!=19.0.1,!=19.0.2",
+    "numpy>=2",
+    "pillow>=11",
+    "pydantic>=2.9",
+    "torch>=2.6",
+    "transformers>=4.50",
+]
+
+[project.optional-dependencies]
+# The local vision-language model, on Apple Silicon. This is the default provider.
+local = ["mlx-vlm>=0.8"]
+# The cloud provider. Needs a key; pictures leave this machine.
+cloud = ["anthropic>=1.0"]
+# Gemini, the provider the team chose. Needs a credential and internet; pictures go to Google.
+gemini = ["google-genai>=3.6.1"]
+
+[project.scripts]
+assess = "assess.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[tool.uv]
+# A package version is used only after it has been public for 7 days: a hijacked release is usually found and pulled sooner.
+# A security fix that cannot wait: exclude-newer-package = { name = false } for that one package.
+exclude-newer = "7 days"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/assess"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "model: needs the detector's weights (fetched once from Hugging Face)",
+]

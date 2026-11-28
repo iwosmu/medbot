@@ -8,7 +8,8 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "httpx>=0.27",
     "pyyaml>=6",
-    "numpy>=2",
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
 ]
 
 [project.scripts]
@@ -24,9 +25,19 @@ dev = [
 map = [
     "numpy>=2",
 ]
+# medbot.localize only (tags in the camera, the pose filter). medbot's page does not need it.
+localize = [
+    "numpy>=2",
+    "opencv-python-headless>=4.10",
+    "pyyaml>=6",
+    "pillow>=10",
+]
 
 [tool.uv]
-default-groups = ["dev", "map"]
+# A package version is used only after it has been public for 7 days: a hijacked release is usually found and pulled sooner.
+# A security fix that cannot wait: exclude-newer-package = { name = false } for that one package.
+exclude-newer = "7 days"
+default-groups = ["dev", "map", "localize"]
 
 [build-system]
 requires = ["hatchling"]

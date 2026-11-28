@@ -151,7 +151,8 @@ place in metres.
   stay in view, and small things look larger than they are.
 - In the page's JavaScript, `window.medbotMap` has `toPixel(x, y)` and
   `toWorld(column, row)`. The robot's and a person's position (#5, #7)
-  go on the map through these. No markers are drawn yet.
+  go on the map through these. The phone's position is drawn this way:
+  docs/position.md.
 
 ## 5. The point cloud for the 3D panel
 
@@ -268,8 +269,9 @@ Things to know about the cloud:
   Compare one feature that is not symmetric, a door or a corner, with the
   real space before you trust the map for directions.
 - **One floor only.** Stairs and a second level are not handled.
-- **No robot position.** The map's frame is the scan's frame. Nothing ties
-  it to where the robot is yet (#7).
+- **The position needs a click.** The map's frame is the scan's frame. The
+  phone's frame is tied to it by the operator, with "The phone is here" on
+  the page (docs/position.md).
 - **Drift is not measured.** Whether a phone scan stays true over a whole
   floor is still open (issue #1). The first scan is one piece, 25 × 22 m.
 - **Memory.** The whole cloud is in memory: about 110 bytes for each point,

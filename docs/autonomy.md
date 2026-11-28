@@ -1,0 +1,260 @@
+# Walking to a point on the map (issue #7)
+
+The operator picks a point on the floor map. The robot walks there. Teleop
+takes over at any moment. This file says what exists, how to run it on the
+bench, what is not verified, and what the first robot session must check.
+
+Status, 2026-11-28: everything below runs against a **stand-in robot** on
+this laptop. Nothing here has moved Cerber. No datagram from Cerber's
+controller and none from a real phone has been seen yet. The page has no
+"click a point" yet: that comes after this.
+
+## What exists
+
+```
+ pose source ──► MapAnchor ──► Follower ──sticks──► drive.Driver ──► lite3.Lite3Link ──UDP──► robot
+ (reports | phone | guess)        ▲                     ▲
+                    planner: map + start + goal         teleop: any command or stop ends the goal
+```
+
+| Path | What |
+|---|---|
+| `src/medbot/nav/pose.py` | `PoseSource`, `PoseSample`, `Pose2D`, and `MapAnchor`: the one place a source pose becomes a map pose. |
+| `src/medbot/nav/reports.py` | Source 1. Decodes the controller's state reports. Listener for UDP 43897. |
+| `src/medbot/nav/phone.py` | Source 2. "medbot phone pose v1" from an iPhone. `PhoneMount`: the phone on the robot. |
+| `src/medbot/nav/deadreckon.py` | Source 3. A guess from the velocities medbot sends. |
+| `src/medbot/nav/floor.py`, `planner.py` | The map as a grid. `Planner.plan(floor, start, goal)`; `GridPlanner` is A*. |
+| `src/medbot/nav/follower.py` | Walks a path through the `Driver`. |
+| `src/medbot/nav/bench.py`, `draw.py`, `track.py` | The bench run, its pictures, and the phone-track picture. |
+| `src/medbot/drive.py` | New: `engage`, `auto_command`, `release`. Teleop kills the token. |
+| `scripts/fake-robot.py` | New options: a pose, reports in the vendor's format, phone poses, drift. Off by default. |
+| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. |
+| `onboard/medbot_reports.py` | A relay for the robot's computer: copies the reports to the laptop. Not installed. |
+
+### The pose-source interface
+
+```python
+class PoseSource(Protocol):
+    name: str
+    def latest(self) -> PoseSample | None: ...
+
+PoseSample(pose: Pose2D,        # x, y, yaw in the SOURCE's own frame; metres, radians, yaw left
+           at: float,           # receive time, time.monotonic()
+           ok: bool,            # False: the source says do not trust this (phone tracking limited)
+           quality: str | None, # the source's own words
+           frame: str,          # the frame's name; a new name voids the anchor (new ARKit session)
+           guess_m: float|None, # not None: a guess, with the metres moved on it
+           sigma_m: float|None, # the source's own error estimate, when it has one
+           front_m: float|None) # metres to the nearest thing ahead, when the source sees that
+```
+
+A source never knows the map. `MapAnchor.at(start_on_map, sample)` ties the
+operator's start pose to what the source said at that moment.
+`anchor.to_map(pose)` is the only transform. The fusion in
+`src/medbot/localize/` (another branch) can be one more `PoseSource`, or
+can replace the anchor with its own map pose: give the follower a source
+whose frame is the map and an anchor of two equal poses.
+
+### The follower's rules
+
+- **Its own speed cap**: 0.3 m/s forward, 0.15 m/s sideways, 0.5 rad/s
+  (`Limits`). Full stick only turns a speed into a stick value. A higher
+  full stick does not make it faster. A lower one makes it slower.
+- **Fresh pose or stop**: the newest good sample is at most 0.5 s old
+  (`max_age_s`). A jump of more than 0.30 m or 0.60 rad between two samples
+  stops it. A new frame name stops it. All three end with "lost pose".
+- **Teleop wins**: a command or stop from the driving tab, `POST /api/stop`,
+  a closed socket, server shutdown and the dead-man all kill the follower's
+  token inside the `Driver`. The follower then sends nothing more, not even
+  a stop: teleop's own frames are already out. A dead goal never resumes.
+- **Dead-man**: every command passes the `Driver`. A follower that hangs is
+  stopped after 300 ms like a tab.
+- **Something ahead**: when the source gives `front_m`, it slows below 1.0 m,
+  stands still below 0.5 m, and ends with "blocked" after 3 s of that.
+- **A guess is for short moves**: on dead reckoning alone it walks 2 m at
+  most (`guess_limit_m`), then "lost pose".
+- It ends with **arrived** (within 0.15 m, the normal stop sent),
+  **cancelled**, **blocked** or **lost pose**. It never sends stand/sit.
+- A goal is refused while teleop moves the robot, and while another goal runs.
+
+### The planner
+
+Cells are 0.05 m. The robot's centre may be only where everything within
+0.46 m is seen, free floor: 0.36 m is the circle around the robot's corners
+(0.61 x 0.37 m), 0.10 m is the margin (`margin_m`). Cells in the way, cells
+not seen and the map's edge all block. Cells with less than 0.40 m to spare
+cost more, so a path keeps to the middle. The answer is a path in map
+metres, 0.10 m between points, or one of: "start blocked", "goal blocked",
+"no path", "start off the map", "goal off the map".
+
+On the real scan (`scan-13-19-42`): the hall, the east corridor and the
+south corridor are one piece at 0.46 m. Two goals were tried outside it,
+from the east corridor: (-2.5, 5.5) in the upper-left room and (14, 3) at
+the far east end. Both are "no path" at 0.46 m and get a path at 0.36 m
+(`--margin 0`). The rooms on the left are full of furniture and of floor
+the scan did not see.
+
+Nav2 is not used. `Planner` is the seam for it.
+
+## Run it on the bench
+
+```bash
+uv sync
+uv run pytest                                  # 123 tests, no robot needed, about 95 s
+mkdir -p nav-local/maps                        # nav-local/ ignores itself in git
+cp <the map's .yaml and .png> nav-local/maps/
+uv run python -m medbot.nav.bench              # all cases at once, about 1 minute
+uv run python -m medbot.nav.bench --case clean drift --start 10,5.2,180 --goal 4.6,-7.0
+```
+
+Each case starts `scripts/fake-robot.py` as its own process on free loopback
+ports. Commands go through `Lite3Link` and `Driver` in the robot's real
+frames. Poses come back in the vendor's report format or in phone pose v1.
+The stand-in writes its true pose to a file; the follower never sees it.
+Pictures and `numbers.json` go to `nav-local/bench/`.
+
+Results on `scan-13-19-42`, start (10.0, 5.2) facing west in the east
+corridor, goal (4.6, -7.0) in the south corridor, plan 16.3 m:
+
+| Case | Outcome | Walked | True error at the end | Note |
+|---|---|---|---|---|
+| `clean`: odometry with no error | arrived | 16.1 m, 54 s | 0.11 m | |
+| `drift`: 3 % long, 1.5 deg/m heading, 1 cm jitter | "arrived" | 15.6 m, 52 s | **about 3 m** | believed 0.15 m; the true body crossed a wall |
+| `teleop`: the tab turns the robot at 8 s | cancelled | 2.4 m | | nothing moved after teleop let go |
+| `stop`: the stop route at 8 s | cancelled | 2.4 m | | |
+| `cut`: the reports stop at 8 s | lost pose | 2.6 m | | stopped 0.53 s after the last report |
+| `guess`: dead reckoning only | lost pose | 2.0 m | | the 2 m limit |
+| `phone`: 0.5 % long, 0.3 deg/m, short losses | arrived | 16.0 m, 53 s | 0.62 m | |
+| `phone-lost`: tracking limited for 2 s | lost pose | 2.2 m | | |
+| `phone-reset`: the ARKit session restarts | lost pose | 2.7 m | | |
+| `phone-obstacle`: something 1.6 m ahead stays | blocked | 2.9 m | | stood 0.49 m from it |
+| `phone-passer`: something ahead for 5 s | arrived | 16.1 m, 55 s | 0.11 m | slowed, waited, walked on |
+
+Stand/sit frames in all runs: 0. The drift numbers are made up: nobody has
+measured Cerber's odometry. The `drift` row shows what the system cannot
+see by itself, not what Cerber will do.
+
+## Not verified against the real robot
+
+1. **The report format.** The layout is from the vendor's public header
+   (`DeepRoboticsLab/Lite3_ROS`, `protocol.hpp`). A test compiles the
+   header's structs and compares sizes and offsets: 220 bytes for the state,
+   the payload at offset 12, 4 padding bytes after the three ints. That
+   proves the decoder matches the header on this laptop's compiler. It does
+   not prove Cerber sends that. Not known: whether the controller's build
+   packs the same way, the header's `size` and type fields, the rate (the
+   stand-in sends 100 a second: assumed), the meaning of the state numbers,
+   the units and sign of yaw (the vendor's code treats it as degrees), and
+   whether port 43897 carries other frames (the MotionSDK uses the same port).
+   The decoder accepts exactly 220 bytes with code 2305 and finite, sane
+   numbers. Everything else is counted and ignored.
+2. **What `pos_world` is.** Whether it and yaw share one frame, where its
+   zero is, whether it resets (on stand-up, on a mode change), how much it
+   drifts.
+3. **That the reports can reach the laptop at all.** Today they go to the
+   second computer. See the relay below.
+4. **Phone pose v1.** Written from the format's text. No real datagram seen.
+   The mount takes the heading from where the camera looks, so the landscape
+   side does not matter; this is tested with made-up rotations only.
+5. **How the robot follows commands**: its delay, whether it holds 0.3 m/s,
+   how it turns on the spot, what a 0.10 m/s command does. The stand-in's
+   answers are guesses (0.15 s lag, stop 0.5 s after the last command).
+6. **The speed cap on the robot.** The cap is tested on the wire. The
+   watchdog's own clamps are another branch's.
+7. **The map against the building.** Furniture moves. The scan has holes.
+8. `onboard/medbot_reports.py` ran on loopback only.
+
+## The first robot session: answer these in this order
+
+A person stands at the robot with the vendor's pad. The robot is on the
+stand until step 5. Plan section 4 applies.
+
+1. **Do the reports reach us?** Decide how (the relay below, or the
+   controller's target changed to the laptop). Run
+   `python3 scripts/capture-reports.py`. Which sizes and codes come, how
+   many a second? Is there a 220-byte frame with code 2305?
+2. **Does the decoded state make sense, robot standing still?** Battery near
+   what the pad shows, roll and pitch near 0, position steady. Pick the
+   robot up and turn it by hand 90 degrees to the left: does yaw go up by 90?
+3. **Does the pose follow the robot?** Walk it with the pad along a tape
+   measure: 2.0 m forward, 1.0 m to the left, a full turn. Compare with the
+   capture: scale, sign of y, sign of yaw, and whether x points where the
+   robot faced at power-on.
+4. **Does the pose reset or jump?** Sit, stand, switch auto and manual, and
+   watch `pos_world`.
+5. **How much does it drift?** Walk a 5 m square by pad, back to a tape mark.
+   The gap is the number the `drift` case needs.
+6. **Phone, no robot needed:** walk the phone through the scanned rooms with
+   `scripts/capture-phone-pose.py`, start and end on one mark, then
+   `python -m medbot.nav.track`. Does the track stay inside the walls?
+7. **Only then, the follower.** On the stand first: does it send what the
+   bench shows, does a key press end it? Then on a clear floor, 1 m straight
+   ahead, a person at the pad. Watch the watchdog (#2) is installed first.
+
+## The relay on the robot (needs the user's go-ahead and a person at the robot)
+
+`onboard/medbot_reports.py` installs nothing by itself. The steps below
+change the vendor's configuration. Do not do them without the user's
+go-ahead. The file's place and the restart commands are from the vendor's
+MotionSDK README (`DeepRoboticsLab/Lite3_MotionSDK`) and are **not checked
+on Cerber**: look first.
+
+1. Find the file: `find ~ -name network.toml 2>/dev/null` (the vendor's notes
+   say `~/jy_exe/conf/network.toml`). Read it. It names the target address
+   and port (today 192.168.5.100 and 43897).
+2. Back it up: `cp network.toml network.toml.before-medbot-$(date +%F)`.
+3. Copy `onboard/medbot_reports.py` to the robot's computer (as `ysc`,
+   anywhere in its home). Start it first, in a terminal that stays open:
+   `python3 medbot_reports.py`. It listens on 127.0.0.1:43897, sends every
+   datagram on to 192.168.5.100:43897, and to a laptop that subscribes.
+4. The one-line change: the target address in `network.toml` becomes
+   `127.0.0.1`. The port stays.
+5. Restart the controller so it reads the file. The vendor's notes use
+   `sudo ./stop.sh` and `sudo ./restart.sh` in `~/jy_exe/scripts`; we have
+   no sudo so far. Switching the robot off and on does it too. The robot
+   lies down for this: it must not stand when the controller restarts.
+6. Check: the relay prints "received" going up and "to old target" equal to
+   it. On the laptop: `ReportListener.start(subscribe=("192.168.2.1", 43899))`
+   or, with `--laptop <address>:43897` on the relay,
+   `python3 scripts/capture-reports.py`.
+7. The relay does not start at boot. After a reboot, with nobody starting
+   it, the second computer gets no reports. Starting it at boot needs a
+   decision (a systemd user unit, or root).
+8. Undo: copy the backup over `network.toml`, restart the controller, stop
+   the relay.
+
+Open points: whether this file's target is the one for the 2305 state
+reports; whether the vendor's software on the second computer minds that
+the datagrams now come from another source port.
+
+## The phone as a pose source
+
+- Wire format: "medbot phone pose v1", JSON over UDP to port 47800, 30 a
+  second. Fields in `src/medbot/nav/phone.py`. The optional `front` key is
+  the distance ahead from the phone's LiDAR.
+- `PhoneMount` holds everything about the phone on the robot: the offset
+  from the robot's centre, the direction it looks, and the projection to x,
+  y, yaw on the floor (X = ARKit x, Y = -ARKit z; heading = where the camera
+  looks, on the floor). A camera more than 60 degrees from level is not
+  trusted for heading.
+- ARKit's origin and heading are those of the phone when the session
+  started. A new session is a new frame: the follower stops, and the
+  operator gives the start pose again.
+- iOS gives the camera to one app at a time. While our pose app runs ARKit,
+  no other app can stream the phone's camera. Pose and the video for issue
+  #5 must come from the same app.
+- Draw a capture: `uv run python -m medbot.nav.track <capture.jsonl> --map
+  <map.yaml> --start X,Y,DEG`. The scan's own origin is map (0, 0).
+
+## Limits to keep in mind
+
+- With the robot's reports only, nothing corrects drift. The `drift` case
+  ends about 3 m from the goal while reporting "arrived". Short goals, a person
+  watching, and position fixes from another source (camera tags, the phone)
+  are what make this usable.
+- Without `front_m` the follower is blind to anything not on the map.
+- The follower runs on the laptop. When the link is lost it stops sending,
+  and the watchdog on the robot (#2, #11) decides what the robot does.
+- One map loader: `nav/floor.py` reads through `app.load_map`. It imports
+  it inside `FloorMap.load`, because `app.py` will import `nav` for the
+  "click a point" routes. The loader should move to its own module.

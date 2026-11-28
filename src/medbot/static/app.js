@@ -24,7 +24,8 @@ function pill(el, text, kind) { el.textContent = text; el.className = "pill " + 
 // --- the drive socket ----------------------------------------------------------
 
 function connect() {
-  const mine = new WebSocket(`ws://${location.host}/ws/drive`);
+  // wss when the page itself came over TLS; today medbot serves http on 127.0.0.1 only (docs/security.md).
+  const mine = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/drive`);
   ws = mine;
   mine.onmessage = (e) => {
     const m = JSON.parse(e.data);

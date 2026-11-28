@@ -56,11 +56,31 @@
       <div class="plan">
         <div class="sheet">
           <canvas id="map-canvas" role="img" aria-label="Floor map of the space"></canvas>
+          <!-- The phone's position: only with --phone-pose. The trail and the line to the nearest thing ahead are in map cells. -->
+          <svg class="marks" id="map-marks" preserveAspectRatio="none" aria-hidden="true" hidden>
+            <path id="pose-trail"/>
+            <path id="pose-front"/>
+          </svg>
+          <svg class="marker" id="pose-marker" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+            <path class="body" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+          </svg>
+          <svg class="marker placing" id="pose-ghost" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+            <path class="body" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
+          </svg>
           <span class="scale" id="map-scale"></span>
         </div>
       </div>
       <p class="facts" id="map-facts"></p>
-      <p class="key"><span><i class="wall"></i>in the way</span><span><i class="floor"></i>floor seen</span><span><i class="unseen"></i>not seen</span></p>
+      <div class="where" id="pose" hidden>
+        <p class="said" id="pose-said" role="status"></p>
+        <div class="row">
+          <button id="pose-here" class="small">The phone is here</button>
+          <button id="pose-trail-clear" class="small quiet" disabled>Clear trail</button>
+        </div>
+      </div>
+      <p class="key"><span><i class="wall"></i>in the way</span><span><i class="floor"></i>floor seen</span><span><i class="unseen"></i>not seen</span><span id="pose-key" hidden><i class="phone"></i>the phone</span></p>
     </section>
   </main>
 

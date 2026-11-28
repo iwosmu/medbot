@@ -1,0 +1,17 @@
+{
+  "text": "Optional free text: the whole interview, or notes about it.",
+  "qa": [
+    {
+      "question": "Can you hear me?",
+      "answer": "Yes."
+    },
+    {
+      "question": "Are you hurt?",
+      "answer": "My left leg hurts. I cannot move it."
+    },
+    {
+      "question": "Can you stand up?",
+      "answer": ""
+    }
+  ]
+}
