@@ -520,7 +520,9 @@ person to the nearest exit): tell the coordinator before you change it.
 **The file.** `<map stem>.places.json` beside the map's YAML:
 `{"schema": "medbot.places/1", "places": [{"id", "kind", "name", "x", "y", "note", "source"}]}`.
 `x`, `y` in metres in the map frame. `source` is `operator`, `plan` or `scan`.
-No file is no places; a bad file is an error at the start.
+No file is no places. A file that cannot be read is not a stop: medbot
+starts with no places, `GET /api/places` says why in `error`, and writes are
+refused (409) so nothing is written over it.
 
 **Kinds.** `aed`, `bleeding_control_kit`, `exit`, `entry`,
 `assembly_point`, `stairs`, `elevator`, `first_aid_kit`, `stretcher`,
@@ -537,27 +539,36 @@ No file is no places; a bad file is an error at the start.
 - `.nearest(kinds, x, y, path_length=callable | None)` → `(Place, metres)`
   or `None`. `path_length(start, goal)` gives metres or `None` (no way).
   Without it: the straight line.
-- `Routes.on(floor_map_dict)`: such a callable, on the walk planner
-  (`nav/planner.py`), for the robot's body with no extra margin.
-  `.route(start, goal)` gives `Route(length_m, points)` or `None`.
+  Only the 5 places nearest in a straight line are tried by path.
+- `Routes.on(floor_map_dict, guessed=None)`: such a callable, on the walk
+  planner (`nav/planner.py`), for the robot's body with no extra margin.
+  `.route(start, goal)` gives `Route(length_m, points, guessed_m)` or `None`.
+  Slow on a large map (seconds): the server never calls it on its event loop,
+  it asks a `PathWorker` (another process). Call it from a thread or a
+  process of your own, never from a coroutine.
 
 **HTTP**, all behind the guard (Host and Origin, as every panel route):
 
 | Route | Answer |
 |---|---|
-| `GET /api/places` | `{places, kinds: [{kind, label, group}], groups: {way, equipment}, editable}`. `editable` is false without a map |
+| `GET /api/places` | `{places, kinds: [{kind, label, group}], groups: {way, equipment}, editable, error}`. `editable` is false without a map or with a file that cannot be read; `error` says why it cannot be read, else null |
 | `POST /api/places` | `{kind, x, y, name?, note?, source?}` → 201 with the place |
 | `PATCH /api/places/{id}` | any of `kind, x, y, name, note, source` → 200 with the place. A move without `source` sets `source: "operator"`. `{"source": "operator"}` alone is the panel's "It is here" |
 | `DELETE /api/places/{id}` | 204 |
-| `GET /api/places/nearest?kinds=a,b&x=&y=` | `{place, path_m, path: [[x, y], …], by: "path" \| "straight", planned_on: "closed" \| "scanned", reason?}`. No place of the kinds, or none reachable: `place: null` and `reason` in words |
+| `GET /api/places/nearest?kinds=a,b&x=&y=` | `{place, path_m, path: [[x, y], …], by: "path" \| "straight" \| null, planned_on: "closed" \| "scanned" \| null, guessed, guessed_m, reason?, stale?}` in every answer (`guessed`, `guessed_m` with `by: "path"`). No place of the kinds: `place: null`, `by: null`, `planned_on: null`. None reachable: `place: null`, `by: "path"`. `guessed`: the path crosses floor from the building plan, not scanned; `guessed_m` how much. A search of this kind under way: the last answer with `stale: true`, or 503 when there is none |
 
-Errors are 422 (a wrong field), 404 (no such place), 409 (no map). Nothing
-in these routes moves the robot.
+Errors are 422 (a wrong field, or a file that would grow over 2 MB), 404 (no
+such place), 409 (no map, or a places file that cannot be read), 503 (nearest
+only: the planner is busy or starting; ask again). Nothing in these routes
+moves the robot, and no path search runs on the server's event loop.
 
 **Planning.** When the map has a space (`spaces/<name>/`, `medbot.space`),
 `nearest` plans on the space's closed map (`planned_on: "closed"`), else on
 the scanned map. A start or a place up to 1 m off the allowed floor is
-joined to it by a straight piece.
+joined to it by a straight piece that crosses no wall but the one the point
+is in; a place is tried from the floor on each side of its wall. The answer
+for leading a person (another worker's) should plan on the scanned map, as a
+real walk does: `planned_on` and `guessed` say when this one did not.
 
 **Mission log.** `place.added`, `place.changed`, `place.removed`, each
 with `{id, kind, label, name, x, y, source, by: "operator"}`.

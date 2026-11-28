@@ -3,8 +3,8 @@
 // the nearest way out and AED from the selected person tag or from Cerber, by path on the map.
 // A click on a row turns the camera to the place.
 
-import { state, on, emit } from "../state.js";
-import { addPlace, changePlace, removePlace, selectPlace, setAdding, labelOf, groupOf, showNearest as drawNearest, NEAREST } from "../places.js";
+import { state, on, emit, isReal } from "../state.js";
+import { addPlace, changePlace, removePlace, selectPlace, setAdding, labelOf, groupOf, showNearest as drawNearest, askNearest, NEAREST } from "../places.js";
 import { h, put } from "./dom.js";
 import { sign } from "../../places-icons.js";
 import { num, place as at } from "./words.js";
@@ -49,7 +49,9 @@ export function createPlaces() {
   }
 
   // --- the nearest way out and AED ---------------------------------------------------------
-  const nearFrom = h("p", { class: "nearest__from" });
+  const nearFromText = h("span");
+  const askAgain = h("button", { class: "link nearest__again", type: "button", text: "Ask again", hidden: true, onclick: () => askNearest(true) });
+  const nearFrom = h("p", { class: "nearest__from" }, nearFromText, askAgain);
   const nearRows = NEAREST.map((n) => {
     const swatch = h("i", { class: "nearest__swatch nearest__swatch--" + n.key });
     const text = h("span", { class: "nearest__text" });
@@ -75,20 +77,25 @@ export function createPlaces() {
     const near = state.nearest;
     nearest.hidden = !near || !state.map;
     if (nearest.hidden) return;
-    put(nearFrom, "From " + near.from.name + (near.from.person ? "" : " · select a person tag to ask from there"));
+    put(nearFromText, "From " + near.from.name + (near.from.person ? "" : " · select a person tag to ask from there"));
+    askAgain.hidden = !isReal(); // with the real robot the panel asks only when told: a search never competes with driving
     for (const { n, row, text } of nearRows) {
       const a = near[n.key];
       const none = !state.places.some((p) => n.kinds.includes(p.kind));
       let line;
       if (none) line = state.placeEditable ? n.none : n.none.replace(/: add one$/, "");
       else if (!a) line = n.words + ": –";
-      else if (a.place) line = n.words + ": " + a.place.name + ", " + num(a.path_m, 0) + " m" + (a.by === "straight" ? " in a straight line" : "");
+      else if (a.place) line = n.words + ": " + a.place.name + ", " + num(a.path_m, 0) + " m" + (a.by === "straight" ? " in a straight line" : "")
+        + (a.guessed ? " · crosses floor from the plan, not scanned" : "");
       else line = n.words + ": " + (a.reason || "none");
       put(text, line);
       row.classList.toggle("nearest__row--add", none);
+      row.classList.toggle("nearest__row--stale", !none && !!(a && a.stale));
       row.disabled = none ? !state.placeEditable : !(a && a.place);
       row.setAttribute("aria-pressed", String(!none && state.nearestShown === n.key));
-      row.title = none ? "" : a && a.by === "path" ? "By path on the map, for the robot's body. Click to draw the path." : a && a.reason ? a.reason : "";
+      row.title = none ? "" : a && a.stale ? "An older answer: " + (a.reason || "the planner is busy") + "."
+        : a && a.by === "path" ? "By path on the map, for the robot's body" + (a.guessed ? ", partly over floor from the building plan that nobody scanned" : "") + ". Click to draw the path."
+        : a && a.reason ? a.reason : "";
     }
   }
 
@@ -245,8 +252,10 @@ export function createPlaces() {
     for (const [id, row] of rows) if (!live.has(id)) { if (row.form) row.form.close(); row.li.remove(); rows.delete(id); }
     shown.forEach((node, i) => { if (lists.children[i] !== node) lists.insertBefore(node, lists.children[i] || null); });
     while (lists.children.length > shown.length) lists.lastElementChild.remove();
-    empty.hidden = ps.length > 0;
-    put(empty, !state.map ? "No map: start medbot with --map to put places on it."
+    empty.hidden = ps.length > 0 && !state.placeError;
+    empty.classList.toggle("empty--warn", !!state.placeError);
+    put(empty, state.placeError ? "The places file cannot be read, so medbot started with no places and does not write over it. Fix the file or move it away, then start medbot again. " + state.placeError
+      : !state.map ? "No map: start medbot with --map to put places on it."
       : state.placeEditable ? "No places yet. Add the exits, the ways in and the emergency equipment of this building." : "No places on this map.");
     showNearest();
     showAdding();
@@ -255,9 +264,11 @@ export function createPlaces() {
 
   on("placeKinds", showKinds);
   on("placeAdding", showAdding);
-  for (const name of ["places", "placeSelected", "placeGroups", "placeEditable", "map"]) on(name, show);
+  for (const name of ["places", "placeSelected", "placeGroups", "placeEditable", "placeError", "map"]) on(name, show);
   on("nearest", showNearest);
   on("nearestShown", showNearest);
+  on("walk", showNearest);
+  on("odom", showNearest);
   on("place-drop", openNameBox);
   showKinds();
   show();

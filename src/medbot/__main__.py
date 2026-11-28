@@ -98,9 +98,13 @@ def main() -> None:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
             load_cloud(a.map)  # and so does a bad point cloud beside it
             load_mesh(a.map)  # and a bad solid model
-            Places.load(a.map)  # and a bad places file (exits, AEDs: docs/places.md)
         except ValueError as e:
             p.error(str(e))
+        try:
+            Places.load(a.map)
+        except ValueError as e:
+            # Not a stop: medbot (the drive page, STOP) must start. It goes on with no places and says so in the panel.
+            print(f"medbot: WARNING: THE PLACES FILE CANNOT BE READ. medbot starts with no places and will not write over it.\n  {e}", file=sys.stderr)
 
     phone = None
     if a.phone_pose:
