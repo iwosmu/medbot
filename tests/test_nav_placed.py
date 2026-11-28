@@ -19,6 +19,7 @@ from medbot.drive import Driver
 from medbot.lite3 import Lite3Link
 from medbot.nav import bench
 from medbot.nav.floor import FloorMap
+from medbot.nav.guard import Guard, GuardRules
 from medbot.nav.follower import Follower, Outcome
 from medbot.nav.phone import PhoneMount, PlacedPhone
 from medbot.nav.planner import GridPlanner
@@ -166,4 +167,30 @@ async def test_the_distance_ahead_comes_from_the_same_pose(place):
         forward = [v for c, v in velocities(r.runner.received) if c == VX]
         assert max(forward) > 0.25 and any(0.05 < v < 0.2 for v in forward)  # slowed below 1 m
         walked = r.robot.true.x - START[0]
-        assert 0.15 + 0.85 < walked < 0.15 + 1.4 - 0.3  # stood still about 0.5 m short of it
+        stop_front = GuardRules().stop_m + GuardRules().length_m / 2 + GuardRules().margin_m  # the phone at the centre: 0.905 m
+        assert 0.15 + 1.4 - stop_front - 0.05 < walked < 0.15 + 1.4 - stop_front + 0.15  # stood still short of it
+
+
+async def test_a_person_who_steps_in_from_the_side_stops_the_robot(place):
+    """The bench case of docs/autonomy.md: the phone's sectors (fake-robot.py --phone-sectors) and a person who
+    steps onto the robot's line 1.5 m ahead, from 1.2 m to the left, at 1 m/s. The walk stops short of them,
+    and ends "blocked" once they stay longer than wait_s."""
+    rules = GuardRules()
+    async with rig(place, phone_sectors=True, phone_person=(1.0, 1.5, 1.2, 1.0)) as r:
+        guard = Guard(rules, r.phone.mount, require=True)
+        f, _ = r.follower((4.5, 1.0), guard=guard, front_wait_s=rules.wait_s)
+        walk = asyncio.create_task(f.run())
+        stood = None
+        while not walk.done():
+            await asyncio.sleep(0.02)
+            if r.robot.person is not None and stood is None and f.verdict is not None and f.verdict.stopped:
+                stood = asyncio.get_running_loop().time()
+        result = await walk
+        await asyncio.sleep(0.3)
+        assert result.outcome is Outcome.BLOCKED and "something" in result.reason and "ahead along the way" in result.reason, result.reason
+        t, (px, py) = r.robot.true, r.robot.person[:2]
+        gap = math.hypot(px - t.x, py - t.y) - r.robot.PERSON_R - rules.length_m / 2  # the body's front to the person
+        assert abs(py - t.y) < 0.05  # they stand on the robot's line
+        assert rules.margin_m < gap < rules.slow_m, gap  # it stood still short of them (0.61 m on the bench), by more than the margin
+        assert r.robot.walked > 0.3  # it had walked before they came
+        print(f"person bench: walked {r.robot.walked:.2f} m, stood {gap:.2f} m from the person (body front to person)")

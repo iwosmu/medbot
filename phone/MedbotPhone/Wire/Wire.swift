@@ -135,20 +135,24 @@ nonisolated struct PoseMessage: Sendable {
   /// Added after the first v1: the saved place's id. Sent only while "map"
   /// is "relocalized", so a receiver can tell one saved place from another.
   var place: UUID? = nil
+  /// Added after the first v1: the "ahead" report (AheadSectors), about 10
+  /// a second; the newest one goes with every pose, its age grown. nil: left out.
+  var ahead: AheadMessage? = nil
 
   /// nil when a number is not finite: JSON cannot carry it, and a receiver
   /// must never get an invented pose in its place.
   func encoded() -> Data? {
     let numbers = [ts, wall] + (0..<3).map { Double(p[$0]) } + (0..<4).map { Double(q[$0]) }
     guard numbers.allSatisfy(\.isFinite) else { return nil }
-    let ahead = front.flatMap { $0.isFinite && $0 >= 0 ? "\(($0 * 100).rounded() / 100)" : nil } ?? "null"
+    let frontText = front.flatMap { $0.isFinite && $0 >= 0 ? "\(($0 * 100).rounded() / 100)" : nil } ?? "null"
     let text =
       #"{"v":\#(Wire.version),"t":"pose","seq":\#(seq),"session":"\#(session.uuidString)","#
       + #""ts":\#(ts),"wall":\#(wall),"p":[\#(p.x),\#(p.y),\#(p.z)],"#
       + #""q":[\#(q.x),\#(q.y),\#(q.z),\#(q.w)],"track":"\#(track.rawValue)","map":"\#(map.rawValue)","#
-      + #""front":\#(ahead)"#
-      + (map == .relocalized ? place.map { #","place":"\#($0.uuidString)""# } ?? "" : "") + "}"
-    return Data(text.utf8)
+      + #""front":\#(frontText)"#
+    let placeText: String = map == .relocalized ? place.map { #","place":"\#($0.uuidString)""# } ?? "" : ""
+    let aheadText: String = ahead.map { #","ahead":"# + $0.json } ?? ""
+    return Data((text + placeText + aheadText + "}").utf8)
   }
 }
 

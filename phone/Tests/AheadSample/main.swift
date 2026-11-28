@@ -1,0 +1,103 @@
+import Foundation
+
+// Laptop-side check of the "ahead" report. tests/test_phone_ahead.py compiles
+// this file with Wire/Wire.swift, Wire/FrontCorridor.swift and
+// Wire/AheadSectors.swift, and reads what it prints. It is not part of the app.
+//
+// Depth pictures are ray-cast: a floor 0.4 m under the phone and boxes on it
+// or above it. 256 x 192 pixels like ARKit's, fx = fy = 200 (a view about
+// 65 degrees wide), the LiDAR's reach 5 m.
+
+let width = 256
+let height = 192
+
+struct Box {
+  /// Metres ahead (-z), to the right (+x), and from/to height above the floor.
+  var ahead: ClosedRange<Float>
+  var right: ClosedRange<Float>
+  var from: Float
+  var to: Float
+}
+
+func rotation(pitchDown: Float) -> [Float] {
+  let p = pitchDown * .pi / 180
+  return [1, 0, 0] + [0, cos(p), -sin(p)] + [0, sin(p), cos(p)]
+}
+
+func render(_ boxes: [Box], _ camera: FrontCorridor.Camera, phoneHeight: Float = 0.4, reach: Float = 5) -> [Float32] {
+  var depth = [Float32](repeating: 0, count: width * height)
+  let m = camera.rotation
+  for row in 0..<height {
+    for column in 0..<width {
+      let c: [Float] = [(Float(column) - camera.cx) / camera.fx, -(Float(row) - camera.cy) / camera.fy, -1]
+      let d = (0..<3).map { c[0] * m[$0] + c[1] * m[3 + $0] + c[2] * m[6 + $0] }
+      var t = Float.infinity
+      if d[1] < 0 { t = -phoneHeight / d[1] }
+      for box in boxes {
+        let lows: [Float] = [box.right.lowerBound, -phoneHeight + box.from, -box.ahead.upperBound]
+        let highs: [Float] = [box.right.upperBound, -phoneHeight + box.to, -box.ahead.lowerBound]
+        var near: Float = 0, far = Float.infinity
+        for axis in 0..<3 {
+          if d[axis] == 0 {
+            if 0 < lows[axis] || 0 > highs[axis] { far = -1 }
+            continue
+          }
+          let a = lows[axis] / d[axis], b = highs[axis] / d[axis]
+          near = max(near, min(a, b))
+          far = min(far, max(a, b))
+        }
+        if near <= far, near > 0 { t = min(t, near) }
+      }
+      depth[row * width + column] = t < reach ? t : 0
+    }
+  }
+  return depth
+}
+
+func report(_ boxes: [Box], pitchDown: Float = 10, level: UInt8 = 2, _ paint: (inout [Float32]) -> Void = { _ in }) -> AheadSectors.Report {
+  let camera = FrontCorridor.Camera(rotation: rotation(pitchDown: pitchDown), fx: 200, fy: 200, cx: 128, cy: 96)
+  var depth = render(boxes, camera)
+  paint(&depth)
+  let confidence = [UInt8](repeating: level, count: width * height)
+  return depth.withUnsafeBytes { d in
+    confidence.withUnsafeBytes { c in
+      AheadSectors().report(
+        depth: d.baseAddress!, depthBytesPerRow: width * 4, confidence: c.baseAddress!, confidenceBytesPerRow: width,
+        width: width, height: height, camera: camera, phoneHeight: 0.4)
+    }
+  }
+}
+
+func show(_ name: String, _ r: AheadSectors.Report) {
+  let d = r.distance.map { $0.map { String(format: "%.2f", $0) } ?? "-" }.joined(separator: ",")
+  let c = r.confidence.map { String(format: "%.2f", $0) }.joined(separator: ",")
+  print("sectors \(name) | d=\(d) | c=\(c) | why=\(r.why?.rawValue ?? "-") | span=\(String(format: "%.1f,%.1f", r.left, r.right))")
+}
+
+show("floor", report([]))
+// A box from the floor to 0.5 m, 1.2 m ahead, at the left edge of the view.
+show("left-box", report([Box(ahead: 1.2...1.5, right: -0.9 ... -0.6, from: 0, to: 0.5)]))
+// A step 4 cm high across the whole way, 1 m ahead.
+show("low-step", report([Box(ahead: 1.0...1.3, right: -2...2, from: 0, to: 0.04)]))
+// A table top from 0.9 to 0.95 m over the floor, 1 m ahead: above the robot.
+show("overhang", report([Box(ahead: 1.0...1.8, right: -1...1, from: 0.9, to: 0.95)]))
+// A table edge at body height, 0.6 m to 0.7 m over the floor, 1 m ahead: an obstacle.
+show("table-edge", report([Box(ahead: 1.0...1.8, right: -0.3...0.3, from: 0.6, to: 0.7)]))
+// A hand over the lens.
+show("covered", report([]) { depth in for i in depth.indices { depth[i] = 0.03 } })
+// Looking down so far that the floor fills the view.
+show("tilted", report([], pitchDown: 60))
+show("down", report([], pitchDown: 85))
+
+// The message as it goes out in a pose.
+let session = UUID(uuidString: "3F2504E0-4F89-41D3-9A0C-0305E82C3301")!
+let left = report([Box(ahead: 1.2...1.5, right: -0.9 ... -0.6, from: 0, to: 0.5)])
+let pose = PoseMessage(
+  seq: 1, session: session, ts: 10, wall: 20, p: [0, 0, 0], q: [0, 0, 0, 1], track: .normal, front: 1.5,
+  ahead: AheadMessage(report: left, age: 0.0425))
+print(String(decoding: pose.encoded()!, as: UTF8.self))
+var bad = AheadSectors.Report.untrusted(.tracking, count: 9)
+bad.distance[0] = .nan
+print(String(decoding: PoseMessage(
+  seq: 2, session: session, ts: 10, wall: 20, p: [0, 0, 0], q: [0, 0, 0, 1], track: .limitedExcessiveMotion,
+  ahead: AheadMessage(report: bad, age: 0.2)).encoded()!, as: UTF8.self))

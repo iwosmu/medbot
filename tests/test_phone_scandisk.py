@@ -26,7 +26,7 @@ from test_phonescan import SESSION, Rig, idle
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "phone" / "MedbotPhone"
 SOURCES = [APP / "Scan" / "ScanDisk.swift", APP / "Scan" / "PointCloud.swift", APP / "Scan" / "Coverage.swift",
-           APP / "Net" / "ScanUpload.swift", APP / "Net" / "Routes.swift", APP / "Net" / "LaptopFinder.swift", APP / "Net" / "WifiAddress.swift", APP / "Wire" / "ScanWire.swift", APP / "Wire" / "Wire.swift",
+           APP / "Net" / "ScanUpload.swift", APP / "Net" / "Routes.swift", APP / "Net" / "LaptopFinder.swift", APP / "Net" / "WifiAddress.swift", APP / "Wire" / "ScanWire.swift", APP / "Wire" / "Wire.swift", APP / "Wire" / "AheadSectors.swift", APP / "Wire" / "FrontCorridor.swift",
            ROOT / "phone" / "Tests" / "ScanSample" / "main.swift"]  # fmt: skip
 
 pytestmark = pytest.mark.skipif(

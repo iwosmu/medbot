@@ -72,8 +72,9 @@ whose frame is the map and an anchor of two equal poses.
   a stop: teleop's own frames are already out. A dead goal never resumes.
 - **Dead-man**: every command passes the `Driver`. A follower that hangs is
   stopped after 300 ms like a tab.
-- **Something ahead**: when the source gives `front_m`, it slows below 1.0 m,
-  stands still below 0.5 m, and ends with "blocked" after 3 s of that.
+- **Something ahead**: the corridor check (below, "Do not hit things") slows
+  it below 1.0 m along the way and stands it still below 0.5 m; held still for
+  3 s ends with "blocked".
 - **A guess is for short moves**: on dead reckoning alone it walks 2 m at
   most (`guess_limit_m`), then "lost pose".
 - It ends with **arrived** (within 0.15 m, the normal stop sent),
@@ -98,6 +99,144 @@ the far east end. Both are "no path" at 0.46 m and get a path at 0.36 m
 the scan did not see.
 
 Nav2 is not used. `Planner` is the seam for it.
+
+## Do not hit things: the corridor check
+
+Every walk medbot commands runs through one check: `src/medbot/nav/guard.py`.
+That is the click-walk in the panel, each leg of a search (legs are walks),
+and the stand-in benches (`nav/bench.py`, `nav/explore_bench.py`). There is
+the lead to safety too (docs/lead.md): its legs are `RealWalk` walks and its
+turns on the spot are `Turner`s of the same walk, so both get the check. The follower asks the check before it
+sends each command and multiplies its speeds by the answer.
+
+### What the phone sends
+
+The app sends an "ahead" report about 10 times a second, inside the pose
+(phone/README.md, "ahead"). 9 sectors across the depth camera's whole view.
+Each holds the nearest distance along the floor to a point between the floor
++ 5 cm and the robot's height + margin (0.80 m), the share of trusted pixels,
+and the report's age. The report says when it cannot be trusted: tracking not
+normal, no depth picture, the lens covered, the phone tilted down at the floor.
+The old `front` number stays in every pose.
+
+### The check
+
+- **The body.** 0.61 × 0.37 m (nav/floor.py; no vendor drawing is in the
+  repo) grown by a 0.10 m margin on every side (ASSUMED).
+- **The corridor.** The grown body is swept along the command: forward,
+  sideways and turning, in steps of 2 cm at the corner that moves most. The
+  distance is how far it goes before a point the phone sees is inside it.
+- **Slow and stop.** Nearer than 1.0 m along the way: slower, in proportion,
+  to 25 % at least. Nearer than 0.5 m: stand still.
+- **Not seen is not clear.** A sector with under 20 % of its pixels trusted
+  (a dark or glass thing can do that) may hold a thing at the phone's near
+  limit, 0.12 m: the check puts one there, so any motion whose path crosses
+  it stops. A report that does not see straight ahead is no reading, and so
+  is one narrower than 40° (ASSUMED; the app's is about 65°). A distance of
+  0 m counts as a thing at the body, never as clear.
+- **Blind sides.** Moving where the phone does not look (sideways, back):
+  half speed at most. A turn on the spot too: **the phone does not see the
+  sides in a turn**, and the body's corners sweep 0.49 m from its centre.
+  Things the phone saw are kept for 1.5 s on the pose's frame (ASSUMED), each
+  report once, so a turn just after it saw something still counts it. A walk's
+  first turn has nothing in that memory.
+- **A near stop holds.** A walk stopped for a thing nearer than the stop
+  distance does not go on by itself: the walk ends "blocked" after 3 s. A thing
+  that near can drop under the view's lower edge while its sector reads the
+  floor beyond as clear (sectors have no height). The operator starts a new
+  walk. A slow-down is not held, and the Drive page's check does not hold.
+- **A person.** The person detector (`detect/person.py`) runs on the camera
+  picture about twice a second while a walk runs. A person within 20° of the
+  way of motion (ASSUMED), seen in the last 1.5 s, doubles both distances
+  (ASSUMED): slow under 2.0 m, stop under 1.0 m. The camera is taken as
+  looking forward, 90° wide (ASSUMED, `search/locate.py`). Without the model
+  file the person check is off and the pages say so; the rest of the check
+  runs as before.
+- **The ultrasound.** The robot's front ultrasound
+  (`/us_publisher/ultrasound_distance`, read with `--robot-odom` as `us`) is a
+  second stop on its own: under 0.30 m the robot stands, whatever the phone
+  says. Only backing straight away from it is let through. It is taken as
+  pointing straight forward from the robot's front, with readings from 0.03 to
+  4.0 m (both ASSUMED: neither is in the repo). A reading older than 0.5 s, or
+  outside that range, is no reading.
+- **No report, no walk.** No plan and no start without a fresh report. A walk
+  under way stops when the report is older than 0.5 s, untrusted, or missing,
+  and ends "blocked" after 1 s of that.
+- **Blocked.** Held still longer than 3 s: the walk ends "blocked", with the
+  reason, for example "stop: something was 0.48 m ahead along the way; a thing
+  that near can leave the phone's view, so the walk does not go on by itself,
+  for 3 s".
+
+### The stop distance at top speed
+
+| Part | Seconds | Source |
+|---|---|---|
+| The robot stands after a stop command | 0.40 | measured on Cerber |
+| A thing can wait this long for the next report | 0.10 | the report rate |
+| The oldest report the check takes (the depth picture on the phone, and since it came) | 0.50 | `max_age_s` |
+| The wifi to the laptop | 0.05 | ASSUMED |
+| The follower's tick | 0.05 | the code |
+| **Sum** | **1.10** | |
+
+At the walk's top speed, 0.3 m/s, the robot covers 0.3 × 1.1 = 0.33 m before
+it stands. With 0.10 m for noise (ASSUMED) it needs 0.43 m. The stop
+distance is 0.5 m, from the grown body, so 0.6 m from the body itself.
+`GuardRules.check()` refuses a stop distance below that sum, so a faster top
+speed cannot be set without a longer stop distance. The follower refuses a
+speed cap above the check's top speed, and `--teleop-guard` caps the forward
+stick at it.
+
+### Teleop
+
+The Drive page's keys are not held back. The page shows a red "Obstacle 0.4 m
+ahead" box and the fan whenever something is within the slow distance of the
+way straight ahead (and "(ultrasound)" for the ultrasound). `--teleop-guard`
+(off by default) also slows and stops the forward stick as a walk would, and
+caps it at the walk's top speed, 0.3 m/s; back, sideways and turning stay as
+they are.
+
+### On the pages
+
+`GET /api/ahead` gives the fan (each sector: bearing, width, distance,
+colour), the warning, the stop and slow distances in force, whether a person
+is ahead, and whether the person check runs. The Drive page shows it under
+STOP; the panel shows it in the walk block. Green: clear past the slow
+distance. Amber: the robot slows. Red: it stands. Grey: not seen now. The
+colours count from the grown body, as the check does.
+
+### No detour
+
+A blocked walk ends; it does not go round. A detour would need: the
+obstacle drawn into the planner's map (the sectors give a bearing and a
+distance, not a shape), a new plan from where the robot stands that keeps the
+growing margin, a rule for how often it may try again, and a person watching,
+because the map then holds things nobody has looked at.
+
+### Seen on the bench (127.0.0.1, the stand-in robot, no real phone)
+
+- `tests/test_nav_guard.py`: the corridor forward, sideways and turning, the
+  stop distance at top speed, a person with a stand-in detector, the
+  ultrasound stop, every stale or missing report, the pages' warning, teleop.
+- `tests/test_phone_ahead.py`: the app's own sector code on ray-cast depth
+  pictures: a bare floor is clear; a box at the left edge is in the left
+  sectors only; a 4 cm step and a table top at 0.9 m are clear; a table edge at
+  0.6 m is an obstacle; a covered lens and a phone looking down say so.
+- **A person steps in from the side.** `scripts/fake-robot.py --phone-sectors
+  --phone-person 1.0,1.5,1.2,1.0`: 1 s into the walk a person stands 1.5 m in
+  front of the robot and 1.2 m to its left, and walks onto its line at 1 m/s.
+  The robot slowed and stood still **0.60 m from the person** (the body's
+  front to the person), after 0.65 m walked; the walk ended "blocked" 3 s
+  later. Seen twice through medbot's own routes and the panel in a browser,
+  and in `tests/test_nav_placed.py` (0.61 m). The person detector was not in
+  this run (no model file in the worktree): the stop came from the sectors.
+
+### Not verified
+
+- The sectors from the real phone on the walking robot. The code ran on
+  ray-cast pictures and in the app on the desk only.
+- The ultrasound's direction and range, and its rate.
+- The 0.05 s picture and link delays, and the 1.5 s memory.
+- The person check on the real camera during a walk.
 
 ## Click to walk in the panel (`--allow-walk`)
 
@@ -178,10 +317,11 @@ and `api.js`.
   (`--walk-gap-m`), or when one moves less than half of the other over the
   last metre. A walk without odometry runs without this check, and the
   panel says so.
-- **The phone's depth reading ahead** (`front`) slows the robot below
-  1.0 m and holds it below 0.5 m; something there for 3 s ends the walk.
-  **A missing depth reading is not "nothing ahead".** No reading: no plan
-  and no start. No reading for 1 s while walking: the walk stops.
+- **The phone's sectors ahead** (or the old `front`) go through the corridor
+  check ("Do not hit things"): slower below 1.0 m along the way, held below
+  0.5 m; held for 3 s ends the walk. **A missing reading is not "nothing
+  ahead".** No reading: no plan and no start. No reading for 1 s while
+  walking: the walk stops.
 - **One map.** The walk plans on the map medbot started with (`--map`).
   A scan sent from the phone (`--phone-scan`) makes a new map and places
   the phone on it, and the panel shows it at once (docs/mapping.md,
@@ -229,8 +369,8 @@ a browser.
 | `closed`: the page closes at 4 s | cancelled | 1.14 m | "the page that started the walk closed" |
 | `stale`: the phone stops sending | lost pose | 1.29 m | pose 0.55 s old |
 | `diverge`: odometry reads 35 % long | lost pose | 1.59 m | disagree by 0.50 m |
-| `depth`: the depth reading stops | blocked | 1.41 m | no depth reading for 1 s |
-| `passer`: something ahead for a while | arrived | 2.15 m, 10.2 s | slowed, waited, walked on |
+| `depth`: the depth reading stops | blocked | 1.13 m | "no reading ahead from the phone, for 1 s" |
+| `passer`: something 1.3 m ahead for 3 s | arrived | 2.14 m, 9.2 s | slowed, waited, walked on |
 | `far`: goal (4.6, 2.9) | refused | | the growing margin: 1.30 m of room, 1.32 m needed |
 | `off`: no `--allow-walk` | refused | | "start medbot with --allow-walk" |
 
@@ -245,7 +385,7 @@ The panel was checked in a browser against `--serve` at 1440×900 and
 
 - **A real walk.** Not one. The robot, its controller's answer to these
   commands, and the real phone on the walking robot are untested.
-- The front depth reading from the real phone during a walk.
+- The depth reading and the sectors from the real phone during a walk.
 - The 25 % margin against a real wall. The numbers above are one walk each.
 - The panel has no phone layout. At 390 px the menu keeps its width and the
   3D view is narrow. This was so before this work.
@@ -294,7 +434,7 @@ plan 3.6 m; the first scan's map was not on the laptop):
 | `clean` | arrived | 3.5 m, 12 s | 0.11 m | |
 | `phone`: placed by the operator at the start | arrived | 3.5 m, 12 s | 0.11 m | |
 | `phone-lost` | lost pose | 2.2 m | | "limited:insufficient_features" |
-| `phone-obstacle` | blocked | 2.9 m | | stood 0.48 m from it |
+| `phone-obstacle` | blocked | 2.5 m | | stood 0.48 m from it along the way (the grown body), with the corridor check |
 | `phone-reset` | lost pose | 2.8 m | | "the phone is not placed on the map" |
 | `phone-place`: placed by itself, the session restarts at 6 s | arrived | 4.1 m, 14 s | 0.11 m | its own start and goal in the room; no click |
 
@@ -550,7 +690,9 @@ and returned to the start in 9.6 s (1.08 m walked, 2 legs, 0 stand/sit frames).
   ends about 3 m from the goal while reporting "arrived". Short goals, a person
   watching, and position fixes from another source (camera tags, the phone)
   are what make this usable.
-- Without `front_m` the follower is blind to anything not on the map.
+- Without the phone's report ahead, a real walk does not start. The bench's
+  odometry-only sources walk without it (`Guard(require=False)`): they are
+  blind to anything not on the map.
 - The follower runs on the laptop. When the link is lost it stops sending,
   and the watchdog on the robot (#2, #11) decides what the robot does.
 - One map loader: `nav/floor.py` reads through `app.load_map`. It imports

@@ -57,6 +57,8 @@ class PoseSample:
     sigma_m  the source's own idea of its position error, when it has one
     front_m  metres to the nearest thing straight ahead, when the source can
              see that (the phone's LiDAR). None: it cannot, or sees nothing.
+    ahead    the phone's sectors ahead (phonepose.Ahead), when the source has
+             them; nav.guard checks the robot's way with them.
     """
 
     pose: Pose2D
@@ -67,6 +69,7 @@ class PoseSample:
     guess_m: float | None = None
     sigma_m: float | None = None
     front_m: float | None = None
+    ahead: object | None = None  # phonepose.Ahead
 
 
 @runtime_checkable

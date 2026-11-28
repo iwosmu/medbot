@@ -56,6 +56,7 @@ import numpy as np
 
 from ..drive import Driver
 from .floor import FloorMap
+from .watch import AheadWatch
 from .follower import Follower, Limits, Outcome, Turner
 from .phone import PhoneMount, PlacedPhone
 from .planner import GridPlanner
@@ -179,13 +180,17 @@ class RealWalk:
     def __init__(self, driver: Driver, floor: FloorMap | None, phone=None, odom=None, rules: WalkRules = WalkRules(), *,
                  emit=lambda kind, data: None, mount: PhoneMount = PhoneMount(), planner: GridPlanner | None = None,
                  floor_why: str | None = None, clock=time.monotonic, map_file: Path | None = None,
-                 map_place: str | None = None, map_now: Callable[[], Path | None] | None = None) -> None:  # fmt: skip
+                 map_place: str | None = None, map_now: Callable[[], Path | None] | None = None, watch=None) -> None:  # fmt: skip
         self.driver, self.floor, self.odom, self.rules, self.emit, self.clock = driver, floor, odom, rules, emit, clock
         self.phone = phone
         # The map the floor was built from, its saved place's id (its medbot_place), and the map in
         # use now (phonescan's newest, or None while no scan came): see new_map() and other_place().
         self.map_file, self.map_place, self.map_now = map_file, map_place, map_now
         self.source = PlacedPhone(phone, mount) if phone is not None else None
+        # The corridor check's inputs (nav.watch): the phone's sectors, the ultrasound, people on the camera.
+        self.watch = watch if watch is not None else AheadWatch(self.source, odom, mount)
+        if self.watch.source is None:
+            self.watch.source = self.source  # the same placed phone for the walk and the pages
         self.planner = planner or GridPlanner()
         self.floor_why = floor_why
         self.state = "idle"  # idle | planned | walking | ended
@@ -197,7 +202,9 @@ class RealWalk:
         self.owner_heard = 0.0
         self.cross: CrossCheck | None = None
         self._ids = 0
-        self._front: float | None = None  # the phone's last depth reading, from pose_now()
+        self._front: float | None = None  # the phone's last reading ahead (its sectors, or the old "front"), from pose_now()
+        self._front_why: str | None = "no pose from the phone"
+        self.front_m: float | None = None
         self._front_at = 0.0  # when the walk last had one
         self.search = None  # the real search (search/real.py) that walks through this, when medbot has one
         self.lead = None  # the real lead to safety (lead/real.py) that walks through this, when medbot has one
@@ -243,12 +250,13 @@ class RealWalk:
             raise Refused(f"the phone's pose is {age:.1f} s old")
         if not sample.ok:
             raise Refused(f"the phone's tracking is {sample.quality}: wait until it is normal")
-        self._front = sample.front_m
+        self._front, self._front_why = self.watch.guard()._fresh(sample, self.clock())
+        self.front_m = sample.front_m  # the old single number straight ahead, for whom wants metres (lead/real.py)
         return sample.pose
 
     def _depth(self) -> None:
         if self._front is None:
-            raise Refused("the phone gives no depth reading (\"front\"): without it nothing ahead of the robot is seen")
+            raise Refused(f"{self._front_why}: without a depth reading nothing ahead of the robot is seen")
 
     def odom_now(self) -> tuple[float, float] | None:
         """The odometry's place on the map when it is placed and fresh, else None."""
@@ -351,7 +359,10 @@ class RealWalk:
             self._log("walk.refused", {"id": plan_id, "reason": str(e)})
             raise
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
-        self.follower = Follower(self.driver, self.source, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=self.source.max_age_s)
+        self.follower = Follower(self.driver, self.source, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=self.source.max_age_s,
+                                 guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people)  # fmt: skip
+        if self.watch.people_watch is not None:
+            self.watch.people_watch.start()  # the person detector on the camera, while the walk runs
         self.owner, self.owner_heard = owner, self.clock()
         self._front_at = self.clock()
         self.state, self.result = "walking", None
@@ -389,7 +400,10 @@ class RealWalk:
                 "path": [[round(pose.x, 3), round(pose.y, 3)]], "turn": round(heading, 4), "at": self.clock()}  # fmt: skip
         lim = self._limits(limits)
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
-        self.follower = Turner(self.driver, self.source, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=self.source.max_age_s)
+        self.follower = Turner(self.driver, self.source, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=self.source.max_age_s,
+                               guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people)  # fmt: skip
+        if self.watch.people_watch is not None:
+            self.watch.people_watch.start()
         self.owner, self.owner_heard = owner, self.clock()
         self._front_at = self.clock()
         self.plan, self.state, self.result = plan, "walking", None
@@ -432,10 +446,11 @@ class RealWalk:
         if now - self.owner_heard > self.rules.owner_quiet_s:
             return f"the page that started the walk said nothing for {self.rules.owner_quiet_s:.0f} s", Outcome.CANCELLED
         sample = self.source.latest()
-        if sample is not None and sample.ok and sample.front_m is not None and now - sample.at <= self.source.max_age_s:
+        reading, why = self.watch.guard()._fresh(sample, now)
+        if reading is not None:
             self._front_at = now
         elif now - self._front_at > self.rules.front_missing_s:
-            return f"no depth reading (\"front\") from the phone for {self.rules.front_missing_s:.0f} s: nothing ahead of the robot is seen", Outcome.BLOCKED
+            return f"{why}, for {self.rules.front_missing_s:.0f} s: nothing ahead of the robot is seen", Outcome.BLOCKED
         if self.cross is not None:
             odom = self.odom_now()
             if odom is None:
@@ -466,6 +481,9 @@ class RealWalk:
             self.driver.stop()
             result = None
             reason = f"the walk failed: {type(e).__name__}: {e}"
+        finally:
+            if self.watch.people_watch is not None:
+                self.watch.people_watch.stop()
         if result is not None:
             outcome, reason = result.outcome.value, result.reason
             seconds, walked = round(result.seconds, 1), round(result.believed_m, 2)
@@ -493,8 +511,11 @@ class RealWalk:
         f = self.follower
         if self.state == "walking" and f is not None:
             total = f._s[-1]
+            v = f.verdict
             progress = {"along_m": round(min(f._progress, total), 2), "length_m": round(total, 2), "pose": _pose(f.pose),
-                        "speed": [round(v, 2) for v in f.sent], "seconds": round(self.clock() - f._t0, 1)}  # fmt: skip
+                        "speed": [round(v, 2) for v in f.sent], "seconds": round(self.clock() - f._t0, 1),
+                        "guard": None if v is None else {"scale": round(v.scale, 2), "why": v.why, "person": v.person,
+                                                         "clear_m": None if v.clear_m is None else round(v.clear_m, 2)}}  # fmt: skip
         cross = None
         if self.cross is not None and self.state == "walking":
             cross = {"gap_m": round(self.cross.gap_m, 2), "phone_m": round(self.cross.phone_m, 2), "odom_m": round(self.cross.odom_m, 2)}

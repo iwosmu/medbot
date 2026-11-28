@@ -9,6 +9,7 @@
   <!-- The panel's tokens: one set of colours, type and sizes for both pages. -->
   <link rel="stylesheet" href="/static/panel/tokens.css">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/ahead.css">
   <link rel="stylesheet" href="/static/places.css">
 </head>
 <body>
@@ -29,6 +30,8 @@
     </div>
 
     <div class="side__scroll">
+      <!-- The way ahead (ahead.js, GET /api/ahead): the fan and a red warning. Teleop is not held unless --teleop-guard. -->
+      <section class="sec" id="ahead" aria-label="The way ahead" hidden></section>
       <!-- Only with the watchdog (--relay): after a lost link the robot has walked back and asks. Under STOP, above the pad. -->
       <section class="sec asked" id="asked" role="group" aria-labelledby="asked-title" hidden>
         <h2 id="asked-title">The robot lost the connection here and walked back. What now?</h2>
@@ -153,6 +156,7 @@
   <script src="/static/map.js"></script>
   <script src="/static/robot.js"></script>
   <script type="module" src="/static/drive-links.js"></script>
+  <script type="module" src="/static/ahead.js"></script>
   <script type="module" src="/static/places-map.js"></script>
   <script src="/static/fleet-clips.js" defer></script>
 </body>
