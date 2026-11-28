@@ -47,6 +47,22 @@ export const STYLE = `
 .call__level i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); }
 .call__level.is-silent i { background: var(--text-3); }
 
+/* What was said: a quiet well that scrolls inside itself, as the menu does. The person's words are the dark ones. */
+.call__said {
+  max-height: 132px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+  padding: var(--space-2) 10px; border-radius: var(--radius-s); background: var(--surface-2);
+}
+.call.is-large .call__said { max-height: 240px; }
+.call__quiet { color: var(--text-2); font-size: 12px; line-height: 1.45; }
+.call__quiet.is-bad { color: var(--bad-strong); }
+.call__quiet + .call__turns:not(:empty) { margin-top: var(--space-2); }
+.call__turns { display: grid; gap: var(--space-2); }
+.call__turn { display: grid; gap: 1px; line-height: 1.4; }
+.call__who { color: var(--text-2); font-size: 11px; font-weight: 500; }
+.call__turn[data-channel="medic"] .call__words { color: var(--text-2); }
+.call__turn.is-open .call__words { color: var(--text-3); }
+.call__turn.is-open .call__words::after { content: " …"; }
+
 /* As tall as Stop and shaped like it; light where Stop is dark. */
 .call__talk {
   display: flex; align-items: center; justify-content: center; gap: 9px; height: 44px;
