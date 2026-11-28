@@ -1,27 +1,45 @@
-/* The panel's layout: the menu on the left, the space on the right.
-   Only the two columns are here yet. The components (and the pins, which
-   the scene makes as .pin elements) come with the menu package. */
+/* The panel's look: the menu on the left, the space on the right, and the
+   pins the scene puts on the map. White and green, in the manner of Apple's
+   own apps: white surfaces, one green accent, hairlines instead of boxes,
+   a lot of space, few words. The colours and sizes are in tokens.css.
+
+   Rules kept throughout:
+   - Text is --text, --text-2 or --text-3 (or --accent-strong, --bad-strong):
+     each is at least 4.5 : 1 on the surface it stands on. --accent, --warn,
+     --bad and the type colours only fill shapes.
+   - Green is the brand and "fine". An incident is never green.
+   - Things move only as an answer to the operator or to news, softly, and
+     not at all for someone who asked the system for less motion.
+
+   In order: the page · the menu's frame · the header · the readings ·
+   Stop and the time scale · sections · tags · incidents · layers · the
+   mission log · the one line · the name box · the pins. */
+
+/* --- the page --------------------------------------------------------------------- */
 
 * { box-sizing: border-box; }
 
 html, body { height: 100%; margin: 0; }
 
 body {
+  --pad: 20px; /* the menu's side margin */
   display: grid;
   grid-template-columns: var(--menu-width) minmax(0, 1fr);
   background: var(--surface);
   color: var(--text);
-  font: 14px/1.4 var(--font);
-  overflow: hidden;
+  font: 13px/1.4 var(--font);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden; /* the page never scrolls: the menu scrolls inside itself */
 }
 
-#menu {
-  min-height: 0;
-  overflow-y: auto;
-  padding: calc(var(--space) * 2);
-  border-right: 1px solid var(--line);
-  background: var(--surface);
-}
+h1, h2, p, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+[hidden] { display: none !important; }
+
+/* One ring for everything the keyboard can reach. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 #stage {
   position: relative;
@@ -36,4 +54,584 @@ body {
   inset: 0;
   overflow: hidden;
   touch-action: none; /* a drag here is the camera's, not the page's */
+}
+
+/* --- the menu's frame: a header, a part that scrolls, one line at the foot ---------- */
+
+#menu {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.menu__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+/* --- the header -------------------------------------------------------------------- */
+
+.head { padding: var(--space-5) var(--pad) var(--space-3); }
+
+.head h1 { font-size: 22px; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; }
+
+.head__status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--text-2);
+}
+
+.lamp {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: background-color var(--slow) var(--ease);
+}
+.lamp.is-on { background: var(--accent); }
+
+/* --- the readings: battery, signal, state ------------------------------------------- */
+
+.readings {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-1) var(--pad) var(--space-2);
+  font-variant-numeric: tabular-nums; /* numbers that change 10 times a second must not shake */
+}
+
+.reading__name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.reading__more { margin-top: 6px; color: var(--text-2); font-size: 12px; }
+
+/* "simulated" on what the twin makes up, "measured" on what was read. */
+.mark {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+.mark--real { background: var(--accent-soft); color: var(--accent-strong); }
+
+.battery__value { margin: 2px 0 var(--space-2); line-height: 1; }
+.battery__pct { font-size: 44px; font-weight: 600; letter-spacing: -0.03em; }
+.battery__unit { margin-left: 3px; color: var(--text-2); font-size: 20px; font-weight: 500; }
+
+.bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--slow) var(--ease), background-color var(--slow) var(--ease);
+}
+.bar[data-level="warn"] i { background: var(--warn); }
+.bar[data-level="bad"] i { background: var(--bad); }
+
+.signal__value { display: flex; align-items: flex-end; gap: 10px; margin-top: 4px; line-height: 1; }
+.signal__dbm { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 18px; }
+.bars i { width: 5px; border-radius: 1.5px; background: var(--line); transition: background-color var(--slow) var(--ease); }
+.bars i:nth-child(1) { height: 6px; }
+.bars i:nth-child(2) { height: 10px; }
+.bars i:nth-child(3) { height: 14px; }
+.bars i:nth-child(4) { height: 18px; }
+.bars[data-bars="1"] i:nth-child(-n+1) { background: var(--warn); } /* one bar: under −75 dBm, the log says "Signal is weak" */
+.bars[data-bars="2"] i:nth-child(-n+2),
+.bars[data-bars="3"] i:nth-child(-n+3),
+.bars[data-bars="4"] i { background: var(--accent); }
+
+.wifi { display: flex; align-items: center; justify-content: space-between; }
+
+/* No twin yet: the dashes that stand for the numbers are light, not loud. */
+.readings.is-waiting :is(.battery__pct, .signal__dbm) { color: var(--text-3); font-weight: 300; }
+
+.mode { font-size: 15px; font-weight: 600; }
+.mode[data-mode="blocked"]::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.doing .reading__more { margin-top: 2px; }
+
+/* --- Stop and the time scale: they stay in sight while the rest scrolls -------------- */
+
+.controls {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--pad);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* The one dark thing in the menu: nothing else looks like it. */
+.stop {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 44px;
+  padding: 0 12px 0 15px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--text);
+  color: #FFFFFF;
+  font-size: 15px;
+  font-weight: 600;
+  transition: transform var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.stop__sign { flex: none; width: 10px; height: 10px; border-radius: 2.5px; background: var(--bad); }
+.stop kbd {
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 1px solid rgb(255 255 255 / .3);
+  border-radius: 6px;
+  color: #D2D2D7; /* 11.2 : 1 on the button */
+  font: 500 11px/1.2 var(--font);
+}
+.stop:active, .stop.is-hit { transform: scale(.97); background: #000000; }
+
+.seg { display: flex; height: 44px; padding: 3px; border-radius: var(--radius); background: var(--surface-2); }
+.seg__one {
+  width: 32px;
+  border: 0;
+  border-radius: 11px;
+  background: none;
+  color: var(--text-2);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.seg__one[aria-checked="true"] {
+  background: var(--surface);
+  box-shadow: 0 0 0 .5px rgb(0 0 0 / .06), 0 1px 3px rgb(0 0 0 / .1);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* --- sections: a hairline, a title, the rest ------------------------------------------ */
+
+.sec { padding: var(--space-4) var(--pad) calc(var(--space-4) + 2px); border-top: 1px solid var(--line); }
+.controls + .sec { border-top: 0; } /* the controls bring their own line */
+
+.sec__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); margin-bottom: 10px; }
+.sec h2 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.sec__aside, .sec__count { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.empty { color: var(--text-2); line-height: 1.45; }
+.switches + .empty { margin-top: var(--space-2); font-size: 12px; }
+
+.link {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.link:hover { text-decoration: underline; }
+.link--bad { color: var(--bad-strong); }
+
+.button {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+}
+.button--bad { border-color: transparent; background: var(--bad-strong); color: #FFFFFF; }
+
+/* The disc of an incident type with its glyph: in the chips, the list, the name box. */
+.glyph {
+  --glyph: var(--text-2);
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--glyph);
+  color: #FFFFFF;
+}
+.glyph svg { width: 14px; height: 14px; fill: currentColor; }
+.glyph--fire { --glyph: var(--fire); }
+.glyph--casualty { --glyph: var(--casualty); }
+.glyph--hazard { --glyph: var(--hazard); }
+.glyph--blocked { --glyph: var(--blocked); }
+.glyph--access-point { --glyph: var(--access-point); }
+.glyph--note { --glyph: var(--note); }
+
+/* --- tags: the chips ----------------------------------------------------------------- */
+
+.chips { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 34px;
+  padding: 0 10px 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: grab;
+  touch-action: none; /* a finger's drag is the chip's, not the page's */
+  user-select: none;
+  -webkit-user-select: none;
+  transition: box-shadow var(--fast) var(--ease), border-color var(--fast) var(--ease), opacity var(--fast) var(--ease);
+}
+.chip:hover { border-color: transparent; box-shadow: 0 0 0 .5px rgb(0 0 0 / .08), 0 2px 8px rgb(0 0 0 / .1); }
+.chip.is-held { opacity: .35; cursor: grabbing; }
+
+/* The chip in the hand. Over the stage it gives way to the scene's own mark on the floor. */
+.chip--ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 50;
+  border-color: transparent;
+  box-shadow: 0 0 0 .5px rgb(0 0 0 / .08), 0 4px 10px rgb(0 0 0 / .1), 0 14px 32px rgb(0 0 0 / .16);
+  pointer-events: none;
+  scale: 1.04;
+  transition: opacity var(--fast) var(--ease), scale var(--fast) var(--ease);
+}
+.chip--ghost.is-over { opacity: 0; scale: .6; }
+
+/* --- incidents ------------------------------------------------------------------------ */
+
+.filters { display: flex; gap: var(--space-2); margin-bottom: var(--space-2); }
+
+.pick {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 24px 0 10px;
+  border: 0;
+  border-radius: 99px;
+  /* A small arrow from two gradients: no picture to load. */
+  background:
+    linear-gradient(45deg, transparent 50%, var(--text-2) 50%) calc(100% - 14px) 12px / 4px 4px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--text-2) 50%) calc(100% - 10px) 12px / 4px 4px no-repeat,
+    var(--surface-2);
+  font-size: 12px;
+  font-weight: 500;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.incidents { margin: 0 -8px; }
+
+.incident { border-radius: 12px; transition: background-color var(--fast) var(--ease); }
+.incident + .incident { margin-top: 2px; }
+.incident.is-selected { background: var(--surface-2); }
+
+.incident__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px 7px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  text-align: left;
+}
+.incident__row:hover { background: var(--surface-2); }
+.incident__sign { display: flex; transition: opacity var(--fast) var(--ease); }
+.incident__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.incident.is-selected .incident__name { font-weight: 600; }
+.incident__status { flex: none; color: var(--text-2); font-size: 12px; }
+/* Done with: the sign fades, the word says how it ended. */
+.incident[data-status="resolved"] .incident__sign,
+.incident[data-status="false_alarm"] .incident__sign { opacity: .4; }
+.incident[data-status="resolved"] .incident__status { color: var(--accent-strong); }
+
+.incident__form {
+  display: grid;
+  gap: 10px;
+  padding: 4px 10px 10px;
+  animation: open var(--slow) var(--ease);
+}
+@keyframes open { from { opacity: 0; transform: translateY(-4px); } }
+
+.field { display: grid; gap: 4px; min-width: 0; }
+.field__name { color: var(--text-2); font-size: 12px; }
+
+.field input, .field select, .field textarea, .namebox__name {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  transition: border-color var(--fast) var(--ease);
+}
+.field textarea { height: auto; min-height: 52px; padding: 6px 10px; line-height: 1.4; resize: vertical; }
+.field select {
+  padding-right: 24px;
+  background:
+    linear-gradient(45deg, transparent 50%, var(--text-2) 50%) calc(100% - 15px) 14px / 4px 4px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--text-2) 50%) calc(100% - 11px) 14px / 4px 4px no-repeat,
+    var(--surface);
+  appearance: none;
+  -webkit-appearance: none;
+}
+.field :is(input, select, textarea):focus-visible, .namebox__name:focus-visible { outline-offset: -1px; border-color: var(--accent); }
+::placeholder { color: var(--text-3); opacity: 1; }
+
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.choice {
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.choice[aria-checked="true"] { border-color: var(--text); background: var(--text); color: #FFFFFF; }
+
+.form__foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 28px; }
+.form__facts { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.form__sure { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+
+/* --- layers: six small switches ----------------------------------------------------------- */
+
+.switches { display: grid; grid-template-columns: 1fr 1fr; gap: 2px var(--space-5); }
+
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+}
+.switch i {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: #A1A1A6;
+  transition: background-color var(--fast) var(--ease);
+}
+.switch i::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgb(0 0 0 / .2);
+  transition: transform var(--fast) var(--ease);
+}
+.switch[aria-checked="true"] i { background: var(--accent); }
+.switch[aria-checked="true"] i::after { transform: translateX(12px); }
+
+/* --- the mission log ------------------------------------------------------------------------ */
+
+.log { display: grid; gap: 6px; }
+.log li {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: var(--space-4);
+  line-height: 1.35;
+  animation: arrive var(--slow) var(--ease);
+}
+@keyframes arrive { from { opacity: 0; transform: translateY(-3px); } }
+.log time { color: var(--text-2); font-variant-numeric: tabular-nums; }
+/* What the operator should not miss when reading down: a dot between the time and the words, so the words stay in line. */
+.log .is-warn span { position: relative; }
+.log .is-warn span::before {
+  content: "";
+  position: absolute;
+  left: -11px;
+  top: .5em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.log ~ .link { margin-top: 10px; }
+
+/* --- the one line at the foot ------------------------------------------------------------------ */
+
+.say {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--pad);
+  border-top: 1px solid var(--line);
+  line-height: 1.35;
+  animation: say var(--slow) var(--ease);
+}
+@keyframes say { from { opacity: 0; transform: translateY(6px); } }
+.say__sign { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.say[data-kind="warn"] .say__sign { background: var(--warn); }
+
+/* --- the name box: opens where a chip fell ---------------------------------------------------- */
+
+.namebox { position: fixed; inset: 0; z-index: 60; pointer-events: none; }
+
+.namebox__card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 232px;
+  padding: var(--space-2);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 0 0 .5px rgb(0 0 0 / .1), 0 2px 6px rgb(0 0 0 / .06), 0 16px 40px rgb(0 0 0 / .16);
+  pointer-events: auto;
+  animation: pop var(--fast) var(--ease);
+}
+@keyframes pop { from { opacity: 0; scale: .96; } }
+
+.namebox__row { display: flex; gap: 6px; }
+.namebox__name { flex: 1; min-width: 0; font-weight: 500; }
+.namebox__save {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent-strong);
+  color: #FFFFFF;
+}
+.namebox__save svg { width: 16px; height: 16px; }
+.namebox__hint { margin: 6px 2px 0; color: var(--text-2); font-size: 11px; }
+
+/* --- the pins ----------------------------------------------------------------------------------
+   The scene makes <div class="pin pin--fire" data-id="…"><i></i><span>Fire 1</span></div>
+   and puts the element's centre on the place (CONTRACTS.md §7.12). So the
+   element is as large as its dot only, and the label hangs beside it: the
+   dot's centre is the place. The scene moves .pin with `transform`; what
+   grows here grows with `scale`, on the dot, and leaves that alone. */
+
+.pin {
+  --pin: var(--text-2);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  width: 22px;
+  height: 22px;
+  color: var(--text);
+  font: 600 12px/1 var(--font);
+  white-space: nowrap;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pin--fire { --pin: var(--fire); --pin-icon: var(--icon-fire); }
+.pin--casualty { --pin: var(--casualty); --pin-icon: var(--icon-casualty); }
+.pin--hazard { --pin: var(--hazard); --pin-icon: var(--icon-hazard); }
+.pin--blocked { --pin: var(--blocked); --pin-icon: var(--icon-blocked); }
+.pin--access-point, .pin--access_point { --pin: var(--access-point); --pin-icon: var(--icon-access-point); } /* the second: a scene that kept the type's own spelling */
+.pin--note { --pin: var(--note); --pin-icon: var(--icon-note); }
+
+/* The dot: the type's colour, a white edge so it reads on any point cloud, the type's glyph in white. */
+.pin i, .namebox__dot {
+  position: relative;
+  display: block;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  outline: 0;
+  background: var(--pin);
+  box-shadow: 0 0 0 2px var(--surface), 0 2px 6px rgb(0 0 0 / .3);
+  transition: scale var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.pin i::after, .namebox__dot::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  background: #FFFFFF;
+  /* No glyph (the menu has not set them yet, or the type has none): masked away whole, a plain dot. */
+  -webkit-mask: var(--pin-icon, linear-gradient(transparent, transparent)) center / contain no-repeat;
+  mask: var(--pin-icon, linear-gradient(transparent, transparent)) center / contain no-repeat;
+}
+
+.pin span {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  translate: 0 -50%;
+  padding: 5px 9px;
+  border-radius: 99px;
+  background: var(--surface);
+  box-shadow: 0 0 0 .5px rgb(0 0 0 / .1), 0 1px 4px rgb(0 0 0 / .14);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), left var(--fast) var(--ease);
+}
+
+.pin:hover i { scale: 1.1; }
+
+/* Selected: a ring in the type's colour, and the label turns dark. */
+.pin.is-selected { z-index: 2; }
+.pin.is-selected i { scale: 1.18; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4.5px var(--pin), 0 4px 12px rgb(0 0 0 / .3); }
+.pin.is-selected span { left: calc(100% + 12px); background: var(--text); color: #FFFFFF; }
+
+/* In the hand: lifted off the floor. */
+.pin.is-dragging { z-index: 3; cursor: grabbing; }
+.pin.is-dragging i { scale: 1.3; box-shadow: 0 0 0 2px var(--surface), 0 10px 22px rgb(0 0 0 / .35); }
+
+/* A chip on its way to the floor: where it would stand, not yet there. */
+.pin--ghost { pointer-events: none; opacity: .75; }
+.pin--ghost span { display: none; }
+
+/* The Labels layer off: only the selected pin, or the one under the pointer, says its name. */
+:root[data-labels="off"] .pin:not(.is-selected, :hover) span { display: none; }
+
+/* The dot of the name box is a pin's dot, centred on the point it was dropped on. */
+.namebox__dot { position: absolute; left: -11px; top: -11px; }
+
+/* --- less motion for those who asked for it -------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
