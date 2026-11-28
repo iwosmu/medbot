@@ -126,7 +126,8 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 1170 tests, about 4 minutes, no robot needed
+uv run pytest -m "not slow"   # the fast run while you work: 1105 tests, about 1 minute, no robot needed
+uv run pytest                 # all 1170 tests, about 4 minutes: before a merge into main (CI runs this)
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
