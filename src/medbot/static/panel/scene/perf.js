@@ -108,7 +108,7 @@ async function measure(count) {
   const clean = await asked("/api/map/model", "model"), model = await asked("/api/map/mesh", "mesh");
   const look = LOOK || (clean ? "clean" : model ? "solid" : "points");
   if ((look === "clean" && !clean) || (look === "solid" && !model)) return say("The server's map has no such look: " + query.get("look")), null;
-  // Asked for as the look's button does. The scan's surface is fetched when it is first shown.
+  // Asked for through the probe: the page has no button for it. The scan's surface is fetched when it is first shown.
   if (!count) {
     while (!probe.looks()[look]) await frame();
     probe.setLook(look);

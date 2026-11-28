@@ -35,7 +35,7 @@ export function createRig(dom, { onChange, onRest }) {
 
   let glide = null;        // { from, to, start } while the camera moves on its own
   let restTimer = 0, moving = false, touched = false;
-  let box = null;          // what Fit shows: { x0, y0, x1, y1, top } in the map's frame
+  let box = null;          // what a fitted view shows: { x0, y0, x1, y1, top } in the map's frame
 
   const here = () => {
     const d = camera.position.clone().sub(controls.target), distance = d.length();
@@ -116,7 +116,7 @@ export function createRig(dom, { onChange, onRest }) {
     controls,
     get moving() { return moving || !!glide; },
 
-    // What Fit shows, in the map's frame. The first one also sets the start: three-quarter, fitted.
+    // What a fitted view shows, in the map's frame. The first one also sets the start: three-quarter, fitted.
     // Until the operator touched the camera, a better box (the cells came) sets it again.
     setBox(next) {
       box = next;
@@ -136,7 +136,7 @@ export function createRig(dom, { onChange, onRest }) {
       if (box && !touched) { place(fitted(THREE_QUARTER)); controls.update(); } // still the start view: fit it to the new shape
     },
 
-    // The three buttons, and fly-to.
+    // The view buttons (and "fit", which no button asks for now), and fly-to.
     view(name) {
       if (!box) return;
       const now = here();

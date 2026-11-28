@@ -42,13 +42,10 @@ export function createScene(container) {
   const labelLayer = el("div", "scene-labels");
   const note = el("p", "scene-note");
   const corner = el("div", "scene-corner");
-  const looks = el("div", "scene-views", { hidden: true });
-  looks.setAttribute("role", "group");
-  looks.setAttribute("aria-label", "Look of the space");
   const views = el("div", "scene-views");
   views.setAttribute("role", "group");
   views.setAttribute("aria-label", "View");
-  corner.append(looks, views);
+  corner.append(views);
   container.append(look, canvas, labelLayer, note, corner);
   const removeDom = () => { for (const node of [look, canvas, labelLayer, note, corner]) node.remove(); };
 
@@ -103,9 +100,9 @@ export function createScene(container) {
   const pins = createPins({ pickFloor, placeLabels });
   scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, pins.object);
 
-  // --- the three buttons ----------------------------------------------------------
+  // --- the two buttons ------------------------------------------------------------
   const buttons = {};
-  for (const [name, text, title] of [["3d", "3D", "Three-quarter view"], ["top", "Top", "From above, north up"], ["fit", "Fit", "The whole map"]]) {
+  for (const [name, text, title] of [["3d", "3D", "Three-quarter view"], ["top", "Top", "From above, north up"]]) {
     buttons[name] = el("button", "", { type: "button", textContent: text, title, onclick: () => rig.view(name) });
     views.append(buttons[name]);
   }
@@ -119,17 +116,10 @@ export function createScene(container) {
   }
 
   // --- the look of the space: the clean model, the scan's surface, the scan's points ---------
-  // A map with a clean model (model.js) is shown as that. The scan itself stays one click away, as a surface
-  // (mesh.js) and as points: a button for each look the map has, and none when it has one look only.
-  // A view choice, as 3D and Top are: not in `state`. Should the menu get a switch for it, it is
-  // `state.layers.solid`: when that is set it decides (true: the best solid look, false: the points) and the
-  // buttons are gone.
-  const LOOKS = [["clean", "Model", "The building as a clean model"], ["solid", "Scan", "The scan as a surface"], ["points", "Points", "The scan's points"]];
-  let lookWanted = null, shownLooks = null; // lookWanted: what the operator chose; null: the best the map has
-  for (const [name, text, title] of LOOKS) {
-    buttons[name] = el("button", "", { type: "button", textContent: text, title, hidden: true, onclick: () => { lookWanted = name; wantMesh(); requestRender(); } });
-    looks.append(buttons[name]);
-  }
+  // The best look the map has is shown: the clean model (model.js), else the scan's surface (mesh.js), else its
+  // points. The page has no buttons for it. Should the menu get a switch, it is `state.layers.solid`: when that
+  // is set it decides (true: the best solid look, false: the points).
+  let lookWanted = null; // a look asked for through the probe (scene/perf.html); null: the best the map has
   // Which looks the map has. The scan's surface counts when its facts are known: its bytes come when it is first shown.
   const has = () => ({ clean: model.loaded, solid: !!meshFacts, points: cloud.loaded });
   // The look to draw now: "clean", "solid", "points", or "" for none of them (the layer is off, or nothing has come yet).
@@ -143,27 +133,11 @@ export function createScene(container) {
     if (mesh.loaded) return "solid";
     return there.points ? "points" : "";
   }
-  function markLook(look) {
-    const there = has(), offer = state.layers.cloud && typeof state.layers.solid !== "boolean" && Object.values(there).filter(Boolean).length > 1;
-    const pressed = lookWanted === "solid" && there.solid && !mesh.loaded ? "solid" : look; // chosen, and still on its way
-    const key = offer ? LOOKS.map(([name]) => (there[name] ? name : "")).join() + ":" + pressed : "";
-    if (key === shownLooks) return;
-    shownLooks = key;
-    looks.hidden = !offer;
-    for (const [name] of LOOKS) {
-      buttons[name].hidden = !there[name];
-      buttons[name].setAttribute("aria-pressed", String(offer && name === pressed));
-    }
-    // With no clean model the scan's surface is the map's model, and is called so, as it was before there was a clean one.
-    buttons.solid.textContent = there.clean ? "Scan" : "Model";
-    buttons.solid.title = there.clean ? "The scan as a surface" : "The space as solid surfaces";
-  }
-
   // --- the map, the mask, the cloud, the model ------------------------------------
   let cloudLoading = false, modelLoading = false, walkableRev, walkableAsk = 0, meshAsk = 0, modelAsk = 0;
   let meshFacts = null, meshBytes = null; // the scan's surface: what /api/map/mesh said, and the fetch of its file once begun
 
-  // What Fit shows: the seen part of the map, else the map, else the cloud; as high as what stands on it.
+  // What the camera fits: the seen part of the map, else the map, else the cloud; as high as what stands on it.
   // The models stand where the cloud does, so they change nothing here but the height.
   function refit() {
     const m = state.map, c = cloud.loaded ? state.cloud : null;
@@ -235,7 +209,7 @@ export function createScene(container) {
   // The scan's surface beside the map, when there is one. The scene asks for it itself: it is the scene's own
   // file, as the floor's cells are. A map made in the page (mock mode, perf.html) has none to ask for.
   // Its facts first. Its bytes (tens of megabytes) at once when it is the map's best look, as before; with a
-  // clean model they wait until the operator asks for the Scan look.
+  // clean model they wait until that look is asked for (the probe's setLook).
   async function loadMesh() {
     const m = state.map, ask = ++meshAsk;
     mesh.clear();
@@ -256,7 +230,7 @@ export function createScene(container) {
     requestRender();
   }
 
-  // Fetch the surface's file when it is to be shown: no clean model stands in for it, or the operator chose it.
+  // Fetch the surface's file when it is to be shown: no clean model stands in for it, or it was asked for.
   function wantMesh() {
     if (!meshFacts || meshBytes || mesh.loaded) return;
     if (modelLoading || (model.loaded && lookWanted !== "solid")) return;
@@ -267,7 +241,7 @@ export function createScene(container) {
     }).catch((e) => {
       if (ask !== meshAsk) return;
       console.error(e);
-      meshFacts = null; // no button for a look that cannot be shown
+      meshFacts = null; // not a look the map has: it cannot be shown
       if (lookWanted === "solid") lookWanted = null;
       emit("say", { text: "The solid model did not load: " + e.message + ". " + (model.loaded ? "The clean model is shown." : "The point cloud is shown."), kind: "warn" });
     }).finally(requestRender);
@@ -374,7 +348,6 @@ export function createScene(container) {
     mesh.show({ on: solid, ceiling: state.layers.ceiling, colour: state.layers.color, flatFloor: floor.ready });
     // Both models have a floor of their own. The floor's picture is then only the green of the walkable area over it.
     floor.setGlass(solid || clean);
-    markLook(look);
     cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
@@ -525,7 +498,7 @@ export function createScene(container) {
       view: (name) => rig.view(name),
       look: (v) => { rig.look(v); draw(); },    // the camera at a view, at once
       draw,                                     // one picture, now
-      setLook: (name) => { lookWanted = name; wantMesh(); draw(); },      // "clean", "solid" or "points", as the buttons
+      setLook: (name) => { lookWanted = name; wantMesh(); draw(); },      // "clean", "solid" or "points"
       looks: () => ({ ...has(), now: lookNow() }),
       stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, points: cloud.drawn, triangles: mesh.drawn, clean: model.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },

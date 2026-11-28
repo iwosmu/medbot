@@ -11,9 +11,8 @@ export const STYLE = `
 .scene-labels { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
 .scene-note { position: absolute; left: 0; right: 0; top: 45%; margin: 0; text-align: center; color: var(--text-2); pointer-events: none; }
 
-/* Model, Scan, Points and 3D, Top, Fit: two small quiet groups in the corner. */
+/* 3D and Top: one small quiet group in the corner. */
 .scene-corner { position: absolute; top: 12px; right: 12px; display: flex; gap: 8px; }
-.scene-views[hidden] { display: none; }
 .scene-views {
   display: flex; padding: 2px; gap: 2px;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-s, 8px);

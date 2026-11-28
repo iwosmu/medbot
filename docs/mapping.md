@@ -305,8 +305,8 @@ Things to know about the cloud:
 A cloud of points reads as a place only to someone who knows point clouds.
 `scripts/scan-to-mesh.py` closes the scan's points into surfaces, and the
 panel then shows the space as a solid, lit model: walls, tables and the
-real floor. The point cloud stays one click away (Model / Points, at the
-top right of the 3D view).
+real floor. The points are drawn only when the map has no model: the page
+has no button to switch between them.
 
 ```bash
 uv run scripts/scan-to-map.py scans/room.ply --cloud               # first the map (and the cloud)
@@ -459,8 +459,8 @@ colours of a photo. `scripts/scan-to-model.py` reads the building out of
 it and writes it down clean: straight walls with a thickness, the floor as
 polygons with straight edges, and low solids where things stand in the
 way. The panel builds an architect's white model from that, and shows it
-first. The scan itself stays one click away, as a surface and as points
-(Model / Scan / Points, at the top right of the 3D view).
+first. The page has no button for the scan itself (its surface, its
+points): they are drawn only for a map with no clean model.
 
 ```bash
 uv run scripts/scan-to-map.py scans/room.ply --cloud                # first the map
@@ -595,8 +595,8 @@ a 10 s orbit come in under 16.7 ms.
   cell as the twin has it; only its edge is drawn smooth. The path, the
   pins and Cerber are where they were. Clicks and tag drops are still
   plane math on z = 0.
-- The scan's surface (section 6) is now fetched only when its look is
-  chosen: 68 MB that the clean look does not need.
+- The scan's surface (section 6) is not fetched for a map with a clean
+  model: 68 MB that the clean look does not need.
 
 ### Things to know about the clean model
 
