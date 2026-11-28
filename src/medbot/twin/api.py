@@ -21,6 +21,7 @@ from ..lead.exits import ways_out
 from ..mapfile import load_map
 from ..space import find_space
 from . import params
+from .recovery import NotNow
 from .sim import Twin
 
 if TYPE_CHECKING:  # medbot.panel imports this package: the other way round only for the type
@@ -74,6 +75,7 @@ class Hub:
         self.map = {"map": 0, "model": 0}  # the panel's map version and model revision, in each hello (PanelContext)
         self._task: asyncio.Task | None = None
         self._walkable: tuple[Twin, int, bytes] | None = None
+        self._search_grid: tuple[object, int, bytes] | None = None  # (the search, its map's rev, gzip)
 
     async def start(self) -> None:
         self.twin.start(self.clock())  # the twin's time starts when the server does
@@ -144,6 +146,7 @@ class Hub:
         self.twin = twin
         self.map = {"map": version, "model": model_rev}
         self._walkable = None
+        self._search_grid = None
         twin.start(self.clock())
         for _ in self.tabs:
             twin.socket_opened()
@@ -187,8 +190,11 @@ class Hub:
             kind = msg.get("t")
             if kind == "ping":  # it keeps proxies from closing the socket; nothing counts them
                 return
-            if kind in {"goto", "stop", "teleport", "scale"} and not control:
-                self._send(tab, {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": refusal, "nearest": None})
+            if kind in {"goto", "stop", "teleport", "scale", "search"} and not control:
+                rejected = {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": refusal, "nearest": None}
+                if kind == "search":
+                    rejected["what"] = "search"
+                self._send(tab, rejected)
                 return
             if kind == "goto":
                 answer = self.goto(tab.ws, msg["x"], msg["y"], path_id(msg.get("id")))
@@ -196,8 +202,8 @@ class Hub:
                     self._send(tab, answer)
             elif kind == "stop":
                 self.twin.stop()
-            elif kind == "search":  # Search this room (search.py); a no goes to the tab that asked
-                answer = self.twin.search_start()
+            elif kind == "search":  # Search this room, or Explore the building (search.py); a no goes to the tab that asked
+                answer = self.twin.search_start(msg.get("area", "room"), msg.get("strategy", "gain"), msg.get("budget_s", 600.0))
                 if answer["t"] == "rejected":
                     self._send(tab, answer)
             elif kind == "teleport":
@@ -219,6 +225,16 @@ class Hub:
         if self._walkable is None or self._walkable[0] is not twin or self._walkable[1] != rev:
             self._walkable = (twin, rev, gzip.compress(twin.walkable(), 6))
         return self._walkable[2]
+
+    def search_grid_gz(self) -> bytes | None:
+        """The growing map of the last Explore the building, or None when the last search was not one."""
+        search = self.twin.search
+        frontiers = None if search is None else search.frontiers
+        if frontiers is None:
+            return None
+        if self._search_grid is None or self._search_grid[0] is not search or self._search_grid[1] != frontiers.rev:
+            self._search_grid = (search, frontiers.rev, gzip.compress(frontiers.grid_bytes(), 6))
+        return self._search_grid[2]
 
     async def serve(self, ws: WebSocket, session_allowed, control_allowed=None) -> None:
         """Serve an accepted socket, rechecking permission before sending and receiving."""
@@ -259,6 +275,10 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         world = load_map(space.closed_map)
         if (world["width"], world["height"], world["resolution"], world["origin"][:2]) != (ctx.floor_map["width"], ctx.floor_map["height"], ctx.floor_map["resolution"], ctx.floor_map["origin"][:2]):
             raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")
+    # The space's hidden people: with the Person (simulation) tags, the one list the simulated search looks for, from
+    # either start. A find becomes an Injured person incident marked as simulated (ctx.report_find, "source": "sim").
+    people = [] if space is None else [(p.x, p.y, p.name) for p in space.people]
+
     # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
     twin = Twin(
         world,
@@ -272,6 +292,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         report=lambda find: ctx.report_find(find),
         exits=lambda: ways_out(ctx.map_file),
         lead_rules=ctx.lead_rules,
+        hidden_people=people,
     )
     hub = Hub(twin)
     hub.map = {"map": ctx.map_version, "model": ctx.model_rev}
@@ -326,11 +347,28 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         hub.flush(state=True)
         return answer
 
+    async def optional_json(request: Request) -> dict:
+        raw = await request.body()
+        if not raw.strip():
+            return {}
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise HTTPException(422, "the body must be JSON") from None
+        if not isinstance(data, dict):
+            raise HTTPException(422, "the body must be a JSON object")
+        return data
+
     @app.post("/api/twin/search")
     async def twin_search(request: Request) -> dict:
-        """Search this room with the simulated Cerber: the "search" message (its plan), or "rejected"."""
+        """Start the simulated search: {} or {"area": "room"} is Search this room, {"area": "building", "strategy", "budget_s"}
+        Explore the building. The "search" message (its report), or "rejected". It ends a search under way."""
         ctx.guard(request)
-        answer = twin.search_start()
+        data = await optional_json(request)
+        try:
+            answer = hub.twin.search_start(data.get("area", "room"), data.get("strategy", "gain"), data.get("budget_s", 600.0))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
         return answer
 
@@ -350,6 +388,26 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
         return answer
+
+    @app.get("/api/twin/search")
+    async def twin_search_report(request: Request) -> Response:
+        """The last search's report, as in "state", and for Explore the building the exploration's own ("explore_report"):
+        the panel's "Report JSON". 404 before the first search."""
+        ctx.guard(request)
+        search = hub.twin.search
+        if search is None:
+            raise HTTPException(404, "no simulated search yet")
+        report = search.report() | ({} if search.frontiers is None else {"explore_report": search.frontiers.full_report()}) | {"source": "sim"}
+        return Response(json.dumps(report), media_type="application/json", headers=PRIVATE)
+
+    @app.get("/api/twin/search/grid")
+    async def twin_search_grid(request: Request) -> Response:
+        """gzip, one byte for each cell of the last exploration's growing map, top row first (twin/explore.py says the values)."""
+        ctx.guard(request)
+        raw = hub.search_grid_gz()
+        if raw is None:
+            raise HTTPException(404, "no exploration: the last search was not Explore the building")
+        return Response(raw, media_type="application/octet-stream", headers={**PRIVATE, "Content-Encoding": "gzip"})
 
     @app.post("/api/twin/teleport")
     async def twin_teleport(request: Request) -> dict:
@@ -376,6 +434,44 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         if hub.twin.grid is None:
             raise HTTPException(404, "no map loaded: start medbot with --map")
         return Response(hub.walkable_gz(), media_type="application/octet-stream", headers={**PRIVATE, "Content-Encoding": "gzip"})
+
+    # --- a lost link in the simulation (#11): the real watchdog on the twin's clock (recovery.py) ---
+
+    @app.get("/api/twin/recovery")
+    async def twin_recovery(request: Request) -> dict:
+        ctx.guard(request)
+        return hub.twin.recovery.snapshot()
+
+    @app.post("/api/twin/recovery/config")
+    async def twin_recovery_config(request: Request) -> dict:
+        ctx.guard(request)
+        data = await optional_json(request)
+        snap = hub.twin.recovery.configure(walk_back=data.get("walk_back"), cut=data.get("cut"))
+        hub.flush(state=True)
+        return snap
+
+    @app.post("/api/twin/recovery/resume")
+    async def twin_recovery_resume(request: Request) -> dict:
+        ctx.guard(request)
+        try:
+            snap = hub.twin.recovery.resume()
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+        hub.flush(state=True)
+        return snap
+
+    @app.post("/api/twin/recovery/probe")
+    async def twin_recovery_probe(request: Request) -> dict:
+        ctx.guard(request)
+        data = await numbers(request)
+        try:
+            snap = hub.twin.recovery.probe(data.get("vx", 0.0), data.get("vy", 0.0), data.get("seconds", 3.0))
+        except NotNow as e:  # the robot did not ask, or the answer cannot reach it
+            raise HTTPException(409, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        hub.flush(state=True)
+        return snap
 
     @app.websocket("/ws/twin")
     async def twin_socket(ws: WebSocket) -> None:

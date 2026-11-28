@@ -45,6 +45,8 @@ export function rejectedWords(reason, put = false) {
     unknown: cannot + ": it has not been seen.",
     unreachable: put ? cannot + ": it is too close to something." : cannot + ".",
     blocked: cannot + ": a Blocked path tag is in the way.",
+    recovery: "The simulated watchdog holds Cerber after a lost link: answer it first.",
+    link: "The simulated link is down: medbot does not drive without it.",
     out_of_map: "That place is off the map.",
     no_map: put ? "There is no map to stand on." : "There is no map to walk on.",
   }[reason] || cannot + ".";
@@ -56,20 +58,20 @@ export function stoppedWords(reason) {
   return {
     blocked: "The simulated Cerber stopped: the way is blocked.",
     silent: "The simulated Cerber stopped: no page was watching.",
-    link: "The simulated Cerber stopped: its simulated signal is too weak.",
+    link: "The simulated Cerber stopped: its simulated link is gone.",
   }[reason] || null;
 }
 
-const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: "stopped: nobody watching", link: "stopped: simulated signal too weak", map: "stopped: a new map came" };
+const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: "stopped: nobody watching", link: "stopped: simulated link gone", map: "stopped: a new map came" };
 const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
 const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low", "search.found", "lead.person_not_seen", "lead.refused"]);
-const SEARCH_STOPPED = { operator: "stopped by the operator", blocked: "stopped: the way is blocked", silent: "stopped: no page was watching", replaced: "started again" };
+const SEARCH_STOPPED = { operator: "stopped by the operator", blocked: "stopped: the way is blocked", silent: "stopped: no page was watching", replaced: "replaced by a new start", map: "stopped: a new map came" };
 // What only the simulation writes today. Each line says "source": "sim" since 2026-11-28; an older line
 // of these kinds has no source and is the simulation's all the same. A line that names another source
 // (one day: the robot's own battery) is not called simulated.
-const SIMULATED = /^(twin\.|search\.|battery\.low$|signal\.low$)/; // a lead's lines always say their source
+const SIMULATED = /^(twin\.|search\.|explore\.|recovery\.|battery\.low$|signal\.low$)/; // explore.: lines of the old exploration; a lead's lines always say their source
 export const isSimulated = (kind, data) => (data && data.source != null ? data.source === "sim" : SIMULATED.test(String(kind)));
 
 const isObject = (v) => !!v && typeof v === "object";
@@ -95,12 +97,12 @@ export function createTeller(labelOf = plain) {
     const known = d.id != null ? names.get(d.id) : undefined;
     // The log is kept and taken away as a file: a line of the simulation says so in its own words.
     const sim = isSimulated(kind, d), cerber = sim ? "Simulated Cerber" : "Cerber";
-    const search = sim ? "Simulated search" : "Real Cerber's search";
+    const search = !sim ? "Real Cerber's search" : d.area === "building" ? "Simulated exploration" : "Simulated search";
     const lead = sim ? "Simulated lead" : "Real Cerber's lead";
     switch (kind) {
       case "mission.started": return "Mission started";
       case "map.changed": return "New map from the phone" + (d.map ? ": " + d.map : "");
-      case "incident.created": return (d.name || "A tag") + " placed";
+      case "incident.created": return d.source === "sim" ? (d.name || "An injured person") + " (simulated) reported by the simulated search" : (d.name || "A tag") + " placed";
       case "incident.updated": {
         const c = changedIn(d);
         // The name it had: `was.name` when the name itself changed, else the server's `name`, else what was remembered.
@@ -134,6 +136,8 @@ export function createTeller(labelOf = plain) {
       case "twin.blocked": return cerber + (d.by === "tag" ? " stopped at a blocked path: no way round" : " is blocked");
       case "twin.replanned": return cerber + " goes another way: blocked path";
       case "twin.teleport": return cerber + " put at " + place(d.x, d.y);
+      case "recovery.bumped": return cerber + " walk back stopped by a wall at " + place(d.x, d.y);
+      case "recovery.state": return cerber + " link-loss: " + plain(d.state) + (d.leg ? " (leg " + d.leg + ")" : "") + (d.reason ? " · " + d.reason : "");
       // A real walk (medbot --allow-walk): the robot itself moved. Each line says "source": "real".
       case "walk.planned": return "Real Cerber: walk planned to " + place(d.x, d.y) + ", " + num(d.length_m) + " m";
       case "walk.refused": return "Real Cerber: " + (d.turn ? "turn" : "walk") + " refused" + (d.reason ? ": " + d.reason : "");
@@ -144,13 +148,17 @@ export function createTeller(labelOf = plain) {
       case "search.planned": return search + " planned: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
       case "search.refused": return search + " refused" + (d.reason ? ": " + d.reason : "");
       case "search.skipped": return search + ": a viewpoint left out" + (d.reason ? ": " + d.reason : "");
-      case "search.started": return search + " started: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
+      case "search.started":
+        if (d.area === "building") return search + " of the building started (" + (d.strategy === "nearest" ? "nearest first" : "most new floor a second") + ", " + num(d.budget_s, 0) + " s)";
+        return search + " started: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
+      case "search.paused": return search + " paused: the simulated link is gone, the watchdog has Cerber";
+      case "search.resumed": return search + (d.walked_back ? ": Cerber was walked back, it goes back to report" : " goes on");
       case "search.found": return search + " found a person at " + place(d.x, d.y) + ", within " + num(d.radius) + " m";
       case "search.returning":
         if (!sim) return "Real Cerber goes back, to " + place(d.x, d.y) + (d.to ? " (" + d.to + ")" : "");
         if (typeof d.metres === "number" && d.metres < HERE_M) return "Simulated Cerber reports from where it stands (simulated signal " + num(d.dbm, 0) + " dBm)";
         return "Simulated Cerber goes back to report, to " + place(d.x, d.y) + (d.to === "signal" ? " (simulated signal " + num(d.dbm, 0) + " dBm)" : " (its start)");
-      case "search.reported": return "Injured person reported" + (typeof d.held_s === "number" ? ", " + num(d.held_s, 0) + " s after the find" : "");
+      case "search.reported": return (sim ? "Simulated injured person reported" : "Injured person reported") + (typeof d.held_s === "number" ? ", " + num(d.held_s, 0) + " s after the find" : "");
       case "search.returned": return search + " done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" : "nobody found");
       case "search.stopped": return search + " " + (SEARCH_STOPPED[d.reason] || (!sim && d.reason ? "stopped: " + d.reason : "stopped"));
       // Lead to safety (docs/lead.md): the simulated Cerber (twin/lead.py), or the real one (lead/real.py, "source": "real").
@@ -181,7 +189,7 @@ export function createTeller(labelOf = plain) {
       const renamed = changedIn(d).name || (isObject(d.changed) && d.name);
       if (renamed) names.set(d.id, renamed);
     }
-    const warn = WARN.has(event.kind) || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason))
+    const warn = WARN.has(event.kind) || event.kind === "search.paused" || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason))
       || (event.kind === "search.stopped" && !["operator", "replaced"].includes(d.reason)) || event.kind === "search.refused"
       || event.kind === "walk.refused" || (event.kind === "walk.ended" && d.outcome !== "arrived")
       || (event.kind === "lead.ended" && d.reason !== "at the exit");
@@ -198,37 +206,52 @@ export function searchRefusedWords(reason) {
     no_map: "There is no map to search.",
     unreachable: "Cerber cannot search from here: it stands on no place it may walk.",
     blocked: "Cerber cannot search from here: a Blocked path tag holds it.",
+    recovery: "The simulated watchdog holds Cerber after a lost link: answer it first.",
+    link: "The simulated link is down: the mission starts only with it.",
   }[reason] || "The search could not start.";
 }
 
-// The search block of the menu, from the twin's "search" report (state.twin.search), or null for none yet.
-// {kind, title, line, find, report, progress, button}: kind is the mode's dot (idle, live, warn, done).
+// The search card of the menu, from the twin's "search" report (state.twin.search), or null for none yet.
+// One mission with two starts: "room" is Search this room, "building" is Explore the building.
+// {kind, title, line, find, report, progress, start}: kind is the mode's dot (idle, live, warn, done);
+// start: the two start buttons are shown (no mission under way).
 export function searchWords(s) {
-  const ready = { kind: "idle", title: "Ready", line: "Cerber walks to the places that see the whole floor, looks round, and comes back to where the signal is good to report.", find: null, report: null, progress: null, button: "Search this room" };
+  const ready = { kind: "idle", title: "Ready", line: "Search this room walks to the places that see the whole floor of the map. Explore the building starts from nothing known and walks to the edge of what it has seen. Either looks round, finds, and comes back to where the signal is good to report.", find: null, report: null, progress: null, start: true };
   if (!isObject(s)) return ready;
+  const building = s.area === "building", e = building && isObject(s.explore) ? s.explore : null;
+  const what = building ? "Exploration" : "Search";
   const n = Array.isArray(s.points) ? s.points.length : 0;
   const f = isObject(s.find) ? s.find : null;
   const to = isObject(s.report_to) ? s.report_to : null;
-  const find = f ? "Person at " + place(f.x, f.y) + " m, within " + num(f.radius) + " m · " + (f.how === "depth" ? "range from depth" : "range from the foot point") : null;
-  const report = s.reported ? "Reported as an Injured person at " + num(s.reported.at_s, 0) + " s"
+  const find = f ? "Simulated person at " + place(f.x, f.y) + " m, within " + num(f.radius) + " m · " + (f.how === "depth" ? "range from depth" : "range from the foot point") : null;
+  const report = s.reported ? "Reported as a simulated Injured person at " + num(s.reported.at_s, 0) + " s"
     : f ? "Held on the robot until the simulated signal is " + num(s.report_dbm, 0) + " dBm or better" : null;
   const here = to && typeof to.metres === "number" && to.metres < HERE_M;
   const back = here ? "where it stands: the simulated signal is " + num(to.dbm, 0) + " dBm" : to ? place(to.x, to.y) + (to.why === "signal" ? ", the nearest place with " + num(to.dbm, 0) + " dBm" : ", its start: the signal is good everywhere or nowhere") : "";
   const time = num(s.seconds, 0) + " s";
+  // The exploration's numbers: floor its LiDAR has mapped, floor its camera has looked at, time against its budget.
+  const explored = e ? "Mapped " + num(e.seen_m2, 0) + " m² · looked at " + num(e.searched_m2, 0) + " m² · " + num(e.time_s, 0) + " of " + num(e.budget_s, 0) + " s" : "";
+  const why = typeof s.why_back === "string" && s.why_back ? s.why_back : "";
   switch (s.phase) {
     case "starting": case "walking": case "looking":
+      if (building) return { kind: "live", title: s.phase === "looking" ? "Looking round" : "Exploring", find, report, line: explored,
+        progress: e && e.budget_s > 0 ? Math.min(1, e.time_s / e.budget_s) : null, start: false };
       return { kind: "live", title: s.phase === "looking" ? "Looking round" : "Searching", find, report,
         line: "Viewpoint " + Math.min(n, (s.next ?? 0) + 1) + " of " + n + " · " + percent(s.covered) + " of the floor in view · " + time,
-        progress: n ? Math.min(1, (s.next ?? 0) / n) : null, button: null };
+        progress: n ? Math.min(1, (s.next ?? 0) / n) : null, start: false };
     case "facing":
-      return { kind: "warn", title: "Person seen: turning to it", find, report, line: "For the phone's depth reading: the range from the foot point alone is poor far away · " + time, progress: null, button: null };
+      return { kind: "warn", title: "Person seen: turning to it", find, report, line: "For the phone's depth reading: the range from the foot point alone is poor far away · " + time, progress: null, start: false };
+    case "paused":
+      return { kind: "warn", title: "Paused: the watchdog has Cerber", find, report,
+        line: "The simulated link is gone. The mission waits for the walk back and the answer on the link-loss card: it goes on, or goes back to report after a walk back. Stop ends it · " + time, progress: null, start: false };
     case "returning":
-      return { kind: f ? "warn" : "live", title: f ? (here ? "Person found: reporting" : "Person found: going back to report") : "Nobody found: going back", find, report, line: (here ? "From " : "To ") + back + " · " + time, progress: null, button: null };
+      return { kind: f ? "warn" : "live", title: f ? (here ? "Person found: reporting" : "Person found: going back to report") : "Nobody found: going back", find, report,
+        line: (here ? "From " : "To ") + back + (why && !f ? " · " + why : "") + " · " + time, progress: null, start: false };
     case "done":
       return { kind: f ? "warn" : "done", title: f ? "Person found and reported" : "Nobody found", find, report,
-        line: "Done in " + time + (to ? (here ? " · reported from " : " · back at ") + back : ""), progress: null, button: "Search again" };
+        line: "Done in " + time + (building && !f && why ? ": " + why : "") + (to ? (here ? " · reported from " : " · back at ") + back : "") + (explored ? " · " + explored : ""), progress: null, start: true };
     case "stopped":
-      return { kind: "idle", title: "Search stopped", find, report, line: capital(SEARCH_STOPPED[s.reason] || "stopped") + " · after " + time, progress: null, button: "Search again" };
+      return { kind: "idle", title: what + " stopped", find, report, line: capital(SEARCH_STOPPED[s.reason] || "stopped") + " · after " + time + (explored ? " · " + explored : ""), progress: null, start: true };
     default:
       return ready;
   }

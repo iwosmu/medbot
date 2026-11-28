@@ -151,12 +151,14 @@ function real() {
       try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === "hello") {
         state.robot = m.robot;
+        set("spacePeople", Array.isArray(m.hidden_people) ? m.hidden_people : []); // the space's test people, for the Hidden people layer
         mapSaid(m.map, m.model); // a tab that missed a "map" while its socket was closed catches up here
         // A new socket, perhaps to a medbot that was started again: its twin stands still until it says
         // otherwise. A walk under way comes next, as a "path" of its own.
         if (state.path) set("path", null);
         pullSoon();
       } else if (m.t === "state") set("twin", m);
+      else if (m.t === "recovery") { const { t, ...recovery } = m; set("recovery", recovery); pullSoon(); }
       else if (m.t === "path") { set("path", m); pullSoon(); }
       else if (m.t === "rejected") { emit("rejected", m); pullSoon(); }
       else if (m.t === "map") { mapSaid(m.version, m.model); pullSoon(); }
@@ -241,6 +243,7 @@ function real() {
         load("cloud", "/api/map/cloud", (j) => j.cloud),
         load("types", "/api/incident-types", (j) => j),
         load("wifi", "/api/wifi", (j) => j.wifi),
+        ask("GET", "/api/twin/recovery").then((j) => set("recovery", j), () => {}),
         loadIncidents(),
         pullEvents(),
       ]);
@@ -316,9 +319,24 @@ function real() {
     },
     goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
     stop: () => tell({ t: "stop" }),
-    search: () => tell({ t: "search" }),
+    search: (opts = {}) => tell({ ...opts, t: "search" }),
     teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
     setScale: (value) => tell({ t: "scale", value }),
+    async setRecovery(opts = {}) {
+      const answer = await change("update link-loss simulation", "POST", "/api/twin/recovery/config", opts);
+      if (answer) set("recovery", answer);
+      return answer;
+    },
+    async resumeRecovery() {
+      const answer = await change("stay here", "POST", "/api/twin/recovery/resume", {});
+      if (answer) set("recovery", answer);
+      return answer;
+    },
+    async probeRecovery(vx, vy, seconds = 3) {
+      const answer = await change("look for connection", "POST", "/api/twin/recovery/probe", { vx, vy, seconds });
+      if (answer) set("recovery", answer);
+      return answer;
+    },
     async createIncident({ type, x, y, name }) {
       const incident = await change("add the tag", "POST", "/api/incidents", name ? { type, x, y, name } : { type, x, y });
       if (incident) putIncident(incident);
@@ -598,6 +616,9 @@ function mock() {
     async stopAll() { this.stop(); }, // the mock has no real robot
     async forgetWalk() {},
     async placeRobotFromPhone() { say("The mock has no real robot.", "warn"); return false; },
+    async setRecovery() { say("Link-loss simulation needs the medbot server.", "warn"); return null; },
+    async resumeRecovery() { return null; },
+    async probeRecovery() { return null; },
     async createIncident({ type, x, y, name }) {
       // Only one access point: a second one moves the first.
       const first = type === "access_point" && state.incidents.find((i) => i.type === type);
@@ -633,14 +654,18 @@ export async function start() { return backend.start(); }
 // The twin. Answers come as events: `path`, `twin`, `rejected`, `stopped`.
 export function goto(x, y) { backend.goto(x, y); }
 export function stop() { backend.stop(); }
-// Search this room with the simulated Cerber (docs/search.md). Its progress comes in state.twin.search.
-export function search() { backend.search(); }
+// The simulated search (docs/search.md), one mission with two starts. {} or {area: "room"}: Search this room.
+// {area: "building", strategy: "gain" | "nearest", budget_s}: Explore the building. Its progress comes in state.twin.search.
+export function search(opts) { backend.search(opts); }
 // Lead to safety: {do: "plan" | "go" | "follows" | "back" | "on" | "end" | "cancel" | "clear", id, person}; real: the real robot's.
 export async function lead(body, real = false) {
   return backend.lead ? backend.lead(body, real) : { t: "rejected", detail: "Lead to safety needs medbot: not in the mock" };
 }
 export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
 export function setScale(v) { backend.setScale(v); }
+export async function setRecovery(opts) { return backend.setRecovery(opts); }
+export async function resumeRecovery() { return backend.resumeRecovery(); }
+export async function probeRecovery(vx, vy, seconds) { return backend.probeRecovery(vx, vy, seconds); }
 
 // The real robot (medbot --robot-odom): where it stands on the map, now. Each resolves to true,
 // or to false after a `say` with the server's reason. Nothing goes to the robot itself.

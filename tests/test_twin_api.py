@@ -124,7 +124,7 @@ def test_a_walk_over_the_socket_and_every_tab_hears_the_same(house_file):
     hub = made.state.twin_hub
     with TestClient(made, base_url=BASE) as client:
         with client.websocket_connect("/ws/twin", headers={**HOST, "Origin": "http://localhost:8000"}) as a:
-            assert a.receive_json() == {"t": "hello", "v": 1, "robot": {"radius": 0.4, "length": 0.61, "width": 0.37, "v_max": 0.3, "w_max": 0.5}, "scale": 1, "map": 0, "model": 0}
+            assert a.receive_json() == {"t": "hello", "v": 1, "robot": {"radius": 0.4, "length": 0.61, "width": 0.37, "v_max": 0.3, "w_max": 0.5}, "scale": 1, "hidden_people": [], "map": 0, "model": 0}
             first = a.receive_json()
             assert set(first) == STATE_KEYS and first["t"] == "state" and first["mode"] == "idle"
 

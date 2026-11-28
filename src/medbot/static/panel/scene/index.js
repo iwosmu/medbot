@@ -12,15 +12,20 @@
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
 //   places.js  the places' signs (exits, AEDs), and the routes to the nearest way out and AED
 //   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
+//   explore.js the simulated search's map layers: Explore the building's growing map, the hidden people, the walk back's trail
 //   lead.js    Lead to safety: the path to the exit, the legs, the exit, the simulated person
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
+//
+// setEye(canvas) also draws what the simulated Cerber would see, into a small 2D canvas: the call
+// card's "Simulated view" (voice/index.js). Drawn with this scene's own renderer, in the frames the
+// scene draws anyway, at most 12 times a second (EYE_MS), and never while the panel shows the real robot.
 //
 // Cheap by design. A picture is drawn only when something changed
 // (requestRender), and again each frame only while the camera or the robot
 // moves. pickFloor is plane math: a line from the eye against z = 0, never
 // a test against the points. The pixel ratio is 2 at most.
 
-import { Color, DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from "three";
+import { Color, DirectionalLight, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
 import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit, isReal } from "../state.js";
 import { createCloud } from "./cloud.js";
@@ -28,6 +33,7 @@ import { createMesh } from "./mesh.js";
 import { createModel, CUT_M } from "./model.js";
 import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
+import { createExploreOverlay } from "./explore.js";
 import { createSearchMarks } from "./search.js";
 import { createLeadMarks } from "./lead.js";
 import { createPins } from "./pins.js";
@@ -42,6 +48,16 @@ const JUMP_M = 0.75;     // a pose this far from the last one is a teleport: sho
 const STALE_MS = 500;    // no `twin` event for this long: the robot is not known to move any more
 const SLOW_MS = 22;      // frames slower than this while the robot walks: draw the thinner cloud until it stops
 const SETTLE_MS = 1500;  // after the robot stopped its model gets this long to put its feet down; then the scene rests
+
+// Cerber's camera, for the simulated view. Not measured: the lens and the mount are the localisation
+// bench's guesses (docs/localisation.md, "Not verified against the real camera"): a 1280 x 720 picture
+// about 70 degrees wide (localize/camera.py, Camera.guess), about 0.38 m above the floor (tags are taped
+// "at the camera's height: about 0.35 m", the mount example says 0.40), looking straight ahead.
+const EYE_HEIGHT_M = 0.38;
+const EYE_HFOV_DEG = 70;
+const EYE_ASPECT = 16 / 9;
+const EYE_FOV_DEG = (2 * Math.atan(Math.tan((EYE_HFOV_DEG * Math.PI) / 360) / EYE_ASPECT) * 180) / Math.PI; // up and down, as three counts
+const EYE_MS = 1000 / 12; // the simulated view at most 12 times a second: the main view stays fast
 
 export function createScene(container) {
   const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), { className, ...props });
@@ -90,11 +106,60 @@ export function createScene(container) {
   const searchMarks = createSearchMarks();
   const leadMarks = createLeadMarks();
   let frame = 0, last = 0, disposed = false;
-  const requestRender = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
-  const rig = createRig(canvas, { onChange: requestRender, onRest: requestRender });
+  let eyeDirty = true; // something the simulated view shows changed since it was last drawn (setEye)
+  // A picture for the main camera's moves only: the simulated view is the same after those.
+  const askFrame = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
+  const requestRender = () => { eyeDirty = true; askFrame(); };
+  const exploreOverlay = createExploreOverlay(requestRender);
+  const rig = createRig(canvas, { onChange: askFrame, onRest: askFrame });
   const placeLabels = () => labels.render(scene, rig.camera);
 
   let width = 1, height = 1, ratio = 1;
+
+  // --- the simulated view: the twin's eye ---------------------------------------------------
+  // The same scene, from a camera where Cerber's would be. It is drawn into the corner of this
+  // canvas's own picture just before the main view is drawn over it, and copied from there into the
+  // card's canvas: no second renderer, nothing uploaded twice, the same colours as the main view.
+  // The robot's own model is hidden for it (the camera is inside it); the pins are HTML, so not drawn.
+  const eyeCamera = new PerspectiveCamera(EYE_FOV_DEG, EYE_ASPECT, 0.05, 120);
+  let eyeTo = null, eyeAt = 0, eyeLate = 0; // eyeTo: { canvas, context, drawn } while the card shows the view
+
+  // Called in each picture, before the main view. Draws when the eye view is due; else asks for a later picture.
+  function drawEye() {
+    if (!eyeTo || !eyeDirty) return;
+    const now = performance.now();
+    if (now - eyeAt < EYE_MS) {
+      if (!eyeLate) eyeLate = setTimeout(() => { eyeLate = 0; requestRender(); }, EYE_MS - (now - eyeAt));
+      return;
+    }
+    eyeAt = now;
+    eyeDirty = false;
+    clearTimeout(eyeLate); // drawn in a picture that came anyway: the later one is not needed
+    eyeLate = 0;
+    const out = eyeTo.canvas, pose = !isReal() && state.twin ? shown : null;
+    if (!pose) {
+      eyeTo.context.clearRect(0, 0, out.width, out.height);
+      eyeTo.drawn(false);
+      return;
+    }
+    // In device pixels, at the bottom left of the drawing buffer (where the viewport starts), no larger than it.
+    const w = Math.max(1, Math.min(out.width, canvas.width)), h = Math.max(1, Math.min(out.height, canvas.height));
+    eyeCamera.aspect = w / h;
+    eyeCamera.updateProjectionMatrix();
+    eyeCamera.position.set(pose.x, EYE_HEIGHT_M, -pose.y); // three (x, y up, z) is map (x, -z)
+    eyeCamera.lookAt(pose.x + Math.cos(pose.yaw), EYE_HEIGHT_M, -pose.y - Math.sin(pose.yaw));
+    const hidden = robot && robot.object.visible;
+    if (hidden) robot.object.visible = false;
+    cloud.resize(h, EYE_FOV_DEG, ratio);
+    renderer.setViewport(0, 0, w / ratio, h / ratio);
+    renderer.render(scene, eyeCamera);
+    // Read in the same task as the drawing: the buffer is still whole (no preserveDrawingBuffer needed).
+    eyeTo.context.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, out.width, out.height);
+    renderer.setViewport(0, 0, width, height);
+    cloud.resize(height * ratio, FOV, ratio);
+    if (hidden) robot.object.visible = true;
+    eyeTo.drawn(true);
+  }
 
   // Where on the floor (the plane z = 0) a point of the screen is. A line
   // from the eye through that point, cut with the plane. null outside the
@@ -116,7 +181,7 @@ export function createScene(container) {
   const pins = createPins({ pickFloor, placeLabels });
   const places = createPlaceSigns({ placeLabels, requestRender }); // exits, ways in, AEDs, and the routes to the nearest
   const figures = createExerciseFigures(), drillCamera = createExerciseCamera(renderer, scene);
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object, figures.object);
+  scene.add(floor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object, figures.object);
   function setPeople(people) {
     figures.set(people);
     requestRender();
@@ -522,6 +587,7 @@ export function createScene(container) {
     marks.update(rig.camera, height * ratio, ratio);
     places.update(rig.camera, height * ratio, ratio);
     markView();
+    drawEye(); // first: the main view is drawn over the corner it used
     const began = performance.now();
     renderer.render(scene, rig.camera);
     placeLabels();
@@ -545,7 +611,8 @@ export function createScene(container) {
       streak = 0;
     }
     draw();
-    if (cameraMoves || robotMoves) requestRender();
+    if (robotMoves) requestRender();
+    else if (cameraMoves) askFrame();
     else if (!frame) last = 0; // nothing moves: the next picture starts a new count of time
   }
 
@@ -616,6 +683,7 @@ export function createScene(container) {
     searchShown = key;
     searchMarks.setSearch(s, isReal());
     searchMarks.setIncidents(state.incidents);
+    searchLayers(); // the exploration's map, asked again when its rev changes; the found person turns green
     requestRender();
   }
   // Lead to safety: the real robot's lead when the panel shows it, else the twin's.
@@ -629,22 +697,35 @@ export function createScene(container) {
     requestRender();
   }
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
+  const searchLayers = () => exploreOverlay.setSearch(state.twin ? state.twin.search : null, state.spacePeople,
+    { visible: state.layers.explore !== false, showHiddenPeople: !!state.layers.hiddenPeople, real: isReal() });
+  const showSimOverlays = () => {
+    searchLayers();
+    exploreOverlay.setRecovery(state.recovery, { real: isReal() });
+    requestRender();
+  };
   const off = [
     on("map", loadMap),
     on("map", loadMesh),
     on("map", loadModel),
+    on("map", showSimOverlays),
     on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
     on("walkable", loadWalkable),
     on("cloud", loadCloud),
     on("twin", onTwin),
+    on("spacePeople", showSimOverlays),
+    on("recovery", showSimOverlays),
     on("odom", onOdom),
+    on("odom", showSimOverlays),
     on("walk", onWalk),
+    on("walk", showSimOverlays),
     on("placing", () => { hover = null; canvas.style.cursor = state.placing ? "crosshair" : "default"; requestRender(); }),
     on("online", requestRender),
     on("exercise-people", setPeople),
     on("path", showPath),
     on("layers", () => {
       floor.setTint(state.layers.walkable);
+      showSimOverlays();
       showPath(); // the cloud's layers are read at each picture; the labels layer is the menu's and panel.css's
     }),
     on("fly-to", ({ x, y }) => rig.flyTo(x, y)),
@@ -664,6 +745,7 @@ export function createScene(container) {
   if (state.cloud) loadCloud();
   if (state.twin) onTwin(state.twin);
   if (state.odom) onOdom(state.odom);
+  showSimOverlays();
   showPath();
   showSearch();
 
@@ -691,8 +773,21 @@ export function createScene(container) {
       requestRender();
     },
 
+    // The card's canvas to draw the simulated view into, or null to stop. drawn(true | false) is told after
+    // each of its pictures whether there was a simulated robot to see from.
+    setEye(target, drawn = () => {}) {
+      eyeTo = target ? { canvas: target, context: target.getContext("2d"), drawn } : null;
+      clearTimeout(eyeLate);
+      eyeLate = 0;
+      eyeAt = 0;
+      eyeDirty = true;
+      if (eyeTo) requestRender();
+    },
+
     dispose() {
       disposed = true;
+      eyeTo = null;
+      clearTimeout(eyeLate);
       cancelAnimationFrame(frame);
       off.forEach((stop) => stop());
       watch.disconnect();
@@ -708,6 +803,7 @@ export function createScene(container) {
       figures.dispose();
       drillCamera.dispose();
       rig.dispose();
+      exploreOverlay.dispose();
       cloud.dispose();
       mesh.dispose();
       model.dispose();

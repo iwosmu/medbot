@@ -3,7 +3,7 @@
 // the menu, the scene and the robot read it and listen.
 //
 // After a part changed, an event with that part's name goes out:
-//   map cloud twin path incidents types events wifi selected layers online odom placing walk
+//   map cloud twin path incidents types events wifi selected layers online odom placing walk spacePeople recovery
 //   model        (with the new model_rev) the clean model beside the map was made again: the scene fetches it
 // The others carry what happened, as their data:
 //   floor-click {x, y}                    scene: a click on the floor, not a drag, not on a pin
@@ -29,8 +29,10 @@ export const state = {
   events: [],         // the mission log, oldest first
   wifi: null,         // /api/wifi's "wifi"
   selected: null,     // an incident id
-  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true, places: true },
+  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true, explore: true, hiddenPeople: false, places: true },
   online: false,      // /ws/twin is open
+  spacePeople: [],    // "hello".hidden_people: the space's test people the simulated search looks for, [{x, y, name}]
+  recovery: null,     // /api/twin/recovery & WS "recovery" messages (simulated link-loss walk-back #11)
   odom: null,         // /api/pose's "robot": the real robot's own odometry (medbot --robot-odom), null without it. See odom.js
   placing: null,      // "The robot is here" under way: {at: null} until the first click, then {at: {x, y}}
   walk: null,         // /api/walk's "walk" (src/medbot/nav/walk.py), then /ws/walk's messages; null from a medbot without real walks

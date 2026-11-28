@@ -37,9 +37,11 @@ export function createPins({ pickFloor, placeLabels }) {
   let ghost = null;         // { el, at, type } while a chip is dragged over the floor
 
   const put = (at, x, y, z = 0) => at.position.set(x, z, -y);
+  // A find of the simulated search ("source": "sim") says so on the map, as in the list.
+  const shownName = (incident) => incident.name + (incident.source === "sim" ? " (simulated)" : "");
 
   function make(incident) {
-    const el = element(incident.type, incident.name);
+    const el = element(incident.type, shownName(incident));
     el.dataset.id = incident.id;
     el.style.pointerEvents = "auto"; // the layer around the pins lets the pointer through to the canvas; a pin takes it
     const pin = { el, at: new CSS2DObject(el), incident, held: null };
@@ -101,8 +103,8 @@ export function createPins({ pickFloor, placeLabels }) {
     const { el, incident } = pin;
     const dragging = el.classList.contains("is-dragging");
     el.className = classOf(incident.type) + (incident.id === state.selected ? " is-selected" : "") + (dragging ? " is-dragging" : "");
-    const span = el.lastElementChild;
-    if (span.textContent !== incident.name) span.textContent = incident.name;
+    const span = el.lastElementChild, label = shownName(incident);
+    if (span.textContent !== label) span.textContent = label;
     // CSS2DRenderer writes each pin's z-index itself, nearest on top. This puts the one in the hand over the selected one over the rest.
     pin.at.renderOrder = dragging ? 3 : incident.id === state.selected ? 2 : 0;
   }
