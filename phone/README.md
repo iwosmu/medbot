@@ -627,6 +627,14 @@ Not seen yet: the pose over a measured distance, the delay of the camera
 picture from lens to browser, a long run (heat, battery), anything on the
 robot.
 
+- **Send scan to laptop** (2026-11-28, on the robot's wifi): 552,462 points,
+  6.6 MB, 3.96 s from the press to "received", "Map made: 9.3 × 13.6 m" on
+  the screen at 4.27 s; the drive page showed the map 1.8 s later with no
+  reload, and the phone was placed by itself. Two sends before that, to the
+  laptop's new wifi address before the app was started with it, ended
+  with "no answer while connecting" after 4 s each: Start with the right
+  address first; Start clears the scan, so scan after Start.
+
 ## Known limits
 
 - **A new origin at every Start and reset**, unless a saved place is loaded.

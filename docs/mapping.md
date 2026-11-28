@@ -282,7 +282,16 @@ The wire, "medbot phone scan v1", is in phone/README.md.
 Timings, laptop only (`tests/room.py`'s generated room as the fake phone
 sends it, 362,364 points, 4.3 MB, over 127.0.0.1): received and checked in
 0.01 s, map made 0.17 s later, the page showed it 1.7 s after that (it asks
-every 2 s). With the real phone: see "Seen with the real phone" below.
+every 2 s).
+
+With the real phone (2026-11-28, iPhone 16 Pro Max on the robot's wifi, a
+45 s scan of a small area, saved place first): 552,462 points, 6.6 MB.
+From the press to "received" 3.96 s (about 13 Mbit/s), map made 0.31 s
+later, "Map made: 9.3 × 13.6 m" on the phone 4.27 s after the press, the
+drive page showed the new map 1.8 s after that, with no reload, and the
+phone's marker was "placed by itself from the saved place" at once. The
+clean model failed on that scan ("no wall found": the area had no wall
+the scan saw up to 2 m); the map was not affected.
 
 ## 5. The point cloud for the 3D panel
 
