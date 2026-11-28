@@ -82,9 +82,18 @@ space. The first time, put the robot on a stand with its legs free.
 | A / D | turn left / right |
 | Space | stop |
 
-Full stick is 0.3 m/s forward, 0.15 m/s sideways, 0.5 rad/s turning. The
-Speed slider sets 20 % to 100 % of that. Change full stick with `--vx`,
-`--vy`, `--yaw`. All options: `uv run medbot --help`.
+Full stick is 0.6 m/s forward, 0.3 m/s sideways, 1.0 rad/s turning. The
+Speed slider sets 10 % to 100 % of that, in steps of 10. It starts at 30 %:
+0.18 m/s forward. The page shows the speed it sends for the keys held, in
+m/s or rad/s; with no key held it shows forward.
+
+Above 50 % is not tried on the robot yet. Cerber has walked at up to
+0.30 m/s only, and that is now 50 %. The page says so when the slider is
+above 50 %. Try the higher speeds in an open space, a step at a time.
+
+Change full stick with `--vx`, `--vy`, `--yaw`. The watchdog on the robot
+clamps at the same three numbers unless you change its options, so a larger
+full stick does nothing through it. All options: `uv run medbot --help`.
 
 To take the robot back by hand, switch the vendor's app to manual mode.
 
