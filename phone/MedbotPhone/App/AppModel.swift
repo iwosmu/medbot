@@ -2,6 +2,7 @@ import ARKit
 import Network
 import Observation
 import SwiftUI
+import Synchronization
 
 @Observable
 final class AppModel {
@@ -88,6 +89,18 @@ final class AppModel {
   private var goneOn: (scan: UUID, ids: Set<UUID>)?
   /// The pose port in use, for the scan port (ScanWire.port).
   private var posePort: UInt16 = Wire.defaultPort
+  /// The cable link to the robot (docs/phone-robot-link.md): the app is its
+  /// server from the moment it opens, streaming or not.
+  private(set) var robotLink = PhoneLinkServer.Status()
+  /// The interview's state the robot reads. "none" until the app runs one.
+  let interviewNow = InterviewNow()
+  private var robotServer: PhoneLinkServer?
+  private var robotPoll: Task<Void, Never>?
+  /// Personal Hotspot serves someone on a cable: wrong when that cable is the robot's.
+  private(set) var hotspotOn = false
+  /// Since when the saved place is being looked for (systemUptime).
+  private var lookingForPlaceSince: TimeInterval?
+  static let placeHintS = 30.0
 
   struct ScanSend {
     enum Kind { case working, done, problem }
@@ -144,6 +157,7 @@ final class AppModel {
   func opened() {
     log("opened version=\(Self.appVersion) streamsWhenOpened=\(defaults.bool(forKey: Key.streamsWhenOpened)) phone=\(phoneAddress ?? "no-wifi")")
     reloadScans()
+    startRobotLink()
     guard defaults.bool(forKey: Key.streamsWhenOpened), !isStreaming else { return }
     if startByItself() { notice = "Started by itself: the app was streaming when it last closed." }
   }
@@ -177,7 +191,7 @@ final class AppModel {
       return false
     }
     guard !address.isEmpty || (findsLaptop && !sendsVideo) || found != nil else {
-      notice = findsLaptop ? "The camera picture needs the laptop's address." : "No laptop address to try. Plug the phone into the laptop with the cable and switch Personal Hotspot on, or type the laptop's address."
+      notice = findsLaptop ? "The camera picture needs the laptop's address." : "No laptop address to try. Type the laptop's address. Or plug the phone into the laptop (not the robot) and switch Personal Hotspot on."
       return false
     }
     guard let number = UInt16(port.trimmingCharacters(in: .whitespaces)), number > 0,
@@ -289,7 +303,7 @@ final class AppModel {
     video = streamer.video.status
     videoPerSecond = 0
     isStreaming = false
-    UIApplication.shared.isIdleTimerDisabled = false
+    UIApplication.shared.isIdleTimerDisabled = robotLink.connected  // on the robot's cable the screen must not lock
     snapshot = streamer.snapshot
     streamer.scan.setOn(false)
     scan = streamer.scan.status
@@ -830,6 +844,7 @@ final class AppModel {
 
   func scenePhaseChanged(to phase: ScenePhase) {
     log("scene \(phase)")
+    if phase == .active { startRobotLink() }
     // In the background iOS takes the camera away, so there is no pose.
     // Stop for real, in place of going quiet behind the person's back, and
     // start again when the app is back: on the robot nobody presses Start.
@@ -909,6 +924,7 @@ final class AppModel {
   private func refresh(everySecond: Bool) {
     let new = streamer.snapshot
     if new.session != snapshot.session { sessionBegan = ProcessInfo.processInfo.systemUptime }
+    lookingForPlaceSince = new.lookingForPlace ? (lookingForPlaceSince ?? ProcessInfo.processInfo.systemUptime) : nil
     snapshot = new
     scan = streamer.scan.status
     video = streamer.video.status
@@ -1071,6 +1087,7 @@ final class AppModel {
 
   var stateLine: (mood: Mood, words: String) {
     if !canTrack { return (.problem, "This phone has no ARKit world tracking. Use an iPhone with LiDAR (Pro).") }
+    if let warning = robotWarning { return (.problem, warning) }
     guard isStreaming else {
       if let notice { return (.problem, notice) }
       if findingSince != nil { return (.working, "Looking for the laptop on the cable and the network (medbot --announce)…") }
@@ -1087,6 +1104,9 @@ final class AppModel {
       return (.problem, laptopProblem)
     }
     if let advice = advice.first { return (.problem, advice) }
+    if snapshot.lookingForPlace, let since = lookingForPlaceSince, ProcessInfo.processInfo.systemUptime - since >= Self.placeHintS {
+      return (.problem, Self.placeNotFoundWords)
+    }
     switch next {
     case .lookingForPlace:
       return (.working, "Connected to the laptop \(connectedWords ?? ""). Finding the saved place: point the phone at the room where you saved it, slowly.")
@@ -1122,7 +1142,7 @@ final class AppModel {
     var words = "No answer from " + (others.isEmpty ? "" : others.joined(separator: ", ")) + (others.isEmpty || cable == 0 ? "" : " or ") + (cable > 0 ? "the cable (\(cable) addresses)" : "") + ". "
     words += cable > 0
       ? "Is medbot running on the laptop with --phone-pose \(port)?"
-      : "Plug the phone into the laptop, switch Personal Hotspot on, then Stop and Connect. Or put both on the same wifi."
+      : "Plug the phone into the laptop (not the robot), switch Personal Hotspot on, then Stop and Connect. Or put both on the same wifi."
     return words
   }
 
@@ -1301,5 +1321,91 @@ final class AppModel {
 
   private static var appVersion: String {
     Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+  }
+}
+
+// MARK: The cable link to the robot
+
+extension AppModel {
+  /// Not found in 30 s: what to do, with the way out.
+  static let placeNotFoundWords =
+    "The saved place is not found after 30 s. Carry the phone to where the place was saved and point it slowly at what it saw then. Still nothing: tap New place here… (the laptop then needs a new scan)."
+
+  /// The robot link's server and a twice-a-second look at it for the screen. Starts once; again after the background.
+  func startRobotLink() {
+    if robotServer == nil {
+      let streamer = streamer, interview = interviewNow
+      robotServer = PhoneLinkServer {
+        let now = ProcessInfo.processInfo.systemUptime
+        let seen = streamer.snapshot
+        let (ahead, age) = PhoneLinkWire.ahead(
+          from: seen.ahead, age: seen.aheadAt.map { now - $0 }, trackingNormal: seen.track == .normal)
+        let said = interview.read(now: now)
+        return PhoneLinkWire.State(
+          seq: 0, clock: now, interview: said.interview, reason: said.reason, since: said.since, ahead: ahead, person: nil, aheadAge: age)
+      }
+    }
+    robotServer?.start()
+    guard robotPoll == nil else { return }
+    robotPoll = Task { [weak self] in
+      var wasConnected = false
+      var tick = 0
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let self, let server = self.robotServer else { return }
+        let status = server.status
+        if status != self.robotLink { self.robotLink = status }
+        tick += 1
+        if tick % 2 == 0 { self.hotspotOn = !cableAddresses().isEmpty }
+        if status.connected != wasConnected {
+          wasConnected = status.connected
+          UIApplication.shared.isIdleTimerDisabled = self.isStreaming || status.connected
+          self.log("robot link \(status.connected ? "connected" : "closed") connections=\(status.connections) bad=\(status.bad) refused=\(status.refused)")
+        }
+      }
+    }
+  }
+
+  /// The robot link in a few words, for the screen; nil when nothing ever connected.
+  var robotWords: String? {
+    let link = robotLink
+    guard link.connections > 0 || link.problem != nil else { return nil }
+    if let problem = link.problem, !link.listening { return "Cable link: \(problem)" }
+    let now = ProcessInfo.processInfo.systemUptime
+    if link.robotHears(now: now), let answer = link.answer {
+      let state = answer.watchdogHears ? Self.robotStateWords[answer.state] ?? answer.state : "the robot's watchdog is silent"
+      return "Robot hears the phone: \(answer.heard)/s. \(state)"
+    }
+    return link.connected ? "Cable link open, no answer from the robot yet" : "Cable link: the robot is not connected"
+  }
+
+  static let robotStateWords: [String: String] = [
+    "drive": "The laptop drives it.", "back": "Link to the laptop lost: it walks back.", "wait": "It waits for the laptop.",
+    "probe": "It looks for the laptop's link.", "listen": "It stands and listens for the laptop.", "hold": "It stays: interview.",
+    "unknown": "Its state is not known.",
+  ]
+
+  /// What must be fixed for the robot link, or nil.
+  var robotWarning: String? {
+    guard robotLink.connected, hotspotOn else { return nil }
+    return "Personal Hotspot is on while the phone is plugged into the robot. Switch it off in Settings: the robot's computer would use the phone's mobile data and lose its own link."
+  }
+}
+
+/// The interview's state for the robot link: one clean value (docs/phone-robot-link.md, kind 1).
+/// Read on the link's queue, set on the main actor.
+nonisolated final class InterviewNow: Sendable {
+  private let value = Mutex((interview: PhoneLinkWire.Interview.none, reason: String?.none, at: ProcessInfo.processInfo.systemUptime))
+
+  func set(_ interview: PhoneLinkWire.Interview, reason: String? = nil) {
+    value.withLock { value in
+      guard value.interview != interview || value.reason != reason else { return }
+      value = (interview, interview == .ended ? reason : nil, ProcessInfo.processInfo.systemUptime)
+    }
+  }
+
+  /// The state, its reason, and seconds since it last changed.
+  func read(now: TimeInterval) -> (interview: PhoneLinkWire.Interview, reason: String?, since: Double) {
+    value.withLock { ($0.interview, $0.reason, max(0, now - $0.at)) }
   }
 }
