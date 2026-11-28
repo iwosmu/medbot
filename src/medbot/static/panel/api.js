@@ -80,7 +80,8 @@ function real() {
   }
 
   function connect() {
-    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/twin");
+    // wss when the page itself came over TLS, as in ../app.js.
+    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/twin`);
     ws.onopen = () => set("online", true);
     ws.onmessage = (e) => {
       let m;
