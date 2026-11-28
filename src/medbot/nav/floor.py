@@ -17,8 +17,6 @@ from pathlib import Path
 
 import numpy as np
 
-from ..app import FLOOR, IN_THE_WAY, load_map
-
 # Cerber standing: about 0.61 m long, 0.37 m wide.
 ROBOT_LENGTH_M, ROBOT_WIDTH_M = 0.61, 0.37
 # The circle around its corners. With this radius the robot may turn on the spot anywhere on a path.
@@ -52,6 +50,10 @@ class FloorMap:
 
     @classmethod
     def load(cls, yaml_file: str | Path) -> FloorMap:
+        # Imported here: app.py will import this package for the "click a point" routes.
+        # The loader belongs in its own module; then this goes to the top.
+        from ..app import FLOOR, IN_THE_WAY, load_map
+
         m = load_map(Path(yaml_file))
         if abs(m["origin"][2]) > 1e-9:
             raise ValueError(f"{yaml_file}: a turned map origin is not supported")

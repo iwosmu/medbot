@@ -123,7 +123,12 @@ class Driver:
         """Sticks from the tab that drives. All zero is a stop."""
         if who is not self.owner:
             return False
-        sticks = (_stick(vx), _stick(vy), _stick(yaw))
+        try:
+            sticks = (_stick(vx), _stick(vy), _stick(yaw))
+        except ValueError:
+            if self._cancel_auto("a command from the driving tab"):
+                self.stop()  # a broken command still takes over: the autopilot's speed must not stay in force
+            raise
         was_auto = self._cancel_auto("a command from the driving tab")
         if sticks == (0.0, 0.0, 0.0):
             if self.moving or was_auto:

@@ -116,6 +116,7 @@ class Follower:
         self._last = None  # the last good sample
         self._progress = 0.0  # how far along the path the robot has come
         self._progress_at = 0.0
+        self._turn_from: float | None = None  # the heading when a turn on the spot last counted as progress
         self._guess_from: float | None = None
         self._track_at: float | None = None
         self._t0 = 0.0
@@ -229,6 +230,12 @@ class Follower:
             return self._end(Outcome.BLOCKED, f"no progress along the path for {self.stall_s:.0f} s", stop=True)
 
         vx, vy, w = (v * slow for v in self._control(pose, along, to_goal))
+        if vx == 0.0 and vy == 0.0 and w != 0.0:
+            # Turning on the spot toward the path: the heading changing is the progress.
+            if self._turn_from is None or abs(wrap(pose.yaw - self._turn_from)) > 0.15:
+                self._turn_from, self._progress_at = pose.yaw, now
+        else:
+            self._turn_from = None
         self.sent = (vx, vy, w)
         full = self.driver.link.full_stick
         ok = self.driver.auto_command(self._token, vx / full.vx, vy / full.vy, w / full.yaw)

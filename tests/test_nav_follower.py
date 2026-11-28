@@ -51,6 +51,8 @@ async def rig(full_stick=FullStick(), source="reports", **robot_options):
     try:
         yield r
     finally:
+        await asyncio.sleep(0.05)
+        assert STAND_SIT not in simple_codes(r.runner.received)  # in every test: the follower never sends stand/sit
         await r.driver.close()
         r.runner.stop()
         r.reports.close()
@@ -86,6 +88,23 @@ async def test_it_walks_to_the_goal_stops_and_reports_arrived():
         assert STAND_SIT not in simple_codes(got)
         assert velocities(await settle(r)) == []  # and then silence
         assert 0.8 < result.believed_m < 1.2 and len(result.track) > 10
+
+
+async def test_a_goal_behind_the_robot_it_turns_first_and_that_is_not_a_stall():
+    async with rig() as r:
+        behind = [(START.x, START.y - 0.1 * k) for k in range(9)]  # straight behind: a half turn at 0.5 rad/s takes over 6 s
+        result = await asyncio.wait_for(r.follower(behind).run(), 30)
+        assert result.outcome is Outcome.ARRIVED and result.seconds > 6.0
+        await asyncio.sleep(0.2)
+        assert math.hypot(r.robot.true.x - START.x, r.robot.true.y - (START.y - 0.8)) < 0.2
+
+
+async def test_a_robot_that_does_not_turn_when_told_to_is_blocked():
+    async with rig() as r:
+        r.robot.cmd_timeout_s = -1.0  # it obeys nothing
+        behind = [(START.x, START.y - 0.1 * k) for k in range(9)]
+        result = await asyncio.wait_for(r.follower(behind, stall_s=1.0).run(), 5)
+        assert result.outcome is Outcome.BLOCKED and "no progress" in result.reason
 
 
 @pytest.mark.parametrize("full", [FullStick(0.6, 0.3, 1.0), FullStick(1.5, 1.0, 2.0), FullStick(0.3, 0.15, 0.5)])
