@@ -390,8 +390,6 @@ class Twin:
         """
         x, y = round(_number(x, "x"), 3), round(_number(y, "y"), 3)  # the millimetre the messages carry
         self._used = True
-        if not own and self.search is not None and self.search.active:
-            self.search.end("operator")
         if id is None:
             self._own_ids += 1
             id = self._own_ids
@@ -405,6 +403,8 @@ class Twin:
         if len(answer) == 2:
             self._check_walk()  # the walk under way goes on: with the tags of now
             return self._rejected("goto", id, x, y, *answer)
+        if not own and self.search is not None and self.search.active:
+            self.search.end("operator")
         route, goal, snapped = answer
         if self.follower is not None:
             self.outbox.append({"t": "stopped", "reason": "replaced"})

@@ -41,12 +41,13 @@ from . import params
 from .body import Pose, moved, wrap
 
 wd = load_watchdog()  # the twin's own module: its log is redirected below, the other simulations' is not
-_heard: list[str] = []
+_sink: list[str] | None = None
 
 
 def _hear(*parts) -> None:
-    """The watchdog's log: each line becomes the card's reason, not a line on the server's stderr."""
-    _heard.append(" ".join(str(p) for p in parts))
+    """The watchdog's log: routed to whichever Recovery instance is currently calling into wd."""
+    if _sink is not None:
+        _sink.append(" ".join(str(p) for p in parts))
 
 
 wd.log = _hear
@@ -97,8 +98,16 @@ class Recovery:
         self._shown = ("drive", 0)  # the state the log was told last
         self._steps = 0
         self.bumped = False
+        self._heard: list[str] = []
         self.dog = wd.Watchdog(None, CONTROLLER, clock=lambda: self.t, sock=self, walk_back=True)
-        _heard.clear()
+
+    def _call_dog(self, fn):
+        global _sink
+        prev, _sink = _sink, self._heard
+        try:
+            return fn()
+        finally:
+            _sink = prev
 
     # --- the watchdog's socket ------------------------------------------------------
 
@@ -169,8 +178,11 @@ class Recovery:
         if not self.enabled:
             return
         if self.linked():
-            for frame in wd.stop_frames():
-                self.dog.on_datagram(frame, LAPTOP)
+            def _send():
+                for frame in wd.stop_frames():
+                    self.dog.on_datagram(frame, LAPTOP)
+
+            self._call_dog(_send)
             self._said()
         elif self.dog.state != wd.DRIVE:
             self.reason = "Stop did not reach the robot: the link is down"
@@ -179,7 +191,7 @@ class Recovery:
     def resume(self) -> dict:
         """The person's answer "stay in teleop"."""
         self._must_answer()
-        self.dog.on_datagram(wd.RESUME, LAPTOP)
+        self._call_dog(lambda: self.dog.on_datagram(wd.RESUME, LAPTOP))
         return self._said(force=True)
 
     def probe(self, vx: float, vy: float, seconds: float = 3.0) -> dict:
@@ -193,7 +205,8 @@ class Recovery:
         if math.hypot(vx, vy) < 1e-6:
             raise ValueError("no direction")
         self._must_answer()
-        self.dog.on_datagram(wd.PROBE_CMD.pack(wd.PROBE_MAGIC, float(vx), float(vy), 0.0, float(seconds)), LAPTOP)
+        frame = wd.PROBE_CMD.pack(wd.PROBE_MAGIC, float(vx), float(vy), 0.0, float(seconds))
+        self._call_dog(lambda: self.dog.on_datagram(frame, LAPTOP))
         if self.dog.state != wd.PROBE:
             raise NotNow("the watchdog refused the look")
         return self._said(force=True)
@@ -217,16 +230,19 @@ class Recovery:
             v, w = twin.follower.command(twin.pose, dt)
         elif twin.spinning:  # the search turns on the spot: no faster than the follower turns, and not past the angle
             w = math.copysign(min(params.W_MAX_RADPS, abs(twin._spin) / dt), twin._spin)
-        if self._linked:
-            if dog.state == wd.DRIVE and (twin.follower is not None or w != 0.0 or dog.moving):
-                self._beat += 1
-                frames = wd.drive_frames(self._beat, v, 0.0, -w)  # the wire's yaw is to the right
-            else:
-                frames = [wd.PING]
-            for frame in frames:
-                dog.on_datagram(frame, LAPTOP)
-        self.t += dt
-        dog.tick()
+        def _tick_dog():
+            if self._linked:
+                if dog.state == wd.DRIVE and (twin.follower is not None or w != 0.0 or dog.moving):
+                    self._beat += 1
+                    frames = wd.drive_frames(self._beat, v, 0.0, -w)  # the wire's yaw is to the right
+                else:
+                    frames = [wd.PING]
+                for frame in frames:
+                    dog.on_datagram(frame, LAPTOP)
+            self.t += dt
+            dog.tick()
+
+        self._call_dog(_tick_dog)
         self._move(dt)
         if twin.follower is not None and twin.follower.done(twin.pose):
             twin.stop("arrived")
@@ -273,8 +289,8 @@ class Recovery:
     def _said(self, force: bool = False) -> dict:
         """The watchdog's news: its last log line as the reason, a log line on a new state, a "recovery" message for the tabs."""
         changed = force
-        news = [line.removeprefix("STOP: ") for line in _heard if not line.startswith(("client ", "new client "))]
-        _heard.clear()
+        news = [line.removeprefix("STOP: ") for line in self._heard if not line.startswith(("client ", "new client "))]
+        self._heard.clear()
         if news:
             self.reason = " · ".join(news)  # e.g. the stop, then what the record holds
             changed = True

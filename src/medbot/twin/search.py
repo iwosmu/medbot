@@ -270,7 +270,7 @@ class TwinSearch:
     def _go_on(self) -> None:
         """While paused: goes on once the watchdog drives again and the link is up, that is when the person answered."""
         rec = self.twin.recovery
-        if rec.holds_motion():
+        if rec.state in ("back", "listen", "wait", "probe"):
             self.walked_back = True
         if rec.holds_motion() or rec.refuses():
             return
@@ -296,7 +296,7 @@ class TwinSearch:
     # --- looking ---
 
     def _dbm(self) -> float:
-        return round(self.twin._dbm)
+        return -100 if self.twin.recovery.cut else round(self.twin._dbm)
 
     def _sees(self, px: float, py: float) -> tuple[float, float] | None:
         """(range to the near edge, bearing) when the camera has the place in view, in reach and in line of sight; else None."""
