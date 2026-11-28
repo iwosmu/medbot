@@ -8,6 +8,9 @@
 //   the error radius    the same ring round each incident that carries one ("radius", metres)
 //   the report point    where Cerber goes back to report: a ring and a dot in the access point's blue
 //
+// Explore the building has no viewpoints: its growing map and the hidden people are explore.js's layers.
+// These are WebGL meshes, so the card's simulated camera view (index.js, setEye) shows them too.
+//
 // Flat on the floor, as marks.js draws the path. Nothing here with the real robot.
 
 import { BufferAttribute, BufferGeometry, CircleGeometry, DoubleSide, Group, Mesh, MeshBasicMaterial, RingGeometry } from "three";
@@ -17,6 +20,7 @@ const LIFT_M = 0.025;          // over the floor's picture, under the path (util
 const RAYS = 48;               // the fan's rays: enough for a smooth edge, cheap each frame
 const STEP_FACTOR = 0.5;       // a ray steps half a cell at a time
 const LOOKING = new Set(["starting", "walking", "looking", "facing"]);
+const ONGOING = new Set([...LOOKING, "paused"]); // paused: the watchdog has the robot; the viewpoints keep their colours
 
 const flat = (geometry) => geometry.rotateX(-Math.PI / 2);
 const soft = (name, fallback, opacity) => new MeshBasicMaterial({ color: colourOf(name, fallback), transparent: true, opacity, depthWrite: false, side: DoubleSide });
@@ -70,7 +74,7 @@ export function createSearchMarks() {
     clear(points);
     if (!key) return;
     s.points.forEach(([x, y], i) => {
-      const done = i < s.next || !LOOKING.has(s.phase);
+      const done = i < s.next || !ONGOING.has(s.phase);
       const m = new Mesh(ring, done ? ink.done : i === s.next ? ink.next : ink.later);
       m.position.set(x, 0, -y);
       points.add(m);

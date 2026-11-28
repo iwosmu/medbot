@@ -48,7 +48,7 @@ def test_the_search_finds_the_person_reports_it_with_its_radius_and_goes_back_to
     # Within its radius of where the person is, and the radius is honest: not under half a body, not huge.
     assert math.dist((found["x"], found["y"]), PERSON) <= found["radius"] and 0.5 <= found["radius"] <= 1.5
     assert found["how"] == "depth"  # it turned to the person for the phone's depth reading
-    assert len(reports) == 1 and reports[0]["radius"] == pytest.approx(found["radius"], abs=0.01) and "simulated search" in reports[0]["note"]
+    assert len(reports) == 1 and reports[0]["radius"] == pytest.approx(found["radius"], abs=0.01) and "SIMULATION" in reports[0]["note"] and "simulated Cerber" in reports[0]["note"]
     assert s["reported"]["id"] == "c1" and s["find"]["seen"] >= 3
     # The access point is the start: the signal is good everywhere, so it goes back to where it started.
     assert s["report_to"]["why"] == "start"

@@ -124,13 +124,14 @@ async def run_with_follower(
         try:
             while result is None:
                 result = follower.step()
-                if follower.pose is not None:
+                if result is None and follower.pose is not None:
                     pose = follower.pose
                     if last_look_pose is None or pose.distance(last_look_pose) >= scan_every_m:
                         look(pose)
                         if mission.found and mission.return_when_found and mission.phase == Phase.EXPLORE:
                             found_early = True
                             follower.halt("a person was found", Outcome.ARRIVED)
+                            result = follower.result
                 if result is None:
                     await asyncio.sleep(follower.tick_s)
         finally:

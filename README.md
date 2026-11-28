@@ -135,7 +135,8 @@ is seen with a person at the pad.
   `uv run scripts/explore-compare.py` (or `--map <yaml> --start X,Y`), or against the
   stand-in robot over loopback UDP with `uv run python -m medbot.nav.explore_bench`.
   The planner ran on the laptop; simulated sensor (and stand-in robot in the bench), not
-  Cerber. See [docs/autonomy.md](docs/autonomy.md).
+  Cerber. In the panel it is the simulated search's second start, **Explore the building**
+  (below, "Run the simulation"). See [docs/autonomy.md](docs/autonomy.md).
 - **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
   person in video and assesses their state with Gemini, or with a local model when there
   is no internet. See [assess/README.md](assess/README.md).
@@ -249,6 +250,12 @@ runs in the first terminal with a simulated robot behind it. `--strip 1`
 makes the dead zone a strip 1 m wide, so "look for connection" can find the
 link on its far side.
 
+`--space spaces/space-v1` walks it in the space every simulation shares
+(docs/mapping.md section 8): the robot starts at the space's start, stops at
+the walls of its closed map, and the link is the twin's signal model from its
+access point, lost at -88 dBm as the twin's. In space-v1 that is never reached
+(the weakest place is about -77 dBm), so add `--lost-dbm -50` to see a walk back.
+
 Seen on 2026-11-28 in headless Chrome, with `--edge 0.5`: W held across the
 edge, the robot stopped 7 cm past it, walked back 15 cm and stood inside; the
 question appeared; W, still held, did nothing; "Stay in teleop" gave the pad
@@ -308,15 +315,35 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   at 0.3 m/s. 1× to 8× makes simulated time faster. A click where it cannot
   stand is moved to the nearest free place within 0.75 m, or refused; the
   line at the foot of the menu says which.
+- **The simulation cards** (issues #11, #30, #32), all marked "simulated".
+  *Link-loss walk-back* runs the robot's own watchdog,
+  `onboard/medbot_watchdog.py` (with its own numbers, as `--walk-back` starts
+  it), on the twin's clock (`src/medbot/twin/recovery.py`). The twin's
+  follower is medbot sending velocities. They reach the watchdog only while
+  the link is up: not cut on the card, and the twin's signal above -88 dBm.
+  What the watchdog passes to the controller moves the twin, so the stop,
+  the pause, the legs, the listens, the question and the look are the
+  watchdog's, not a copy. The watchdog cannot see walls; the twin's body
+  stops at them. The panel's Stop is medbot's stop: with the link cut it
+  does not reach the robot, so a walk back goes on, as on Cerber. The twin
+  walks exactly what it is asked, so its walk back ends about a fifth short
+  of where it began: the watchdog divides each backward command by the gain
+  measured on Cerber. With it on, a simulated search pauses when the link
+  goes, as the next bullet says. `uv run scripts/sim-live.py` starts all of
+  it on space-v1 next to a stand-in robot behind the real watchdog, for the
+  drive page ("Run the simulation", below).
 - **Tags.** Drag one from the menu onto the map and name it. A click on its
   pin opens it in the list: name, type, status, outcome, note. Drag the pin
   to move it. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
-- **Search this room.** Drag **Person (simulation)** onto the map, then press
-  **Search this room**. The twin walks its viewpoints, looks round, finds the
-  person, and reports from a place with a good simulated signal. The find is
-  an Injured person with a radius ring. Stop and Space end it
-  ([docs/search.md](docs/search.md)).
+- **The simulated search**, one card with two starts. **Search this room**
+  walks the viewpoints that see the floor of the map; **Explore the
+  building** starts from nothing known and walks to the edge of what its
+  simulated LiDAR has seen. Either looks round at each stop, sees the
+  space's hidden people and any **Person (simulation)** tag with one camera
+  model, and reports a find from a place with a good simulated signal as an
+  Injured person with a radius ring, named "(simulated)" in the list and
+  on the pin. Stop and Space end it ([docs/search.md](docs/search.md)).
 - **What is kept.** Incidents and the mission log are files under
   `--data-dir` (default `~/medbot-data/missions`): they are there after a
   reload and after a restart of medbot. The twin starts again with medbot:
@@ -334,6 +361,27 @@ a restart of medbot. What the packages are built against:
 [docs/panel/CONTRACTS.md](docs/panel/CONTRACTS.md). More pictures:
 [mid-walk](docs/panel/img/panel-walk.jpg), [a tag open for editing](docs/panel/img/panel-tags.jpg),
 [from the top](docs/panel/img/panel-top.jpg).
+
+### Run the simulation
+
+```bash
+uv run scripts/sim-live.py      # then http://127.0.0.1:8000/panel
+```
+
+One command starts medbot on `spaces/space-v1` (the closed map, the start, the access point and three
+hidden test people of its `space-v1.space.json`) next to a stand-in robot behind the real watchdog, for the
+drive page. On the panel, press **Explore the building** on the Search card: the simulated Cerber maps
+the space as it goes, turns once at each frontier, and when its simulated camera has seen a person three
+times it turns to them, walks to a place with a good simulated signal, and reports an Injured person
+marked "(simulated)"; **Search this room** does the same along the viewpoints of the map it already knows.
+Switch on **Hidden people** under Layers to see who it looks for, or drag a **Person (simulation)** tag
+anywhere. On the **Link-loss walk-back** card, tick **Walk back in legs** and press **Cut link** during a
+mission: the robot's own watchdog stops it and walks it back, the mission pauses, and after **Stay here**
+it goes back to report. Everything on this page is the simulation: the twin's walk, its battery, its signal,
+its LiDAR, its camera (made-up boxes with noise, an **ASSUMED** 90° field of view and 4 m reach), the
+people, the finds and their incidents. Only the watchdog is the real file that runs on Cerber, and it moves
+nothing but the twin. Checked by reading the code only: not run in a browser or a test since the two
+searches were merged (2026-11-28).
 
 ### Connections (a card on the panel, a list on the drive page)
 
@@ -393,6 +441,11 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
   grey with a camera on it and one line that says why ("No picture from the
   camera. Trying again…"). "Larger" makes the card wide, "Hide" folds it to a
   small button; the link goes on while it is folded.
+- **In the simulation** (the panel shows the twin, and the camera is the
+  stand-in's test picture on this laptop, or there is no video) the card
+  shows the **Simulated view**: the 3D space seen from the twin's place, at
+  about the camera's height (0.38 m) and width (70°), both guesses until the
+  lens and mount are measured. It says "Simulated view" on the picture.
 - **It is made of the panel's own parts:** the tokens, a section's head, the
   menu's switch, links and lamp, the battery's bar. Talk is as tall as Stop
   and light where Stop is dark; it is green while it is held.

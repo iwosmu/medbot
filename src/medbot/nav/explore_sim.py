@@ -31,6 +31,13 @@ class World:
         """Use an existing floor map (e.g. from scripts/scan-to-map.py) as the hidden world."""
         return cls(~floor.floor, floor.resolution, floor.origin, people)
 
+    @classmethod
+    def from_space(cls, space, people: list[Point] | tuple | None = None) -> World:
+        """Use a unified Space (medbot.space.Space) and its closed map + people as the hidden world."""
+        closed = space.closed()
+        pts = [(p.x, p.y) for p in space.people] if people is None else list(people)
+        return cls(closed.walls, closed.resolution, closed.origin, pts)
+
     def empty_grid(self, resolution: float | None = None) -> GrowingMap:
         """An empty GrowingMap covering this world's extent and origin."""
         res = self.resolution if resolution is None else resolution

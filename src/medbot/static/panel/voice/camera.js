@@ -7,11 +7,12 @@ import { gathered } from "./link.js";
 const RETRY_MS = 5000;
 
 // `frame` gets the <video>, and the class "is-playing" while there is a picture; `note` says why there is none.
-export function createCamera(frame, note) {
+// `allowed()` false: no viewer is opened (the card shows the simulated view instead); stop() closes the one there is.
+export function createCamera(frame, note, { allowed = () => true } = {}) {
   let pc = null, session = null, retryAt = 0;
 
   async function watch() {
-    if (pc || Date.now() < retryAt) return;
+    if (pc || Date.now() < retryAt || !allowed()) return;
     retryAt = Date.now() + RETRY_MS;
     const conn = new RTCPeerConnection();
     pc = conn;
@@ -35,6 +36,11 @@ export function createCamera(frame, note) {
       const r = await fetch("/voice/operator/watch", { method: "POST", headers: { "Content-Type": "application/sdp" }, body: conn.localDescription.sdp });
       // Whatever MediaMTX answers when the camera gives nothing (404, 400), the operator reads the same plain line.
       if (r.status !== 201) throw new Error(r.status === 503 ? "The video server is not running" : "No picture from the camera");
+      if (pc !== conn) { // stopped while MediaMTX answered: its session is let go at once
+        const late = r.headers.get("Location");
+        if (late) fetch(late, { method: "DELETE", keepalive: true }).catch(() => {});
+        return;
+      }
       session = r.headers.get("Location");
       await conn.setRemoteDescription({ type: "answer", sdp: await r.text() });
     } catch (e) {
@@ -55,4 +61,5 @@ export function createCamera(frame, note) {
   addEventListener("pagehide", () => stop(""));
   setInterval(watch, 1000);
   watch();
+  return { stop };
 }
