@@ -27,7 +27,7 @@ API = "http://127.0.0.1:9997"
 WHEP = f"http://127.0.0.1:8889/{PATH}/whep"
 
 # A session ID as MediaMTX gives them out. Checked before it goes into a URL.
-SESSION_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+SESSION_ID = re.compile(r"\A[A-Za-z0-9-]{1,64}\Z")  # \Z, not $: $ also matches before a final newline
 
 
 class Video:

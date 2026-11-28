@@ -20,6 +20,12 @@ def client(monkeypatch):
         yield c
 
 
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_a_session_id_with_a_newline_is_refused(client, method):
+    r = client.request(method, "/whep/abc%0A", headers=HOST)
+    assert r.status_code == 404  # before the fix "abc\n" passed the check and went on to MediaMTX
+
+
 def test_a_stop_goes_out_whatever_its_body(client):
     r = client.post("/api/stop", content=b"x" * 100_000, headers=HOST)
     assert r.status_code != 413
