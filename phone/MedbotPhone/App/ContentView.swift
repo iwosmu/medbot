@@ -336,7 +336,7 @@ private struct ScanTips: View {
   static let lines = [
     "Begin in the room where the place is saved; end there too, after a loop.",
     "Walk slowly, half your normal pace, and turn slowly.",
-    "Hold the phone at chest height, tilted a little down: floor and wall feet in view.",
+    "Hold the phone at chest height. At each wall, tilt it up once to the top of the wall, then back down to the floor.",
     "Go through each door slowly and straight; look back into the room from the door.",
     "Glass and mirrors fool the depth sensor: walk past them, do not scan into them.",
     "Lights on. Aim at walls with things on them, not at blank walls.",

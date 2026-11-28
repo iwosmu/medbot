@@ -51,7 +51,7 @@ The app shows this card before a scan starts (`ScanTips` in
 
 1. Begin in the room where the place is saved; end there too, after a loop.
 2. Walk slowly, half your normal pace, and turn slowly.
-3. Hold the phone at chest height, tilted a little down: floor and wall feet in view.
+3. Hold the phone at chest height. At each wall, tilt it up once to the top of the wall, then back down to the floor.
 4. Go through each door slowly and straight; look back into the room from the door.
 5. Glass and mirrors fool the depth sensor: walk past them, do not scan into them.
 6. Lights on. Aim at walls with things on them, not at blank walls.
@@ -62,9 +62,9 @@ Why 800 m²: the first real floor scan (2026-11-28) gave 1.69 M points for
 about 226 m² of floor in 2 minutes, so 6 M points is about 800 m². The
 app warns at 85 % and stops adding at 100 %.
 
-For a good clean 3D model, the walls must also be seen to 2 m or more: at
-each wall, tilt the phone up once to the top of the wall. Section 7, "How to
-scan so the model comes out well". (The card in the app does not say this yet.)
+Why tip 3 tilts up: the clean 3D model needs the walls seen to 2 m or more,
+or the walls come out low. Section 7, "How to scan so the model comes out
+well".
 
 
 **With another app**, as for the first scan:
