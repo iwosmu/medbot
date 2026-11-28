@@ -64,6 +64,7 @@
         </section>
       </div>
       <section class="tools" aria-label="Selected robot workspace">
+        <button type="button" id="quick-voice" class="plain" aria-keyshortcuts="Alt+V" title="Record a command (Option or Alt + V)">Speak a command</button>
         <div role="tablist" aria-label="Robot tools" id="tabs">
           <button
             type="button"
@@ -74,6 +75,7 @@
           >
             Control
           </button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="encounter" id="tab-encounter" tabindex="-1">Patient drill</button>
           <button
             type="button"
             role="tab"
@@ -182,14 +184,15 @@
               <p class="overline">Tavily</p>
               <h2>Public venue references</h2>
               <p>
-                Find published visitor maps, access information and recent notices for
-                <strong class="where">the selected site</strong>. Confirm current conditions on
-                site.
+                Official visitor maps, organizer calendars for today in Berlin and recent public notices for
+                <strong class="where">the selected site</strong>. Open the organizer’s listing to check the scheduled event date and location.
               </p>
             </div>
-            <button id="lookup" class="action">Search venue</button>
+            <button id="lookup" class="action">Refresh sources</button>
           </div>
           <p class="notice" id="research-status" role="status"></p>
+          <small id="research-time"></small>
+          <section id="venue-schedule" class="shared-handoff" aria-label="Dated organizer schedule" hidden></section>
           <ol id="sources" class="sources"></ol>
         </section>
         <section id="brief" class="panel" role="tabpanel" aria-labelledby="tab-brief" hidden>
@@ -230,45 +233,84 @@
             Approve for this mission
           </button>
         </section>
+        <section id="encounter" class="panel" role="tabpanel" aria-labelledby="tab-encounter" hidden>
+          <div class="section-head">
+            <div><p class="overline">Simulation</p><h2>Patient encounters</h2></div>
+            <button type="button" id="drill-unlock">Verify this robot</button>
+          </div>
+          <p id="drill-scope">Verify a simulated robot to see the people in its training scene.</p>
+          <div id="drill-work" hidden>
+            <div class="drill-grid">
+              <div class="form-stack">
+                <label for="drill-person">Person in this scene</label>
+                <select id="drill-person"></select>
+                <p id="drill-distance"></p>
+                <label class="check"><input type="checkbox" id="drill-audio" /><span>Speak the exercise questions and answers through Gradium.</span></label>
+                <label class="check"><input type="checkbox" id="drill-consent" /><span>Share the simulated camera recording and fictional dialogue with Gemini for this drill.</span></label>
+                <div class="voice-actions">
+                  <button type="button" class="action" id="drill-start">Approach and interview</button>
+                  <button type="button" id="drill-cancel" hidden>Cancel interview</button>
+                </div>
+              </div>
+              <figure class="drill-camera">
+                <canvas id="drill-camera" width="640" height="360" aria-label="Simulated robot camera aimed at the selected exercise participant"></canvas>
+                <figcaption id="drill-camera-label">Simulated robot camera</figcaption>
+              </figure>
+            </div>
+            <p class="notice" id="drill-status" role="status"></p>
+            <h3>Conversation</h3><div id="drill-turns"></div>
+            <h3>Medic review</h3><div id="drill-report" aria-live="polite"></div>
+            <div class="voice-actions">
+              <button type="button" id="drill-generate">Generate camera report</button>
+              <button type="button" id="drill-crew" hidden>Request an exercise crew</button>
+              <button type="button" id="drill-observe" hidden>Continue observation</button>
+            </div>
+            <section id="after-action" class="shared-handoff">
+              <h3>After-action review</h3>
+              <p>Finish this robot’s drill to have Gemini review the recorded mission and suggest improvements for the next run.</p>
+              <button type="button" id="drill-finish">Finish drill and generate review</button>
+              <div id="drill-after-result"></div>
+              <details id="drill-history" hidden><summary>Previous exercises</summary><div id="drill-history-list"></div></details>
+            </section>
+          </div>
+        </section>
         <section id="voice" class="panel" role="tabpanel" aria-labelledby="tab-voice" hidden>
-          <p class="overline">Gradium</p>
-          <h2>Voice rehearsal</h2>
+          <p class="overline">Gradium · Gemini</p>
+          <h2>Talk to the workspace</h2>
           <p>
-            Practice a nonemergency equipment or location read-back using this device’s microphone
-            and speaker.
+            Speak or type one request. Review movement and patient questions before applying them.
           </p>
           <button id="voice-access" type="button" class="plain">Verify robot access</button>
           <fieldset id="voice-inputs" class="form-stack" disabled>
             <legend class="sr-only">Exercise speech</legend>
             <label for="role">Exercise role</label
             ><select id="role">
+              <option>Medic</option>
               <option>Volunteer</option>
               <option>Patient actor</option>
-              <option>Medic</option>
             </select>
             <p id="role-help"></p>
             <label class="check"
               ><input type="checkbox" id="voice-consent" /><span
-                >I agree to send short practice audio and read-back text to Gradium. Everyone
-                speaking has agreed.</span
+                >Everyone speaking agrees to send this exercise audio and read-backs to Gradium, and command text to Gemini for interpretation.</span
               ></label
             >
-            <button type="button" id="capture" class="action" disabled>Record exercise turn</button>
-            <label for="readback">Read-back text</label
+            <button type="button" id="capture" class="action" disabled>Record command</button>
+            <label for="readback">Spoken or typed request</label
             ><textarea
               id="readback"
               rows="2"
               maxlength="350"
-              placeholder="Use the labeled west entrance."
+              placeholder="Move the robot to the right"
             ></textarea>
             <div class="voice-actions">
               <button type="button" id="speak" disabled>Play AI read-back</button
               ><button type="button" id="patient-prompt" hidden>Speak audio check prompt</button
-              ><button type="button" id="preview-intent">Preview exercise action</button>
+              ><button type="button" id="preview-intent">Interpret request</button>
             </div>
             <div id="candidate" hidden>
               <p id="candidate-description"></p>
-              <button type="button" id="apply-intent">Apply</button>
+              <button type="button" id="apply-intent">Confirm action</button>
             </div>
           </fieldset>
           <p class="notice" id="voice-status" role="status"></p>

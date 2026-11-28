@@ -623,3 +623,24 @@
 .fleet-app #approve-brief {
   margin-top: 0.6rem;
 }
+.fleet-app .drill-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: start;
+  gap: 1.4rem;
+}
+.fleet-app .drill-camera { margin: 1rem 0; }
+.fleet-app .drill-camera canvas, .fleet-app #drill-report video, .fleet-app #drill-report img {
+  width: 100%;
+  max-width: 640px;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #263835;
+  border-radius: .55rem;
+}
+.fleet-app .drill-camera figcaption, .fleet-app #drill-report small { color: var(--muted); font-size: .83rem; }
+.fleet-app #drill-turns p { margin: .4rem 0; }
+.fleet-app #drill-turns strong { display: inline-block; margin-right: .4rem; }
+.fleet-app #drill-report details, .fleet-app #drill-history { margin: .6rem 0; }
+.fleet-app #drill-work h3 { margin-top: 1.2rem; }
+@media (max-width: 700px) { .fleet-app .drill-grid { grid-template-columns: 1fr; gap: .25rem; } }

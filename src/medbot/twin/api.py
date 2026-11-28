@@ -142,7 +142,7 @@ class Hub:
     def goto(self, connection, x, y, ident) -> dict:
         return self.twin.goto(x, y, ident)
 
-    def hear(self, tab: Tab, raw: str | None, control: bool = True) -> None:
+    def hear(self, tab: Tab, raw: str | None, control: bool = True, refusal: str = "verify_robot") -> None:
         """One frame from a tab."""
         try:
             if raw is None or len(raw.encode()) >= MAX_FRAME_BYTES:
@@ -152,7 +152,7 @@ class Hub:
             if kind == "ping":  # it keeps proxies from closing the socket; nothing counts them
                 return
             if kind in {"goto", "stop", "teleport", "scale"} and not control:
-                self._send(tab, {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": "verify_robot", "nearest": None})
+                self._send(tab, {"t": "rejected", "id": msg.get("id") if type(msg.get("id")) is int else None, "reason": refusal, "nearest": None})
                 return
             if kind == "goto":
                 answer = self.goto(tab.ws, msg["x"], msg["y"], path_id(msg.get("id")))

@@ -16,7 +16,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from medbot.fleet_auth import COOKIE
+from medbot.fleet_auth import COOKIE, GRANT_SECONDS, SESSION_SECONDS
 from medbot.fleet_sites import SimulatedLink
 
 PREVIEW = Path(__file__).resolve().parents[1] / "scripts/preview_fleet.py"
@@ -48,6 +48,8 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
     # The real launcher owns its process environment. Restore the runner's environment here.
     with patch.dict(os.environ, sentinel):
         app = preview["preview_app"](tmp_path, password, 18057)
+        now = [0]
+        app.state.fleet.auth._clock = lambda: now[0]
         assert sentinel.keys().isdisjoint(os.environ)
         assert isinstance(app.state.driver.link, SimulatedLink)
         with TestClient(app, base_url="http://127.0.0.1:18057") as client:
@@ -68,8 +70,17 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
                 assert client.post(target + "/challenge").is_success
                 assert client.post(target + "/verify", json=next_code()).is_success
                 assert client.get("/api/auth/status").json()["robot_id"] == robot
+            now[0] += GRANT_SECONDS + 1
+            assert set(
+                client.get("/api/auth/status").json()["remembered_robot_ids"]
+            ) == {"cerber", "cerber-02"}
+            assert client.post("/api/auth/robots/cerber-02/disconnect").is_success
+            assert client.get("/api/auth/status").json()["robot_ids"] == ["cerber"]
             assert client.get("/console").status_code == 200
             assert client.post("/api/fleet/cerber/research").status_code == 503
+            now[0] = SESSION_SECONDS
+            assert client.get("/api/auth/status").json()["robot_ids"] == []
+            assert client.get("/api/fleet").status_code == 401
             assert client.post("/api/auth/logout").is_success
             assert not client.cookies.get("medbot_preview_session")
 

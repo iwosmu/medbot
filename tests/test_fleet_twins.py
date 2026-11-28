@@ -70,7 +70,11 @@ def test_each_grant_uses_only_its_own_site_simulator(tmp_path):
         east_state = client.get(east + "/state").json()
         assert east_state["path"] is None and east_state["odometer_m"] == 0
         assert east_state["pose"]["x"] > 40 and east_state["pose"]["y"] > 30
-        assert client.get(primary + "/walkable").status_code == 403
+        assert client.get(primary + "/walkable").status_code == 200
+        assert set(client.get("/api/auth/status").json()["robot_ids"]) == {"cerber", "cerber-02"}
+        assert client.post("/api/auth/robots/cerber/disconnect").is_success
+        assert client.get(primary + "/state").status_code == 403
+        assert client.get(east + "/state").status_code == 200
         account.connect(client, "cerber")
         stopped = client.get(primary + "/state").json()
         assert stopped["mode"] == "idle" and stopped["path"] is None

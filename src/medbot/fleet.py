@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import json
+import sqlite3
 import time
 from functools import partial
 from pathlib import Path
@@ -25,6 +26,7 @@ from .fleet_media import mount_clips
 from .fleet_native import NativeTelemetry
 from .fleet_pose import POSE_PATH, mount_station_pose
 from .fleet_sites import SITES, SimulatedLink
+from .fleet_voice import mount_voice
 
 STATIC = Path(__file__).parent / "static"
 PRIMARY = "cerber"
@@ -226,8 +228,12 @@ class Fleet:
             self.emit(robot_id, "driver_disconnected")
 
     def mount(self, app: FastAPI):
-        self.auth.mount(app, self.trusted, SITES.__contains__)
+        self.auth.mount(
+            app, self.trusted, SITES.__contains__,
+            simulated=lambda robot_id: isinstance(self.drivers[robot_id].link, SimulatedLink),
+        )
         mount_clips(app, self)
+        mount_voice(app, self)
         self.handoffs = mount_handoffs(app, self)
         self.station_pose = mount_station_pose(app, self)
 
@@ -388,6 +394,13 @@ class Fleet:
                 result = await partners.search_venue(
                     site.location, public_pin=(site.latitude, site.longitude)
                 )
+                self.require_app(request)
+                try:
+                    await self.recorder.save_venue_research(
+                        self.missions[robot_id], robot_id, partners.venue_review_evidence(result)
+                    )
+                except (OSError, sqlite3.Error):
+                    raise HTTPException(503, "Could not save the venue lookup. Try again.") from None
                 self.research[robot_id] = result
                 self.emit(
                     robot_id,

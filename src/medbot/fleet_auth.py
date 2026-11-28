@@ -98,6 +98,8 @@ class Session:
     authenticated: bool = False
     pending: Challenge | None = None
     grant: Grant | None = None
+    simulated_grants: dict[str, Grant] = field(default_factory=dict)
+    last_verified: str | None = None
 
 
 class VonageVerify:
@@ -232,7 +234,9 @@ class FleetAuth:
 
     def _grant(self, conn: HTTPConnection, robot_id: str) -> Grant | None:
         session = self._session(conn)
-        grant = session.grant if session and session.authenticated else None
+        if not session or not session.authenticated:
+            return None
+        grant = session.simulated_grants.get(robot_id) or session.grant
         if grant and grant.robot_id == robot_id and grant.expires_at > self._clock():
             return grant
         return None
@@ -260,7 +264,10 @@ class FleetAuth:
         if self.drive_valid(conn, robot_id, ticket):
             session = self._session(conn)
             assert session
-            session.grant = None
+            if robot_id in session.simulated_grants:
+                session.simulated_grants[robot_id].drive_ticket = None
+            else:
+                session.grant = None
 
     def _save_session(
         self, request: Request, response: Response, session: Session
@@ -338,7 +345,12 @@ class FleetAuth:
                 session.pending = None
 
     def mount(
-        self, app: FastAPI, trusted: Callable, robot_exists: Callable[[str], bool]
+        self,
+        app: FastAPI,
+        trusted: Callable,
+        robot_exists: Callable[[str], bool],
+        *,
+        simulated: Callable[[str], bool] = lambda _: False,
     ) -> None:
         async def protect(request: Request, response: Response) -> None:
             if not trusted(request.headers):
@@ -362,6 +374,10 @@ class FleetAuth:
             session = self._session(request)
             active = bool(session and session.authenticated)
             grant = session.grant if active else None
+            retained = list(session.simulated_grants) if active else []
+            ids = retained.copy()
+            if grant and grant.expires_at > self._clock():
+                ids.append(grant.robot_id)
             pending = session.pending if session else None
             return {
                 "configured": self.configured,
@@ -375,9 +391,11 @@ class FleetAuth:
                 if pending and pending.expires_at > self._clock()
                 else None,
                 "username": self.username if active else None,
-                "robot_id": grant.robot_id
-                if grant and grant.expires_at > self._clock()
-                else None,
+                "robot_id": session.last_verified
+                if active and session.last_verified in ids
+                else next(iter(reversed(ids)), None),
+                "robot_ids": ids,
+                "remembered_robot_ids": retained,
             }
 
         @router.post("/login")
@@ -428,12 +446,17 @@ class FleetAuth:
             if not robot_exists(robot_id):
                 raise HTTPException(404, "Unknown robot.")
             await self._check(request, session, robot_id, data.code)
-            session.grant = Grant(robot_id, self._clock() + GRANT_SECONDS)
+            if simulated(robot_id):
+                session.simulated_grants[robot_id] = Grant(robot_id, session.expires_at)
+            else:
+                session.grant = Grant(robot_id, self._clock() + GRANT_SECONDS)
+            session.last_verified = robot_id
             return {"status": "connected", "robot_id": robot_id}
 
         @router.post("/robots/{robot_id}/disconnect")
         async def disconnect(robot_id: str, request: Request):
             session = require_session(request, full=True)
+            session.simulated_grants.pop(robot_id, None)
             if session.grant and session.grant.robot_id == robot_id:
                 session.grant = None
             if session.pending and session.pending.target == robot_id:

@@ -89,3 +89,51 @@ test("only complete allowlisted volunteer turns propose simulated motion", () =>
   assert.equal(confirmVoiceAction(proposeVoiceAction(actor), actor).type, "reply");
   assert.equal(proposeVoiceAction({ ...actor, consented: false }), null);
 });
+
+test("spoken aliases select a single bounded proposal and respect the active robot grant", () => {
+  const current = { ...rehearsal, mapControl: true, role: "Medic", connection: {} };
+  for (const words of [
+    "right",
+    "move robot to the right",
+    "Please move the robot to the right!",
+    "Can you take a small step right?",
+  ]) {
+    const turn = { ...current, words };
+    const proposal = proposeVoiceAction(turn);
+    assert.deepEqual(confirmVoiceAction(proposal, turn).vector, [0, -0.25], words);
+  }
+  const sites = [
+    { robot_id: "cerber", name: "Cerber 01", location: "Tempelhofer Feld" },
+    { robot_id: "cerber-02", name: "Cerber 02", location: "Lustgarten" },
+  ];
+  const locked = { ...current, granted: false, sites };
+  assert.equal(
+    proposeVoiceAction({ ...locked, words: "Could you switch to Cerber two?" }).target,
+    "cerber-02",
+  );
+  assert.equal(
+    proposeVoiceAction({ ...locked, words: "Please show me mission activity" }).tab,
+    "events",
+  );
+  assert.equal(proposeVoiceAction({ ...locked, words: "Move robot to the right" }), null);
+  assert.equal(
+    proposeVoiceAction({ ...locked, words: "look at today's review" }, "review").type,
+    "review",
+  );
+  assert.equal(proposeVoiceAction({ ...current, words: "Ask if they need help" }).topic, "help");
+  assert.equal(
+    proposeVoiceAction({ ...current, words: "Go to the nearest person" }).type,
+    "approach",
+  );
+  assert.equal(
+    proposeVoiceAction({ ...current, words: "Slide a touch toward starboard" }, "motion:right")
+      .type,
+    "motion",
+  );
+  for (const words of ["do not move right", "right then left", "stop and go forward"])
+    assert.equal(proposeVoiceAction({ ...current, words }, "motion:right"), null);
+  assert.equal(
+    proposeVoiceAction({ ...current, words: "open admin settings" }, "unknown:action"),
+    null,
+  );
+});

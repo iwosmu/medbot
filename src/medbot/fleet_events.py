@@ -38,6 +38,12 @@ KINDS = frozenset(
         "reference_returned",
         "handoff_ready",
         "handoff_reviewed",
+        "camera_drill_captured",
+        "drill_encounter_reported",
+        "drill_crew_requested",
+        "drill_observation_continued",
+        "drill_finished",
+        "drill_debrief_ready",
         "camera_clip_saved",
         "camera_stream_sample",
         "camera_idle",
@@ -66,6 +72,7 @@ KINDS = frozenset(
         "simulated_goal_rejected",
         "simulated_stopped",
         "simulated_arrived",
+        "exercise_dialogue",
         "drive_rejected",
         "driver_connected",
         "driver_disconnected",
@@ -98,6 +105,10 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS by_mission ON events(mission_id, captured_at, row_num);
 CREATE INDEX IF NOT EXISTS pending ON events(row_num) WHERE exported = 0;
+CREATE TABLE IF NOT EXISTS mission_venue_research (
+    mission_id TEXT NOT NULL, robot_id TEXT NOT NULL, evidence TEXT NOT NULL,
+    PRIMARY KEY(mission_id, robot_id)
+);
 CREATE INDEX IF NOT EXISTS by_robot_mission ON events(json_extract(body, '$.robot_id'), mission_id);
 """
 
@@ -435,6 +446,86 @@ class FleetRecorder:
             except TimeoutError:
                 pass
         return await asyncio.to_thread(self._milestones, mission_id)
+
+    async def save_venue_research(self, mission, robot, evidence):
+        """The latest successful public lookup belongs to this mission and this robot."""
+        if not self._initialized:
+            raise OSError("Local venue research storage unavailable")
+
+        def write():
+            with self._open() as db:
+                db.execute(
+                    "INSERT INTO mission_venue_research VALUES(?,?,?) "
+                    "ON CONFLICT(mission_id,robot_id) DO UPDATE SET evidence=excluded.evidence",
+                    (mission, robot, json.dumps(evidence)),
+                )
+
+        await asyncio.to_thread(write)
+
+    @staticmethod
+    def venue_research_at_finish(db, mission, robot):
+        # Read from the same transaction which freezes the mission evidence.
+        row = db.execute(
+            "SELECT evidence FROM mission_venue_research WHERE mission_id=? AND robot_id=?",
+            (mission, robot),
+        ).fetchone()
+        return json.loads(row[0]) if row else {"R0": {"status": "no_saved_lookup"}}
+
+    def _drill_counts(self, mission_id, robot_id):
+        with self._open() as conn:
+            rows = conn.execute(
+                """SELECT json_extract(body, '$.kind'), COUNT(*), MIN(captured_at), MAX(captured_at),
+                   SUM(exported) FROM events WHERE mission_id=? AND json_extract(body, '$.robot_id')=?
+                   GROUP BY json_extract(body, '$.kind') ORDER BY 1""",
+                (mission_id, robot_id),
+            ).fetchall()
+        return {
+            "database": "local SQLite",
+            "captured_times": "UTC",
+            "counts": {kind: n for kind, n, *_ in rows},
+            "first_seen": {kind: first for kind, _, first, _, _ in rows},
+            "last_seen": {kind: last for kind, _, _, last, _ in rows},
+            "exported_rows": sum(sent for *_, sent in rows),
+        }
+
+    async def drill_metrics(self, mission_id, robot_id):
+        """A time-bounded, persisted per-kind snapshot with optional independent ClickHouse counts."""
+        if not self._initialized or not self._live:
+            raise OSError("Mission storage unavailable")
+        # Freeze requires committed events. Never present a partial local flush as complete.
+        await asyncio.wait_for(self._queue.join(), timeout=3)
+        ledger = await asyncio.to_thread(self._drill_counts, mission_id, robot_id)
+        if not self._http:
+            return ledger, {"database": "ClickHouse", "status": "not configured"}
+        try:
+            async with asyncio.timeout(1.5):
+                res = await self._http.post(
+                    self._url,
+                    params={
+                        "database": self._database,
+                        "param_mission": mission_id,
+                        "param_robot": robot_id,
+                        "wait_end_of_query": 1,
+                    },
+                    content=(
+                        f"SELECT kind, count() AS n FROM {TABLE} FINAL WHERE "
+                        "mission_id={mission:String} AND robot_id={robot:String} GROUP BY kind FORMAT JSON"
+                    ).encode(),
+                )
+                res.raise_for_status()
+                rows = res.json()["data"]
+                if not isinstance(rows, list) or len(rows) > 256:
+                    raise ValueError()
+                counts = {
+                    row["kind"]: int(row["n"]) for row in rows if _label(row["kind"])
+                }
+                return ledger, {
+                    "database": "ClickHouse",
+                    "status": "queried",
+                    "counts": counts,
+                }
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+            return ledger, {"database": "ClickHouse", "status": "query unavailable"}
 
     def _local_trials(self, robot_id, limit, archived_ids=()):
         # Also look up any archived candidates outside the local top N. A late remote

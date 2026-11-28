@@ -1,10 +1,12 @@
 import {
   startRecording,
+  ambiguousCommand,
   proposeVoiceAction,
   confirmVoiceAction,
   patientIntro,
 } from "./fleet-voice.js";
 import { on } from "./panel/state.js";
+import { mountPatientDrill } from "./fleet-drill.js";
 
 const $ = (id) => document.getElementById(id);
 const sites = new Map();
@@ -27,6 +29,9 @@ let recorder,
   voiceBusy = false,
   player,
   soundUrl,
+  finishPlayback,
+  encounterSpeechVersion,
+  interpretation = 0,
   proposal;
 let draftId = null,
   approvedStamp,
@@ -71,7 +76,18 @@ const post = (path, data, signal) =>
           body: JSON.stringify(data),
         }),
   });
+const drill = mountPatientDrill({ read, post, openAccess() {
+  selectTab("control");
+  (pending ? $("otp") : $("challenge")).focus();
+} });
+on("exercise-person", (personId) => {
+  if (!granted || !site?.map_control) return;
+  selectTab("encounter");
+  drill.selectPerson(personId);
+});
+on("simulation-goal-rejected", ({robotId, reason}) => drill.rejected(robotId, reason));
 function selectTab(id) {
+  drill.setVisible(id === "encounter");
   for (const b of $("tabs").querySelectorAll("button")) {
     const selected = b.getAttribute("aria-controls") === id;
     b.setAttribute("aria-selected", String(selected));
@@ -81,8 +97,9 @@ function selectTab(id) {
   if (moving) halt();
   if (id !== "voice") clearProposal();
   if (id === "events" && site) void loadTrials();
+  if (id === "venue" && site) void loadVenue(false);
   if (id === "brief" && site) void refresh();
-  if (id !== "voice" && (recorder || player || voiceBusy)) clearVoice();
+  if (id !== "voice" && (recorder || player || voiceBusy)) clearVoice(true);
 }
 for (const tab of $("tabs").querySelectorAll("button")) {
   tab.onclick = () => selectTab(tab.getAttribute("aria-controls"));
@@ -118,9 +135,10 @@ function paintAccess() {
   $("sim-connect").hidden = !site?.simulated || site?.map_control || socketReady;
   $("map-stop").hidden = !site?.map_control;
   $("scene").setWalking(granted && !switching && site?.map_control ? site.robot_id : null);
+  drill.setSite(granted && !switching && site?.map_control ? site.robot_id : null);
   $("sim-connect").disabled = Boolean(socket) || busy;
   $("sim-panel").hidden = !(site?.simulated && socketReady && granted);
-  $("voice-inputs").disabled = !granted || busy;
+  $("voice-inputs").disabled = busy;
   $("voice-access").hidden = granted;
   $("control-intro").textContent = granted
     ? site?.simulated
@@ -154,7 +172,40 @@ function renderSites() {
 function renderSources(data) {
   research = data || null;
   $("sources").replaceChildren();
+  const retrieved = Date.parse(data?.retrieved_at);
+  const details = [];
+  if (data?.calendar_date) details.push("Berlin calendar date " + data.calendar_date);
+  if (Number.isFinite(retrieved)) {
+    details.push("Retrieved " + new Date(retrieved).toLocaleString(undefined, {
+      timeZone: "Europe/Berlin", timeZoneName: "short",
+    }));
+  }
+  if (data?.unavailable_categories?.length)
+    details.push("Search unavailable for " + data.unavailable_categories.join(", "));
+  $("research-time").textContent = details.join(" · ");
+  const section = $("venue-schedule");
+  section.replaceChildren();
+  const schedule = data?.schedule;
+  section.hidden = !schedule;
+  if (schedule) {
+    section.append(element("h3", "Organizer schedule for " + schedule.date));
+    section.append(element("p", schedule.scope));
+    if (schedule.status === "matched") {
+      for (const excerpt of schedule.excerpts) section.append(element("p", excerpt));
+      section.append(element("small", "Scheduled by the organizer. On-site conditions need confirmation."));
+    } else {
+      section.append(element("p", schedule.status === "no_match"
+        ? "No listing with this date was identified on the checked calendar."
+        : "The calendar could not be read. Open the organizer’s page to check."));
+    }
+    if (schedule.url?.startsWith("https://")) {
+      const link = element("a", [schedule.source_id, "Open organizer calendar"].filter(Boolean).join(" · "));
+      Object.assign(link, { href: schedule.url, target: "_blank", rel: "noopener noreferrer" });
+      section.append(link);
+    }
+  }
   for (const s of data?.sources ?? []) {
+    if (s.category === "schedule" && schedule?.source_id === s.id) continue;
     let url;
     try {
       url = new URL(s.url);
@@ -169,7 +220,7 @@ function renderSources(data) {
     const li = element("li", "");
     li.append(
       link,
-      element("small", [s.id, s.kind, url.hostname, s.published_at].filter(Boolean).join(" · ")),
+      element("small", [s.id, s.kind, url.hostname, s.published_at && "Page published " + s.published_at].filter(Boolean).join(" · ")),
       element("p", s.snippet),
     );
     $("sources").append(li);
@@ -300,6 +351,8 @@ function closeSim() {
   if (old) old.close();
 }
 function stopPlayback() {
+  const finish = finishPlayback;
+  finishPlayback = null;
   if (player) {
     player.onended = null;
     player.pause();
@@ -309,8 +362,9 @@ function stopPlayback() {
     URL.revokeObjectURL(soundUrl);
     soundUrl = null;
   }
+  finish?.();
 }
-function clearVoice() {
+function clearVoice(keepConsent = false) {
   voiceVersion++;
   voiceBusy = false;
   clearProposal();
@@ -319,16 +373,16 @@ function clearVoice() {
     recorder = null;
   }
   stopPlayback();
-  $("capture").textContent = "Record exercise turn";
-  $("voice-consent").checked = false;
+  $("capture").textContent = "Record command";
+  if (!keepConsent) $("voice-consent").checked = false;
   $("readback").value = "";
   notice("voice-status");
   updateVoice();
 }
 function updateVoice() {
-  const enabled = granted && $("voice-consent").checked;
+  const enabled = (granted || $("role").value === "Medic") && $("voice-consent").checked;
   $("capture").disabled = !enabled || (voiceBusy && !recorder);
-  $("speak").disabled = !enabled || voiceBusy || !$("readback").value.trim();
+  $("speak").disabled = !granted || !enabled || voiceBusy || !$("readback").value.trim();
   $("preview-intent").disabled = !enabled || voiceBusy || !$("readback").value.trim();
   $("patient-prompt").disabled = !enabled || voiceBusy;
   $("patient-prompt").hidden = $("role").value !== "Patient actor";
@@ -353,12 +407,14 @@ async function selectSite(next, initialAuth) {
   clearTimeout(refreshTimer);
   controller.abort();
   controller = new AbortController();
-  const previous = site;
   revokeUI();
   setBusyNav();
   try {
-    const previousId = previous?.robot_id || initialAuth?.robot_id || initialAuth?.pending_robot_id;
-    if (previousId && previousId !== next.robot_id) await post(authPath(previousId, "disconnect"));
+    const auth = initialAuth || await read("/api/auth/status");
+    const retained = new Set(auth.remembered_robot_ids || []);
+    for (const id of new Set([...(auth.robot_ids || []), auth.pending_robot_id])) {
+      if (id && id !== next.robot_id && !retained.has(id)) await post(authPath(id, "disconnect"));
+    }
     site = next;
     renderSites();
     selectTab("control");
@@ -395,10 +451,11 @@ async function selectSite(next, initialAuth) {
     renderSources(null);
     notice("research-status");
     notice("brief-status");
-    if (initialAuth) {
-      granted = initialAuth.robot_id === site.robot_id;
-      pending = initialAuth.pending_robot_id === site.robot_id;
-    }
+    granted = (auth.robot_ids || []).includes(site.robot_id);
+    pending = auth.pending_robot_id === site.robot_id;
+    const here = new URL(location.href);
+    here.searchParams.set("site", site.robot_id);
+    history.replaceState(null, "", here);
   } catch (e) {
     notice("global-status", "Could not release the previous robot. " + e.message, true);
   } finally {
@@ -484,7 +541,7 @@ async function accessAction(action, data) {
     // A failed code may exhaust the challenge. Reconcile against this session.
     try {
       const state = await read("/api/auth/status");
-      granted = state.robot_id === id;
+      granted = (state.robot_ids || []).includes(id);
       pending = state.pending_robot_id === id;
     } catch {
       revokeUI();
@@ -628,22 +685,39 @@ document.addEventListener("visibilitychange", () => {
     clearVoice();
   }
 });
-$("lookup").onclick = async () => {
-  if (!site || switching) return;
+const freshVenue = (data) => {
+  const age = Date.now() - Date.parse(data?.retrieved_at);
+  return age >= 0 && age < 15 * 60 * 1000;
+};
+async function loadVenue(force) {
+  if (!site || switching || $("lookup").disabled || (!force && freshVenue(research))) return;
   const token = epoch;
   $("lookup").disabled = true;
-  notice("research-status", "Looking up public venue references…");
+  notice("research-status", "Checking official maps, organizer calendars and recent notices…");
   try {
+    // Another tab may have completed a lookup while this page was closed.
+    if (!force && !research) {
+      const overview = await read(endpoint(site.robot_id, "overview"), {signal:controller.signal});
+      if (!valid(token)) return;
+      if (freshVenue(overview.research)) {
+        renderSources(overview.research);
+        notice("research-status");
+        return;
+      }
+    }
     const result = await post(endpoint(site.robot_id, "research"), undefined, controller.signal);
     if (!valid(token)) return;
     renderSources(result);
-    notice("research-status", result.sources.length + " public references returned.");
+    notice("research-status", result.sources.length
+      ? result.sources.length + " public references returned."
+      : "No matching public references were found.");
   } catch (e) {
     if (valid(token)) notice("research-status", e.message, true);
   } finally {
     if (valid(token)) $("lookup").disabled = false;
   }
-};
+}
+$("lookup").onclick = () => void loadVenue(true);
 const base64File = (file) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -782,17 +856,18 @@ $("approve-brief").onclick = async () => {
 };
 const roleHints = {
   Volunteer:
-    "Try “forward”, “back”, “left”, “right” or “stop”. Movement requires connected simulator controls and an explicit confirmation.",
-  "Patient actor": "Practice an audio check. Listen to the prompt, then reply “yes” or “repeat”.",
+    "Try “move the robot to the right”, “approach the nearest person” or “ask if they need help”. Verify a simulated robot first.",
+  "Patient actor": "Listen to the exercise audio prompt, then reply “yes” or “repeat”.",
   Medic:
-    "Say “show activity”, “open venue research” or “open handoff brief” to propose opening a panel.",
+    "Try “show me mission activity”, “switch to Cerber two” or “how are you feeling?”. Verify a simulated robot for movement and patient questions.",
 };
 const voiceExamples = {
-  Volunteer: "Forward",
+  Volunteer: "Move the robot to the right",
   "Patient actor": "I can hear you.",
-  Medic: "Show activity",
+  Medic: "Open the handoff brief",
 };
 function clearProposal() {
+  interpretation++;
   proposal = null;
   $("candidate").hidden = true;
 }
@@ -807,44 +882,153 @@ function drillContext() {
     role: $("role").value,
     words: $("readback").value,
     id: site?.robot_id,
+    sites: [...sites.values()],
     simulated: site?.simulated,
     driveReady: Boolean(connection),
     mapControl: Boolean(site?.map_control),
     connection,
   };
 }
-function previewIntent() {
+async function previewIntent(navigate = false) {
   clearProposal();
   const context = drillContext();
-  proposal = proposeVoiceAction(context);
-  if (!proposal) {
-    notice("voice-status", "No available exercise action. " + roleHints[context.role]);
+  if (!site || !context.consented || switching || !context.words.trim()) return;
+  const version = interpretation;
+  let proposed = proposeVoiceAction(context);
+  if (!proposed && context.role !== "Patient actor" && !ambiguousCommand(context.words)) {
+    notice("voice-status", "Gemini is interpreting your request…");
+    try {
+      const answer = await post(
+        endpoint(context.id, "voice/intent"),
+        {
+          role: context.role,
+          text: context.words,
+          drill_consent: true,
+        },
+        controller.signal,
+      );
+      if (version !== interpretation || !valid(context.epoch)) return;
+      proposed = proposeVoiceAction(context, answer.intent);
+    } catch (error) {
+      if (version === interpretation && valid(context.epoch))
+        notice("voice-status", error.message + " " + roleHints[context.role], true);
+      return;
+    }
+  }
+  if (version !== interpretation || !valid(context.epoch)) return;
+  if (!proposed || !confirmVoiceAction(proposed, drillContext())) {
+    notice("voice-status", "Please give one available request. " + roleHints[context.role]);
     return;
   }
+  proposal = proposed;
   $("candidate-description").textContent = proposal.label;
   $("candidate").hidden = false;
+  notice("voice-status", "Ready for review.");
   updateVoice();
+  if (navigate && ["tab", "review"].includes(proposal.type)) await applyIntent();
 }
-$("preview-intent").onclick = previewIntent;
+$("preview-intent").onclick = () => void previewIntent();
 on("online", updateVoice);
-$("apply-intent").onclick = () => {
+async function applyIntent() {
   const item = confirmVoiceAction(proposal, drillContext());
   clearProposal();
-  if (!item || voiceBusy) return;
-  if (item.type === "tab") {
-    selectTab(item.tab);
-    $("tab-" + item.tab).focus();
+  if (!item) return;
+  if (item.type === "tab" || item.type === "review") {
+    const tab = item.tab || "encounter";
+    selectTab(tab);
+    $("tab-" + tab).focus();
+    if (item.type === "review") $("after-action")?.scrollIntoView({ block: "center" });
+    return;
+  }
+  if (item.type === "site") {
+    await selectSite(sites.get(item.target));
+    return;
+  }
+  if (item.type === "planning") {
+    $("planning-link").click();
+    return;
+  }
+  if (item.type === "search") {
+    selectTab("venue");
+    $("lookup").click();
     return;
   }
   if (item.type === "reply") {
     void playSpeech(item.reply);
     return;
   }
+  if (["question", "approach", "interview"].includes(item.type)) {
+    const fresh = () =>
+      valid(item.epoch) &&
+      granted &&
+      site?.simulated &&
+      $("voice-consent").checked &&
+      (!item.connection || $("scene").walk?.connection === item.connection);
+    try {
+      const roster = await read(endpoint(item.id, "encounters"), { signal: controller.signal });
+      if (!fresh()) return;
+      const people = (roster.people || [])
+        .filter((p) => Number.isFinite(p.distance_m))
+        .sort((a, b) => a.distance_m - b.distance_m);
+      const selected = $("drill-person")?.value;
+      const person =
+        item.type === "question"
+          ? people.find((p) => p.nearby && p.id === selected) || people.find((p) => p.nearby)
+          : people[0];
+      if (!person) {
+        notice("voice-status", "No staged person is within reach for this request.", true);
+        return;
+      }
+      if (item.type === "approach") {
+        const sent = $("scene").walk?.goto(person.approach.x, person.approach.y);
+        notice(
+          "voice-status",
+          sent
+            ? "Walking to " + person.name + " in the simulation."
+            : "Map simulation disconnected.",
+          !sent,
+        );
+        return;
+      }
+      if (item.type === "interview") {
+        selectTab("encounter");
+        drill.selectPerson(person.id);
+        if ($("drill-person").value === person.id && !$("drill-start").disabled) {
+          $("drill-start").click();
+        }
+        return;
+      }
+      const { turn, person: updated } = await post(
+        endpoint(item.id, "encounters/" + encodeURIComponent(person.id) + "/ask"),
+        { topic: item.topic },
+        controller.signal,
+      );
+      if (!fresh()) return;
+      selectTab("encounter");
+      document.dispatchEvent(
+        new CustomEvent("medbot:encounter-turn", {
+          detail: { robotId: item.id, person: updated, turn },
+        }),
+      );
+      document.dispatchEvent(
+        new CustomEvent("medbot:speak-encounter", {
+          detail: { robotId: item.id, turn, consented: true },
+        }),
+      );
+    } catch (error) {
+      if (valid(item.epoch)) notice("voice-status", error.message, true);
+    }
+    return;
+  }
   const [vx, vy] = item.vector;
   if (item.mapControl) {
     const walk = $("scene").walk;
     const sent = vx || vy ? walk.step(vx, vy) : walk.stop();
-    notice("voice-status", sent ? "Confirmed map simulation command sent." : "Map simulation disconnected.", !sent);
+    notice(
+      "voice-status",
+      sent ? "Confirmed map simulation command sent." : "Map simulation disconnected.",
+      !sent,
+    );
     return;
   }
   if (!site.simulated || !socketReady || socket?.readyState !== WebSocket.OPEN) return;
@@ -854,6 +1038,9 @@ $("apply-intent").onclick = () => {
     moving = { timer: setTimeout(halt, 200), button: $("apply-intent") };
   }
   notice("voice-status", "Confirmed simulator action sent.");
+}
+$("apply-intent").onclick = () => {
+  if (!voiceBusy) void applyIntent();
 };
 $("patient-prompt").onclick = () => {
   if ($("role").value === "Patient actor") void playSpeech(patientIntro);
@@ -871,14 +1058,17 @@ $("readback").oninput = () => {
   updateVoice();
 };
 const voiceValid = (v, t) =>
-  valid(t) && v === voiceVersion && granted && $("voice-consent").checked;
+  valid(t) &&
+  v === voiceVersion &&
+  (granted || $("role").value === "Medic") &&
+  $("voice-consent").checked;
 $("capture").onclick = async () => {
   if (recorder) {
     $("capture").disabled = true;
     recorder.stop().catch(() => {});
     return;
   }
-  if (voiceBusy || !granted || !$("voice-consent").checked) return;
+  if (voiceBusy || (!granted && $("role").value !== "Medic") || !$("voice-consent").checked) return;
   clearProposal();
   stopPlayback();
   const v = ++voiceVersion,
@@ -902,7 +1092,9 @@ $("capture").onclick = async () => {
     recorder = null;
     updateVoice();
     notice("voice-status", "Transcribing your exercise turn…");
-    const result = await read(endpoint(id, "voice/transcribe") + "?drill_consent=true", {
+    const transcribe =
+      $("role").value === "Medic" ? "voice/workspace-transcribe" : "voice/transcribe";
+    const result = await read(endpoint(id, transcribe) + "?drill_consent=true", {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: pcm,
@@ -916,46 +1108,64 @@ $("capture").onclick = async () => {
         ? "Transcript received. First 350 characters copied for read-back."
         : "Transcript ready. Review the read-back or proposed action.",
     );
-    previewIntent();
+    await previewIntent(true);
   } catch (e) {
     if (voiceValid(v, t)) notice("voice-status", e.message, true);
   } finally {
     if (v === voiceVersion) {
       recorder = null;
       voiceBusy = false;
-      $("capture").textContent = "Record exercise turn";
+      $("capture").textContent = "Record command";
       updateVoice();
     }
   }
 };
+async function playLine(robotId, text, current) {
+  const response = await request(endpoint(robotId, "voice/speak") + "?drill_consent=true", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+    signal: controller.signal,
+  });
+  const audio = await response.blob();
+  if (!current()) return false;
+  soundUrl = URL.createObjectURL(audio);
+  player = new Audio(soundUrl);
+  const line = player;
+  const finished = new Promise((resolve) => {
+    finishPlayback = resolve;
+  });
+  let failed = false;
+  line.onended = stopPlayback;
+  line.onerror = () => {
+    if (line === player) {
+      failed = true;
+      stopPlayback();
+    }
+  };
+  try {
+    await line.play();
+    await finished;
+    if (failed) throw new Error("The browser could not play the exercise audio.");
+    return current();
+  } finally {
+    if (player === line) stopPlayback();
+  }
+}
+
 async function playSpeech(text) {
   if (voiceBusy || !granted || !$("voice-consent").checked) return;
   const t = epoch,
-    v = ++voiceVersion,
-    id = site.robot_id;
+    v = ++voiceVersion;
   stopPlayback();
   voiceBusy = true;
   updateVoice();
   notice("voice-status", "Generating the exercise read-back…");
   try {
-    const response = await request(endpoint(id, "voice/speak") + "?drill_consent=true", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-      signal: controller.signal,
-    });
-    const audio = await response.blob();
-    if (!voiceValid(v, t)) return;
-    soundUrl = URL.createObjectURL(audio);
-    player = new Audio(soundUrl);
-    player.onended = stopPlayback;
-    await player.play();
-    if (voiceValid(v, t)) notice("voice-status", "Playing the AI read-back.");
+    if (await playLine(site.robot_id, text, () => granted && voiceValid(v, t)))
+      notice("voice-status", "Read-back complete.");
   } catch (e) {
-    if (voiceValid(v, t)) {
-      stopPlayback();
-      notice("voice-status", e.message, true);
-    }
+    if (voiceValid(v, t)) notice("voice-status", e.message, true);
   } finally {
     if (v === voiceVersion) {
       voiceBusy = false;
@@ -963,7 +1173,90 @@ async function playSpeech(text) {
     }
   }
 }
-$("speak").onclick = () => playSpeech($("readback").value.trim());
+$("speak").onclick = () => void playSpeech($("readback").value.trim());
+
+document.addEventListener("medbot:cancel-encounter-speech", () => {
+  if (encounterSpeechVersion !== voiceVersion) return;
+  voiceVersion++;
+  stopPlayback();
+  voiceBusy = false;
+  updateVoice();
+});
+
+document.addEventListener("medbot:speak-encounter", async ({ detail }) => {
+  const { robotId, turn, consented, done } = detail || {};
+  if (
+    !consented ||
+    !turn ||
+    site?.robot_id !== robotId ||
+    !site.simulated ||
+    !granted ||
+    switching
+  ) {
+    done?.(false);
+    return;
+  }
+  if (recorder) {
+    done?.(false);
+    return;
+  }
+  const t = epoch,
+    v = ++voiceVersion;
+  encounterSpeechVersion = v;
+  const current = () => valid(t) && granted && v === voiceVersion && site?.robot_id === robotId;
+  stopPlayback();
+  voiceBusy = true;
+  updateVoice();
+  let complete = false;
+  try {
+    for (const line of [turn.question, turn.answer]) {
+      if (!line || !current() || !(await playLine(robotId, line, current))) return;
+    }
+    complete = true;
+  } catch (error) {
+    if (current())
+      notice(
+        "global-status",
+        "Gradium audio unavailable. The exercise dialogue is visible in Patient drill. " +
+          error.message,
+        true,
+      );
+  } finally {
+    if (v === voiceVersion) {
+      encounterSpeechVersion = null;
+      voiceBusy = false;
+      updateVoice();
+    }
+    done?.(complete);
+  }
+});
+
+const quickVoice = $("quick-voice");
+function openMicrophone() {
+  if (!site || switching || authBusy) return;
+  selectTab("voice");
+  if (!$("voice-consent").checked) {
+    $("voice-consent").focus();
+    notice("voice-status", "Confirm sharing exercise audio to start recording.");
+  } else if (!$("capture").disabled) {
+    $("capture").click();
+  } else {
+    $("readback").focus();
+  }
+}
+quickVoice.onclick = openMicrophone;
+document.addEventListener("keydown", (event) => {
+  if (event.altKey && event.code === "KeyV" && !event.repeat) {
+    event.preventDefault();
+    openMicrophone();
+  }
+});
+$("readback").onkeydown = (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    if (!$("preview-intent").disabled) void previewIntent();
+  }
+};
 
 async function loadTrials() {
   if (switching || !site) return;

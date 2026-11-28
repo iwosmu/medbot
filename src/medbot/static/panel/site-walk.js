@@ -53,6 +53,7 @@ export function connectSiteWalk(robotId, notify) {
         notify((m.snapped ? "Using the nearest reachable point" : "Simulated route") +
           " · " + m.length_m.toFixed(1) + " m");
       } else if (m.t === "rejected") {
+        emit("simulation-goal-rejected", {robotId, reason: m.reason});
         notify("Destination rejected · " + String(m.reason).replaceAll("_", " "));
       } else if (m.t === "stopped" && m.reason !== "replaced") {
         update("path", null);

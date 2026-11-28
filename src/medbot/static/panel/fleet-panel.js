@@ -76,8 +76,8 @@ async function read(path, options) {
 }
 
 async function releaseOtherRobot(target, auth) {
-  for (const id of new Set([auth.robot_id, auth.pending_robot_id])) {
-    if (id && id !== target) {
+  for (const id of new Set([...(auth.robot_ids || []), auth.pending_robot_id])) {
+    if (id && id !== target && !auth.remembered_robot_ids?.includes(id)) {
       await read("/api/auth/robots/" + encodeURIComponent(id) + "/disconnect", { method: "POST" });
     }
   }
@@ -105,7 +105,7 @@ export async function openFleetSite() {
   const site = fleet.sites.find((s) => s.robot_id === siteId);
   if (!site) throw new Error("Unknown fleet location. Open the fleet workspace to select a site.");
   await releaseOtherRobot(siteId, auth);
-  verified = auth.robot_id === siteId;
+  verified = (auth.robot_ids || []).includes(siteId);
   mapControl = site.map_control;
   for (const s of fleet.sites)
     select.append(h("option", { value: s.robot_id, text: s.location + " · " + s.name }));

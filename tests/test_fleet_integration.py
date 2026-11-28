@@ -111,6 +111,10 @@ def test_login_and_robot_gate_cover_native_and_fleet_entry_points(
             assert ws.receive_json()["t"] == "rejected"
             assert app.state.fleet.drivers[SIM].moving
         assert link.commands == []
+        # A closed simulator transport stops movement. Only explicit release revokes its grant.
+        with client.websocket_connect(f"{SOCKET}/ws/fleet/{SIM}/drive") as resumed:
+            assert resumed.receive_json()["t"] == "hello"
+        assert client.post(f"/api/auth/robots/{SIM}/disconnect").is_success
         denied_socket(client, f"/ws/fleet/{SIM}/drive")
 
 

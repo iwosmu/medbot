@@ -2,6 +2,8 @@
 
 MedBot's Python gateway writes observations to a local SQLite database. A background task sends pending rows to ClickHouse using its HTTP interface. Robot control does not wait for an insert or a network connection. This stream contains no executable actions.
 
+SQLite also keeps the latest successful Tavily lookup for each robot and mission. Finishing a drill copies up to five public source links and bounded excerpts into the saved review. **Venue sources at drill finish** shows the Berlin date searched, retrieval time, organizer calendar scope, and any supplied page publication dates. An organizer listing describes a planned event. Observations at the scene come from the exercise record.
+
 Set `MEDBOT_EVENTS_DB` to a persistent writable path. It defaults to `$XDG_STATE_HOME/medbot/fleet.sqlite3`, or `~/.local/state/medbot/fleet.sqlite3`. Local records stay available for mission review after upload. Choose the storage retention and access policy for your deployment; this implementation does not automatically expire the local history. To enable export:
 
 | Variable | Value |
@@ -41,16 +43,21 @@ WHERE mission_id = {mission:String} AND robot_id = {robot:String}
 ORDER BY captured_at, source_session, source_seq
 ```
 
-## Run ClickHouse locally
+## Configure and verify ClickHouse
 
-Set `CLICKHOUSE_PASSWORD` to a strong secret in the deployment environment. Use the same value for the service and MedBot. The supplied Compose file exposes only the HTTP interface on the host's loopback address. Start the local service and configure the gateway in the same shell:
+For ClickHouse Cloud, open your service, choose **Connect → HTTPS**, and copy its HTTPS endpoint. Run this command from the MedBot checkout. Enter the endpoint, database, username and hidden password. [ClickHouse connection guide](https://clickhouse.com/docs/integrations/language-clients/python/index#basic-usage)
 
 ```sh
-docker compose -f compose.clickhouse.yml up -d
-export CLICKHOUSE_URL=http://127.0.0.1:8123
+python3 scripts/check_fleet_clickhouse.py --cloud
 ```
 
-Data persists in the Compose named volume. The local service works independently of the venue's internet once the image is downloaded.
+For a local database, start your Docker engine and run the following command. It starts the project’s ClickHouse container on `127.0.0.1:8123`. The named volume holds its data, and the helper saves its generated password in private local configuration.
+
+```sh
+python3 scripts/check_fleet_clickhouse.py --local
+```
+
+Both options run the actual MedBot exporter against a disposable SQLite file. The verifier creates the telemetry table if configured to do so, inserts one synthetic event with robot ID `setup-check`, and reads the same event UUID back from ClickHouse. A successful verification saves the connection for the preview, which loads it on the next launch with `--services`. Use the command without flags to repeat the check against the configured service. Each check leaves one labelled test event in ClickHouse. The test does not read any existing mission history.
 
 ## Optional drill clips
 

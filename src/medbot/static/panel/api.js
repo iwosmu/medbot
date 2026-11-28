@@ -478,6 +478,12 @@ async function startScan(site) {
     if (site.map_control && canMove() && bundle.map) {
       backend = connectSiteWalk(site.robot_id, (message) => say(message));
       window.addEventListener("pagehide", () => backend.close(), { once: true });
+      try {
+        const people = await fetch("/api/fleet/" + encodeURIComponent(site.robot_id) + "/encounters", { cache: "no-store" });
+        if (people.ok) emit("exercise-people", (await people.json()).people);
+      } catch {
+        say("Exercise participants could not be loaded.", "warn");
+      }
     }
   } catch (error) {
     markScanOnly(error.message);

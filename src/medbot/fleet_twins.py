@@ -6,6 +6,7 @@ from functools import partial
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import Response
 
+from .fleet_encounters import mount_encounters
 from .fleet_sites import SITES
 from .twin.api import PRIVATE, Hub, path_id
 from .twin.sim import Twin
@@ -18,11 +19,14 @@ REFERENCE_STARTS = {"cerber-02": (10.0, 5.2), "cerber-03": (4.6, -7.0)}
 
 
 class SiteHub(Hub):
-    def __init__(self, floor, grant_for, emit, preferred_start=None):
+    def __init__(
+        self, floor, grant_for, emit, preferred_start=None, finished=lambda: False
+    ):
         self.grant_for = grant_for
         self.emit = emit
         self.owner = None
         self.last_sample = 0.0
+        self.finished = finished
         super().__init__(Twin(floor, emit=self.record, preferred_start=preferred_start))
 
     def sample(self):
@@ -54,13 +58,33 @@ class SiteHub(Hub):
             )
 
     def goto(self, connection, x, y, ident):
+        if self.finished():
+            self.check_owner()
+            return {
+                "t": "rejected",
+                "id": ident,
+                "reason": "exercise_finished",
+                "nearest": None,
+            }
         grant = self.grant_for(connection)
         answer = super().goto(connection, x, y, ident)
         if answer["t"] == "path":
             self.owner = (connection, grant)
         return answer
 
+    def hear(self, tab, raw, control=True):
+        if self.finished():
+            self.check_owner()
+            super().hear(tab, raw, False, "exercise_finished")
+        else:
+            super().hear(tab, raw, control)
+
     def check_owner(self):
+        if self.finished() and self.twin.path is not None:
+            self.twin.stop("exercise_finished")
+            self.owner = None
+            self.flush(state=True)
+            return
         if self.owner is None:
             return
         connection, grant = self.owner
@@ -104,6 +128,7 @@ def mount_site_twins(app: FastAPI, fleet, site_floor):
             partial(fleet.auth.robot_grant, robot_id=robot_id),
             partial(fleet.emit, robot_id),
             preferred_start=REFERENCE_STARTS.get(robot_id) if reference else None,
+            finished=lambda: fleet.drill_reports.finished(robot_id),
         )
         return hub if hub.twin.area else None
 
@@ -128,6 +153,13 @@ def mount_site_twins(app: FastAPI, fleet, site_floor):
         hub.check_owner()
         return hub
 
+    def stop_finished_walk(robot_id):
+        hub = hubs.get(robot_id)
+        if hub is not None:
+            hub.check_owner()
+
+    fleet.stop_finished_walk = stop_finished_walk
+    mount_encounters(app, fleet, checked)
     base = "/api/fleet/{robot_id}/twin"
 
     @app.get(base + "/state")
@@ -151,6 +183,8 @@ def mount_site_twins(app: FastAPI, fleet, site_floor):
     @app.post(base + "/goto")
     async def goto(robot_id: str, request: Request):
         hub = await checked(request, robot_id)
+        if hub.finished():
+            raise HTTPException(409, "This exercise has finished.")
         grant = hub.grant_for(request)
         try:
             body = await request.json()
@@ -168,6 +202,8 @@ def mount_site_twins(app: FastAPI, fleet, site_floor):
     @app.post(base + "/stop")
     async def stop(robot_id: str, request: Request):
         hub = await checked(request, robot_id)
+        if hub.finished():
+            return {"t": "stopped", "reason": "exercise_finished"}
         answer = hub.twin.stop()
         hub.flush(state=True)
         return answer

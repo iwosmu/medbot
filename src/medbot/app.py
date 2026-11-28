@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .fleet import PRIMARY, Fleet
+from .fleet_drill_reports import mount_drill_reports
 from .fleet_scans import mount_scans
 from .fleet_sites import SITES
 from .fleet_twins import mount_site_twins
@@ -52,6 +53,9 @@ class BodyLimit:
         path = scope["path"]
         parts = path.strip("/").split("/")
         if scope.get("method") == "POST" and parts[:2] == ["api", "fleet"]:
+            if len(parts) == 7 and parts[3:5] == ["drill", "encounters"] and parts[6] == "report":
+                # The authenticated exercise route streams at most CAPTURE_BODY_LIMIT itself.
+                return await self.app(scope, receive, send)
             if (len(parts) == 4 and parts[3] in {"clips", "brief"}) or (len(parts) == 5 and parts[3:] == ["voice", "transcribe"]):
                 return await self.app(scope, receive, send)
         declared = dict(scope.get("headers") or []).get(b"content-length")
@@ -330,6 +334,7 @@ def create_app(
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     fleet.mount(app)
+    mount_drill_reports(app, fleet)
     site_floor = mount_scans(app, fleet.require_app, map_file, maps_dir if maps_dir is not None else Path("maps"))
     ctx.shutdown.append(mount_site_twins(app, fleet, site_floor))
     app.state.fleet = fleet

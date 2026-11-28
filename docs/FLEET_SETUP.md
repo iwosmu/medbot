@@ -4,15 +4,31 @@ The Mac preview runs three simulated robots. Each starts at its assigned place i
 
 ## Try the app on a Mac
 
-For a rehearsal with configured cloud services and saved mission history, run this from the checkout.
+For a rehearsal with configured cloud services and saved mission history, double-click [Open MedBot Rescue Drill.command](../Open%20MedBot%20Rescue%20Drill.command) in Finder. You can also run the launcher from Terminal.
 
 ```sh
 "./Open MedBot Preview.command" --services
 ```
 
-The launcher opens the fleet in your browser and prints the local URL in Terminal. It tries **http://127.0.0.1:8766/** first and picks a free port if needed. Sign in as `medic` with the temporary password printed in Terminal. Enter the first six-digit Terminal code to browse. Choose a robot and select **Send robot access code**. Enter the second Terminal code, then click a reachable spot on the floor. The robot follows the planned path. Select **Stop simulated walk** or switch locations to stop. Each new robot requires its own code.
+The launcher opens the fleet in your browser and prints the local URL in Terminal. It tries **http://127.0.0.1:8766/** first and picks a free port if needed. Sign in as `medic` with the temporary password printed in Terminal. Enter the first six-digit Terminal code to browse. Choose a robot and select **Send robot access code**. Enter the second Terminal code, then click a reachable spot on the floor. Select **Stop simulated walk** or switch locations to stop. Each robot needs its own verification once per medic session. You can return to any unlocked simulated robot after switching tabs, changing sites or refreshing the page. **Release robot access** locks that robot. Signing out or reaching the one-hour session limit locks all robots.
 
 With `--services`, local events persist in `~/.local/state/medbot/preview.sqlite3` (under `$XDG_STATE_HOME` if set). The launcher loads configured partners from your environment or private `.env`. Double-clicking [Open MedBot Preview.command](../Open%20MedBot%20Preview.command) or running it without flags starts an offline rehearsal with a temporary database. Keep Terminal open while using the demo. Press Control-C there to stop it.
+
+### Run a patient encounter
+
+1. Verify **Cerber 02** and open **Patient drill**. Alex, Robin and Sam are fictional adults placed on reachable parts of the scanned floor. Choose a name or click a figure. Cerber can speak with someone within 2.2 metres and with a clear line of sight.
+2. Enable Gradium audio to hear both sides through the computer. Enable Gemini sharing to send the simulated camera and the exercise dialogue. Select **Approach and interview**. Cerber walks to a separate spot near the person, then asks how they feel, whether they want someone to come, and what to tell the medic. With sharing enabled, Gemini can phrase the questions. If the provider is unavailable or the response falls outside the exercise topics, Cerber uses the scripted prompts. Each fictional person gives consistent answers within the run. Text works with audio off.
+3. The robot-height camera records a short silent clip and three timed images during check-in. Gemini receives the selected still, the available recording, the images and the conversation. Browsers without WebM recording send the timed images. Read the report, expand **Review recorded camera evidence**, then choose **Request an exercise crew** or **Continue observation** to record the medic’s decision in the simulation.
+4. Select **Finish drill and generate review**. The gateway freezes the recorded scenario. Gemini uses committed mission events, encounter evidence and medic decisions for its after-action review. If ClickHouse is configured, the gateway also queries that robot and mission there. Open **Mission database evidence** to inspect the recorded counts. Restart the preview with `--services` for a fresh exercise and open **Previous exercises** to read completed reviews.
+
+Select **Speak a command** or press **Option–V** on a Mac. Give the microphone permission or type into the voice panel. Try “show activity,” “move the robot to the right,” “talk to the nearest patient,” or “open the after-action review.” Review the proposed action before confirming movement or an interview. The simulator uses Gradium for speech and Gemini to interpret requests beyond the built-in phrases.
+
+### Configure Tavily venue research
+
+1. Sign in to the [Tavily dashboard](https://app.tavily.com/home) and copy your API key.
+2. From the checkout, run `open -e .env` on a Mac. Add or replace `TAVILY_API_KEY=your-key-here` and save the file. The private configuration is ignored by Git.
+3. Restart the preview with `--services`. Open **Venue research** at the selected location. Tavily searches for public plans and visitor access, an organizer’s calendar for today in Berlin, and recent notices. Tavily Extract also reads the registered organizer page. A date match shows the published entry beside its location and citation. The tab reuses results less than 15 minutes old. **Refresh sources** makes a fresh request.
+4. Open the source to confirm the event date and named venue. A nearby museum, cathedral or former airport terminal can have its own schedule. The displayed calendar date and page publication date describe different things. An empty date match means that the checked page supplied no matching listing. [Tavily API quickstart](https://docs.tavily.com/documentation/quickstart)
 
 ### Try live SMS with simulated robots
 
@@ -64,7 +80,7 @@ Open **http://127.0.0.1:8000**. For the first rehearsal choose **Cerber 02** or 
 1. Enter the enrolled username and password. Enter the six-digit Vonage SMS code. The fleet page now exposes the three sites, their previews, public venue research, logistics handoffs and mission history.
 2. Open the 3D planning panel and switch locations in its site selector. Cerber 01 uses the native scan and mission dashboard when a map is loaded. Each additional venue opens its assigned capture or its camera view in the shared training scan. In the fleet workspace, drag its 3D preview to orbit or use the zoom buttons. Browsing needs no additional SMS.
 3. Choose **Send robot access code** and enter the new code. On a simulated robot, click the floor to set a destination. Look in **Activity** for the goal, position and velocity samples, and the arrival or stop.
-4. Release access or switch robots while a walk is in progress. The walk stops. The next robot requires a fresh challenge. Sessions last up to one hour, robot grants up to 15 minutes, and individual codes up to three minutes.
+4. Release access or switch robots while a simulator walk is in progress. The walk stops and other verified simulators remain available in this session. Physical transport grants last up to 15 minutes. Individual codes last up to three minutes.
 5. For physical controls, follow the [hardware setup](../README.md#run-with-cerber), start without `--no-video`, verify **Cerber 01** and open its operator console. The separate vendor controller remains available at the station. The web gateway protects its own remote-control and media entry points. Keep the underlying robot UDP/RTSP network restricted to the station.
 
 ## 3. Turn on the partner services
@@ -73,7 +89,7 @@ Set these values in `.env` and restart the gateway. Use newly issued server keys
 
 | Service | Configuration and demonstration |
 | --- | --- |
-| Tavily | Set `TAVILY_API_KEY` to a key issued by Tavily. Select a location, then choose **Venue research → Search venue**. Both searches include the venue name, city and registered public GPS pin. One looks for maps and accessible entrances. The other looks for recent events, closures and notices. Results include the public URL, retrieval time and excerpt. They describe published information and can be checked against on-scene observations. [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) |
+| Tavily | Set `TAVILY_API_KEY` and open **Venue research**. The three searches use the registered public GPS pin, venue and city. Each source links to the public page and shows an excerpt. Operator domains are configured for each demo venue. [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) |
 | Gemini | Set `GEMINI_API_KEY` for a project with access to `gemini-4-hydrogen`. Choose **Handoff brief**, optionally add a staged JPEG or exercise observation, confirm sharing and generate the draft. Gemini receives recent mission events, available venue research and the evidence you select. It can describe a mannequin’s visible posture, nearby landmarks and signs. The draft identifies sources and unanswered questions for the medic. The originating session can approve the draft within five minutes. Other signed-in browsers can see the last approved handoff. [Model](https://aistudio.google.com/docs/models/gemini-4-hydrogen) |
 | Gradium | Set `GRADIUM_API_KEY` and optionally `GRADIUM_VOICE_ID`. Verify the selected robot, open **Voice drill**, select a role and obtain participant consent. The browser captures a short microphone turn. The server streams PCM to Gradium for transcription and synthesizes a read-back for the browser speaker. Use a device at the scene to let the actor hear the reply. The current hardware has no integrated microphone/speaker bridge. [Gradium documentation](https://docs.gradium.ai/) |
 | ClickHouse | For Cloud, set `CLICKHOUSE_URL` to the HTTPS HTTP interface, plus database, user and password. For a local instance set a strong `CLICKHOUSE_PASSWORD`, start `docker compose --env-file .env -f compose.clickhouse.yml up -d` and set `CLICKHOUSE_URL=http://127.0.0.1:8123`. Local event recording starts even when ClickHouse is unavailable. The background worker replays committed rows after reconnection. See [schema, queries and clip storage](FLEET_EVENTS.md). |
