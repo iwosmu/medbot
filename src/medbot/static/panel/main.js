@@ -26,7 +26,8 @@ const scene = createScene(document.getElementById("scene"));
 // Still when it stands: a model that breathes would have the scene draw the whole space for ever.
 scene.setRobot(createRobot({ breathe: false }));
 // The call card in the corner of the stage: Cerber's camera, and the voice link to the person it has found (issue #6).
-createVoice(document.getElementById("stage"));
+// On the simulated twin the card's picture is the scene seen from the twin's place: the scene draws it (setEye).
+createVoice(document.getElementById("stage"), { eye: scene.setEye });
 
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {

@@ -56,6 +56,7 @@ def main() -> None:
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
     p.add_argument("--announce", action="store_true", help="say on the local network (Bonjour, _medbot-laptop._udp) where the phone's pose and scan ports are, so the app finds the laptop with no address typed, over the wifi or the USB cable; needs --phone-pose (see phone/README.md)")
     p.add_argument("--phone-scan", metavar="[HOST:]PORT", help="listen on this TCP port for a scan from the phone app (Send scan to laptop), make it into a map in maps/ and show it on the page, e.g. 47801; needs --phone-pose (see docs/mapping.md)")
+    p.add_argument("--fleet", action="store_true", help="the medic fleet (PR #38, docs/FLEET_SETUP.md): a medic signs in, then verifies the robot by SMS before driving; needs MEDBOT_MEDIC_* and VONAGE_* in the environment. Off by default: without it the page needs no sign-in")
     p.add_argument("--allow-walk", action="store_true", help="let the panel walk the REAL robot to a clicked point (docs/autonomy.md). Off by default")
     p.add_argument("--walk-max-m", type=float, default=5.0, metavar="M", help="with --allow-walk: the longest path a walk may have (default 5)")
     p.add_argument("--walk-gap-m", type=float, default=0.5, metavar="M", help="with --allow-walk and --robot-odom: stop when the phone and the odometry are this far apart (default 0.5)")
@@ -63,6 +64,14 @@ def main() -> None:
     p.add_argument("--search-leg-m", type=float, default=2.0, metavar="M", help="with --allow-search: the longest leg of a search (default 2)")
     p.add_argument("--search-camera", metavar="SOURCE", help="with --allow-search: the camera the detector reads (default: --camera); a .jpg or .png stands for a camera that shows that picture (the bench)")
     a = p.parse_args()
+    fleet_auth = None
+    if a.fleet:
+        from .fleet_auth import FleetAuth
+
+        fleet_auth = FleetAuth.from_env()
+        if not fleet_auth.configured:
+            p.error("--fleet needs the enrolled medic and Vonage Verify: MEDBOT_MEDIC_USERNAME, MEDBOT_MEDIC_PASSWORD_HASH, "
+                    "MEDBOT_MEDIC_PHONE, VONAGE_API_KEY and VONAGE_API_SECRET (docs/FLEET_SETUP.md). Without --fleet no sign-in is needed")
     if a.allow_search and not a.allow_walk:
         p.error("--allow-search needs --allow-walk: a search walks in legs of real walks, with every rule of a walk")
     if not 0.3 <= a.search_leg_m <= 5:
@@ -78,9 +87,13 @@ def main() -> None:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
             load_cloud(a.map)  # and so does a bad point cloud beside it
             load_mesh(a.map)  # and a bad solid model
-            Places.load(a.map)  # and a bad places file (exits, AEDs: docs/places.md)
         except ValueError as e:
             p.error(str(e))
+        try:
+            Places.load(a.map)
+        except ValueError as e:
+            # Not a stop: medbot (the drive page, STOP) must start. It goes on with no places and says so in the panel.
+            print(f"medbot: WARNING: THE PLACES FILE CANNOT BE READ. medbot starts with no places and will not write over it.\n  {e}", file=sys.stderr)
 
     phone = None
     if a.phone_pose:
@@ -117,7 +130,7 @@ def main() -> None:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
                          walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m),
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
-                         events=Events(a.events))  # fmt: skip
+                         events=Events(a.events), auth=fleet_auth)  # fmt: skip
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan

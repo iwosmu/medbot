@@ -9,6 +9,12 @@ The link between medbot and the watchdog is cut where the Floor leaves the
 coverage, or when `cut` is set. That is how a lost link is shown without
 Cerber (scripts/fake-robot.py --floor) and how it is staged with Cerber when
 the watchdog cannot run on the robot (scripts/staged-link-loss.py).
+
+The coverage is an edge some metres ahead of the start by default
+(`coverage`). With a space (medbot.space, issue #32; `run_floor(space=)`,
+fake-robot.py --space) the floor is the space every simulation shares: its
+walls, its start, and the twin's signal model from its access point
+(medbot.sim.SpaceWorld).
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
 from .lite3 import source_for
-from .sim import Floor, wd
+from .sim import Floor, SpaceWorld, wd
 
 CONTROLLER = ("controller", 0)  # what the watchdog thinks it sends to; FloorRelay takes it from there
 STATES = ("drive", "back", "wait", "probe", "listen")
@@ -179,12 +185,31 @@ class FloorRelay:
 
 
 def serve_picture(relay: FloorRelay, port: int, edge: float, strip: float) -> ThreadingHTTPServer:
-    """One page on 127.0.0.1 that draws the floor: the coverage, the track, the robot, the watchdog's state."""
+    """One page on 127.0.0.1 that draws the floor: the coverage, the track, the robot, the watchdog's state.
+
+    When the relay's floor is in a space (SpaceWorld) it draws the space instead: the closed map's
+    walls (/space.png), the access point, and the dBm at the robot; edge and strip mean nothing then."""
+    world = relay.floor.world
+    walls_png = world.walls_png() if world is not None else None
+    about = None
+    if world is not None:
+        g = world.grid
+        about = {"name": world.space.name, "width": g.width, "height": g.height, "res": g.res, "origin": [g.origin_x, g.origin_y],
+                 "access_point": list(world.access_point), "lost_dbm": world.lost_dbm}  # fmt: skip
+
+    def data() -> dict:
+        out = {**relay.pose(), "edge": edge, "strip": strip}
+        if world is not None:
+            dbm, walls = world.signal(relay.floor.x, relay.floor.y)
+            out |= {"space": about, "dbm": round(dbm), "walls": walls, "bumped": relay.floor.bumped}
+        return out
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path == "/pose.json":
-                body, kind = json.dumps({**relay.pose(), "edge": edge, "strip": strip}).encode(), "application/json"
+                body, kind = json.dumps(data()).encode(), "application/json"
+            elif self.path == "/space.png" and walls_png is not None:
+                body, kind = walls_png, "image/png"
             elif self.path == "/":
                 body, kind = PAGE.encode(), "text/html; charset=utf-8"
             else:
@@ -213,10 +238,17 @@ def run_floor(
     picture_port: int = 8001,
     on_frame: Callable[[bytes], None] | None = None,
     enter_cuts: bool = False,
+    space: SpaceWorld | None = None,
     **watchdog_options,
 ) -> None:
-    """Run until Ctrl-C. `enter_cuts`: Enter in this terminal cuts the link, Enter again brings it back."""
-    relay = FloorRelay(listen, coverage(edge, strip), forward=forward, on_frame=on_frame, **watchdog_options)
+    """Run until Ctrl-C. `enter_cuts`: Enter in this terminal cuts the link, Enter again brings it back.
+
+    `space`: the floor is that space (its walls, its start, the signal from its access point) and
+    `edge` and `strip` are not used."""
+    if space is None:
+        relay = FloorRelay(listen, coverage(edge, strip), forward=forward, on_frame=on_frame, **watchdog_options)
+    else:
+        relay = FloorRelay(listen, space.covered, floor=space.floor(), forward=forward, on_frame=on_frame, **watchdog_options)
     server = serve_picture(relay, picture_port, edge, strip)
     print(f"watchdog on udp {relay.address[0]}:{relay.address[1]}, the floor at http://127.0.0.1:{server.server_address[1]}", flush=True)
     if enter_cuts:
@@ -270,6 +302,30 @@ PAGE = """<!doctype html>
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const SAY = { drive: "driving", back: "link lost: walking back", wait: "walked back: waiting for the person's answer", probe: "looking for connection" };
 const canvas = document.getElementById("floor"), g = canvas.getContext("2d");
+let walls = null;  // the space's closed map, once it is asked for
+
+function robot(x, y, p) {
+  g.save(); g.translate(x, y); g.rotate(-p.heading);
+  g.fillStyle = p.linked ? css("--ok") : css("--bad");
+  g.beginPath(); g.moveTo(26, 0); g.lineTo(-16, 15); g.lineTo(-16, -15); g.closePath(); g.fill(); g.restore();
+}
+
+function drawSpace(p) {
+  const W = canvas.width, H = canvas.height, s = p.space, mw = s.width * s.res, mh = s.height * s.res;
+  const scale = Math.min(W / mw, H / mh), ox = (W - mw * scale) / 2, oy = (H - mh * scale) / 2;
+  const X = (x) => ox + (x - s.origin[0]) * scale, Y = (y) => oy + (mh - (y - s.origin[1])) * scale;
+  g.clearRect(0, 0, W, H);
+  if (!walls) { walls = new Image(); walls.src = "/space.png"; }
+  if (walls.complete && walls.naturalWidth) { g.imageSmoothingEnabled = false; g.drawImage(walls, ox, oy, mw * scale, mh * scale); }
+  const [ax, ay] = s.access_point;
+  g.fillStyle = css("--ok"); g.beginPath(); g.arc(X(ax), Y(ay), 10, 0, 2 * Math.PI); g.fill();
+  g.fillStyle = css("--muted"); g.font = "24px system-ui, sans-serif"; g.fillText("access point", X(ax) + 14, Y(ay) - 12);
+  g.fillRect(16, H - 14, scale, 4); g.fillText("1 m", 16, H - 22);
+  g.strokeStyle = css("--track"); g.lineWidth = 4; g.lineJoin = "round"; g.beginPath();
+  p.track.forEach(([x, y], i) => (i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))));
+  g.lineTo(X(p.x), Y(p.y)); g.stroke();
+  robot(X(p.x), Y(p.y), p);
+}
 
 function draw(p) {
   const W = canvas.width, H = canvas.height;
@@ -286,9 +342,7 @@ function draw(p) {
   g.strokeStyle = css("--track"); g.lineWidth = 4; g.lineJoin = "round"; g.beginPath();
   p.track.forEach(([x, y], i) => (i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y))));
   g.lineTo(X(p.x), Y(p.y)); g.stroke();
-  g.save(); g.translate(X(p.x), Y(p.y)); g.rotate(-p.heading);
-  g.fillStyle = p.linked ? css("--ok") : css("--bad");
-  g.beginPath(); g.moveTo(26, 0); g.lineTo(-16, 15); g.lineTo(-16, -15); g.closePath(); g.fill(); g.restore();
+  robot(X(p.x), Y(p.y), p);
 }
 
 async function tick() {
@@ -296,9 +350,11 @@ async function tick() {
     const p = await (await fetch("/pose.json")).json();
     document.getElementById("state").textContent = SAY[p.state] || p.state;
     document.getElementById("facts").textContent = "  ·  " + (p.linked ? "link" : p.cut ? "link cut by hand" : "no link here")
-      + "  ·  " + p.x.toFixed(2) + " m ahead" + (p.forward ? "  ·  commands go to " + p.forward : "  ·  simulated robot")
+      + (p.space ? "  ·  " + p.dbm + " dBm, " + p.walls + " walls (lost at " + p.space.lost_dbm + " or lower)" + (p.bumped ? "  ·  against a wall" : "")
+                 : "  ·  " + p.x.toFixed(2) + " m ahead")
+      + (p.forward ? "  ·  commands go to " + p.forward : "  ·  simulated robot")
       + (p.forward_error ? "  ·  NOT SENT: " + p.forward_error : "");
-    draw(p);
+    if (p.space) { document.querySelector("h1").textContent = "The floor: " + p.space.name; drawSpace(p); } else draw(p);
   } catch { document.getElementById("state").textContent = "the script is not answering"; }
 }
 tick(); setInterval(tick, 200);

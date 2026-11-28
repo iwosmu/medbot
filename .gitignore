@@ -14,3 +14,7 @@ spaces/
 *.pcd
 # medbot.localize: bench runs, printed sheets, real calibrations and tag maps
 out/
+
+.env
+.env.*
+!.env.example

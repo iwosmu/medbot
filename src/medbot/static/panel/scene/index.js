@@ -12,14 +12,19 @@
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
 //   places.js  the places' signs (exits, AEDs), and the routes to the nearest way out and AED
 //   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
+//   explore.js the simulated search's map layers: Explore the building's growing map, the hidden people, the walk back's trail
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
+//
+// setEye(canvas) also draws what the simulated Cerber would see, into a small 2D canvas: the call
+// card's "Simulated view" (voice/index.js). Drawn with this scene's own renderer, in the frames the
+// scene draws anyway, at most 12 times a second (EYE_MS), and never while the panel shows the real robot.
 //
 // Cheap by design. A picture is drawn only when something changed
 // (requestRender), and again each frame only while the camera or the robot
 // moves. pickFloor is plane math: a line from the eye against z = 0, never
 // a test against the points. The pixel ratio is 2 at most.
 
-import { Color, DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from "three";
+import { Color, DirectionalLight, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
 import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit, isReal } from "../state.js";
 import { createCloud } from "./cloud.js";
@@ -27,11 +32,13 @@ import { createMesh } from "./mesh.js";
 import { createModel, CUT_M } from "./model.js";
 import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
+import { createExploreOverlay } from "./explore.js";
 import { createSearchMarks } from "./search.js";
 import { createPins } from "./pins.js";
 import { createPlaceSigns } from "./places.js";
 import { createPathFx } from "./fx/paths.js";
 import { createDrillFx } from "./fx/drill.js";
+import { createExerciseCamera, createExerciseFigures } from "./encounters.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
@@ -41,6 +48,16 @@ const JUMP_M = 0.75;     // a pose this far from the last one is a teleport: sho
 const STALE_MS = 500;    // no `twin` event for this long: the robot is not known to move any more
 const SLOW_MS = 22;      // frames slower than this while the robot walks: draw the thinner cloud until it stops
 const SETTLE_MS = 1500;  // after the robot stopped its model gets this long to put its feet down; then the scene rests
+
+// Cerber's camera, for the simulated view. Not measured: the lens and the mount are the localisation
+// bench's guesses (docs/localisation.md, "Not verified against the real camera"): a 1280 x 720 picture
+// about 70 degrees wide (localize/camera.py, Camera.guess), about 0.38 m above the floor (tags are taped
+// "at the camera's height: about 0.35 m", the mount example says 0.40), looking straight ahead.
+const EYE_HEIGHT_M = 0.38;
+const EYE_HFOV_DEG = 70;
+const EYE_ASPECT = 16 / 9;
+const EYE_FOV_DEG = (2 * Math.atan(Math.tan((EYE_HFOV_DEG * Math.PI) / 360) / EYE_ASPECT) * 180) / Math.PI; // up and down, as three counts
+const EYE_MS = 1000 / 12; // the simulated view at most 12 times a second: the main view stays fast
 
 export function createScene(container) {
   const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), { className, ...props });
@@ -69,7 +86,7 @@ export function createScene(container) {
   } catch (e) {
     console.error(e);
     note.textContent = "This browser cannot draw the 3D view (no WebGL).";
-    return { pickFloor: () => null, setRobot() {}, dispose: removeDom };
+    return { pickFloor: () => null, setRobot() {}, setPeople() {}, renderEncounter: () => false, captureEncounter: () => null, dispose: removeDom };
   }
   renderer.setClearColor(colourOf("--stage", "#FAFAFA"));
   const labels = new CSS2DRenderer({ element: labelLayer });
@@ -88,11 +105,60 @@ export function createScene(container) {
   const marks = createMarks();
   const searchMarks = createSearchMarks();
   let frame = 0, last = 0, disposed = false;
-  const requestRender = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
-  const rig = createRig(canvas, { onChange: requestRender, onRest: requestRender });
+  let eyeDirty = true; // something the simulated view shows changed since it was last drawn (setEye)
+  // A picture for the main camera's moves only: the simulated view is the same after those.
+  const askFrame = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
+  const requestRender = () => { eyeDirty = true; askFrame(); };
+  const exploreOverlay = createExploreOverlay(requestRender);
+  const rig = createRig(canvas, { onChange: askFrame, onRest: askFrame });
   const placeLabels = () => labels.render(scene, rig.camera);
 
   let width = 1, height = 1, ratio = 1;
+
+  // --- the simulated view: the twin's eye ---------------------------------------------------
+  // The same scene, from a camera where Cerber's would be. It is drawn into the corner of this
+  // canvas's own picture just before the main view is drawn over it, and copied from there into the
+  // card's canvas: no second renderer, nothing uploaded twice, the same colours as the main view.
+  // The robot's own model is hidden for it (the camera is inside it); the pins are HTML, so not drawn.
+  const eyeCamera = new PerspectiveCamera(EYE_FOV_DEG, EYE_ASPECT, 0.05, 120);
+  let eyeTo = null, eyeAt = 0, eyeLate = 0; // eyeTo: { canvas, context, drawn } while the card shows the view
+
+  // Called in each picture, before the main view. Draws when the eye view is due; else asks for a later picture.
+  function drawEye() {
+    if (!eyeTo || !eyeDirty) return;
+    const now = performance.now();
+    if (now - eyeAt < EYE_MS) {
+      if (!eyeLate) eyeLate = setTimeout(() => { eyeLate = 0; requestRender(); }, EYE_MS - (now - eyeAt));
+      return;
+    }
+    eyeAt = now;
+    eyeDirty = false;
+    clearTimeout(eyeLate); // drawn in a picture that came anyway: the later one is not needed
+    eyeLate = 0;
+    const out = eyeTo.canvas, pose = !isReal() && state.twin ? shown : null;
+    if (!pose) {
+      eyeTo.context.clearRect(0, 0, out.width, out.height);
+      eyeTo.drawn(false);
+      return;
+    }
+    // In device pixels, at the bottom left of the drawing buffer (where the viewport starts), no larger than it.
+    const w = Math.max(1, Math.min(out.width, canvas.width)), h = Math.max(1, Math.min(out.height, canvas.height));
+    eyeCamera.aspect = w / h;
+    eyeCamera.updateProjectionMatrix();
+    eyeCamera.position.set(pose.x, EYE_HEIGHT_M, -pose.y); // three (x, y up, z) is map (x, -z)
+    eyeCamera.lookAt(pose.x + Math.cos(pose.yaw), EYE_HEIGHT_M, -pose.y - Math.sin(pose.yaw));
+    const hidden = robot && robot.object.visible;
+    if (hidden) robot.object.visible = false;
+    cloud.resize(h, EYE_FOV_DEG, ratio);
+    renderer.setViewport(0, 0, w / ratio, h / ratio);
+    renderer.render(scene, eyeCamera);
+    // Read in the same task as the drawing: the buffer is still whole (no preserveDrawingBuffer needed).
+    eyeTo.context.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, out.width, out.height);
+    renderer.setViewport(0, 0, width, height);
+    cloud.resize(height * ratio, FOV, ratio);
+    if (hidden) robot.object.visible = true;
+    eyeTo.drawn(true);
+  }
 
   // Where on the floor (the plane z = 0) a point of the screen is. A line
   // from the eye through that point, cut with the plane. null outside the
@@ -117,7 +183,19 @@ export function createScene(container) {
   // picture (0 at once, ms, or -1 at rest), so the scene still rests when nothing moves.
   const fx = [createPathFx({ placeLabels, requestRender }), createDrillFx({ placeLabels, requestRender, container, model })];
   let fxWait = -1, fxTimer = 0;
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object, ...fx.map((f) => f.object));
+  const figures = createExerciseFigures(), drillCamera = createExerciseCamera(renderer, scene);
+  scene.add(floor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object, figures.object, ...fx.map((f) => f.object));
+  function setPeople(people) {
+    figures.set(people);
+    requestRender();
+  }
+
+  function renderEncounter(personId, canvas) {
+    if (!state.online) return false;
+    return drillCamera.render(figures.get(personId), state.twin?.pose, canvas, [
+      robot?.object, marks.object, pins.object, model.loaded || mesh.loaded ? floor.object : null,
+    ]);
+  }
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -188,23 +266,26 @@ export function createScene(container) {
       || (m && [m.origin[0], m.origin[1], m.origin[0] + m.width * m.resolution, m.origin[1] + m.height * m.resolution])
       || (c && [c.min[0], c.min[1], c.max[0], c.max[1]]);
     if (!b) return;
-    rig.setBox({ x0: b[0], y0: b[1], x1: b[2], y1: b[3], top: c ? Math.min(c.max[2], c.ceiling_z ?? c.max[2]) : model.loaded ? CUT_M : BLOCK_M });
+    rig.setBox({ x0: b[0], y0: b[1], x1: b[2], y1: b[3], top: c ? Math.min(c.max[2], c.ceiling_z ?? c.max[2]) : model.loaded ? CUT_M : BLOCK_M, startView: m?.startView });
   }
 
   async function loadMap() {
     const m = state.map;
+    rig.reset();
+    lookWanted = null;
     floor.setMap(null);
     searchMarks.setMap(null);
-    note.textContent = m ? "" : "No map. Start medbot with --map, or open /panel?mock=1.";
+    note.textContent = m ? "" : (state.scanMessage || "No map. Start medbot with --map, or open /panel?mock=1.");
     refit();
     requestRender();
     if (!m) return;
     let cells;
     try {
-      cells = new Uint8Array(await bytesAt(m.cells));
+      cells = new Uint8Array(await bytesAt(m.cells, m.signal));
       if (cells.length !== m.width * m.height) throw new Error("the cells do not fit the map");
     } catch (e) {
-      if (state.map === m) note.textContent = "The map's cells did not load.";
+      if (state.map !== m || disposed || m.signal?.aborted) return;
+      note.textContent = "The map's cells did not load.";
       return console.error(e);
     }
     if (state.map !== m || disposed) return; // another map came meanwhile
@@ -219,7 +300,10 @@ export function createScene(container) {
   // The twin's mask. Asked again when the twin says its area changed (`walkable_rev`, after a teleport).
   async function loadWalkable() {
     const m = state.map, ask = ++walkableAsk;
-    if (!m || !m.walkable || !floor.ready) return;
+    if (!m || !m.walkable || !floor.ready) {
+      if (floor.ready) { floor.setWalkable(null); requestRender(); }
+      return;
+    }
     let mask;
     try {
       mask = new Uint8Array(await bytesAt(m.walkable));
@@ -238,11 +322,11 @@ export function createScene(container) {
     requestRender();
     if (!facts) return;
     try {
-      const buffer = await bytesAt(facts.points);
+      const buffer = await bytesAt(facts.points, facts.signal);
       if (state.cloud !== facts || disposed) return;
       cloud.load(facts, buffer);
     } catch (e) {
-      if (state.cloud !== facts) return;
+      if (state.cloud !== facts || disposed || facts.signal?.aborted) return;
       console.error(e);
       emit("say", { text: "The point cloud did not load: " + e.message + ". The walls are shown as blocks.", kind: "warn" });
     }
@@ -262,9 +346,12 @@ export function createScene(container) {
     requestRender();
     if (!m || typeof m.cells !== "string" || !m.cells.startsWith("/")) return;
     try {
-      const r = await fetch("/api/map/mesh");
-      if (!r.ok) return; // a server from before the model: no such address
-      const facts = (await r.json()).mesh;
+      let facts = m.scanAssets?.mesh;
+      if (!m.scanAssets) {
+        const r = await fetch("/api/map/mesh");
+        if (!r.ok) return;
+        facts = (await r.json()).mesh;
+      }
       if (!facts || ask !== meshAsk || disposed) return;
       meshFacts = facts;
     } catch (e) {
@@ -280,7 +367,7 @@ export function createScene(container) {
     if (!meshFacts || meshBytes || mesh.loaded) return;
     if (modelLoading || (model.loaded && lookWanted !== "solid")) return;
     const facts = meshFacts, ask = meshAsk;
-    meshBytes = bytesAt(facts.mesh).then((buffer) => {
+    meshBytes = bytesAt(facts.mesh, state.map?.signal).then((buffer) => {
       if (ask !== meshAsk || disposed) return;
       mesh.load(facts, buffer, requestRender);
     }).catch((e) => {
@@ -301,8 +388,11 @@ export function createScene(container) {
     requestRender();
     if (!modelLoading) return;
     try {
-      const r = await fetch("/api/map/model");
-      const facts = r.ok ? (await r.json()).model : null; // not ok: a server from before the clean model
+      let facts = m.scanAssets?.model;
+      if (!m.scanAssets) {
+        const r = await fetch("/api/map/model");
+        facts = r.ok ? (await r.json()).model : null;
+      }
       if (ask !== modelAsk || disposed) return;
       if (facts) model.load(facts);
       if (facts && typeof facts.note === "string") modelNote = facts.note;
@@ -336,6 +426,15 @@ export function createScene(container) {
   let hover = null; // the floor under the mouse while the operator places the robot
 
   function onTwin(t) {
+    if (!t?.pose) {
+      shown = from = to = null;
+      walkableRev = undefined;
+      lastV = lastW = 0;
+      marks.setRobot(null);
+      if (robot) robot.object.visible = false;
+      requestRender();
+      return;
+    }
     if (t.walkable_rev !== walkableRev) {
       walkableRev = t.walkable_rev;
       loadWalkable();
@@ -471,19 +570,21 @@ export function createScene(container) {
   let slow = false, streak = 0, pace = 0;    // pace: the smoothed time between frames while the robot walks
 
   function draw() {
+    figures.object.visible = !!state.online;
     // One look of the space at a time: the clean model when the map has one, else the scan's surface, else its points.
     // Nothing of the scan while the clean model is still asked for: the points would flash before it.
     const look = modelLoading ? "" : lookNow(), solid = look === "solid", clean = look === "clean";
+    const measuredFloor = look === "points" && !!state.map?.scanAssets;
     // The clean model's walls are cut low, as a doll's house; the Ceiling layer gives them their full height.
     model.show({ on: clean, full: state.layers.ceiling });
     mesh.show({ on: solid, ceiling: state.layers.ceiling, colour: state.layers.color, flatFloor: floor.ready });
     // Both models have a floor of their own. The floor's picture is then only the green of the walkable area over it.
-    floor.setGlass(solid || clean);
+    floor.setGlass(solid || clean || measuredFloor);
     markLook(look);
     const said = clean ? modelNote : "";
     if (caption.textContent !== said) caption.textContent = said;
     caption.hidden = !said;
-    cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready });
+    cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready && !measuredFloor });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
@@ -493,6 +594,7 @@ export function createScene(container) {
     for (const f of fx) { const w = f.update(rig.camera, height * ratio, ratio, performance.now()); if (w >= 0) fxWait = fxWait < 0 ? w : Math.min(fxWait, w); }
     counts.fxMs = performance.now() - fxBegan;
     markView();
+    drawEye(); // first: the main view is drawn over the corner it used
     const began = performance.now();
     renderer.render(scene, rig.camera);
     placeLabels();
@@ -517,7 +619,8 @@ export function createScene(container) {
       streak = 0;
     }
     draw();
-    if (cameraMoves || robotMoves || fxWait === 0) requestRender();
+    if (robotMoves || fxWait === 0) requestRender();
+    else if (cameraMoves) askFrame();
     else {
       if (!frame) last = 0; // nothing moves: the next picture starts a new count of time
       if (fxWait > 0 && !document.hidden) fxTimer = setTimeout(requestRender, fxWait); // a flow at its own pace
@@ -548,7 +651,11 @@ export function createScene(container) {
     press = null;
     if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_PX || e.timeStamp - p.at > CLICK_MS) return;
     const at = pickFloor(e.clientX, e.clientY);
-    if (at) emit("floor-click", at);
+    if (at) {
+      const person = state.online && figures.at(at);
+      if (person) emit("exercise-person", person.id);
+      emit("floor-click", person?.approach || at);
+    }
   };
   const onCancel = () => { press = null; };
   // The pointer's look says where a click sends the robot: a hand over its area, an arrow elsewhere.
@@ -590,23 +697,39 @@ export function createScene(container) {
     searchShown = key;
     searchMarks.setSearch(s, isReal());
     searchMarks.setIncidents(state.incidents);
+    searchLayers(); // the exploration's map, asked again when its rev changes; the found person turns green
     requestRender();
   }
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
+  const searchLayers = () => exploreOverlay.setSearch(state.twin ? state.twin.search : null, state.spacePeople,
+    { visible: state.layers.explore !== false, showHiddenPeople: !!state.layers.hiddenPeople, real: isReal() });
+  const showSimOverlays = () => {
+    searchLayers();
+    exploreOverlay.setRecovery(state.recovery, { real: isReal() });
+    requestRender();
+  };
   const off = [
     on("map", loadMap),
     on("map", loadMesh),
     on("map", loadModel),
+    on("map", showSimOverlays),
     on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
+    on("walkable", loadWalkable),
     on("cloud", loadCloud),
     on("twin", onTwin),
+    on("spacePeople", showSimOverlays),
+    on("recovery", showSimOverlays),
     on("odom", onOdom),
+    on("odom", showSimOverlays),
     on("walk", onWalk),
+    on("walk", showSimOverlays),
     on("placing", () => { hover = null; canvas.style.cursor = state.placing ? "crosshair" : "default"; requestRender(); }),
     on("online", requestRender),
+    on("exercise-people", setPeople),
     on("path", showPath),
     on("layers", () => {
       floor.setTint(state.layers.walkable);
+      showSimOverlays();
       showPath(); // the cloud's layers are read at each picture; the labels layer is the menu's and panel.css's
     }),
     on("fly-to", ({ x, y }) => rig.flyTo(x, y)),
@@ -624,11 +747,20 @@ export function createScene(container) {
   if (state.cloud) loadCloud();
   if (state.twin) onTwin(state.twin);
   if (state.odom) onOdom(state.odom);
+  showSimOverlays();
   showPath();
   showSearch();
 
   return {
     pickFloor,
+    setPeople,
+    renderEncounter,
+    captureEncounter(personId) {
+      const canvas = document.createElement("canvas");
+      return renderEncounter(personId, canvas) ? canvas.toDataURL("image/jpeg", .84) : null;
+    },
+    adjustView: (yaw, pitch, scale) => rig.adjust(yaw, pitch, scale),
+    homeView: () => rig.view("home"),
 
     // What createRobot() returns. The scene owns its motion: setPose, setMotion and update(dt), each frame while it moves.
     setRobot(next) {
@@ -643,8 +775,21 @@ export function createScene(container) {
       requestRender();
     },
 
+    // The card's canvas to draw the simulated view into, or null to stop. drawn(true | false) is told after
+    // each of its pictures whether there was a simulated robot to see from.
+    setEye(target, drawn = () => {}) {
+      eyeTo = target ? { canvas: target, context: target.getContext("2d"), drawn } : null;
+      clearTimeout(eyeLate);
+      eyeLate = 0;
+      eyeAt = 0;
+      eyeDirty = true;
+      if (eyeTo) requestRender();
+    },
+
     dispose() {
       disposed = true;
+      eyeTo = null;
+      clearTimeout(eyeLate);
       cancelAnimationFrame(frame);
       clearTimeout(fxTimer);
       document.removeEventListener("visibilitychange", onVisible);
@@ -660,7 +805,10 @@ export function createScene(container) {
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
       places.dispose();
+      figures.dispose();
+      drillCamera.dispose();
       rig.dispose();
+      exploreOverlay.dispose();
       cloud.dispose();
       mesh.dispose();
       model.dispose();

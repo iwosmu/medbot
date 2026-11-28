@@ -800,6 +800,8 @@ Nothing is installed on the robot without the user's go-ahead. Leave the vendor'
 
 ## Open after this plan
 
+- In the shared space (issue #32, 2026-11-28): `scripts/fake-robot.py --floor --space spaces/space-v1` puts the floor in the space's closed map, with the twin's signal model for the link. At the twin's -88 dBm the link is never lost in space-v1 (-77 dBm at worst); with `--lost-dbm -50` the walk back works there, in simulation only. Which dBm the real link is lost at is open (Part B).
+
 - The walk back stops as soon as the link is back, so the robot stands right at the edge of the coverage. If B7 shows the link flapping there, let it walk back about 1 s more.
 - The record is by time, not by position. A map position (#1) or leg odometry would make the way back exact. Not in this plan. The leg odometry is ROS on the Jetson; the watchdog runs on the motion computer. A small node on the Jetson could send the pose over UDP; the record would hold poses and the walk back would steer to them.
 - What the passer-by's control shows while the link is lost (#8).

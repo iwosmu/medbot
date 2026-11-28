@@ -23,6 +23,8 @@
 // "walk", then each message of /ws/walk. planWalk asks for a plan (nothing moves); goWalk
 // starts that plan over /ws/walk, and this page must stay connected while it walks: the
 // socket pings once a second, and medbot stops the walk when it closes. stopWalk stops it.
+// stopAll (Stop and Space) stops the twin and the real walk and sends POST /api/walk/stop each time:
+// that route always sends the real robot a stop (with no walk too), so no stop depends on state.walk.
 // This file opens /ws/walk only when medbot allows real walks, and never /ws/drive.
 //
 // This is a simulation and a viewer. This file never opens /ws/drive: one
@@ -149,12 +151,14 @@ function real() {
       try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === "hello") {
         state.robot = m.robot;
+        set("spacePeople", Array.isArray(m.hidden_people) ? m.hidden_people : []); // the space's test people, for the Hidden people layer
         mapSaid(m.map, m.model); // a tab that missed a "map" while its socket was closed catches up here
         // A new socket, perhaps to a medbot that was started again: its twin stands still until it says
         // otherwise. A walk under way comes next, as a "path" of its own.
         if (state.path) set("path", null);
         pullSoon();
       } else if (m.t === "state") set("twin", m);
+      else if (m.t === "recovery") { const { t, ...recovery } = m; set("recovery", recovery); pullSoon(); }
       else if (m.t === "path") { set("path", m); pullSoon(); }
       else if (m.t === "rejected") { emit("rejected", m); pullSoon(); }
       else if (m.t === "map") { mapSaid(m.version, m.model); pullSoon(); }
@@ -239,6 +243,7 @@ function real() {
         load("cloud", "/api/map/cloud", (j) => j.cloud),
         load("types", "/api/incident-types", (j) => j),
         load("wifi", "/api/wifi", (j) => j.wifi),
+        ask("GET", "/api/twin/recovery").then((j) => set("recovery", j), () => {}),
         loadIncidents(),
         pullEvents(),
       ]);
@@ -278,6 +283,15 @@ function real() {
       if (tellWalk({ t: "stop" })) return;
       try { await ask("POST", "/api/walk/stop"); } catch (e) { say("Could not stop the walk: " + e.message, "warn"); }
     },
+    // Stop and Space: every stop this page has, each time, whatever state.walk says. The twin's, the real
+    // walk's over /ws/walk, and POST /api/walk/stop, which always sends the robot a stop: with no walk
+    // too, and with --fleet with no sign-in or verification left (it is one of app's stop routes). A stop
+    // too many costs nothing; one that waits for this page to know of a real walk can be lost.
+    async stopAll() {
+      tell({ t: "stop" }, true);
+      tellWalk({ t: "stop" });
+      try { await ask("POST", "/api/walk/stop"); } catch (e) { say("Could not send the robot a stop: " + e.message, "warn"); }
+    },
     async forgetWalk() {
       note(null);
       try { set("walk", (await ask("DELETE", "/api/walk/plan")).walk); } catch { /* the next message says how it is */ }
@@ -286,9 +300,24 @@ function real() {
     placeRobotFromPhone: () => placed("place the robot from the phone", "/api/pose/robot/alignment/phone"),
     goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
     stop: () => tell({ t: "stop" }),
-    search: () => tell({ t: "search" }),
+    search: (opts = {}) => tell({ ...opts, t: "search" }),
     teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
     setScale: (value) => tell({ t: "scale", value }),
+    async setRecovery(opts = {}) {
+      const answer = await change("update link-loss simulation", "POST", "/api/twin/recovery/config", opts);
+      if (answer) set("recovery", answer);
+      return answer;
+    },
+    async resumeRecovery() {
+      const answer = await change("stay here", "POST", "/api/twin/recovery/resume", {});
+      if (answer) set("recovery", answer);
+      return answer;
+    },
+    async probeRecovery(vx, vy, seconds = 3) {
+      const answer = await change("look for connection", "POST", "/api/twin/recovery/probe", { vx, vy, seconds });
+      if (answer) set("recovery", answer);
+      return answer;
+    },
     async createIncident({ type, x, y, name }) {
       const incident = await change("add the tag", "POST", "/api/incidents", name ? { type, x, y, name } : { type, x, y });
       if (incident) putIncident(incident);
@@ -565,8 +594,12 @@ function mock() {
     async planWalk() { say("The mock has no real robot.", "warn"); },
     goWalk() {},
     async stopWalk() {},
+    async stopAll() { this.stop(); }, // the mock has no real robot
     async forgetWalk() {},
     async placeRobotFromPhone() { say("The mock has no real robot.", "warn"); return false; },
+    async setRecovery() { say("Link-loss simulation needs the medbot server.", "warn"); return null; },
+    async resumeRecovery() { return null; },
+    async probeRecovery() { return null; },
     async createIncident({ type, x, y, name }) {
       // Only one access point: a second one moves the first.
       const first = type === "access_point" && state.incidents.find((i) => i.type === type);
@@ -602,10 +635,14 @@ export async function start() { return backend.start(); }
 // The twin. Answers come as events: `path`, `twin`, `rejected`, `stopped`.
 export function goto(x, y) { backend.goto(x, y); }
 export function stop() { backend.stop(); }
-// Search this room with the simulated Cerber (docs/search.md). Its progress comes in state.twin.search.
-export function search() { backend.search(); }
+// The simulated search (docs/search.md), one mission with two starts. {} or {area: "room"}: Search this room.
+// {area: "building", strategy: "gain" | "nearest", budget_s}: Explore the building. Its progress comes in state.twin.search.
+export function search(opts) { backend.search(opts); }
 export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
 export function setScale(v) { backend.setScale(v); }
+export async function setRecovery(opts) { return backend.setRecovery(opts); }
+export async function resumeRecovery() { return backend.resumeRecovery(); }
+export async function probeRecovery(vx, vy, seconds) { return backend.probeRecovery(vx, vy, seconds); }
 
 // The real robot (medbot --robot-odom): where it stands on the map, now. Each resolves to true,
 // or to false after a `say` with the server's reason. Nothing goes to the robot itself.
@@ -616,6 +653,8 @@ export async function placeRobotFromPhone() { return backend.placeRobotFromPhone
 export async function planWalk(x, y) { return backend.planWalk(x, y); }
 export function goWalk(id) { backend.goWalk(id); }
 export async function stopWalk() { return backend.stopWalk(); }
+// Stop and Space: the twin, the real walk, and a stop to the real robot, all three each time.
+export async function stopAll() { return backend.stopAll(); }
 export async function forgetWalk() { return backend.forgetWalk(); }
 
 // Incidents. Each resolves to the incident (deleteIncident: to true), or to

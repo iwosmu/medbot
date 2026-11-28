@@ -692,8 +692,51 @@ button { cursor: pointer; }
 /* The dot of the name box is a pin's dot, centred on the point it was dropped on. */
 .namebox__dot { position: absolute; left: -11px; top: -11px; }
 
+/* --- unified simulation cards (exploration & link-loss walk-back) --------------------------- */
+
+.head__links { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); }
+.sim-card .reading { display: grid; gap: 6px; }
+.sim-metrics { font-variant-numeric: tabular-nums; }
+.sim-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sim-select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.sim-checks { display: grid; gap: 4px; }
+.sim-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+.sim-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.sim-actions .button { height: 30px; padding: 0 10px; font-size: 12px; }
+.sim-wait { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.sim-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); margin-top: 2px; }
+.sim-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.sim-dot--unknown { background: rgb(142 142 147 / .5); }
+.sim-dot--seen { background: rgb(10 132 255 / .65); }
+.sim-dot--searched { background: rgb(30 158 82 / .75); }
+.sim-dot--frontier { background: rgb(255 159 10 / .95); }
+
 /* --- less motion for those who asked for it -------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+.fleet-panel-nav { display: grid; gap: 6px; margin-top: var(--space-3); }
+.fleet-panel-note { color: var(--text-2); font-size: 12px; line-height: 1.35; }
+.fleet-view-only .menu__scroll > .controls,
+.fleet-scan-only:not(.fleet-map-walk) .menu__scroll > :not(.layers),
+.fleet-map-walk .menu__scroll > :not(.layers):not(.controls):not(.readings),
+.fleet-scan-only .layers [hidden] { display: none; }
+
+@media (max-width: 650px) {
+  body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 49fr) minmax(0, 51fr); }
+  #stage { grid-row: 1; }
+  #menu { grid-row: 2; overflow: auto; border-right: 0; border-top: 1px solid var(--line); }
+  #menu .head { padding-top: var(--space-3); }
+  #menu .head__away { top: var(--space-3); }
+  #menu .menu__scroll { flex: none; overflow: visible; }
 }

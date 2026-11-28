@@ -9,6 +9,7 @@ talks to one origin only.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -32,20 +33,46 @@ SESSION_ID = re.compile(r"\A[A-Za-z0-9-]{1,64}\Z")  # \Z, not $: $ also matches 
 
 
 def public_url(url: str) -> str:
-    """The address as it may go into a log: no user name or password."""
-    parts = urlsplit(url)
-    if parts.username is None and parts.password is None:
-        return url
-    host = (parts.hostname or "") + (f":{parts.port}" if parts.port else "")
-    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
+    """The address as it may go into a log: scheme, host, port and path only (PR #38).
+
+    No user name or password, and no query or fragment: a stream URL can carry a token there too.
+    """
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return "(invalid camera URL)"
+    if ":" in host:
+        host = f"[{host}]"
+    if port:
+        host += f":{port}"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def camera_source(url: str) -> str:
+    """Whose picture the camera address gives: "stand-in" on this laptop, else "robot".
+
+    Nothing on this laptop is Cerber's camera: an address on the loopback is the stand-in's
+    test picture (scripts/fake-robot.py publishes rtsp://127.0.0.1:8554/fake). Any other
+    address is taken as the robot's. The panel shows the twin's view in place of a stand-in.
+    """
+    host = (urlsplit(url).hostname or "").lower()
+    if host == "localhost":
+        return "stand-in"
+    try:
+        return "stand-in" if ipaddress.ip_address(host).is_loopback else "robot"
+    except ValueError:
+        return "robot"
 
 
 class Video:
-    def __init__(self, camera_url: str):
+    def __init__(self, camera_url: str, *, transport: httpx.AsyncBaseTransport | None = None):
         self.camera_url = camera_url
         self.proc: subprocess.Popen | None = None
         self.problem: str | None = None
-        self._http = httpx.AsyncClient(timeout=httpx.Timeout(15.0))
+        # No proxy from the environment and no redirect: these requests go to this laptop's MediaMTX only.
+        self._http = httpx.AsyncClient(timeout=httpx.Timeout(15.0), trust_env=False, follow_redirects=False,
+                                       **({"transport": transport} if transport is not None else {}))
 
     def start(self) -> None:
         if not MEDIAMTX.exists():
@@ -65,6 +92,7 @@ class Video:
                 self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
 
     async def status(self) -> dict:
         s = await self.detail()
@@ -88,5 +116,8 @@ class Video:
 
     async def whep(self, method: str, session: str | None, body: bytes, headers: dict) -> httpx.Response:
         """Pass one WHEP request on to MediaMTX. `session` is None for the first offer."""
+        if session is not None and not SESSION_ID.fullmatch(session):
+            raise ValueError("invalid media session")
         url = WHEP + (f"/{session}" if session else "")
-        return await self._http.request(method, url, content=body, headers=headers)
+        allowed = {k: v for k, v in headers.items() if k.lower() in ("content-type", "if-match")}
+        return await self._http.request(method, url, content=body, headers=allowed)
