@@ -44,6 +44,13 @@ nonisolated enum Wire {
       .map(String.init)
       .filter { seen.insert($0.lowercased()).inserted }
   }
+
+  /// Every address Connect tries at once: what is typed, then the addresses
+  /// that answered before, then the laptop's possible addresses over the cable.
+  /// Each once, in that order.
+  static func candidates(typed: String, recent: [String], cable: [String]) -> [String] {
+    addresses((addresses(typed) + recent + cable).joined(separator: ","))
+  }
 }
 
 /// The rules for the links to the laptop. The phone sends every pose to

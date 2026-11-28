@@ -62,6 +62,10 @@ final class AppModel {
   private var secondsSinceWrite = 0
   /// Laptop addresses that answered, the latest first: one tap to use again.
   private(set) var recentHosts: [String] = []
+  /// Addresses Connect tried that were not typed: closed once one answers.
+  private var guessed: Set<String> = []
+  /// Every address the last Connect tried.
+  private(set) var tried: [String] = []
   /// The scan in hand from above, for the coverage map; once a second.
   private(set) var coverage = Coverage.Picture()
   private(set) var floorArea = 0.0
@@ -140,10 +144,13 @@ final class AppModel {
     guard canTrack else { return false }
     // One address, or several in order of preference: the phone moves on to
     // the next when the laptop does not answer on one (see PathChoice).
-    let addresses = Wire.addresses(host)
-    let address = addresses.first ?? ""
+    // What is typed, the addresses that answered before, and the cable's: all
+    // at once. The first that answers wins; the guesses are then closed.
+    let typed = Wire.addresses(host)
+    let addresses = findsLaptop ? typed : Wire.candidates(typed: host, recent: recentHosts, cable: cableAddresses())
+    let address = typed.first ?? addresses.first ?? ""
     guard !address.isEmpty || (findsLaptop && !sendsVideo) else {
-      notice = findsLaptop ? "The camera picture needs the laptop's address." : "Type the laptop's address first."
+      notice = findsLaptop ? "The camera picture needs the laptop's address." : "No laptop address to try. Plug the phone into the laptop with the cable and switch Personal Hotspot on, or type the laptop's address."
       return false
     }
     guard let number = UInt16(port.trimmingCharacters(in: .whitespaces)), number > 0,
@@ -162,7 +169,9 @@ final class AppModel {
       defaults.set(Int(number), forKey: Key.videoPort)
     }
     defaults.set(sendsVideo, forKey: Key.sendsVideo)
-    defaults.set(addresses.joined(separator: ", "), forKey: Key.host)
+    defaults.set(typed.joined(separator: ", "), forKey: Key.host)
+    guessed = findsLaptop ? [] : Set(addresses).subtracting(typed)
+    tried = addresses
     defaults.set(Int(number), forKey: Key.port)
     posePort = number
     defaults.set(rate, forKey: Key.rate)
@@ -206,8 +215,9 @@ final class AppModel {
     sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
+    log("interfaces \(interfaceList()) cable=\(cableAddresses().count)")
     log("start target=\(findsLaptop ? "bonjour\(defaults.bool(forKey: Key.peerToPeerOnly) ? "-awdl-only" : "")" : "\(addresses.joined(separator: ",")):\(number)") rate=\(rate) savedPlace=\(place != nil)")
-    target = findsLaptop ? "the laptop it found" : addresses.joined(separator: " or ")
+    target = findsLaptop ? "the laptop it found" : addresses.count > 3 ? "\(addresses.count) addresses" : addresses.joined(separator: " or ")
     usesPeerToPeer = findsLaptop
     // Remembered so the app can start by itself next time (see opened()).
     defaults.set(true, forKey: Key.streamsWhenOpened)
@@ -621,6 +631,7 @@ final class AppModel {
     }
     guard everySecond else { return }
     rememberHeard(new)
+    dropGuesses(new, now: now)
     if scan.points > 0 {
       let seen = streamer.scan.coverage
       coverageFloor = seen.floor(new.floorY)
@@ -703,7 +714,7 @@ final class AppModel {
   var next: Next {
     if !canTrack { return .cannotTrack }
     guard isStreaming else {
-      return Wire.addresses(host).isEmpty && !findsLaptop ? .typeAddress : .start
+      return !findsLaptop && Wire.candidates(typed: host, recent: recentHosts, cable: cableAddresses()).isEmpty ? .typeAddress : .start
     }
     if scan.isOn { return .stopScan }
     if scanSend?.busy == true { return .sending }
@@ -737,8 +748,10 @@ final class AppModel {
     if !canTrack { return (.problem, "This phone has no ARKit world tracking. Use an iPhone with LiDAR (Pro).") }
     guard isStreaming else {
       if let notice { return (.problem, notice) }
-      if Wire.addresses(host).isEmpty && !findsLaptop { return (.working, "Type the laptop's address (or tap one used before), then press Connect.") }
-      return (.working, "Ready. Press Connect: the camera starts and the phone sends its position to the laptop.")
+      if !findsLaptop && Wire.candidates(typed: host, recent: recentHosts, cable: cableAddresses()).isEmpty {
+        return (.working, "Plug the phone into the laptop and switch Personal Hotspot on, or type the laptop's address. Then press Connect.")
+      }
+      return (.working, "Ready. Press Connect: it finds the laptop by itself (cable, wifi, addresses used before).")
     }
     if snapshot.interrupted { return (.problem, "The camera is interrupted. Close other camera apps and come back here.") }
     if let send = scanSend, send.kind == .problem, next.step == .send { return (.problem, send.words) }
@@ -753,13 +766,14 @@ final class AppModel {
     if let advice = advice.first { return (.problem, advice) }
     switch next {
     case .lookingForPlace:
-      return (.working, "Finding the saved place. Point the phone at the room where you saved it, slowly.")
+      return (.working, "Connected to the laptop \(connectedWords ?? ""). Finding the saved place: point the phone at the room where you saved it, slowly.")
     case .savePlace(let can):
+      let connected = "Connected to the laptop \(connectedWords ?? "")."
       return can
-        ? (.working, "Connected. Press Save this place here, so the map and the robot share one frame.")
-        : (.working, "Connected. Look around this room slowly until Save this place lights up.")
+        ? (.working, connected + " Press Save this place here, so the map and the robot share one frame.")
+        : (.working, connected + " Look around this room slowly until Save this place lights up.")
     case .savingPlace: return (.working, "Saving this place…")
-    case .startScan: return (.good, "Connected, in the saved place. Read the tips, then press Start scan.")
+    case .startScan: return (.good, "Connected \(connectedWords ?? ""), in the saved place. Read the tips, then press Start scan.")
     case .stopScan: return (.good, "Scanning. Walk slowly; watch the map grow. Press Stop scan at the end.")
     case .send: return (.good, "Scan stopped and saved on this phone. Press Send to make the map on the laptop.")
     case .sending: return (.working, scanSend?.words ?? "Sending…")
@@ -778,8 +792,14 @@ final class AppModel {
       return "The laptop stopped answering. Is medbot still running? Did the laptop change wifi? Then Stop, type its new address, Connect."
     }
     let now = ProcessInfo.processInfo.systemUptime
-    if now - sessionBegan <= LinkRules.silence { return "Waiting for the laptop's answer…" }
-    return "The laptop does not answer. Is medbot running with --phone-pose? Is the address right, on the same wifi? Stop, fix it, Connect."
+    if now - sessionBegan <= LinkRules.silence { return "Looking for the laptop at \(tried.count) address\(tried.count == 1 ? "" : "es")…" }
+    let cable = tried.filter { $0.hasPrefix("172.20.10.") }.count
+    let others = tried.filter { !$0.hasPrefix("172.20.10.") }
+    var words = "No answer from " + (others.isEmpty ? "" : others.joined(separator: ", ")) + (others.isEmpty || cable == 0 ? "" : " or ") + (cable > 0 ? "the cable (\(cable) addresses)" : "") + ". "
+    words += cable > 0
+      ? "Is medbot running on the laptop with --phone-pose \(port)?"
+      : "Plug the phone into the laptop, switch Personal Hotspot on, then Stop and Connect. Or put both on the same wifi."
+    return words
   }
 
   /// Scanning advice, the most urgent first: what is wrong and what to do.
@@ -817,6 +837,29 @@ final class AppModel {
     guard let first = heard.first, recentHosts.first != first else { return }
     recentHosts = Array(([first] + recentHosts.filter { $0 != first }).prefix(4))
     defaults.set(recentHosts, forKey: Key.recentHosts)
+  }
+
+  /// One address answered: close the guessed ones that did not, and show the
+  /// winner in the box when no typed address answered.
+  private func dropGuesses(_ new: StreamSnapshot, now: TimeInterval) {
+    guard !guessed.isEmpty, !usesPeerToPeer else { return }
+    let heard = new.links.filter { $0.isHeard(session: new.session, now: now) }.map(\.address)
+    guard let winner = heard.first else { return }
+    let typed = Wire.addresses(host)
+    streamer.keepLinks(Set(new.links.map(\.address)).subtracting(guessed).union(heard))
+    guessed = []
+    if !heard.contains(where: typed.contains) {
+      host = winner
+      defaults.set(winner, forKey: Key.host)
+    }
+    target = Self.describe(winner)
+    log("connected via \(winner) tried=\(tried.count)")
+  }
+
+  /// "over the cable (172.20.10.2)", or "at 192.168.1.10": where the laptop answers from.
+  var connectedWords: String? {
+    guard isStreaming, let link = snapshot.links.first(where: { $0.isHeard(session: snapshot.session) }) else { return nil }
+    return link.address.hasPrefix("172.20.10.") ? "over the cable (\(link.address))" : "at \(Self.describe(link.address))"
   }
 
   func useRecent(_ address: String) {

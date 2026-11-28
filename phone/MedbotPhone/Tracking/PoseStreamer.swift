@@ -129,6 +129,17 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     old.forEach { $0.close() }
   }
 
+  /// Keeps the links to these addresses and closes the others: the guesses
+  /// that did not answer once one address did.
+  func keepLinks(_ keep: Set<String>) {
+    let gone = state.withLock { state in
+      let gone = state.links.filter { !keep.contains($0.status.address) }
+      state.links.removeAll { !keep.contains($0.status.address) }
+      return gone
+    }
+    gone.forEach { $0.close() }
+  }
+
   func stop() {
     let old = state.withLock { state in
       defer { state.links = [] }
