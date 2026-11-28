@@ -4,7 +4,8 @@
 The Lite3's controller sends its reports (state, joints, IMU, pad sticks) to
 ONE address from its network.toml. On Cerber that is 192.168.5.100:43897,
 the second computer. The plan (docs/autonomy.md, needs the user's go-ahead):
-point the controller at 127.0.0.1:43898 and run this relay there. It sends
+change one line, the controller's target address, to 127.0.0.1 (the port
+stays 43897) and run this relay there. It sends
 every datagram on, unchanged:
 
   1. to the old target, always and first, so the vendor's software on the
@@ -117,7 +118,7 @@ class Relay:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--listen", default="127.0.0.1:43898", help="where the controller sends its reports now")
+    p.add_argument("--listen", default="127.0.0.1:43897", help="where the controller sends its reports now")
     p.add_argument("--forward", default="192.168.5.100:43897", help="the old target: gets every datagram, always")
     p.add_argument("--laptop", default=None, help="HOST:PORT of the laptop; without it the laptop subscribes")
     p.add_argument("--subscribe", default="0.0.0.0:43899", help="where a laptop asks for the reports")
