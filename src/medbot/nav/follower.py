@@ -236,7 +236,8 @@ class Follower:
             self._progress_at = now  # waiting for it to go is not a stall
         else:
             self._front_since = None
-        return slow
+        # The pose source's own cap: slower while its pose rests on dead reckoning (nav.fused). Never faster.
+        return slow * min(1.0, max(0.0, getattr(self._last, "speed", 1.0)))
 
     def _send(self, vx: float, vy: float, w: float) -> Result | None:
         self.sent = (vx, vy, w)

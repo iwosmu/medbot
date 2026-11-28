@@ -59,6 +59,8 @@ class PoseSample:
              see that (the phone's LiDAR). None: it cannot, or sees nothing.
     ahead    the phone's sectors ahead (phonepose.Ahead), when the source has
              them; nav.guard checks the robot's way with them.
+    speed    the share of its speed the source lets a walk go, 0 to 1. Below 1
+             when the pose rests on dead reckoning for a short gap (nav.fused).
     """
 
     pose: Pose2D
@@ -70,6 +72,7 @@ class PoseSample:
     sigma_m: float | None = None
     front_m: float | None = None
     ahead: object | None = None  # phonepose.Ahead
+    speed: float = 1.0
 
 
 @runtime_checkable

@@ -36,6 +36,7 @@ from .hub import mount_hub
 from .lite3 import Lite3Link
 from .links import Links, Network
 from .panel import PanelContext, mount_panel, scratch_data_dir
+from .nav.fused import FusedPose
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
 from .detect.person import PersonDetector, model_path
@@ -326,7 +327,9 @@ def create_app(
         # Not under /static: these routes have the guard.
         return FileResponse(the_map(request)["file"], media_type="image/png", headers=private)
 
-    add_pose_routes(app, guard, phone, map_file, robot)  # the phone's position on the map: /api/pose; by itself on a map from our app
+    # The one pose of the robot (nav/fused.py): the phone fused with the leg odometry and the IMU. Only with both.
+    fused = FusedPose(phone, robot, robot.mount) if phone is not None and robot is not None else None
+    add_pose_routes(app, guard, phone, map_file, robot, fused)  # the phone's position on the map: /api/pose; by itself on a map from our app
     add_robot_routes(app, guard, robot, phone)  # the robot's own odometry on the map: "The robot is here", "From the phone"
     # A real walk to a clicked point (nav/walk.py): off unless walk_rules.allowed (--allow-walk).
     walk_floor, walk_floor_why = None, None
@@ -354,7 +357,7 @@ def create_app(
     add_ahead_routes(app, guard, ahead)
     walk = RealWalk(driver, walk_floor, phone, robot, walk_rules or WalkRules(), emit=lambda kind, data: ctx.emit(kind, data),
                     mount=mount, floor_why=walk_floor_why, map_file=map_file,
-                    map_place=walk_place.place if walk_place else None, watch=ahead)  # fmt: skip
+                    map_place=walk_place.place if walk_place else None, watch=ahead, fused=fused)  # fmt: skip
 
     def primary_grant(connection) -> str:
         """--fleet: the robot verification of this connection, rechecked during a walk; HTTPException when there is none."""

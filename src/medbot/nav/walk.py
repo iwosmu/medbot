@@ -25,10 +25,21 @@ slows and stops it):
   * The phone's depth reading ("front") must be there: no plan and no start without it, and a
     walk stops when it is missing for 1 s. A missing reading is never read as "nothing ahead".
   * 0.3 m/s forward at most, 0.3 rad/s turning, nothing sideways.
-  * The odometry (--robot-odom) is a check, not a second position, and nothing fuses the two.
-    When it is placed at the start, the walk stops when the two are more than --walk-gap-m
-    apart (default 0.5 m), when one of them says the robot walked less than half of what the
-    other says over the last metre, or when the odometry stops being fresh and placed.
+  * With --robot-odom the walk follows the fused pose (nav/fused.py): the phone, corrected and
+    carried between its poses by the leg odometry and the IMU. With the phone fresh and tracking
+    normal it is the phone's place, as without. When the phone falls silent, its tracking is
+    limited or its camera not level, the walk may go on on the odometry for at most
+    fused.GAP_S (2 s) or fused.GAP_M (1 m) since the last good phone fix, at fused.BRIDGE_SPEED
+    (half) its speed, and stops at the bound (ASSUMED numbers). The corridor check is the same:
+    it needs the phone's fresh depth report, which the app marks not ok without normal
+    tracking, so today a bridge holds the robot still until the phone is back; the walk then
+    waits for the depth report up to GAP_S (not front_missing_s) and ends after that.
+    Plans and starts still need the phone fresh, placed and tracking normal.
+    Without --robot-odom the walk follows the placed phone alone, as before.
+  * The odometry is also a check on the phone. When it is placed at the start, the walk stops
+    when the phone and the odometry are more than --walk-gap-m apart (default 0.5 m), when one
+    of them says the robot walked less than half of what the other says over the last metre,
+    or when the odometry stops being fresh and placed.
   * The walk plans on the map medbot started with (--map). When a new map comes from the
     phone's scan (phonescan.py), the phone's poses are in the new map's frame, and the panel
     shows the new map at once; the walk does not follow: no plan, no start, and a walk under
@@ -58,6 +69,7 @@ from ..drive import Driver
 from .floor import FloorMap
 from .watch import AheadWatch
 from .follower import Follower, Limits, Outcome, Turner
+from .fused import GAP_S, FusedPose, FusedSource
 from .phone import PhoneMount, PlacedPhone
 from .planner import GridPlanner
 from .pose import Pose2D
@@ -180,13 +192,19 @@ class RealWalk:
     def __init__(self, driver: Driver, floor: FloorMap | None, phone=None, odom=None, rules: WalkRules = WalkRules(), *,
                  emit=lambda kind, data: None, mount: PhoneMount = PhoneMount(), planner: GridPlanner | None = None,
                  floor_why: str | None = None, clock=time.monotonic, map_file: Path | None = None,
-                 map_place: str | None = None, map_now: Callable[[], Path | None] | None = None, watch=None) -> None:  # fmt: skip
+                 map_place: str | None = None, map_now: Callable[[], Path | None] | None = None, watch=None,
+                 fused: FusedPose | None = None) -> None:  # fmt: skip
         self.driver, self.floor, self.odom, self.rules, self.emit, self.clock = driver, floor, odom, rules, emit, clock
         self.phone = phone
         # The map the floor was built from, its saved place's id (its medbot_place), and the map in
         # use now (phonescan's newest, or None while no scan came): see new_map() and other_place().
         self.map_file, self.map_place, self.map_now = map_file, map_place, map_now
         self.source = PlacedPhone(phone, mount) if phone is not None else None
+        # With --robot-odom a walk follows the fused pose (nav/fused.py, walk_on()); without, the placed phone as before.
+        # fused: the app's one FusedPose, shared with /api/pose; made here when none is given.
+        if fused is None and phone is not None and odom is not None:
+            fused = FusedPose(phone, odom, mount)
+        self.fused = FusedSource(fused) if fused is not None else None
         # The corridor check's inputs (nav.watch): the phone's sectors, the ultrasound, people on the camera.
         self.watch = watch if watch is not None else AheadWatch(self.source, odom, mount)
         if self.watch.source is None:
@@ -238,7 +256,8 @@ class RealWalk:
                 "load this map's place in the app, or restart medbot with the map of the place the phone is in")  # fmt: skip
 
     def pose_now(self) -> Pose2D:
-        """The robot's place on the map from the phone, or Refused with why not."""
+        """The robot's place on the map, or Refused with why not. The phone must be fresh, placed and
+        tracking normal (also with --robot-odom); the place is then the fused pose, when there is one."""
         sample = self.source.latest()
         if sample is None:
             raise Refused(self.source.why_not or "no pose from the phone")
@@ -252,7 +271,18 @@ class RealWalk:
             raise Refused(f"the phone's tracking is {sample.quality}: wait until it is normal")
         self._front, self._front_why = self.watch.guard()._fresh(sample, self.clock())
         self.front_m = sample.front_m  # the old single number straight ahead, for whom wants metres (lead/real.py)
+        if self.fused is not None:
+            fused = self.fused.latest()
+            if fused is None or not fused.ok:
+                raise Refused(f"no fused pose: {self.fused.why_not or 'not started'}")
+            if fused.quality != "phone":  # the phone is fine, but the fused pose did not take its last fix
+                raise Refused(f"the fused pose rests on the odometry now ({self.fused.why_not}): wait for the phone")
+            return fused.pose
         return sample.pose
+
+    def walk_on(self):
+        """The pose source a follower walks on: the fused pose with --robot-odom, else the placed phone."""
+        return self.fused if self.fused is not None else self.source
 
     def _depth(self) -> None:
         if self._front is None:
@@ -352,14 +382,15 @@ class RealWalk:
                 raise Refused(f"the robot is {moved:.2f} m from where the plan starts: click the goal again")
             self._depth()
             self._gap(pose)
-            anchor = self.source.anchor()
+            on = self.walk_on()
+            anchor = on.anchor()
             if anchor is None:
-                raise Refused(self.source.why_not or "the phone is not placed on the map")
+                raise Refused(on.why_not or "the phone is not placed on the map")
         except Refused as e:
             self._log("walk.refused", {"id": plan_id, "reason": str(e)})
             raise
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
-        self.follower = Follower(self.driver, self.source, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=self.source.max_age_s,
+        self.follower = Follower(self.driver, on, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=on.max_age_s,
                                  guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people)  # fmt: skip
         if self.watch.people_watch is not None:
             self.watch.people_watch.start()  # the person detector on the camera, while the walk runs
@@ -388,9 +419,10 @@ class RealWalk:
             pose = self.pose_now()
             self._depth()
             self._gap(pose)
-            anchor = self.source.anchor()
+            on = self.walk_on()
+            anchor = on.anchor()
             if anchor is None:
-                raise Refused(self.source.why_not or "the phone is not placed on the map")
+                raise Refused(on.why_not or "the phone is not placed on the map")
         except Refused as e:
             self._log("walk.refused", {"turn": True, "reason": str(e)})
             raise
@@ -400,7 +432,7 @@ class RealWalk:
                 "path": [[round(pose.x, 3), round(pose.y, 3)]], "turn": round(heading, 4), "at": self.clock()}  # fmt: skip
         lim = self._limits(limits)
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
-        self.follower = Turner(self.driver, self.source, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=self.source.max_age_s,
+        self.follower = Turner(self.driver, on, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=on.max_age_s,
                                guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people)  # fmt: skip
         if self.watch.people_watch is not None:
             self.watch.people_watch.start()
@@ -445,12 +477,20 @@ class RealWalk:
             return moved, Outcome.LOST_POSE
         if now - self.owner_heard > self.rules.owner_quiet_s:
             return f"the page that started the walk said nothing for {self.rules.owner_quiet_s:.0f} s", Outcome.CANCELLED
+        if self.fused is not None:
+            over = self.fused.over()  # the bridge on the odometry ends at its bound: at once, not a follower's tick later
+            if over:
+                return f"no pose to walk on: {over}", Outcome.LOST_POSE
         sample = self.source.latest()
         reading, why = self.watch.guard()._fresh(sample, now)
         if reading is not None:
             self._front_at = now
-        elif now - self._front_at > self.rules.front_missing_s:
-            return f"{why}, for {self.rules.front_missing_s:.0f} s: nothing ahead of the robot is seen", Outcome.BLOCKED
+        else:
+            # With the fused pose the walk may wait out a bridge standing (the guard holds the robot still
+            # without a depth report); without it, as before.
+            missing = max(self.rules.front_missing_s, GAP_S) if self.fused is not None else self.rules.front_missing_s
+            if now - self._front_at > missing:
+                return f"{why}, for {missing:.0f} s: nothing ahead of the robot is seen", Outcome.BLOCKED
         if self.cross is not None:
             odom = self.odom_now()
             if odom is None:
@@ -524,6 +564,7 @@ class RealWalk:
             "allowed": off is None,
             "why_off": off,
             "phone": self.source is not None,  # a phone to walk on (--phone-pose)
+            "pose_source": None if self.source is None else "fused" if self.fused is not None else "phone",  # fused: --robot-odom too (nav/fused.py)
             "rules": {"max_plan_m": r.max_plan_m, "gap_m": r.gap_m, "vx": r.limits.vx, "yaw": r.limits.yaw},
             "state": self.state,
             "plan": plan,
