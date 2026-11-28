@@ -13,6 +13,29 @@ Keep it current: when an issue closes or a decision is made, update it here.
 
 ## 1. The demo we are building toward
 
+### The scenario (added 2026-11-28)
+
+A public place, for example a gallery. There is smoke. The robot is off;
+its control hangs on the wall. A passer-by takes the control and drives the
+robot (#8). The robot gathers information and sends it to a database (#12).
+An operator sits at the other end and sees that information. At any moment
+the operator can log in with 2FA (#3) and take control of the robot.
+
+So there are two kinds of driver: a passer-by with a limited control, and an
+operator with 2FA who can take over. And two ways to move: teleop, which is
+the main one, and walking without a person (#7, #11) for when it is needed,
+first of all when the link is lost.
+
+When the link is lost, the robot must not "die" in the dead spot. It walks
+back the way it came until the link returns (#11). Then it asks the person:
+look for connection in a direction you choose and come back after X s if
+there is none, or stay in teleop.
+
+The side-quest technologies each do a real job in this: Gradio, Gemini,
+Aikido, ClickHouse (#12).
+
+### The steps
+
 1. Before the mission, an operator logs in with 2FA (#3).
 2. The space is mapped with an iPhone LiDAR scan (#1). The map is on the medbot page.
 3. The operator walks the robot in by teleop, or sends it to a point on the map (#7).
@@ -21,6 +44,8 @@ Keep it current: when an issue closes or a decision is made, update it here.
 6. A model assesses the person's state from image/video and the interview (#5).
 7. The medical operator sees the map, the person's position, the assessment and the transcript.
 8. If the wifi link drops at any moment, the robot stops by itself (#2).
+   Then it walks back to where the link worked and asks the person what to do (#11).
+9. Everything the robot gathers is in one database, and the operator's screen reads from it (#12).
 
 ## 2. Where we are (2026-11-28)
 
@@ -51,17 +76,22 @@ switches networks to push code.
 | [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | yes: model and phone stream on the bench |
 | [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradio) | yes | no | yes |
 | [#7](https://github.com/iwosmu/medbot/issues/7) | Autonomous walking next to teleop | no | yes | after #1 and #2 |
-| [#8](https://github.com/iwosmu/medbot/issues/8) | Emergency mode for passers-by (CITO) | no, decide first | no | decide with #4 |
+| [#8](https://github.com/iwosmu/medbot/issues/8) | Emergency mode for passers-by (CITO) | it is the scenario now (section 1); check it with #4 | no | the limits of the passer-by's control, yes |
 | [#9](https://github.com/iwosmu/medbot/issues/9) | Speed slider barely changes speed | bug | yes | the fake-robot check, yes |
+| [#11](https://github.com/iwosmu/medbot/issues/11) | Robot walks back into coverage when the link is lost, then asks the person | to decide | yes, to test | on the laptop with the fake robot, yes |
+| [#12](https://github.com/iwosmu/medbot/issues/12) | Side quests: Gradio, Gemini, Aikido, ClickHouse; the mission database | yes (side quests) | no | yes |
 
 ### Order
 
 - **Now, in parallel:** #1 (map from the scan), #2 (silence test and
   watchdog install, with a person at the robot), #4 (book the rescuer
-  conversations), #6 (interview prototype on a laptop).
+  conversations), #6 (interview prototype on a laptop), #12 (the database
+  and what each part writes to it).
 - **Next:** #5 (needs #6's transcript and #1's map for the person's position),
-  #3, #9.
-- **Then:** #7 (needs #1 and #2 installed), decide #8 (needs #4).
+  #3, #9, #11 on the laptop (the watchdog records and walks back, against
+  the fake robot).
+- **Then:** #11 on the robot (needs #2 installed), #7 (needs #1 and #2
+  installed), #8 (the passer-by's control; check with #4).
 
 ### Split for parallel workers
 
@@ -70,8 +100,11 @@ page view of the map), #6 interview app, #5 assessment model and phone
 stream, #3 login in medbot. Each has its own files; the shared file is the
 medbot page (`src/medbot/static/`): one owner at a time for it.
 
+Also bench work: #11 in `onboard/` against the fake robot, #12 the database
+and the operator's screen.
+
 Robot work goes through one person at the robot, never a worker alone: #2
-install and tests, #9 on-robot check, #7.
+install and tests, #9 on-robot check, #7, #11 on-robot tests.
 
 ## 4. Rules for anyone who touches the robot
 
@@ -82,6 +115,9 @@ install and tests, #9 on-robot check, #7.
 - Stand/sit is a toggle and nobody can see the posture in software. Look at
   the robot before sending it. Never repeat it automatically.
 - Switching the vendor's app to manual mode takes the robot back.
+- The walk back in #11 is the first time the robot moves with nobody holding
+  a key. It is short (at most 10 s), slow, and any command from the person
+  ends it. It is tested on the stand first, like everything else.
 - Do not change the vendor's services on the robot. Install nothing on it
   without the user's go-ahead.
 - The robot's wifi and SSH still use credentials we did not set (#3). Do not
@@ -103,6 +139,10 @@ install and tests, #9 on-robot check, #7.
 - What does the robot do when commands just stop? (#2, `scripts/silence-test.py`)
 - Which machine is `192.168.2.1`, and how does port 43893 reach the controller? (#2)
 - Does medbot's hold-to-walk, which switches auto/manual mode on every key press, upset the robot? (#9)
-- 2FA or open emergency mode, or both? (#3, #8, ask the rescuers in #4)
+- 2FA or open emergency mode? Both, as of 2026-11-28: a passer-by drives with a limited control, an operator takes over with 2FA (section 1). Still ask the rescuers in #4. (#3, #8)
+- The operator sits somewhere else. medbot listens on 127.0.0.1 only today. How does the operator reach the robot and the database? (#3, #12)
+- What is the control on the wall: a phone, a tablet, a pad? What may a passer-by do with it, and what not? (#8)
+- Does a replay backwards really bring the Lite3 back the way it came? (#11)
+- Where does ClickHouse run, when the robot's wifi has no internet? (#12)
 - How do we put the robot's own position on the map? (#1, #7)
 - Whiteboard words we could not read: "Migi" (#5), the GPS incident note (#8).
