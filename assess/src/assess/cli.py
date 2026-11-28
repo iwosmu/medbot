@@ -153,8 +153,10 @@ def _run_models(args) -> int:
         ids.add(model["name"].split("/")[-1])
         actions = ", ".join(model["actions"]) or "actions not said"
         print(f"{model['name']:50s} {model['display_name']:36s} {actions}")
-    found = "is in this list" if gemini.DEFAULT_MODEL in ids else "is NOT in this list: pick another with --model"
+    found = "is in this list" if gemini.DEFAULT_MODEL in ids else "is NOT in this list"
     print(f"{len(models)} models. The default, {gemini.DEFAULT_MODEL}, {found}.")
+    if gemini.DEFAULT_MODEL not in ids and gemini.FALLBACK_MODEL in ids:
+        print(f"The automatic fallback {gemini.FALLBACK_MODEL} is listed.")
     return 0
 
 

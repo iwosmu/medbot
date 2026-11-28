@@ -1,9 +1,10 @@
-"""Pinned public venue examples. These coordinates are fixtures, never a live GPS fix."""
+"""Registered public venues for fleet research. Their map pins are independent of odometry."""
 
 import math
 import time
 from dataclasses import asdict, dataclass
 
+from .fleet_calendar import DELTA_ADDRESS, DELTA_CAMPUS, DELTA_FACTS
 from .lite3 import FullStick
 
 
@@ -18,15 +19,22 @@ class Site:
     simulated: bool
 
     def public(self):
-        return {**asdict(self), "location_source": "Demo coordinates", "city": "Berlin"}
+        campus = self.location == DELTA_CAMPUS
+        return {
+            **asdict(self),
+            "location_source": "Registered campus pin"
+            if campus
+            else "Demo coordinates",
+            "city": "Berlin",
+            "public_address": DELTA_ADDRESS if campus else None,
+            "visitor_url": DELTA_FACTS if campus else None,
+        }
 
 
 SITES = {
     site.robot_id: site
     for site in (
-        Site(
-            "cerber", "Cerber 01", "Tempelhofer Feld", 52.473, 13.403, "overview", False
-        ),
+        Site("cerber", "Cerber 01", DELTA_CAMPUS, 52.480, 13.439, "overview", False),
         Site(
             "cerber-02",
             "Cerber 02",

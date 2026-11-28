@@ -3,6 +3,8 @@
 // when they stop coming (the dead-man), when this socket closes, and at once
 // when the last key is let go.
 
+import { openCameraReceiver } from "./camera-receiver.js";
+
 const $ = (sel) => document.querySelector(sel);
 const MOVES = {
   forward: [1, 0, 0], back: [-1, 0, 0],
@@ -171,7 +173,7 @@ async function refresh() {
 
 // --- live video (WHEP) ---------------------------------------------------------------
 
-let pc = null, session = null, retryAt = 0;
+let pc = null, receiver = null, retryAt = 0;
 
 let previousVideoStat = null, cameraSampleLabel = "", measuringCamera = false;
 async function sampleCamera() {
@@ -205,57 +207,38 @@ async function sampleCamera() {
 }
 setInterval(sampleCamera, 4000);
 
-function gathered(conn) {
-  if (conn.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise((done) => {
-    conn.addEventListener("icegatheringstatechange", () => conn.iceGatheringState === "complete" && done());
-    setTimeout(done, 2000);
-  });
-}
-
-async function watch() {
+function watch() {
   if (Date.now() < retryAt) return;
   retryAt = Date.now() + 5000;
-  const conn = new RTCPeerConnection();
-  pc = conn;
   $("#note").textContent = "Starting the camera…";
-  conn.addTransceiver("video", { direction: "recvonly" });
-  conn.addEventListener("track", (e) => {
-    // Made here, not in the HTML: Safari paints nothing in a <video> it did not
-    // see made in script (seen on Cerber in robot-bridge, 2026-11-26).
-    const video = document.createElement("video");
-    video.autoplay = true; video.muted = true; video.playsInline = true;
-    video.srcObject = e.streams[0];
-    $("#preview video")?.remove();
-    $("#preview").prepend(video);
-    video.play().catch(() => {});
-    $("#preview").classList.add("playing");
-  });
-  conn.addEventListener("connectionstatechange", () => {
-    if (["failed", "closed", "disconnected"].includes(conn.connectionState) && pc === conn) stopWatching("Video lost. Trying again…");
-  });
   try {
-    await conn.setLocalDescription(await conn.createOffer());
-    await gathered(conn);
-    const r = await fetch("/whep", { method: "POST", headers: { "Content-Type": "application/sdp" }, body: conn.localDescription.sdp });
-    if (r.status !== 201) throw new Error(r.status === 404 ? "the camera does not answer" : `the server answered ${r.status}`);
-    session = r.headers.get("Location");
-    await conn.setRemoteDescription({ type: "answer", sdp: await r.text() });
-  } catch (e) {
-    if (pc === conn) stopWatching(`No video: ${e.message}. Trying again…`);
-  }
+    receiver = openCameraReceiver({
+      onTrack(stream) {
+        // Safari needs a video element created in script for this feed.
+        const video = document.createElement("video");
+        video.autoplay = video.muted = video.playsInline = true;
+        video.srcObject = stream;
+        $("#preview video")?.remove();
+        $("#preview").prepend(video);
+        video.play().catch(() => {});
+        $("#preview").classList.add("playing");
+      },
+      onLost(message) { stopWatching(message + " Trying again…"); },
+    });
+    pc = receiver.connection;
+  } catch (error) { stopWatching(error.message); }
 }
 
 function stopWatching(message) {
-  if (!pc) return;
-  pc.close(); pc = null;
+  receiver?.close();
+  receiver = pc = null;
   previousVideoStat = null; cameraSampleLabel = "";
-  if (session) fetch(session, { method: "DELETE" }).catch(() => {});
-  session = null;
   $("#preview video")?.remove();
   $("#preview").classList.remove("playing");
   $("#note").textContent = message;
 }
+window.addEventListener("pagehide", () => stopWatching("Camera closed."));
+window.addEventListener("medbot:grant-revoked", () => stopWatching("Robot access ended."));
 
 drawSpeed();
 draw();

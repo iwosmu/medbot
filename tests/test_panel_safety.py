@@ -45,7 +45,6 @@ PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incide
 DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/whep")
 # Dynamic site-scoped addresses in the panel, including the exact permitted suffix.
 SITE_ADDRESSES = {
-    "api.js": ('"/api/fleet/" + encodeURIComponent(site.robot_id) + "/encounters"',),
     "fleet-panel.js": ('"/api/auth/robots/" + encodeURIComponent(id) + "/disconnect"',),
     "site-scan.js": ('"/api/fleet/" + encodeURIComponent(id) + "/scan"',),
     "site-walk.js": (

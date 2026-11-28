@@ -54,10 +54,7 @@ class BodyLimit:
         path = scope["path"]
         parts = path.strip("/").split("/")
         if scope.get("method") == "POST" and parts[:2] == ["api", "fleet"]:
-            if len(parts) == 7 and parts[3:5] == ["drill", "encounters"] and parts[6] == "report":
-                # The authenticated exercise route streams at most CAPTURE_BODY_LIMIT itself.
-                return await self.app(scope, receive, send)
-            if (len(parts) == 4 and parts[3] in {"clips", "brief"}) or (len(parts) == 5 and parts[3:] == ["voice", "transcribe"]):
+            if (len(parts) == 4 and parts[3] in {"clips", "brief", "notes"}) or (len(parts) == 5 and parts[3] == "voice" and parts[4] in {"transcribe", "workspace-transcribe"}):
                 return await self.app(scope, receive, send)
         declared = dict(scope.get("headers") or []).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > self.limit):

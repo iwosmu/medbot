@@ -26,7 +26,6 @@ import { createModel, CUT_M } from "./model.js";
 import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
 import { createPins } from "./pins.js";
-import { createExerciseCamera, createExerciseFigures } from "./encounters.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
@@ -61,7 +60,7 @@ export function createScene(container) {
   } catch (e) {
     console.error(e);
     note.textContent = "This browser cannot draw the 3D view (no WebGL).";
-    return { pickFloor: () => null, setRobot() {}, setPeople() {}, renderEncounter: () => false, captureEncounter: () => null, dispose: removeDom };
+    return { pickFloor: () => null, setRobot() {}, dispose: removeDom };
   }
   renderer.setClearColor(colourOf("--stage", "#FAFAFA"));
   const labels = new CSS2DRenderer({ element: labelLayer });
@@ -103,19 +102,7 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  const figures = createExerciseFigures(), drillCamera = createExerciseCamera(renderer, scene);
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, pins.object, figures.object);
-  function setPeople(people) {
-    figures.set(people);
-    requestRender();
-  }
-
-  function renderEncounter(personId, canvas) {
-    if (!state.online) return false;
-    return drillCamera.render(figures.get(personId), state.twin?.pose, canvas, [
-      robot?.object, marks.object, pins.object, model.loaded || mesh.loaded ? floor.object : null,
-    ]);
-  }
+  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, pins.object);
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -484,7 +471,6 @@ export function createScene(container) {
   let slow = false, streak = 0, pace = 0;    // pace: the smoothed time between frames while the robot walks
 
   function draw() {
-    figures.object.visible = !!state.online;
     // One look of the space at a time: the clean model when the map has one, else the scan's surface, else its points.
     // Nothing of the scan while the clean model is still asked for: the points would flash before it.
     const look = modelLoading ? "" : lookNow(), solid = look === "solid", clean = look === "clean";
@@ -551,11 +537,7 @@ export function createScene(container) {
     press = null;
     if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_PX || e.timeStamp - p.at > CLICK_MS) return;
     const at = pickFloor(e.clientX, e.clientY);
-    if (at) {
-      const person = state.online && figures.at(at);
-      if (person) emit("exercise-person", person.id);
-      emit("floor-click", person?.approach || at);
-    }
+    if (at) emit("floor-click", at);
   };
   const onCancel = () => { press = null; };
   // The pointer's look says where a click sends the robot: a hand over its area, an arrow elsewhere.
@@ -598,7 +580,6 @@ export function createScene(container) {
     on("walk", onWalk),
     on("placing", () => { hover = null; canvas.style.cursor = state.placing ? "crosshair" : "default"; requestRender(); }),
     on("online", requestRender),
-    on("exercise-people", setPeople),
     on("path", showPath),
     on("layers", () => {
       floor.setTint(state.layers.walkable);
@@ -619,12 +600,6 @@ export function createScene(container) {
 
   return {
     pickFloor,
-    setPeople,
-    renderEncounter,
-    captureEncounter(personId) {
-      const canvas = document.createElement("canvas");
-      return renderEncounter(personId, canvas) ? canvas.toDataURL("image/jpeg", .84) : null;
-    },
     adjustView: (yaw, pitch, scale) => rig.adjust(yaw, pitch, scale),
     homeView: () => rig.view("home"),
 
@@ -654,8 +629,6 @@ export function createScene(container) {
       labelLayer.removeEventListener("wheel", onPinWheel);
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
-      figures.dispose();
-      drillCamera.dispose();
       rig.dispose();
       cloud.dispose();
       mesh.dispose();

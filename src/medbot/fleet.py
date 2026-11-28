@@ -24,6 +24,7 @@ from .fleet_events import FleetRecorder
 from .fleet_handoffs import mount_handoffs
 from .fleet_media import mount_clips
 from .fleet_native import NativeTelemetry
+from .fleet_notes import mount_notes
 from .fleet_pose import POSE_PATH, mount_station_pose
 from .fleet_sites import SITES, SimulatedLink
 from .fleet_voice import mount_voice
@@ -234,6 +235,7 @@ class Fleet:
         )
         mount_clips(app, self)
         mount_voice(app, self)
+        mount_notes(app, self)
         self.handoffs = mount_handoffs(app, self)
         self.station_pose = mount_station_pose(app, self)
 
@@ -422,16 +424,19 @@ class Fleet:
                 )
             except ValidationError:
                 raise HTTPException(
-                    422, "Invalid exercise observation or image"
+                    422, "Invalid mission observation or image"
                 ) from None
             if (body.observation or body.image_base64) and not body.drill_consent:
-                raise HTTPException(400, "Confirm sharing staged, nonclinical evidence")
+                raise HTTPException(400, "Confirm sharing this nonclinical evidence with Gemini")
             image = None
+            grant = None
             if body.image_base64:
+                self.require_robot(request, robot_id)
+                grant = self.auth.robot_grant(request, robot_id)
                 try:
                     image = base64.b64decode(body.image_base64, validate=True)
                 except (ValueError, binascii.Error) as exc:
-                    raise HTTPException(422, "Invalid staged JPEG") from exc
+                    raise HTTPException(422, "Invalid scene JPEG") from exc
             milestones = await self.recorder.milestones(self.missions[robot_id])
             observations = []
             for row in milestones:
@@ -454,10 +459,15 @@ class Fleet:
             if body.observation.strip():
                 observations.append(body.observation.strip())
             sources = (self.research.get(robot_id) or {}).get("sources", [])
+            self.require_app(request)
+            if grant and self.auth.robot_grant(request, robot_id) != grant:
+                raise HTTPException(403, "Robot verification expired")
             result = await partners.logistics_brief(
                 SITES[robot_id].location, observations, sources, image_jpeg=image
             )
             self.require_app(request)
+            if grant and self.auth.robot_grant(request, robot_id) != grant:
+                raise HTTPException(403, "Robot verification expired")
             self.emit(robot_id, "handoff_ready")
             result["observations"] = {
                 f"O{i}": value
@@ -473,7 +483,7 @@ class Fleet:
         ):
             self.require_robot(request, robot_id)
             if not drill_consent:
-                raise HTTPException(400, "Drill consent required")
+                raise HTTPException(400, "Confirm sharing this voice turn with Gradium")
             grant = self.auth.robot_grant(request, robot_id)
             audio = await self.bounded_body(request, 576_000)
             if self.auth.robot_grant(request, robot_id) != grant:
@@ -490,7 +500,7 @@ class Fleet:
         ):
             self.require_robot(request, robot_id)
             if not drill_consent:
-                raise HTTPException(400, "Drill consent required")
+                raise HTTPException(400, "Confirm sharing this voice turn with Gradium")
             grant = self.auth.robot_grant(request, robot_id)
             audio = await partners.speak_drill(body.text)
             if self.auth.robot_grant(request, robot_id) != grant:

@@ -10,7 +10,16 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from medbot import fleet_partners as partners
-from medbot.fleet_calendar import CALENDARS, date_rows
+from medbot.fleet_calendar import (
+    CALENDARS,
+    DELTA_ADDRESS,
+    DELTA_CAMPUS,
+    DELTA_FACTS,
+    HACK_DAYS,
+    HACK_LISTING,
+    campus_event_rows,
+    date_rows,
+)
 
 
 async def test_search_only_publishes_requested_domains_and_deduplicates(monkeypatch):
@@ -179,6 +188,86 @@ async def test_lustgarten_search_extracts_scoped_date_and_excludes_other_city_na
     ]
 
 
+class HackSaturday(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 11, 28, 12, tzinfo=tz)
+
+
+async def test_delta_campus_refresh_reads_live_event_and_public_visitor_fields(
+    monkeypatch,
+):
+    from medbot.fleet_sites import SITES
+
+    monkeypatch.setattr(partners, "datetime", HackSaturday)
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
+    monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
+    site = SITES["cerber"]
+    assert (
+        site.location == DELTA_CAMPUS
+        and site.public()["public_address"] == DELTA_ADDRESS
+    )
+    assert "campus pin" in site.public()["location_source"]
+
+    async def exchange(_, url, headers, body):
+        assert headers["Authorization"] == "Bearer test-key"
+        if url.endswith("/extract"):
+            assert body["urls"] == [HACK_LISTING, DELTA_FACTS]
+            return {
+                "results": [
+                    {
+                        "url": DELTA_FACTS,
+                        "raw_content": "| Headquarters | Visitor Street |\n| Accessibility | Published visitor detail |\n| CEO | other fact |",
+                    },
+                    {
+                        "url": HACK_LISTING,
+                        "raw_content": "# BIG BERLIN HACK\nSaturday, November 28, 2026  · Weekend programme",
+                    },
+                ]
+            }
+        assert "thedelta.io" in body["include_domains"]
+        assert "The Delta Campus, Berlin (52.480, 13.439)" in body["query"]
+        if body.get("time_range"):
+            raise partners.PartnerError(429, "limited")
+        if "organizer" in body["query"]:
+            assert "BIG BERLIN HACK" in body["query"]
+        else:
+            assert (
+                DELTA_ADDRESS in body["query"] and "public transport" in body["query"]
+            )
+        return {
+            "results": [
+                {
+                    "url": "https://berlin.de/events/elsewhere",
+                    "title": "Other event",
+                    "content": "Visitor information for another venue.",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(partners, "_post_json", exchange)
+    result = await partners.search_venue(
+        site.location, public_pin=(site.latitude, site.longitude)
+    )
+    assert result["unavailable_categories"] == ["notices"]
+    assert result["schedule"]["status"] == "matched"
+    assert [s["url"] for s in result["sources"]] == [HACK_LISTING, DELTA_FACTS]
+    assert "other fact" not in result["sources"][1]["snippet"]
+    evidence = partners.venue_review_evidence(result)
+    assert "Published visitor detail" in evidence["R2"]["quoted_excerpt"]
+
+
+def test_campus_weekend_requires_visible_date_and_sunday_programme():
+    raw = "# BIG BERLIN HACK\nSaturday, November 28, 2026 · Weekend event"
+    assert campus_event_rows(raw, HACK_DAYS[0])
+    assert not campus_event_rows(raw, HACK_DAYS[1])
+    assert not campus_event_rows(raw.replace("28", "21"), HACK_DAYS[0])
+    assert not campus_event_rows(raw + "\nEvent postponed", HACK_DAYS[0])
+    assert campus_event_rows(raw + "\n* Sunday 15:30 Presentations", HACK_DAYS[1])
+    assert not campus_event_rows(raw, date(2027, 11, 28))
+    assert date_rows("Dec 1, 2026 · Campus meetup", date(2026, 12, 1))
+
+
 def test_calendar_uses_visible_dates_and_preserves_event_table_or_card():
     day = date(2027, 3, 5)
     assert (
@@ -336,3 +425,34 @@ async def test_unconfigured_provider_fails_without_external_request(monkeypatch)
     with pytest.raises(partners.PartnerError) as error:
         await partners.transcribe_drill(bytes(200))
     assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("status", [404, 503, 401, 403, 429])
+async def test_gemini_fallback_records_the_serving_model_and_keeps_authorization_errors(monkeypatch, status):
+    import httpx
+
+    client = httpx.AsyncClient
+    calls = []
+    def respond(request):
+        model = request.url.path.split("/")[-1].split(":")[0]
+        calls.append(model)
+        if model == partners.GEMINI_MODEL:
+            return httpx.Response(status)
+        return httpx.Response(200, json={"candidates": [{
+            "finishReason": "STOP", "content": {"parts": [{"text": json.dumps({
+                "summary": "Operator confirmed a landmark [O1].", "unknowns": [], "source_ids": ["O1"]
+            })}]}
+        }]})
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(partners, "_working_model", partners.GEMINI_MODEL)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    if status in (404, 503):
+        for _ in range(2):
+            brief = await partners.logistics_brief("Venue", ["Identified a landmark"], [])
+            assert brief["model"] == partners.GEMINI_FALLBACK
+        assert calls == [partners.GEMINI_MODEL, partners.GEMINI_FALLBACK, partners.GEMINI_FALLBACK]
+    else:
+        with pytest.raises(partners.PartnerError):
+            await partners.logistics_brief("Venue", ["Identified a landmark"], [])
+        assert calls == [partners.GEMINI_MODEL]
