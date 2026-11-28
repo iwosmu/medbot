@@ -60,6 +60,13 @@ final class AppModel {
   /// The writes to the disk, one after the other: each waits for the one before.
   private var writing: Task<Void, Never>?
   private var secondsSinceWrite = 0
+  /// Laptop addresses that answered, the latest first: one tap to use again.
+  private(set) var recentHosts: [String] = []
+  /// The scan in hand from above, for the coverage map; once a second.
+  private(set) var coverage = Coverage.Picture()
+  private(set) var floorArea = 0.0
+  /// Where the floor is for the picture (ARKit's, else the lowest point).
+  private(set) var coverageFloor: Float?
   /// The pose port in use, for the scan port (ScanWire.port).
   private var posePort: UInt16 = Wire.defaultPort
 
@@ -96,6 +103,7 @@ final class AppModel {
     let savedHeight = defaults.integer(forKey: Key.phoneHeight)
     phoneHeightCm = Self.phoneHeightRange.contains(savedHeight) ? savedHeight : 40
     findsLaptop = defaults.bool(forKey: Key.findsLaptop)
+    recentHosts = defaults.stringArray(forKey: Key.recentHosts) ?? []
     sendsVideo = defaults.bool(forKey: Key.sendsVideo)
     let savedVideoPort = defaults.integer(forKey: Key.videoPort)
     videoPort = String(savedVideoPort == 0 ? Int(VideoStreamer.defaultPort) : savedVideoPort)
@@ -307,7 +315,12 @@ final class AppModel {
     guard isStreaming else { return }
     streamer.scan.setOn(!scan.isOn)
     scan = streamer.scan.status
-    if !scan.isOn { writeScan() }
+    if !scan.isOn {
+      writeScan()
+      // The saved place grows to cover what was just scanned, so the robot can
+      // find its place anywhere on it. Same id: the same frame (placeIDForSave).
+      if snapshot.map == .relocalized, snapshot.mapping.canSave, !isSavingPlace { savePlace() }
+    }
     log("scan on=\(scan.isOn) points=\(scan.points)")
   }
 
@@ -607,6 +620,16 @@ final class AppModel {
       }
     }
     guard everySecond else { return }
+    rememberHeard(new)
+    if scan.points > 0 {
+      let seen = streamer.scan.coverage
+      coverageFloor = seen.floor(new.floorY)
+      coverage = seen.picture(floorY: new.floorY)
+      floorArea = seen.area(floorY: new.floorY)
+    } else if !coverage.isEmpty {
+      coverage = Coverage.Picture()
+      floorArea = 0
+    }
     secondsSinceWrite += 1
     if secondsSinceWrite >= Self.writeEvery { writeScan() }
     phoneAddress = wifiAddress()
@@ -622,6 +645,185 @@ final class AppModel {
         + " interrupted=\(new.interrupted)"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s to \(videoHost ?? "-") enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
+  }
+
+  // MARK: The guide: what to do next, in order
+
+  enum Step: Int, CaseIterable {
+    case connect, place, scan, send
+    var title: String {
+      switch self {
+      case .connect: "Connect"
+      case .place: "Place"
+      case .scan: "Scan"
+      case .send: "Send"
+      }
+    }
+  }
+
+  /// A step is done, or the one to do now, or later.
+  enum StepState { case done, now, later }
+
+  var steps: [(step: Step, state: StepState)] {
+    let done: [Step: Bool] = [
+      .connect: isStreaming && headline.hearing == .heard,
+      .place: isStreaming && snapshot.map == .relocalized,
+      .scan: scan.points > 0 && !scan.isOn,
+      .send: scanSend?.kind == .done && scanSend?.scan == scan.id,
+    ]
+    let now = next.step
+    return Step.allCases.map { step in (step, done[step] == true ? .done : step == now ? .now : .later) }
+  }
+
+  /// The one big button: the next sensible step.
+  enum Next: Equatable {
+    case cannotTrack
+    case typeAddress
+    case start
+    case lookingForPlace
+    /// canSave: ARKit has seen enough to save.
+    case savePlace(canSave: Bool)
+    case savingPlace
+    case startScan
+    case stopScan
+    case send(can: Bool)
+    case sending
+    case scanMore
+
+    var step: Step {
+      switch self {
+      case .cannotTrack, .typeAddress, .start: .connect
+      case .lookingForPlace, .savePlace, .savingPlace: .place
+      case .startScan, .stopScan: .scan
+      case .send, .sending, .scanMore: .send
+      }
+    }
+  }
+
+  var next: Next {
+    if !canTrack { return .cannotTrack }
+    guard isStreaming else {
+      return Wire.addresses(host).isEmpty && !findsLaptop ? .typeAddress : .start
+    }
+    if scan.isOn { return .stopScan }
+    if scanSend?.busy == true { return .sending }
+    if scan.points > 0 {
+      if scanSend?.kind == .done, scanSend?.scan == scan.id { return .scanMore }
+      return .send(can: canSendScans && headline.hearing == .heard)
+    }
+    if snapshot.lookingForPlace { return .lookingForPlace }
+    if snapshot.map != .relocalized {
+      return isSavingPlace ? .savingPlace : .savePlace(canSave: snapshot.mapping.canSave)
+    }
+    return .startScan
+  }
+
+  /// Does what the big button says.
+  func doNext() {
+    switch next {
+    case .start: start(inSavedPlace: savedPlace != nil)
+    case .savePlace(true): savePlace()
+    case .startScan, .stopScan: toggleScan()
+    case .send(true): sendScan()
+    case .scanMore: toggleScan()
+    default: break
+    }
+  }
+
+  /// The state line: what the app does now, and what to do when something is wrong.
+  enum Mood { case good, working, problem }
+
+  var stateLine: (mood: Mood, words: String) {
+    if !canTrack { return (.problem, "This phone has no ARKit world tracking. Use an iPhone with LiDAR (Pro).") }
+    guard isStreaming else {
+      if let notice { return (.problem, notice) }
+      if Wire.addresses(host).isEmpty && !findsLaptop { return (.working, "Type the laptop's address (or tap one used before), then press Connect.") }
+      return (.working, "Ready. Press Connect: the camera starts and the phone sends its position to the laptop.")
+    }
+    if snapshot.interrupted { return (.problem, "The camera is interrupted. Close other camera apps and come back here.") }
+    if let send = scanSend, send.kind == .problem, next.step == .send { return (.problem, send.words) }
+    switch headline.hearing {
+    case .heard: break
+    case .noAnswer, .notHeard, .notSending:
+      if scan.isOn {
+        return (.working, "Scanning. The laptop does not hear the phone now; that is fine for scanning. Send when it does.")
+      }
+      return (.problem, laptopProblem)
+    }
+    if let advice = advice.first { return (.problem, advice) }
+    switch next {
+    case .lookingForPlace:
+      return (.working, "Finding the saved place. Point the phone at the room where you saved it, slowly.")
+    case .savePlace(let can):
+      return can
+        ? (.working, "Connected. Press Save this place here, so the map and the robot share one frame.")
+        : (.working, "Connected. Look around this room slowly until Save this place lights up.")
+    case .savingPlace: return (.working, "Saving this place…")
+    case .startScan: return (.good, "Connected, in the saved place. Read the tips, then press Start scan.")
+    case .stopScan: return (.good, "Scanning. Walk slowly; watch the map grow. Press Stop scan at the end.")
+    case .send: return (.good, "Scan stopped and saved on this phone. Press Send to make the map on the laptop.")
+    case .sending: return (.working, scanSend?.words ?? "Sending…")
+    case .scanMore: return (.good, scanSend?.words ?? "Map made.")
+    default: return (.good, headline.words)
+    }
+  }
+
+  /// What to do when the laptop does not hear the phone, in one sentence.
+  private var laptopProblem: String {
+    if phoneAddress == nil { return "This phone is on no wifi. Join the same wifi as the laptop." }
+    if snapshot.links.isEmpty || !snapshot.links.contains(where: \.ready) {
+      return "No way to the laptop. Is wifi on? Is Local Network allowed for Medbot Phone in Settings?"
+    }
+    if snapshot.links.contains(where: { $0.acks > 0 }) {
+      return "The laptop stopped answering. Is medbot still running? Did the laptop change wifi? Then Stop, type its new address, Connect."
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    if now - sessionBegan <= LinkRules.silence { return "Waiting for the laptop's answer…" }
+    return "The laptop does not answer. Is medbot running with --phone-pose? Is the address right, on the same wifi? Stop, fix it, Connect."
+  }
+
+  /// Scanning advice, the most urgent first: what is wrong and what to do.
+  var advice: [String] {
+    guard isStreaming, !snapshot.interrupted else { return [] }
+    var words: [String] = []
+    switch snapshot.track {
+    case .limitedExcessiveMotion?: words.append("Too fast: slow down and turn slowly.")
+    case .limitedInsufficientFeatures?: words.append("Not enough detail: point at a wall with things on it, not a blank wall or the floor. Lights on?")
+    case .limitedInitializing?: words.append("Starting: move the phone slowly from side to side.")
+    case .limitedRelocalizing?: if !snapshot.lookingForPlace { words.append("Lost its place: go back to where it last tracked and hold still a moment.") }
+    case .notAvailable?: words.append("No tracking: hold the phone still, lights on.")
+    default: break
+    }
+    guard scan.isOn else { return words }
+    if snapshot.speed > Self.fastWalk { words.append("Walk slower: half your normal pace.") }
+    if snapshot.turn > Self.fastTurn { words.append("Turn slower: the map smears when you swing the phone.") }
+    if let light = snapshot.light, light < Self.darkLight { words.append("Too dark: switch the lights on.") }
+    if scan.isFull {
+      words.append("The scan is full. Press Stop scan and Send; then Clear scan for the next part.")
+    } else if scan.points > PointCloud.maxPoints * 85 / 100 {
+      words.append("The scan is nearly full. Finish this part soon: Stop scan, Send, then Clear scan.")
+    }
+    return words
+  }
+
+  static let fastWalk: Float = 0.8
+  static let fastTurn: Float = 60
+  static let darkLight: Float = 150
+
+  /// Laptop addresses that answered, remembered for one tap next time.
+  private func rememberHeard(_ new: StreamSnapshot) {
+    guard !usesPeerToPeer else { return }
+    let heard = new.links.filter { $0.isHeard(session: new.session) }.map(\.address)
+    guard let first = heard.first, recentHosts.first != first else { return }
+    recentHosts = Array(([first] + recentHosts.filter { $0 != first }).prefix(4))
+    defaults.set(recentHosts, forKey: Key.recentHosts)
+  }
+
+  func useRecent(_ address: String) {
+    guard !isStreaming else { return }
+    host = address
+    findsLaptop = false
+    notice = nil
   }
 
   /// One line per second while streaming, on stdout and in a small file in
@@ -651,6 +853,7 @@ final class AppModel {
     static let videoPort = "videoPort"
     /// No field on the screen: a launch argument when medbot's scan port is not the pose port + 1.
     static let scanPort = "scanPort"
+    static let recentHosts = "recentHosts"
     static let corridorWidth = "corridorWidthCm"
     static let corridorTop = "corridorTopCm"
     static let phoneHeight = "phoneHeightCm"
