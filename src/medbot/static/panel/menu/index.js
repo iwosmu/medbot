@@ -11,6 +11,7 @@
 //   tags            the chips to drag onto the map, and the name box    tags.js
 //   incidents       the list, the filters, the one open for editing    incidents.js
 //   places          AEDs, bleed kits, exits: add, the list, the nearest; high up, as they matter in a rescue    places.js
+//   rooms           the rooms and zones of the floor, closed at the start: find one, its card    areas.js
 //   layers          what the scene draws                               layers.js
 //   mission log     the events as sentences, and Export                log.js
 //   one line        what the page has to say                           messages.js
@@ -26,6 +27,7 @@ import { createSearch } from "./search.js";
 import { createLinks, createLinksBar } from "./links.js";
 import { createIncidents } from "./incidents.js";
 import { createPlaces } from "./places.js";
+import { createRooms } from "./areas.js";
 import { createLayers } from "./layers.js";
 import { createLog } from "./log.js";
 import { createMessages } from "./messages.js";
@@ -40,6 +42,7 @@ export function createMenu(root) {
     createSearch(),
     createControls(),
     createPlaces(),
+    createRooms(),
     createLinks(),
     createTags(),
     createIncidents(),

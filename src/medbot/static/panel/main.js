@@ -16,6 +16,8 @@ import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
 import { createVoice } from "./voice/index.js";
 import { startPlaces, placeTakesClick } from "./places.js";
+import { startPlanFloor } from "./planfloor.js";
+import { startAreas } from "./areas.js";
 import { pressClosedPlaceBox } from "./menu/places.js";
 
 const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
@@ -69,7 +71,7 @@ on("path", (path) => {
 window.medbotPanel = { state, api, scene };
 
 // The listeners are in place before anything loads, so none of them misses the first events.
-api.start().then(startPlaces).catch((e) => {
+api.start().then(() => Promise.all([startPlaces(), startPlanFloor(), startAreas()])).catch((e) => {
   console.error(e);
   emit("say", { text: "The panel could not start: " + e.message, kind: "warn" });
 });

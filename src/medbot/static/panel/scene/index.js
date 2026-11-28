@@ -26,6 +26,8 @@ import { createCloud } from "./cloud.js";
 import { createMesh } from "./mesh.js";
 import { createModel, CUT_M } from "./model.js";
 import { createFloor, BLOCK_M } from "./floor.js";
+import { createPlanFloor } from "./planfloor.js";
+import { createAreaLabels } from "./areas.js";
 import { createMarks } from "./marks.js";
 import { createSearchMarks } from "./search.js";
 import { createPins } from "./pins.js";
@@ -83,6 +85,7 @@ export function createScene(container) {
   const mesh = createMesh();
   const model = createModel();
   const floor = createFloor(renderer.capabilities.getMaxAnisotropy());
+  const planFloor = createPlanFloor();
   const marks = createMarks();
   const searchMarks = createSearchMarks();
   let frame = 0, last = 0, disposed = false;
@@ -111,7 +114,8 @@ export function createScene(container) {
 
   const pins = createPins({ pickFloor, placeLabels });
   const places = createPlaceSigns({ placeLabels, requestRender }); // exits, ways in, AEDs, and the routes to the nearest
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object);
+  const areas = createAreaLabels({ placeLabels, requestRender }); // the rooms: outlines on the floor, names
+  scene.add(floor.object, planFloor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object, areas.object);
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -176,9 +180,11 @@ export function createScene(container) {
 
   // What Fit shows: the seen part of the map, else the map, else the cloud; as high as what stands on it.
   // The models stand where the cloud does, so they change nothing here but the height.
+  // Two boxes [x0, y0, x1, y1] as one; either may be null.
+  const union = (a, b) => (a && b ? [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])] : a || b);
   function refit() {
     const m = state.map, c = cloud.loaded ? state.cloud : null;
-    const b = floor.bounds()
+    const b = union(floor.bounds(), planFloor.bounds())
       || (m && [m.origin[0], m.origin[1], m.origin[0] + m.width * m.resolution, m.origin[1] + m.height * m.resolution])
       || (c && [c.min[0], c.min[1], c.max[0], c.max[1]]);
     if (!b) return;
@@ -482,6 +488,7 @@ export function createScene(container) {
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
     places.update(rig.camera, height * ratio, ratio);
+    areas.update(rig.camera, width, height);
     markView();
     const began = performance.now();
     renderer.render(scene, rig.camera);
@@ -578,6 +585,7 @@ export function createScene(container) {
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
   const off = [
     on("map", loadMap),
+    on("planFloor", (f) => { planFloor.set(f).then(() => { refit(); requestRender(); }); }),
     on("map", loadMesh),
     on("map", loadModel),
     on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
@@ -590,6 +598,10 @@ export function createScene(container) {
     on("path", showPath),
     on("layers", () => {
       floor.setTint(state.layers.walkable);
+      const was = planFloor.bounds();
+      planFloor.setOn(state.layers.planFloor !== false);
+      if (!was !== !planFloor.bounds()) refit();
+      requestRender();
       showPath(); // the cloud's layers are read at each picture; the labels layer is the menu's and panel.css's
     }),
     on("fly-to", ({ x, y }) => rig.flyTo(x, y)),
@@ -640,11 +652,13 @@ export function createScene(container) {
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
       places.dispose();
+      areas.dispose();
       rig.dispose();
       cloud.dispose();
       mesh.dispose();
       model.dispose();
       floor.dispose();
+      planFloor.dispose();
       marks.dispose();
       searchMarks.dispose();
       renderer.dispose();

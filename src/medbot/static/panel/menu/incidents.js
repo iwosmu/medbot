@@ -8,6 +8,7 @@
 // field would lose the cursor.
 
 import { state, on, emit } from "../state.js";
+import { inWords } from "../areas.js";
 import * as api from "../api.js";
 import { h, put } from "./dom.js";
 import { icon } from "./icons.js";
@@ -65,7 +66,7 @@ export function createIncidents() {
       row.type = incident.type;
       row.sign.replaceChildren(icon(incident.type));
     }
-    put(row.name, incident.name);
+    put(row.name, incident.name + inWords(incident.x, incident.y));
     put(row.status, statusWord(incident.status));
     row.li.dataset.status = incident.status;
     const open = incident.id === state.selected;
@@ -206,6 +207,8 @@ export function createIncidents() {
   }
 
   on("incidents", show);
+  on("areas", show);
+  on("layers", show);
   on("selected", showSelected);
   on("types", () => { showTypes(); show(); });
   showTypes();

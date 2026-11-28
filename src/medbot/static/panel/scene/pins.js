@@ -14,6 +14,7 @@
 // picture: only the labels are placed again.
 
 import { Group } from "three";
+import { inWords } from "../areas.js";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit } from "../state.js";
 import { CLICK_PX } from "./util.js";
@@ -102,7 +103,8 @@ export function createPins({ pickFloor, placeLabels }) {
     const dragging = el.classList.contains("is-dragging");
     el.className = classOf(incident.type) + (incident.id === state.selected ? " is-selected" : "") + (dragging ? " is-dragging" : "");
     const span = el.lastElementChild;
-    if (span.textContent !== incident.name) span.textContent = incident.name;
+    const label = incident.name + inWords(incident.x, incident.y); // "Injured person 1 · in Kitchen"
+    if (span.textContent !== label) span.textContent = label;
     // CSS2DRenderer writes each pin's z-index itself, nearest on top. This puts the one in the hand over the selected one over the rest.
     pin.at.renderOrder = dragging ? 3 : incident.id === state.selected ? 2 : 0;
   }
@@ -135,7 +137,7 @@ export function createPins({ pickFloor, placeLabels }) {
   }
 
   const off = [
-    on("incidents", sync),
+    on("incidents", sync), on("areas", sync), on("layers", sync),
     on("selected", () => {
       for (const pin of pins.values()) show(pin);
       placeLabels(); // the selected pin goes over the others now, not at the next picture
