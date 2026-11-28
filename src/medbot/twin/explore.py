@@ -241,7 +241,7 @@ class ExploreSim:
                     },
                 )
                 return
-            answer = twin.goto(goal[0], goal[1], _internal=True)
+            answer = twin.goto(goal[0], goal[1], own=True)
             if answer["t"] == "path":
                 self._goal = goal
                 self._last_plan_pose = (pose.x, pose.y)

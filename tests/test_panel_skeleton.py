@@ -179,8 +179,8 @@ def test_every_panel_route_is_behind_the_host_and_origin_guard(map_file):
 def test_the_stubs_answer_as_the_contract_says():
     with TestClient(app(), base_url=BASE) as client:
         types = client.get("/api/incident-types").json()
-        assert [t["type"] for t in types] == ["fire", "casualty", "hazard", "blocked", "access_point", "note"]
-        assert [t["label"] for t in types] == ["Fire", "Injured person", "Hazard", "Blocked path", "Access point", "Note"]
+        assert [t["type"] for t in types] == ["fire", "casualty", "hazard", "blocked", "access_point", "note", "sim_person"]
+        assert [t["label"] for t in types] == ["Fire", "Injured person", "Hazard", "Blocked path", "Access point", "Note", "Person (simulation)"]
         assert all(set(t) == {"type", "label", "plural"} for t in types)
         assert client.get("/api/incidents").json() == {"incidents": []}
         assert client.get("/api/wifi").json() == {"wifi": None}

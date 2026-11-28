@@ -1,4 +1,4 @@
-// The six incident types as small pictures, drawn here: no icon font,
+// The incident types as small pictures, drawn here: no icon font,
 // nothing from the network. Each is a white glyph for a disc in the type's
 // colour, on a 16 x 16 grid. The same drawing serves the menu (inline SVG)
 // and the pins in the scene (a CSS mask, see installIcons).
@@ -16,6 +16,8 @@ const SHAPES = {
   access_point: '<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2.7 6.8a7.6 7.6 0 0 1 10.6 0"/><path d="M5.1 9.3a4.2 4.2 0 0 1 5.8 0"/></g><circle cx="8" cy="12" r="1.3"/>',
   // lines of writing
   note: '<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 5h8M4 8h8M4 11h4.5"/></g>',
+  // a person, head and shoulders: a made-up one the simulated search looks for
+  sim_person: '<circle cx="8" cy="5.2" r="2.5"/><path d="M3.4 13.4c0-2.9 2-4.6 4.6-4.6s4.6 1.7 4.6 4.6z"/>',
 };
 // A type the server knows and this file does not yet: a plain point.
 const UNKNOWN = '<circle cx="8" cy="8" r="2.6"/>';

@@ -3,6 +3,7 @@
     uv run python -m medbot.nav.bench_walk                  # every case
     uv run python -m medbot.nav.bench_walk --case arrive stop
     uv run python -m medbot.nav.bench_walk --serve 8011     # the same set-up, left running: open /panel and click
+    uv run python -m medbot.nav.bench_walk --case search search-empty [--picture a-recorded-camera-frame.jpg]
 
 Each case starts two processes on loopback only: scripts/fake-robot.py (the stand-in: it
 walks on the commands it gets and sends phone pose v1 in a saved place) and medbot itself,
@@ -55,7 +56,12 @@ CASES = {
     "passer": (["--phone-obstacle", "4,0.9,4"], 1.0, None, "something 0.9 m ahead for 4 s, then the way is free"),
     "far": ([], 1.0, None, "a goal near the far corner: the margin for the positions' scale refuses it"),
     "off": ([], 1.0, None, "medbot without --allow-walk: the plan is refused and says how to switch it on"),
+    # A real search (search/real.py): legs of real walks, the person detector on a recorded camera picture (--search-camera).
+    "search": ([], 1.0, None, "Search: legs of real walks, the detector on a recorded picture with a person: the find, the report, back to the start"),
+    "search-empty": ([], 1.0, None, "Search: a recorded picture with nobody in it: every viewpoint in legs, then back to the start"),
 }  # fmt: skip
+PEOPLE = ROOT / "tests" / "fixtures" / "people"
+PICTURES = {"search": PEOPLE / "lying-08.jpg", "search-empty": PEOPLE / "none-05.jpg"}  # --picture replaces the first
 
 
 async def feed_odometry(truth: Path, out: Path, scale: float, stop: asyncio.Event) -> None:
@@ -75,7 +81,9 @@ async def feed_odometry(truth: Path, out: Path, scale: float, stop: asyncio.Even
             await asyncio.sleep(0.1)
 
 
-async def run_case(name: str, yaml_file: Path, to_map, out: Path) -> dict:
+async def run_case(name: str, yaml_file: Path, to_map, out: Path, picture: Path | None = None) -> dict:
+    if name.startswith("search"):
+        return await run_search_case(name, yaml_file, to_map, out, picture if (picture and name == "search") else PICTURES[name])
     options, odom_scale, event, about = CASES[name]
     numbers: dict = {"case": name, "about": about}
     case_dir = out / name
@@ -191,6 +199,115 @@ async def run_case(name: str, yaml_file: Path, to_map, out: Path) -> dict:
     return numbers
 
 
+async def run_search_case(name: str, yaml_file: Path, to_map, out: Path, picture: Path) -> dict:
+    """A real search (search/real.py) through medbot's routes, as the panel would run it, on the stand-in robot.
+
+    medbot gets --allow-walk --allow-search and --search-camera <a picture>: the detector reads that picture as
+    if the camera showed it the whole time. Then: POST /api/search/plan (the confirm), {"t": "search"} on
+    /ws/walk, pings, until GET /api/search says done or stopped.
+    """
+    about = CASES[name][3]
+    numbers: dict = {"case": name, "about": about, "picture": str(picture)}
+    case_dir = out / name
+    case_dir.mkdir(parents=True, exist_ok=True)
+    truth, odom_file = case_dir / "truth.csv", case_dir / "odom.jsonl"
+    for f in (truth, odom_file):
+        f.unlink(missing_ok=True)
+    cmd_port, phone_port, http_port = free_port(), free_port(), free_port()
+    fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
+                             "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
+                             "--phone-place", PLACE_FRAME, "--phone-front-free", "6"], stdout=subprocess.DEVNULL)  # fmt: skip
+    medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
+                               "--map", str(yaml_file), "--data-dir", str(case_dir / "data"), "--phone-pose", f"127.0.0.1:{phone_port}",
+                               "--robot-odom", str(odom_file), "--allow-walk", "--allow-search", "--search-camera", str(picture)],
+                              cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+    stop_feed = asyncio.Event()
+    feeder = asyncio.create_task(feed_odometry(truth, odom_file, 1.0, stop_feed))
+    plan, result, log = None, None, []
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{http_port}", timeout=30.0) as http:
+            for _ in range(150):
+                try:
+                    pose = (await http.get("/api/pose")).json()
+                    if pose["phone"] and pose["phone"]["placed_by"] and pose["robot"] and pose["robot"]["state"] == "fresh":
+                        break
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.1)
+            else:
+                return {**numbers, "outcome": "not ready", "reason": "medbot, the phone or the odometry did not come up"}
+            numbers["odometry_placed"] = (await http.post("/api/pose/robot/alignment/phone")).status_code == 200
+            r = await http.post("/api/search/plan")
+            if r.status_code != 200:
+                return {**numbers, "outcome": "refused", "reason": r.json().get("detail"), "status": r.status_code}
+            plan = r.json()["search"]["plan"]
+            numbers.update({"viewpoints": plan["points"], "covered": plan["covered"]})
+            async with websockets.connect(f"ws://127.0.0.1:{http_port}/ws/walk") as ws:
+                await ws.send(json.dumps({"t": "search", "id": plan["id"]}))
+                t0 = last_ping = last_poll = time.monotonic()
+                while time.monotonic() - t0 < 300:
+                    try:
+                        m = json.loads(await asyncio.wait_for(ws.recv(), 0.5))
+                    except asyncio.TimeoutError:
+                        m = None
+                    now = time.monotonic()
+                    if m and m.get("t") == "refused":
+                        return {**numbers, "outcome": "refused at the start", "reason": m["reason"]}
+                    if now - last_ping > 0.5:
+                        await ws.send(json.dumps({"t": "ping"}))
+                        last_ping = now
+                    if now - last_poll > 0.5:
+                        last_poll = now
+                        result = (await http.get("/api/search")).json()["search"]
+                        if result["state"] in ("done", "stopped"):
+                            break
+            ended = time.monotonic()
+            await asyncio.sleep(3.0)  # does anything move after the search ended?
+            result = (await http.get("/api/search")).json()["search"]
+            log = (await http.get("/api/events?limit=1000")).json()["events"]
+            incidents = (await http.get("/api/incidents")).json()["incidents"]
+    finally:
+        stop_feed.set()
+        await feeder
+        medbot.terminate()
+        fake.terminate()
+        for p in (medbot, fake):
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    rows = read_truth(truth)
+    track = [to_map(r["x"], r["y"], r["yaw"]) for r in rows]
+    t_end = rows[-1]["t"] - (time.monotonic() - ended) if rows else 0.0
+    after = [to_map(r["x"], r["y"]) for r in rows if r["t"] > t_end + 1.0]
+    start = plan["start"]
+    last = track[-1] if track else None
+    numbers.update({
+        "outcome": result["state"], "reason": result["reason"], "seconds": result["seconds"], "legs": result["legs"], "looks": result["looks"],
+        "detector_ms": result["detector_ms"], "skipped": result["skipped"], "find": result["find"], "reported": result["reported"], "return_to": result["return_to"],
+        "true_m": round(sum(math.dist((a.x, a.y), (b.x, b.y)) for a, b in zip(track, track[1:])), 2),
+        "true_back_to_start_m": None if last is None else round(math.hypot(last.x - start["x"], last.y - start["y"]), 3),
+        "moved_after_the_end_m": round(math.dist((after[0].x, after[0].y), (after[-1].x, after[-1].y)), 3) if len(after) > 1 else 0.0,
+        "true_top_speed": [round(max((abs(r[k]) for r in rows), default=0.0), 3) for k in ("vx", "vy", "w")],
+        "incidents": [{k: i.get(k) for k in ("type", "name", "x", "y", "radius")} for i in incidents],
+        "mission_log": [[e["kind"], {k: v for k, v in e["data"].items() if k in ("outcome", "reason", "source", "length_m", "viewpoints", "radius", "how", "to")}]
+                        for e in log if str(e["kind"]).startswith(("walk.", "search."))],
+    })  # fmt: skip
+    floor = FloorMap.load(yaml_file)
+    legs = [e["data"] for e in log if e["kind"] == "walk.planned"]
+    marks = [(f"viewpoint {i + 1}", (150, 0, 150), tuple(p)) for i, p in enumerate(plan["points"])] + [("start", (0, 120, 0), (start["x"], start["y"]))]
+    if result["find"]:
+        marks.append(("the find (from the recorded picture: not a real place)", (200, 80, 0), (result["find"]["x"], result["find"]["y"])))
+    picture_out = draw.render(floor, allowed=GridPlanner().allowed(floor)[0],
+                              lines=[("leg goals", draw.PLAN, [(d["x"], d["y"]) for d in legs]), ("really walked (the stand-in's truth)", draw.TRUE, [(p.x, p.y) for p in track])],
+                              marks=marks,
+                              title=[f"{name}: {about}", f"{numbers['outcome']}: {numbers['reason'] or 'all viewpoints'}; {numbers['legs']} legs, {numbers['looks']} pictures looked at",
+                                     f"walked {numbers['true_m']} m, {numbers['true_back_to_start_m']} m from the start at the end"])  # fmt: skip
+    numbers["drawing"] = str(draw.save(picture_out, out / f"{name}.png"))
+    return numbers
+
+
 async def serve(port: int, out: Path, seconds: float, odom_scale: float = 1.0) -> None:
     """The arrive case's set-up, left running for a person at the panel: http://127.0.0.1:PORT/panel."""
     yaml_file, _ = place_map(out / "place")
@@ -230,11 +347,11 @@ async def serve(port: int, out: Path, seconds: float, odom_scale: float = 1.0) -
         fake.wait(10)
 
 
-async def run(cases: list[str], out: Path) -> list[dict]:
+async def run(cases: list[str], out: Path, picture: Path | None = None) -> list[dict]:
     out.mkdir(parents=True, exist_ok=True)
     (out / ".gitignore").write_text("*\n")
     yaml_file, to_map = place_map(out / "place")
-    results = await asyncio.gather(*(run_case(c, yaml_file, to_map, out) for c in cases))
+    results = await asyncio.gather(*(run_case(c, yaml_file, to_map, out, picture) for c in cases))
     (out / "numbers.json").write_text(json.dumps(results, indent=2))
     return list(results)
 
@@ -246,13 +363,17 @@ def main() -> None:
     p.add_argument("--serve", type=int, metavar="PORT", help="set up the arrive case and leave it running for the browser")
     p.add_argument("--seconds", type=float, default=1800, help="with --serve: how long")
     p.add_argument("--odom-scale", type=float, default=1.0, help="with --serve: the odometry reads this much of the true distance")
+    p.add_argument("--picture", type=Path, help="the search case: a recorded camera picture for the detector (default: tests/fixtures/people/lying-08.jpg)")
     a = p.parse_args()
     if a.serve:
         asyncio.run(serve(a.serve, a.out, a.seconds, a.odom_scale))
         return
-    for r in asyncio.run(run(a.case, a.out)):
+    for r in asyncio.run(run(a.case, a.out, a.picture)):
         print(f"{r['case']:8s} {str(r.get('outcome')):10s} {r.get('reason')}")
-        if "true_m" in r:
+        if r["case"].startswith("search") and "true_m" in r:
+            print(f"{'':8s} {r['legs']} legs, {r['looks']} pictures, detector {r['detector_ms']} ms; find {r['find']}; reported {r['reported']}; "
+                  f"walked {r['true_m']} m in {r['seconds']} s, {r['true_back_to_start_m']} m from the start; moved {r['moved_after_the_end_m']} m after the end")  # fmt: skip
+        elif "true_m" in r:
             print(f"{'':8s} plan {r.get('plan_m')} m, walked {r['true_m']} m in {r.get('seconds')} s, {r['true_to_goal_m']} m from the goal; "
                   f"moved {r['moved_after_the_end_m']} m after the end; top speed {r['true_top_speed']}; largest gap {r['largest_gap_m']}; stand/sit {r['stand_sit_frames']}")  # fmt: skip
     print(f"numbers: {a.out / 'numbers.json'}")

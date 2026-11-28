@@ -90,6 +90,7 @@ class Driver:
         self._posture_at: float | None = None
         self._task: asyncio.Task | None = None
         self._auto: tuple[object, object] | None = None  # (token, on_cancel) of the autopilot that drives
+        self.stops = 0  # how many stops went out: a real search (search/real.py) sees one that came between two legs
 
     @property
     def auto(self) -> bool:
@@ -245,6 +246,7 @@ class Driver:
 
     def stop(self) -> bool:
         """Always sent, moving or not, by anyone."""
+        self.stops += 1
         self._cancel_auto("stop")
         self.applied = None
         self.link_ok = self.link.stop()

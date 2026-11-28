@@ -66,11 +66,12 @@ const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: 
 const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
-const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low"]);
+const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low", "search.found"]);
+const SEARCH_STOPPED = { operator: "stopped by the operator", blocked: "stopped: the way is blocked", silent: "stopped: no page was watching", replaced: "started again" };
 // What only the simulation writes today. Each line says "source": "sim" since 2026-11-28; an older line
 // of these kinds has no source and is the simulation's all the same. A line that names another source
 // (one day: the robot's own battery) is not called simulated.
-const SIMULATED = /^(twin\.|battery\.low$|signal\.low$)/;
+const SIMULATED = /^(twin\.|search\.|battery\.low$|signal\.low$)/;
 export const isSimulated = (kind, data) => (data && data.source != null ? data.source === "sim" : SIMULATED.test(String(kind)));
 
 const isObject = (v) => !!v && typeof v === "object";
@@ -96,6 +97,7 @@ export function createTeller(labelOf = plain) {
     const known = d.id != null ? names.get(d.id) : undefined;
     // The log is kept and taken away as a file: a line of the simulation says so in its own words.
     const sim = isSimulated(kind, d), cerber = sim ? "Simulated Cerber" : "Cerber";
+    const search = sim ? "Simulated search" : "Real Cerber's search";
     switch (kind) {
       case "mission.started": return "Mission started";
       case "map.changed": return "New map from the phone" + (d.map ? ": " + d.map : "");
@@ -131,6 +133,19 @@ export function createTeller(labelOf = plain) {
       case "walk.refused": return "Real Cerber: walk refused" + (d.reason ? ": " + d.reason : "");
       case "walk.started": return "Real Cerber started walking, " + num(d.length_m) + " m" + (d.checked_by_odometry ? "" : ", no odometry to check against");
       case "walk.ended": return "Real Cerber " + (WALK_ENDED[d.outcome] || "stopped") + (d.outcome !== "arrived" && d.reason ? ": " + d.reason : "") + (typeof d.walked_m === "number" ? ", walked " + num(d.walked_m, 2) + " m" : "");
+      // The search (docs/search.md): the simulated one (twin/search.py), or the real robot's (search/real.py, "source": "real").
+      case "search.planned": return search + " planned: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
+      case "search.refused": return search + " refused" + (d.reason ? ": " + d.reason : "");
+      case "search.skipped": return search + ": a viewpoint left out" + (d.reason ? ": " + d.reason : "");
+      case "search.started": return search + " started: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
+      case "search.found": return search + " found a person at " + place(d.x, d.y) + ", within " + num(d.radius) + " m";
+      case "search.returning":
+        if (!sim) return "Real Cerber goes back, to " + place(d.x, d.y) + (d.to ? " (" + d.to + ")" : "");
+        if (typeof d.metres === "number" && d.metres < HERE_M) return "Simulated Cerber reports from where it stands (simulated signal " + num(d.dbm, 0) + " dBm)";
+        return "Simulated Cerber goes back to report, to " + place(d.x, d.y) + (d.to === "signal" ? " (simulated signal " + num(d.dbm, 0) + " dBm)" : " (its start)");
+      case "search.reported": return "Injured person reported" + (typeof d.held_s === "number" ? ", " + num(d.held_s, 0) + " s after the find" : "");
+      case "search.returned": return search + " done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" : "nobody found");
+      case "search.stopped": return search + " " + (SEARCH_STOPPED[d.reason] || (!sim && d.reason ? "stopped: " + d.reason : "stopped"));
       case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
       case "signal.low": return (sim ? "Simulated signal" : "Signal") + " is weak";
       default: return capital(plain(kind)) || "Something happened";
@@ -148,9 +163,55 @@ export function createTeller(labelOf = plain) {
       if (renamed) names.set(d.id, renamed);
     }
     const warn = WARN.has(event.kind) || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason))
+      || (event.kind === "search.stopped" && !["operator", "replaced"].includes(d.reason)) || event.kind === "search.refused"
       || event.kind === "walk.refused" || (event.kind === "walk.ended" && d.outcome !== "arrived");
     return { seq: event.seq, time: clock(event.ts), text, warn, sim: isSimulated(event.kind, d) };
   };
+}
+
+const HERE_M = 0.3; // a report point this near is where the robot stands
+const percent = (share) => (typeof share === "number" && Number.isFinite(share) ? Math.round(100 * share) + " %" : "–");
+
+// Why "Search this room" was refused (the twin's "rejected" with "what": "search").
+export function searchRefusedWords(reason) {
+  return {
+    no_map: "There is no map to search.",
+    unreachable: "Cerber cannot search from here: it stands on no place it may walk.",
+    blocked: "Cerber cannot search from here: a Blocked path tag holds it.",
+  }[reason] || "The search could not start.";
+}
+
+// The search block of the menu, from the twin's "search" report (state.twin.search), or null for none yet.
+// {kind, title, line, find, report, progress, button}: kind is the mode's dot (idle, live, warn, done).
+export function searchWords(s) {
+  const ready = { kind: "idle", title: "Ready", line: "Cerber walks to the places that see the whole floor, looks round, and comes back to where the signal is good to report.", find: null, report: null, progress: null, button: "Search this room" };
+  if (!isObject(s)) return ready;
+  const n = Array.isArray(s.points) ? s.points.length : 0;
+  const f = isObject(s.find) ? s.find : null;
+  const to = isObject(s.report_to) ? s.report_to : null;
+  const find = f ? "Person at " + place(f.x, f.y) + " m, within " + num(f.radius) + " m · " + (f.how === "depth" ? "range from depth" : "range from the foot point") : null;
+  const report = s.reported ? "Reported as an Injured person at " + num(s.reported.at_s, 0) + " s"
+    : f ? "Held on the robot until the simulated signal is " + num(s.report_dbm, 0) + " dBm or better" : null;
+  const here = to && typeof to.metres === "number" && to.metres < HERE_M;
+  const back = here ? "where it stands: the simulated signal is " + num(to.dbm, 0) + " dBm" : to ? place(to.x, to.y) + (to.why === "signal" ? ", the nearest place with " + num(to.dbm, 0) + " dBm" : ", its start: the signal is good everywhere or nowhere") : "";
+  const time = num(s.seconds, 0) + " s";
+  switch (s.phase) {
+    case "starting": case "walking": case "looking":
+      return { kind: "live", title: s.phase === "looking" ? "Looking round" : "Searching", find, report,
+        line: "Viewpoint " + Math.min(n, (s.next ?? 0) + 1) + " of " + n + " · " + percent(s.covered) + " of the floor in view · " + time,
+        progress: n ? Math.min(1, (s.next ?? 0) / n) : null, button: null };
+    case "facing":
+      return { kind: "warn", title: "Person seen: turning to it", find, report, line: "For the phone's depth reading: the range from the foot point alone is poor far away · " + time, progress: null, button: null };
+    case "returning":
+      return { kind: f ? "warn" : "live", title: f ? (here ? "Person found: reporting" : "Person found: going back to report") : "Nobody found: going back", find, report, line: (here ? "From " : "To ") + back + " · " + time, progress: null, button: null };
+    case "done":
+      return { kind: f ? "warn" : "done", title: f ? "Person found and reported" : "Nobody found", find, report,
+        line: "Done in " + time + (to ? (here ? " · reported from " : " · back at ") + back : ""), progress: null, button: "Search again" };
+    case "stopped":
+      return { kind: "idle", title: "Search stopped", find, report, line: capital(SEARCH_STOPPED[s.reason] || "stopped") + " · after " + time, progress: null, button: "Search again" };
+    default:
+      return ready;
+  }
 }
 
 // The name a new tag gets before the operator types one: the label and the
