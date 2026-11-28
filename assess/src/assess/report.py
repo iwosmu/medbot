@@ -189,7 +189,8 @@ def add_assessment(out: Path, report: dict, provider: Provider | None, transcrip
 
     With no provider, no person or a model that cannot run, no assessment is
     written and `assessment_note` says why. Nothing is made up. An earlier
-    assessment in the report is kept.
+    assessment in the report is kept. It is also kept when the new answer
+    could not be used at all (it did not fit the schema).
     """
     result: Assessment | None = None
     if not report.get("evidence"):
@@ -201,6 +202,11 @@ def add_assessment(out: Path, report: dict, provider: Provider | None, transcrip
             result = assess(load_evidence(out, report), transcript, provider)
         except ProviderError as e:
             why = str(e)
+    earlier = report.get("assessment")
+    if result is not None and result.error and earlier is not None and not earlier.get("error"):
+        # The new answer is unusable. It must not replace findings that were usable.
+        why = f"{result.model.provider}:{result.model.name}: {result.error}"
+        result = None
     if result is not None:
         report["transcript"] = transcript.model_dump() if transcript is not None and not transcript.empty else None
         report["assessment"] = result.model_dump()

@@ -8,10 +8,22 @@ from __future__ import annotations
 
 from .base import LabelledImage, Provider, ProviderError
 
-NAMES = ("mlx", "anthropic")
+NAMES = ("mlx", "gemini", "anthropic")
 
 
-def get(name: str, model: str | None = None) -> Provider:
+def get(name: str, model: str | None = None, timeout: float | None = None) -> Provider:
+    """The provider by name. `timeout` is seconds to wait for one answer; only gemini has it."""
+    if name == "gemini":
+        from .gemini import GeminiProvider
+
+        options: dict = {}
+        if model:
+            options["model"] = model
+        if timeout is not None:
+            options["timeout_s"] = timeout
+        return GeminiProvider(**options)
+    if timeout is not None and name in NAMES:
+        raise ProviderError(f"the {name} provider has no timeout")
     if name == "mlx":
         from .mlx import MLXProvider
 

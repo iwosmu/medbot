@@ -17,6 +17,8 @@ dependencies = [
 local = ["mlx-vlm>=0.8"]
 # The cloud provider. Needs a key; pictures leave this machine.
 cloud = ["anthropic>=1.0"]
+# Gemini, the provider the team chose. Needs a credential and internet; pictures go to Google.
+gemini = ["google-genai>=3.6.1"]
 
 [project.scripts]
 assess = "assess.cli:main"

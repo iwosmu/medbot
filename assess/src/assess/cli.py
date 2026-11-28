@@ -5,6 +5,11 @@
                                   find, then a first assessment by a model
     assess reassess REPORT_DIR --provider mlx [--model NAME] [--transcript FILE]
                                   assess a report that find already wrote
+    assess models --provider gemini
+                                  the models the account can use, from the live API
+
+--provider is mlx (on this Mac, no network), gemini (Google, needs internet
+and a credential) or anthropic. With gemini, pictures of the person go to Google.
 
 SOURCE is a video file or a stream address (rtsp://...). A stream needs
 --max-seconds or --max-frames. Reports go to ./reports/, which git ignores.
@@ -55,6 +60,7 @@ def _assess_args(p: argparse.ArgumentParser, required: bool) -> None:
     p.add_argument("--provider", choices=providers.NAMES, required=required, help="the vision-language model's provider")
     p.add_argument("--model", help="the model's name at that provider (default: the provider's own)")
     p.add_argument("--transcript", type=Path, help="the interview: a .txt file, or .json with 'text' and/or 'qa' pairs")
+    p.add_argument("--timeout", type=float, metavar="S", help="gemini only: give up on an answer after S seconds (default 60)")
 
 
 def _run_find(args) -> tuple[Path, dict]:
@@ -99,7 +105,10 @@ def _run_assess(args, out: Path, report: dict) -> int:
         return EXIT_NO_PERSON
     transcript = load_transcript(args.transcript) if args.transcript else None
     try:
-        provider = providers.get(args.provider, args.model)
+        if args.timeout is None:
+            provider = providers.get(args.provider, args.model)
+        else:
+            provider = providers.get(args.provider, args.model, timeout=args.timeout)
     except ProviderError as e:  # the model cannot load: say why there is no new assessment
         add_assessment(out, report, None, transcript)
         report["assessment_note"] = report["assessment_note"].replace("no model provider was given", str(e))
@@ -111,6 +120,9 @@ def _run_assess(args, out: Path, report: dict) -> int:
         print(report["assessment_note"], file=sys.stderr)
         return EXIT_NOT_ASSESSED
     print(f"assessment by {result.model.provider}:{result.model.name} in {result.elapsed_s} s")
+    stats = getattr(provider, "last_stats", None)
+    if stats:
+        print("  " + ", ".join(f"{key}={value}" for key, value in stats.items() if value is not None))
     if result.error:
         print(f"  ERROR: {result.error}")
     for picture in result.seen:
@@ -127,6 +139,25 @@ def _run_assess(args, out: Path, report: dict) -> int:
     return 0
 
 
+def _run_models(args) -> int:
+    """List the models the credential can use. The list comes from the live API, never from this code."""
+    from .providers import gemini
+
+    try:
+        models = gemini.list_models(timeout_s=args.timeout or gemini.DEFAULT_TIMEOUT_S)
+    except ProviderError as e:
+        print(str(e), file=sys.stderr)
+        return EXIT_NOT_ASSESSED
+    ids = set()
+    for model in sorted(models, key=lambda m: m["name"]):
+        ids.add(model["name"].split("/")[-1])
+        actions = ", ".join(model["actions"]) or "actions not said"
+        print(f"{model['name']:50s} {model['display_name']:36s} {actions}")
+    found = "is in this list" if gemini.DEFAULT_MODEL in ids else "is NOT in this list: pick another with --model"
+    print(f"{len(models)} models. The default, {gemini.DEFAULT_MODEL}, {found}.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="assess", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -138,7 +169,16 @@ def main(argv: list[str] | None = None) -> int:
     p_re = sub.add_parser("reassess", help="assess a report that find already wrote")
     p_re.add_argument("report", type=Path, help="the report's directory")
     _assess_args(p_re, required=True)
+    p_models = sub.add_parser("models", help="list the models the account can use, from the live API")
+    p_models.add_argument("--provider", choices=("gemini",), required=True, help="only gemini has a list to ask for")
+    p_models.add_argument("--timeout", type=float, metavar="S", help="give up after S seconds (default 60)")
     args = parser.parse_args(argv)
+
+    if args.command == "models":
+        return _run_models(args)
+    if args.command != "find" and args.timeout is not None and args.provider != "gemini":
+        print(f"--timeout is for --provider gemini; {args.provider} has none", file=sys.stderr)
+        return EXIT_USAGE
 
     if args.command == "find":
         out, report = _run_find(args)

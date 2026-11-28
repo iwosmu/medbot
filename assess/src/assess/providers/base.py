@@ -24,7 +24,7 @@ class ProviderError(RuntimeError):
 
 
 class Provider(Protocol):
-    provider: str  # "mlx", "anthropic"
+    provider: str  # "mlx", "gemini", "anthropic"
     model: str  # the model's name as the provider knows it
     licence: str | None
 
