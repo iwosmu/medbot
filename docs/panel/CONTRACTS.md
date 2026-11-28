@@ -201,7 +201,9 @@ client → server
   {"t":"ping"}                              // once a second; the server ignores it (it keeps proxies from closing the socket)
 
 server → client
-  {"t":"hello","v":1,"robot":{"radius":0.4,"length":0.61,"width":0.37,"v_max":0.3,"w_max":0.5},"scale":1}
+  {"t":"hello","v":1,"robot":{"radius":0.4,"length":0.61,"width":0.37,"v_max":0.3,"w_max":0.5},"scale":1,"map":0,"model":0}
+  {"t":"map","version":1,"model":1}         // a scan from the phone made a new map: load /api/map and the cloud again; a new twin follows (hello, state)
+  {"t":"model","model":2}                   // the model beside the map was made after it: fetch /api/map/model again
   {"t":"state","seq":120,"ts":12.35,
    "pose":{"x":1.2,"y":0.4,"yaw":1.57},"v":0.3,"w":0.0,
    "mode":"idle|walking|turning|blocked",
@@ -210,8 +212,13 @@ server → client
    "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"}}          // 10 times a second
   {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
   {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|out_of_map|no_map","nearest":{"x":3.0,"y":-1.2}|null}
-  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link"}
+  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map"}
 ```
+
+`map` in `hello` is the panel's map version (0: the map medbot started
+with), `model` the model's revision. `/api/map` has both too, as
+`version` and `model_rev`: a tab whose map has another version loads it
+again. The tabs stay connected over a new map.
 
 ### REST (the same things, for tests and scripts)
 
@@ -300,6 +307,7 @@ and these, which carry what happened:
 | `stopped` | api | the `stopped` message |
 | `fly-to` | menu | `{x, y}`: turn the camera to this place |
 | `say` | anyone | `{text, kind: "info" \| "warn"}`: one line for the operator |
+| `model` | api | the new `model_rev`: the clean model beside the map was made again (after a scan from the phone) |
 
 ### `api.js`
 

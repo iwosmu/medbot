@@ -4,6 +4,7 @@
 //
 // After a part changed, an event with that part's name goes out:
 //   map cloud twin path incidents types events wifi selected layers online odom placing walk
+//   model        (with the new model_rev) the clean model beside the map was made again: the scene fetches it
 // The others carry what happened, as their data:
 //   floor-click {x, y}                    scene: a click on the floor, not a drag, not on a pin
 //   pin-click   {id}                      scene

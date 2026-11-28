@@ -11,6 +11,14 @@ export const STYLE = `
 .scene-labels { position: absolute; inset: 0; pointer-events: none; isolation: isolate; }
 .scene-note { position: absolute; left: 0; right: 0; top: 45%; margin: 0; text-align: center; color: var(--text-2); pointer-events: none; }
 
+/* Why the clean model is a fallback: one quiet line at the top left of the view, across from the buttons. */
+.scene-caption[hidden] { display: none; }
+.scene-caption {
+  position: absolute; left: 12px; top: 12px; margin: 0; max-width: min(460px, calc(100% - 280px));
+  padding: 5px 10px; font: 400 12px/16px var(--font, system-ui); color: var(--text-2);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-s, 8px); pointer-events: none;
+}
+
 /* Model, Scan, Points and 3D, Top, Fit: two small quiet groups in the corner. */
 .scene-corner { position: absolute; top: 12px; right: 12px; display: flex; gap: 8px; }
 .scene-views[hidden] { display: none; }

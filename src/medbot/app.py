@@ -358,25 +358,31 @@ def create_app(
 
     # --- the floor map ----------------------------------------------------------
 
+    # The panel's map: the one medbot started with, until a scan from the phone makes a new one (ctx.use_map).
+    # "version" goes up with each new map, "model_rev" each time the model beside it may have changed.
+    packed = {"version": 0, "cells": cells_gz}
+
     @app.get("/api/map")
     async def map_facts(request: Request) -> dict:
         guard(request)
-        if floor_map is None:
+        if ctx.floor_map is None:
             return {"map": None}
-        facts = {k: v for k, v in floor_map.items() if k not in ("file", "cells")}
-        return {"map": facts | {"image": "/api/map/image", "cells": "/api/map/cells"}}
+        facts = {k: v for k, v in ctx.floor_map.items() if k not in ("file", "cells")}
+        return {"map": facts | {"image": "/api/map/image", "cells": "/api/map/cells", "version": ctx.map_version, "model_rev": ctx.model_rev}}
 
     def the_map(request: Request) -> dict:
         guard(request)
-        if floor_map is None:
+        if ctx.floor_map is None:
             raise HTTPException(404, "no map loaded: start medbot with --map")
-        return floor_map
+        return ctx.floor_map
 
     @app.get("/api/map/cells")
     async def map_cells_route(request: Request) -> Response:
         """One byte for each cell, the top row first: 0 not seen, 1 floor seen, 2 in the way."""
-        the_map(request)
-        return Response(cells_gz, media_type="application/octet-stream", headers={**private, "Content-Encoding": "gzip"})
+        floor = the_map(request)
+        if packed["version"] != ctx.map_version:
+            packed["version"], packed["cells"] = ctx.map_version, gzip.compress(floor["cells"], 6)
+        return Response(packed["cells"], media_type="application/octet-stream", headers={**private, "Content-Encoding": "gzip"})
 
     @app.get("/api/map/image")
     async def map_image(request: Request) -> FileResponse:
