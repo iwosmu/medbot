@@ -17,6 +17,7 @@
 //   say         {text, kind: "info" | "warn"}      anyone: one line for the operator
 //   places placeKinds placeGroups placeEditable placeSelected placeAdding nearest    places.js
 //   place-drop  {kind, x, y, clientX, clientY}   places.js: the floor was clicked for a new place; the menu asks its name
+//   drill drillFrame drillRoute    drill/index.js: the fire drill, a SIMULATION (docs/drill.md); it writes state.drill, .drillFrame, .drillRoute
 //   planFloor   planfloor.js: the floor from the building plan, not scanned, or null
 //   areas areaKinds areasMadeFrom areaSelected    areas.js: the rooms and zones, and the one open
 
