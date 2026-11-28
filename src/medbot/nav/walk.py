@@ -199,6 +199,7 @@ class RealWalk:
         self._ids = 0
         self._front: float | None = None  # the phone's last depth reading, from pose_now()
         self._front_at = 0.0  # when the walk last had one
+        self.search = None  # the real search (search/real.py) that walks through this, when medbot has one
 
     # --- what may happen now ------------------------------------------------------
 
@@ -496,6 +497,8 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk) -> None:
     @app.post("/api/walk/stop")
     async def walk_stop(request: Request) -> dict:
         guard(request)
+        if walk.search is not None:
+            walk.search.stop("the stop route")  # also between two legs, when no walk runs
         stopped = walk.stop("the stop route")
         if not stopped:
             walk.driver.stop()  # a stop is always sent, as /api/stop does
@@ -524,7 +527,14 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk) -> None:
                         walk.start(raw.get("id"), ws)
                     except Refused as e:
                         await ws.send_json({"t": "refused", "reason": str(e)})
+                elif kind == "search" and walk.search is not None:  # the confirm of a real search's plan (search/real.py)
+                    try:
+                        walk.search.start(raw.get("id"), ws)
+                    except Refused as e:
+                        await ws.send_json({"t": "refused", "reason": str(e)})
                 elif kind == "stop":
+                    if walk.search is not None:
+                        walk.search.stop("Stop in the panel")
                     if not walk.stop("Stop in the panel"):
                         walk.driver.stop()
                 elif kind != "ping":
@@ -533,4 +543,6 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk) -> None:
             pass
         finally:
             teller.cancel()
+            if walk.search is not None and walk.search.owner is ws:
+                walk.search.stop("the page that started the search closed")
             walk.left(ws)

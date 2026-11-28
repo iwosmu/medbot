@@ -95,6 +95,7 @@ export function createTeller(labelOf = plain) {
     const known = d.id != null ? names.get(d.id) : undefined;
     // The log is kept and taken away as a file: a line of the simulation says so in its own words.
     const sim = isSimulated(kind, d), cerber = sim ? "Simulated Cerber" : "Cerber";
+    const search = sim ? "Simulated search" : "Real Cerber's search";
     switch (kind) {
       case "mission.started": return "Mission started";
       case "incident.created": return (d.name || "A tag") + " placed";
@@ -123,14 +124,19 @@ export function createTeller(labelOf = plain) {
       case "walk.refused": return "Real Cerber: walk refused" + (d.reason ? ": " + d.reason : "");
       case "walk.started": return "Real Cerber started walking, " + num(d.length_m) + " m" + (d.checked_by_odometry ? "" : ", no odometry to check against");
       case "walk.ended": return "Real Cerber " + (WALK_ENDED[d.outcome] || "stopped") + (d.outcome !== "arrived" && d.reason ? ": " + d.reason : "") + (typeof d.walked_m === "number" ? ", walked " + num(d.walked_m, 2) + " m" : "");
-      // The simulated search (src/medbot/twin/search.py, docs/search.md).
-      case "search.started": return "Simulated search started: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
-      case "search.found": return "Simulated search found a person at " + place(d.x, d.y) + ", within " + num(d.radius) + " m";
-      case "search.returning": if (typeof d.metres === "number" && d.metres < HERE_M) return "Simulated Cerber reports from where it stands (simulated signal " + num(d.dbm, 0) + " dBm)";
+      // The search (docs/search.md): the simulated one (twin/search.py), or the real robot's (search/real.py, "source": "real").
+      case "search.planned": return search + " planned: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
+      case "search.refused": return search + " refused" + (d.reason ? ": " + d.reason : "");
+      case "search.skipped": return search + ": a viewpoint left out" + (d.reason ? ": " + d.reason : "");
+      case "search.started": return search + " started: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
+      case "search.found": return search + " found a person at " + place(d.x, d.y) + ", within " + num(d.radius) + " m";
+      case "search.returning":
+        if (!sim) return "Real Cerber goes back, to " + place(d.x, d.y) + (d.to ? " (" + d.to + ")" : "");
+        if (typeof d.metres === "number" && d.metres < HERE_M) return "Simulated Cerber reports from where it stands (simulated signal " + num(d.dbm, 0) + " dBm)";
         return "Simulated Cerber goes back to report, to " + place(d.x, d.y) + (d.to === "signal" ? " (simulated signal " + num(d.dbm, 0) + " dBm)" : " (its start)");
       case "search.reported": return "Injured person reported" + (typeof d.held_s === "number" ? ", " + num(d.held_s, 0) + " s after the find" : "");
-      case "search.returned": return "Simulated search done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" : "nobody found");
-      case "search.stopped": return "Simulated search " + (SEARCH_STOPPED[d.reason] || "stopped");
+      case "search.returned": return search + " done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" : "nobody found");
+      case "search.stopped": return search + " " + (SEARCH_STOPPED[d.reason] || (!sim && d.reason ? "stopped: " + d.reason : "stopped"));
       case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
       case "signal.low": return (sim ? "Simulated signal" : "Signal") + " is weak";
       default: return capital(plain(kind)) || "Something happened";
@@ -148,7 +154,7 @@ export function createTeller(labelOf = plain) {
       if (renamed) names.set(d.id, renamed);
     }
     const warn = WARN.has(event.kind) || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason))
-      || (event.kind === "search.stopped" && !["operator", "replaced"].includes(d.reason))
+      || (event.kind === "search.stopped" && !["operator", "replaced"].includes(d.reason)) || event.kind === "search.refused"
       || event.kind === "walk.refused" || (event.kind === "walk.ended" && d.outcome !== "arrived");
     return { seq: event.seq, time: clock(event.ts), text, warn, sim: isSimulated(event.kind, d) };
   };

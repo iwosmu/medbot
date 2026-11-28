@@ -17,6 +17,7 @@ from .panel import load_cloud
 from .nav.odom import RobotOdom
 from .nav.phone import PhoneMount
 from .nav.walk import WalkRules
+from .search.real import SearchRules
 from .panel.mesh import load_mesh
 from .phonepose import PhonePose, listen
 from . import phonescan
@@ -48,7 +49,14 @@ def main() -> None:
     p.add_argument("--allow-walk", action="store_true", help="let the panel walk the REAL robot to a clicked point (docs/autonomy.md). Off by default")
     p.add_argument("--walk-max-m", type=float, default=5.0, metavar="M", help="with --allow-walk: the longest path a walk may have (default 5)")
     p.add_argument("--walk-gap-m", type=float, default=0.5, metavar="M", help="with --allow-walk and --robot-odom: stop when the phone and the odometry are this far apart (default 0.5)")
+    p.add_argument("--allow-search", action="store_true", help="let the panel's API start a search with the REAL robot: legs of real walks and the person detector on the camera (docs/search.md). Needs --allow-walk. Off by default; never run on the robot yet")
+    p.add_argument("--search-leg-m", type=float, default=2.0, metavar="M", help="with --allow-search: the longest leg of a search (default 2)")
+    p.add_argument("--search-camera", metavar="SOURCE", help="with --allow-search: the camera the detector reads (default: --camera); a .jpg or .png stands for a camera that shows that picture (the bench)")
     a = p.parse_args()
+    if a.allow_search and not a.allow_walk:
+        p.error("--allow-search needs --allow-walk: a search walks in legs of real walks, with every rule of a walk")
+    if not 0.3 <= a.search_leg_m <= 5:
+        p.error("--search-leg-m must be 0.3 to 5")
     if a.phone_scan and not a.phone_pose:
         p.error("--phone-scan needs --phone-pose: medbot takes a scan only from a phone that sends its pose")
     if not (0.1 <= a.walk_max_m <= 50 and 0.05 <= a.walk_gap_m <= 5):
@@ -94,7 +102,8 @@ def main() -> None:
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
-                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m))
+                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m),
+                         search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera)
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan
@@ -110,6 +119,8 @@ def main() -> None:
         print(f"medbot: reading the robot's odometry from {robot.kind}" + (f", scale {robot.scale}" if robot.scale != 1 else ""), flush=True)
     if scan:
         print(f"medbot: listening for scans from the phone on TCP {scan.address}; scans go to {scan.scans_dir}, maps to {scan.maps_dir}", flush=True)
+    if a.allow_search:
+        print(f"medbot: REAL searches allowed: legs of {a.search_leg_m} m, the person detector on {a.search_camera or 'the camera'}; a confirm starts each", flush=True)
     if a.allow_walk:
         print(f"medbot: REAL walks allowed from the panel: paths up to {a.walk_max_m} m, 0.3 m/s" + ("" if phone else " (no --phone-pose: every walk is refused)"), flush=True)
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)

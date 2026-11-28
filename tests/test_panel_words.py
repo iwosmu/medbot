@@ -158,3 +158,23 @@ def test_the_search_block_reads_the_twins_report():
     assert done["title"] == "Person found and reported" and done["report"] == "Reported as an Injured person at 71 s" and done["button"] == "Search again"
     assert stopped["title"] == "Search stopped" and stopped["line"] == "Stopped by the operator · after 12 s"
     assert no_map == "There is no map to search." and other == "The search could not start."
+
+
+def test_the_real_robots_search_is_not_called_simulated():
+    real = {"source": "real"}
+    lines = tell([
+        {"kind": "search.planned", "data": {"viewpoints": 1, "covered": 0.992} | real},
+        {"kind": "search.refused", "data": {"reason": "real searches are off: start medbot with --allow-search (and --allow-walk)"} | real},
+        {"kind": "search.found", "data": {"x": 3.9, "y": -0.7, "radius": 0.71} | real},
+        {"kind": "search.returning", "data": {"x": 1.0, "y": 1.0, "to": "where the search started"} | real},
+        {"kind": "search.stopped", "data": {"reason": "a stop came between two legs"} | real},
+    ])  # fmt: skip
+    assert [line["text"] for line in lines] == [
+        "Real Cerber's search planned: 1 viewpoint, 99 % of the floor in view",
+        "Real Cerber's search refused: real searches are off: start medbot with --allow-search (and --allow-walk)",
+        "Real Cerber's search found a person at 3.9, −0.7, within 0.7 m",
+        "Real Cerber goes back, to 1.0, 1.0 (where the search started)",
+        "Real Cerber's search stopped: a stop came between two legs",
+    ]  # fmt: skip
+    assert not any(line["sim"] for line in lines)
+    assert [line["warn"] for line in lines] == [False, True, True, False, True]
