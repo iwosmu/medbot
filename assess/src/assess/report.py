@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw
 
 from .assess import Evidence, assess
 from .evidence import Detected, main_person, select, sharpness
+from .files import MB, checked, read_text
 from .find import Box, PersonDetector
 from .frames import ReadStats, is_live, read_frames
 from .providers.base import Provider, ProviderError
@@ -30,6 +31,10 @@ from .schema import DISCLAIMER, SCHEMA_VERSION, Assessment, BoxModel, ImageRef, 
 DETECTOR_LICENCE = "Apache-2.0"
 JPEG_QUALITY = 92
 KEEP = ("detections", "all", "evidence")
+# What a report may name as a picture, and how large; report.json itself.
+PICTURES = (".jpg", ".jpeg", ".png")
+PICTURE_MAX_BYTES = 64 * MB
+REPORT_MAX_BYTES = 16 * MB
 
 
 def public_source(source: str) -> str:
@@ -168,7 +173,9 @@ def load_evidence(out: Path, report: dict) -> list[Evidence]:
     """The evidence pictures of a written report, read back from its source images."""
     evidence = []
     for ref in report.get("evidence", []):
-        with Image.open(out / ref["file"]) as im:
+        # The name comes from report.json: a report from elsewhere must not point outside its own folder,
+        # because these pictures go to the model (with gemini, to Google).
+        with Image.open(checked(out / ref["file"], PICTURES, PICTURE_MAX_BYTES, inside=out)) as im:
             image = im.convert("RGB")
         box = ref.get("person")
         evidence.append(
@@ -228,4 +235,4 @@ def write(out: Path, report: dict) -> Path:
 
 
 def read(out: Path) -> dict:
-    return json.loads((out / "report.json").read_text(encoding="utf-8"))
+    return json.loads(read_text(out / "report.json", (".json",), REPORT_MAX_BYTES))

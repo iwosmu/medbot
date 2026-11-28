@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .files import MB, read_text
 from .schema import QA, Transcript
 
 QUESTION_KEYS = ("question", "q")
@@ -41,9 +42,9 @@ def from_data(data) -> Transcript:
 
 
 def load(path: str | Path) -> Transcript:
-    """`.json` is read as JSON. Any other file is plain text."""
+    """`.json` is read as JSON. A `.txt` or `.md` file is plain text. Nothing else is read."""
     path = Path(path)
-    raw = path.read_text(encoding="utf-8")
+    raw = read_text(path, (".json", ".txt", ".md"), MB)
     if path.suffix.lower() == ".json":
         return from_data(json.loads(raw))
     return Transcript(text=raw)
