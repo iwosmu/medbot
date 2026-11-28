@@ -1,0 +1,25 @@
+# medbot's odometry bridge on the Jetson: /leg_odom2 to the watchdog's --odom-link (onboard/README.md).
+# Not installed by anyone yet. ROS 2 is in a container on Cerber's Jetson, so the bridge runs in it,
+# fed from stdin as jetson_odom_reader.py was on 2026-11-28 (issue #10). Install (on the Jetson):
+#   sudo install -D -m 644 odom_bridge.py /usr/local/lib/medbot/odom_bridge.py
+#   printf 'WATCHDOG=<motion computer inner address>:43992\nCONTAINER=cerber-telemetry-bridge\nROS_DOMAIN_ID=42\n' | sudo tee /etc/default/medbot-odom-bridge
+#   sudo install -m 644 medbot-odom-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now medbot-odom-bridge
+# Remove: sudo systemctl disable --now medbot-odom-bridge, then delete the three files.
+# ASSUMED, check on Cerber first: the container shares the host's network (it reaches the inner
+# network), it is up when this starts, and these two setup files are the ones that give /leg_odom2.
+[Unit]
+Description=medbot odometry bridge (/leg_odom2 to the watchdog, UDP 43992)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/default/medbot-odom-bridge
+ExecStart=/usr/bin/docker exec -i -e ROS_DOMAIN_ID=${ROS_DOMAIN_ID} ${CONTAINER} bash -c ". /opt/cerber_bridge/install/setup.bash; . /opt/cerber_receiver/install/setup.bash; exec python3 -u - --watchdog ${WATCHDOG}"
+StandardInput=file:/usr/local/lib/medbot/odom_bridge.py
+Restart=always
+RestartSec=2
+# docker exec needs the docker socket: root, or a user in the docker group.
+
+[Install]
+WantedBy=multi-user.target
