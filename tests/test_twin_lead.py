@@ -225,6 +225,76 @@ def test_a_lost_link_stops_the_robot_and_the_lead_ends():
     assert r["state"] == "ended" and "link" in r["reason"]
 
 
+def last(log, kind):
+    return [d for k, d in log.events if k == kind][-1]
+
+
+def walk_back_on(twin, c):
+    twin.recovery.configure(walk_back=True)
+    c.run(0.2)
+    assert twin.recovery.state == "drive" and twin.recovery.refuses() is None
+
+
+def test_with_the_walk_back_on_a_short_link_loss_pauses_the_lead_and_it_goes_on():
+    twin, log, c = led("follows")
+    walk_back_on(twin, c)
+    c.run(2.0)
+    assert twin.lead.report()["state"] == "walking"
+    twin.recovery.configure(cut=True)  # the link goes: the watchdog has the robot now
+    r = twin.lead.report()
+    assert r["state"] == "paused" and r["paused_from"] == "walking" and twin.follower is None
+    assert log.kinds().count("lead.paused") == 1 and last(log, "lead.paused")["why"].startswith("the simulated link was lost")
+    c.run(0.7)
+    assert twin.recovery.state == "pause" and twin.lead.report()["state"] == "paused"
+    twin.recovery.configure(cut=False)  # back before the watchdog walked
+    c.run(0.5)
+    assert twin.recovery.state == "drive"
+    r = twin.lead.report()
+    assert r["state"] == "walking" and r["walked_back"] is False and twin.follower is not None
+    assert last(log, "lead.resumed")["walked_back"] is False
+    c.top_v = 0.0
+    assert c.run(120, until=state_is("at_exit", "ended"))
+    assert twin.lead.report()["state"] == "at_exit" and c.top_v <= NEAR.mps + 1e-6
+
+
+def test_with_the_walk_back_on_a_long_link_loss_walks_cerber_back_and_the_operator_chooses():
+    twin, log, c = led("follows")
+    walk_back_on(twin, c)
+    c.run(4.0)
+    twin.recovery.configure(cut=True)
+    assert twin.lead.report()["state"] == "paused"
+    assert twin.lead_do("plan")["reason"] == "busy"
+    for _ in range(400):  # the watchdog walks back in legs, listens, then waits for the person's answer
+        c.run(0.05)
+        if twin.recovery.state == "back" and twin.recovery.leg >= 1:
+            break
+    assert twin.recovery.state == "back" and twin.lead.report()["state"] == "paused"
+    twin.recovery.configure(cut=False)
+    assert c.run(30, until=lambda r: twin.recovery.state == "wait")
+    assert twin.lead.report()["state"] == "paused"  # it waits for the person's answer, not for the link alone
+    twin.recovery.resume()
+    c.run(0.2)
+    r = twin.lead.report()
+    assert r["state"] == "not_following" and r["walked_back"] is True and r["choices"] == ["back", "on", "end"]
+    assert last(log, "lead.resumed")["walked_back"] is True and twin.follower is None
+    assert twin.lead_do("on")["state"] == "walking"
+    assert c.run(120, until=state_is("at_exit", "ended"))
+    assert twin.lead.report()["state"] == "at_exit"
+
+
+def test_with_the_walk_back_on_end_ends_a_paused_lead_and_no_lead_starts_while_the_link_is_down():
+    twin, log, c = led("follows")
+    walk_back_on(twin, c)
+    c.run(2.0)
+    twin.recovery.configure(cut=True)
+    assert twin.lead_do("end")["state"] == "ended" and twin.lead.report()["reason"] == "the operator ended it"
+    twin.lead_do("clear")
+    r = twin.lead_do("plan")
+    assert r["t"] == "rejected" and r["reason"] == "link" and "link" in r["detail"]
+    twin.recovery.configure(cut=False)
+    c.run(0.7)
+
+
 def test_nobody_watching_the_panel_ends_a_lead_that_waits():
     twin, log, c = led("nobody")
     assert c.run(60, until=state_is("waiting"))

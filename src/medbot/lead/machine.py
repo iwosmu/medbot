@@ -39,11 +39,12 @@ SAYS = {
     "waiting": "I wait for you. Come to me.",
     "not_following": "I wait for you here.",
     "going_back": "I come back to you.",
+    "paused": "Wait for me here.",
     "at_exit": "This is the exit.",
     "ended": None,
 }
 
-ACTIVE = ("walking", "turning", "looking", "waiting", "not_following", "going_back")
+ACTIVE = ("walking", "turning", "looking", "waiting", "not_following", "going_back", "paused")
 CHOICES = ("back", "on", "end")
 
 
@@ -253,6 +254,9 @@ class Lead:
         self.follows_soon = False  # "Person follows" during a turn: counts once the turn is done
         self.t0 = self.t_end = None
         self.note: str | None = None  # one line for the operator about the last thing that happened
+        self.paused_from: str | None = None  # the state a pause holds (the twin's walk back, twin/recovery.py)
+        self.paused_at: float | None = None
+        self.walked_back = False  # the watchdog walked the robot back during the last pause; cleared by the next leg
 
     # --- what the page and the adapters read ---
 
@@ -272,7 +276,7 @@ class Lead:
             "state": self.state, "reason": self.reason, "note": self.note, "says": SAYS.get(self.state),
             "along_m": round(self.at_m, 2), "legs_done": self.legs_done, "leg": self._leg_number(), "back_legs": self.back_legs,
             "seen_s": None if self.seen_at is None else round(now - self.seen_at, 1), "seen_m": None if self.seen_m is None else round(self.seen_m, 1),
-            "seen_by": self.seen_by,
+            "seen_by": self.seen_by, "paused_from": self.paused_from, "walked_back": self.walked_back,
             "waited_s": round(now - self.look_from, 1) if self.state in ("looking", "waiting") and not self.after_back else None,
             "choices": list(CHOICES) if self.state == "not_following" else [],
             "seconds": None if self.t0 is None else round(end - self.t0, 1),
@@ -308,11 +312,13 @@ class Lead:
         return max(end, self.at_m - self.rules.leg_m, 0.0)
 
     def _walk_on(self, now: float, pose) -> list:
+        self.walked_back = False
         self.target_m = self._next_forward()
         self._to("walking", now)
         return [Walk(point_at(self.plan.path, self.target_m))]
 
     def _walk_back(self, now: float, pose) -> list:
+        self.walked_back = False
         self.target_m = self._next_back()
         self._to("going_back", now)
         return [Walk(point_at(self.plan.path, self.target_m), back=True)]
@@ -362,10 +368,13 @@ class Lead:
             self._log("lead.arrived", pose, exit=self.plan.exit["name"], legs_done=self.legs_done, seconds=round(now - self.t0, 1))
             self._log("lead.ended", pose, reason="at the exit", legs_done=self.legs_done, along_m=round(self.at_m, 2), seconds=round(now - self.t0, 1))
             return [Finish()]
-        # Look back along the path: to a point a metre behind, from where the robot stands.
-        bx, by = point_at(self.plan.path, max(0.0, self.at_m - 1.0))
         self._to("turning", now)
-        return [Turn(math.atan2(by - pose[1], bx - pose[0]))]
+        return [self._look_back(pose)]
+
+    def _look_back(self, pose) -> Turn:
+        """Look back along the path: to a point a metre behind, from where the robot stands."""
+        bx, by = point_at(self.plan.path, max(0.0, self.at_m - 1.0))
+        return Turn(math.atan2(by - pose[1], bx - pose[0]))
 
     def turned(self, now: float, pose, ok: bool = True, why: str = "") -> list:
         """The turn to look back is done (ok), or it failed (the lead ends)."""
@@ -448,6 +457,48 @@ class Lead:
         self._log("lead.resumed", pose, how="the operator: go on anyway")
         self.note = "Going on without the person"
         return self._walk_on(now, pose)
+
+    def pause(self, now: float, pose, why: str) -> list:
+        """The link went with the walk back switched on (the twin, twin/recovery.py): the watchdog has the robot now.
+
+        The lead waits where it was. No look counts and no timer runs until resume(). End still ends it.
+        """
+        if not self.active or self.state == "paused":
+            return []
+        self.paused_from, self.paused_at = self.state, now
+        self._log("lead.paused", pose, why=why, was=self.state, along_m=round(self.at_m, 2))
+        self.note = "Paused: " + why
+        self._to("paused", now)
+        return []
+
+    def resume(self, now: float, pose, walked_back: bool) -> list:
+        """The watchdog drives again and the link is up: the person answered. The lead goes on from where it was paused.
+
+        walked_back: the watchdog walked the robot back meanwhile. Then the robot is off its leg and the person
+        may be anywhere: the operator chooses (Go back, Go on, End), as for a person not following.
+        """
+        if self.state != "paused":
+            return []
+        was, held = self.paused_from, now - (self.paused_at if self.paused_at is not None else now)
+        self.paused_from = self.paused_at = None
+        self.look_from += held  # the pause is no part of a look or a wait
+        self._log("lead.resumed", pose, how="the link is back", walked_back=walked_back, was=was)
+        if walked_back:
+            self.at_m = min(project(self.plan.path, (pose[0], pose[1])), self.plan.walk_m)  # where it stands now, along the path
+            self.target_m = None
+            self.walked_back = True
+            self.note = "The link was lost and the watchdog walked Cerber back: Go back, Go on or End"
+            self._to("not_following", now)
+            return [Hold()]
+        self._to(was, now)
+        self.note = None
+        if was in ("walking", "going_back"):
+            return [Walk(point_at(self.plan.path, self.target_m), back=was == "going_back")]
+        if was == "turning":
+            return [self._look_back(pose)]
+        if was == "not_following":
+            return [Hold()]
+        return [Look()]
 
     def stop(self, now: float, pose, why: str) -> list:
         """A stop from outside: STOP, Space, teleop, the dead-man, the watchdog, a page that left. The lead ends."""

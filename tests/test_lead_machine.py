@@ -224,8 +224,8 @@ def test_choices_only_when_asked():
 # --- the stop rules: any stop ends it, in every state ----------------------------------
 
 
-@pytest.mark.parametrize("where", ["walking", "turning", "looking", "waiting", "not_following", "going_back"])
-def test_a_stop_ends_the_lead_in_every_state(where):
+def lead_in(where):
+    """A lead in this state: the same steps as a stop test takes."""
     lead, log = a_lead(9.0)
     lead.start(0.0, (0, 0, 0))
     if where != "walking":
@@ -239,6 +239,63 @@ def test_a_stop_ends_the_lead_in_every_state(where):
     if where == "going_back":
         lead.choose(36.0, pose(lead), "back")
     assert lead.state == where
+    return lead, log
+
+
+@pytest.mark.parametrize("where", ["walking", "turning", "looking", "waiting", "not_following", "going_back"])
+def test_a_pause_holds_the_state_and_resume_carries_on_where_it_was(where):
+    lead, log = lead_in(where)
+    target = lead.target_m
+    assert lead.pause(37.0, pose(lead), "the simulated link was lost") == [] and lead.state == "paused" and lead.active
+    assert lead.report(37.0)["paused_from"] == where and dict(log)["lead.paused"]["was"] == where
+    # While paused nothing counts: no look, no wait, no leg, no turn, no choice but End.
+    p = pose(lead)
+    assert lead.tick(200.0, p) == [] and lead.seen(200.0, p, 1.0) == [] and lead.follows(200.0, p) == []
+    assert lead.walked(200.0, p, True) == [] and lead.turned(200.0, p) == [] and lead.pause(200.0, p, "again") == []
+    with pytest.raises(ValueError):
+        lead.choose(200.0, p, "on")
+    out = lead.resume(200.0, p, walked_back=False)
+    assert lead.state == where and lead.report(200.0)["paused_from"] is None and dict(log)["lead.resumed"]["how"] == "the link is back"
+    if where == "turning":
+        assert len(out) == 1 and isinstance(out[0], Turn) and out[0].heading == pytest.approx(math.pi)
+    elif where in ("walking", "going_back"):
+        assert out == [Walk(point_at(lead.plan.path, target), back=where == "going_back")]
+    else:
+        assert out == {"not_following": [Hold()], "looking": [Look()], "waiting": [Look()]}[where]
+    assert lead.resume(201.0, p, walked_back=False) == []  # once
+
+
+def test_the_pause_is_no_part_of_the_wait():
+    lead, _ = lead_in("looking")  # the look began at 15 s
+    lead.pause(17.0, pose(lead), "link")
+    lead.resume(117.0, pose(lead), walked_back=False)  # 100 s paused
+    assert lead.tick(117.9, pose(lead)) == [] and lead.state == "looking"  # 2.9 s of looking, not 102.9
+    assert lead.tick(118.0, pose(lead)) == [] and lead.state == "waiting"
+    assert lead.tick(134.9, pose(lead)) == [] and lead.state == "waiting"
+    assert lead.tick(135.0, pose(lead)) == [Hold()] and lead.state == "not_following"
+
+
+def test_after_a_walk_back_the_operator_chooses_from_where_cerber_stands():
+    lead, log = lead_in("walking")  # the first leg, to 3 m
+    lead.pause(8.0, (2.5, 0.0, 0.0), "link")
+    assert lead.resume(60.0, (2.0, 0.0, math.pi), walked_back=True) == [Hold()]
+    r = lead.report(60.0)
+    assert lead.state == "not_following" and r["walked_back"] is True and r["choices"] == ["back", "on", "end"] and lead.at_m == pytest.approx(2.0)
+    assert lead.choose(61.0, (2.0, 0.0, 0.0), "on") == [Walk(pytest.approx((3.0, 0.0)))] and lead.report(61.0)["walked_back"] is False
+
+
+def test_end_ends_a_paused_lead():
+    lead, log = lead_in("waiting")
+    lead.pause(20.0, pose(lead), "link")
+    assert lead.choose(21.0, pose(lead), "end") == [Finish()] and lead.reason == "the operator ended it"
+    assert lead.resume(22.0, pose(lead), walked_back=False) == []
+
+
+@pytest.mark.parametrize("where", ["walking", "turning", "looking", "waiting", "not_following", "going_back", "paused"])
+def test_a_stop_ends_the_lead_in_every_state(where):
+    lead, log = lead_in("walking" if where == "paused" else where)
+    if where == "paused":
+        lead.pause(30.0, pose(lead), "link")
     assert lead.stop(40.0, pose(lead), "Stop in the panel") == [Finish()]
     assert lead.state == "ended" and lead.reason == "Stop in the panel" and not lead.active
     assert dict(log)["lead.ended"]["reason"] == "Stop in the panel"

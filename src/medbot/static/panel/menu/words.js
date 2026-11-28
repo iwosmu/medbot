@@ -66,7 +66,7 @@ const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: 
 const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
-const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low", "search.found", "lead.person_not_seen", "lead.refused"]);
+const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low", "search.found", "lead.person_not_seen", "lead.refused", "lead.paused"]);
 const SEARCH_STOPPED = { operator: "stopped by the operator", blocked: "stopped: the way is blocked", silent: "stopped: no page was watching", replaced: "replaced by a new start", map: "stopped: a new map came" };
 // What only the simulation writes today. Each line says "source": "sim" since 2026-11-28; an older line
 // of these kinds has no source and is the simulation's all the same. A line that names another source
@@ -170,7 +170,8 @@ export function createTeller(labelOf = plain) {
       case "lead.waiting": return lead + ": waiting for the person";
       case "lead.person_not_seen": return lead + ": the person is not following" + (d.why ? " (" + d.why + ")" : "");
       case "lead.going_back": return lead + ": going back to the person";
-      case "lead.resumed": return lead + " goes on" + (d.how ? ": " + d.how.replace(/^the operator: /, "") : "");
+      case "lead.paused": return lead + " paused: " + (d.why || "the link was lost");
+      case "lead.resumed": return d.walked_back ? lead + ": the link is back; the watchdog walked Cerber back" : lead + " goes on" + (d.how ? ": " + d.how.replace(/^the operator: /, "") : "");
       case "lead.arrived": return lead + ": at the exit" + (d.exit ? ", " + d.exit : "");
       case "lead.ended": return lead + (d.reason === "at the exit" ? " done in " + num(d.seconds, 0) + " s" : " ended: " + (d.reason || "stopped"));
       case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
@@ -293,9 +294,11 @@ export function leadWords(r, real) {
     case "turning": return { ...base, kind: "live", title: "Turning to look back", line: along, buttons: [["follows", "Person follows", true]] };
     case "looking": return { ...base, kind: "live", title: "Looking for the person", line: along, buttons: [["follows", "Person follows", true]] };
     case "waiting": return { ...base, kind: "warn", title: "Waiting for the person", line: num(r.waited_s, 0) + " of " + num(rules.wait_s, 0) + " s · " + along, buttons: [["follows", "Person follows", true]] };
-    case "not_following": return { ...base, kind: "warn", title: "The person is not following", line: capital((r.note || "").replace(/^The person is not following: /, "")) + ". Cerber stays here.",
+    case "not_following": return { ...base, kind: "warn", title: r.walked_back ? "Cerber was walked back" : "The person is not following",
+      line: r.walked_back ? "The link was lost and the watchdog walked Cerber back. Cerber stays here." : capital((r.note || "").replace(/^The person is not following: /, "")) + ". Cerber stays here.",
       buttons: [["back", "Go back to the person", true], ["on", "Go on anyway", false], ["end", "End", false]] };
     case "going_back": return { ...base, kind: "warn", title: "Going back to the person", line: "Along the path, looking · " + along, buttons: [["follows", "Person follows", true]] };
+    case "paused": return { ...base, kind: "warn", title: "Paused: the link was lost", line: "The watchdog has Cerber. The lead goes on when the person answers · " + along, buttons: [["end", "End the lead", false]] };
     case "at_exit": return { ...base, kind: "done", title: "At the exit: " + exit, line: "Cerber stopped " + num(rules.short_m) + " m before it · " + num(r.seconds, 0) + " s · " + r.legs_done + (r.legs_done === 1 ? " leg" : " legs"), buttons: [["clear", "Done", true]] };
     case "ended": return { ...base, kind: "idle", title: "Lead ended", line: capital(r.reason || "stopped") + " · after " + num(r.seconds, 0) + " s", buttons: [["clear", "Done", true]] };
     default: return off("");

@@ -5,7 +5,9 @@ the twin walks the legs at the lead's speed, turns on the spot to look back, and
 person five times a second. The person (SimPerson) follows the robot's own track with a lag, at a slow walk;
 by the "person" parameter it follows, stops for a while, leaves (stays where it is until Cerber comes back
 to it), or there is nobody. Stop, Space, a click on the floor, a teleport, a search, the simulated link and a
-panel nobody watches end the lead, as they end a walk.
+panel nobody watches end the lead, as they end a walk. With the walk back switched on (recovery.py) a lost link
+pauses the lead instead, as it pauses the search (search.py): the real watchdog has the robot until the person
+answers, then the lead goes on, or asks the operator when the watchdog walked Cerber back.
 
 A simulation. Nothing here knows where the real robot is, and nothing here can move it.
 """
@@ -22,6 +24,7 @@ from ..lead.machine import Finish, Halt, Hold, Lead, LeadRules, Look, NoWay, Tur
 from . import params
 from .body import wrap
 from .grid import FLOOR
+from .search import HELD
 
 if TYPE_CHECKING:
     from .sim import Twin
@@ -45,6 +48,11 @@ ENDED = {
     "map": "a new map came",
     "goto": "a click on the floor sent Cerber elsewhere",
     "teleport": "Cerber was put in another place",
+}
+# Why a lead pauses (with the walk back switched on), and why it cannot start now.
+PAUSED = {
+    "link": "the simulated link was lost: the watchdog has Cerber",
+    "recovery": "the watchdog has Cerber: it walks back or waits for the person's answer",
 }
 
 
@@ -133,6 +141,7 @@ class TwinLead:
         self.next_look = twin.time
         self.looks = 0
         self.rng = random.Random(seed)
+        self.walked_back = False  # the watchdog walked Cerber back during this pause
         g = twin.grid
         self.res, self.origin, self.opaque = g.res, (g.origin_x, g.origin_y), g.cells == IN_THE_WAY
 
@@ -151,6 +160,9 @@ class TwinLead:
         for c in commands:
             if isinstance(c, Walk):
                 answer = tw.goto(c.to[0], c.to[1], own=True, v_max=self.rules.mps)
+                if answer.get("t") == "rejected" and answer.get("reason") in HELD:
+                    self.pause(answer["reason"])  # the watchdog or the lost link: wait for them, as the search does
+                    return
                 if answer.get("t") != "path":
                     self._do(self.machine.walked(tw.time, self._pose(), False, f"no way to the next point of the path ({answer.get('reason')})"))
                     return
@@ -182,10 +194,31 @@ class TwinLead:
     def end(self, reason: str) -> None:
         self._do(self.machine.stop(self.twin.time, self._pose(), ENDED.get(reason, reason)))
 
+    def pause(self, why: str) -> None:
+        """The link went with the walk back switched on: the watchdog has the robot now. The lead waits (search.py does the same)."""
+        if not self.active or self.machine.state == "paused":
+            return
+        self.walked_back = False
+        self.twin.spin(0.0)  # a look back ends here; the turn starts again after the pause
+        self._do(self.machine.pause(self.twin.time, self._pose(), PAUSED.get(why, why)))
+
+    def _go_on(self) -> None:
+        """While paused: goes on once the watchdog drives again and the link is up, that is when the person answered."""
+        rec = self.twin.recovery
+        if rec.state in ("back", "listen", "wait", "probe"):
+            self.walked_back = True
+        if rec.holds_motion() or rec.refuses():
+            return
+        self.next_look = max(self.next_look, self.twin.time)  # no pictures were taken while paused: none are owed
+        self._do(self.machine.resume(self.twin.time, self._pose(), self.walked_back))
+
     def tick(self) -> None:
         tw, m = self.twin, self.machine
         if self.person is not None:
             self.person.step(params.STEP_S, m.legs_done, tw.time)
+        if m.state == "paused":
+            self._go_on()
+            return
         if m.watching:
             while tw.time >= self.next_look and m.watching:
                 self.next_look += LOOK_EVERY_S
@@ -279,6 +312,9 @@ def lead_request(twin: Twin, do, body: dict) -> dict:
             return _rejected(twin, "no_map", "There is no map")
         if lead is not None and lead.active:
             return _rejected(twin, "busy", "A lead is under way: stop it first")
+        refused = twin.recovery.refuses()
+        if refused:
+            return _rejected(twin, refused, "Not now: " + PAUSED[refused])
         if twin.search is not None and twin.search.active:
             return _rejected(twin, "busy", "A search is under way: stop it first")
         if twin.follower is not None or twin._spin != 0:
@@ -308,6 +344,9 @@ def lead_request(twin: Twin, do, body: dict) -> dict:
             return _rejected(twin, "moved", "Cerber moved since the plan: press Lead to safety again")
         if twin.follower is not None or twin._spin != 0 or (twin.search is not None and twin.search.active):
             return _rejected(twin, "moving", "Cerber is walking: stop it first")
+        refused = twin.recovery.refuses()
+        if refused:
+            return _rejected(twin, refused, "Not now: " + PAUSED[refused])
         lead.begin(person)
         return {"t": "lead"} | lead.report()
     if do == "cancel":

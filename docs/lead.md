@@ -70,16 +70,24 @@ stateDiagram-v2
     waiting --> ended: any stop
     not_following --> ended: End, or any stop
     going_back --> ended: any stop
+    walking --> paused: twin, walk back on: the link is lost
+    turning --> paused: the same
+    looking --> paused: the same
+    paused --> walking: the person answered, no walk back (the state it held)
+    paused --> not_following: the watchdog walked Cerber back
+    paused --> ended: End, or any stop
     ended --> [*]
 ```
 
 `looking2` is the state `looking` after a leg back: it looks for 3 s,
 then walks the next leg back. The code has one state for both
-(`Lead.after_back`). "Any stop" is in section 5.
+(`Lead.after_back`). "Any stop" is in section 5. `paused` is only in
+the twin with the walk back switched on (section 5, "The link"). A pause holds
+any active state, not only the three drawn: it goes back to the state it held.
 
 Each rule is in one place: `lead/machine.py` (`Lead`). It moves
 nothing. It answers each event (`start`, `walked`, `turned`, `seen`,
-`follows`, `tick`, `choose`, `stop`) with the commands to carry out:
+`follows`, `tick`, `choose`, `stop`, `pause`, `resume`) with the commands to carry out:
 `Walk`, `Turn`, `Look`, `Hold`, `Halt`, `Finish`. The twin
 (`twin/lead.py`) and the real robot (`lead/real.py`) each carry them out
 in their own way.
@@ -162,11 +170,36 @@ card). Each has a test (`tests/test_twin_lead.py`, `tests/test_lead_real.py`).
 
 **The link.** When the link is lost, the robot stops as it always does: the
 watchdog on the robot and the laptop's dead-man stop it (docs/autonomy.md).
-The lead then ends. In the twin the simulated link loss ends it with "the
-simulated link was lost: the robot stopped, as the watchdog stops it". On
-the real robot the walk under way ends (the page's pings or the pose stop),
-and the lead with it. **The lead does not walk back to the link.** That is
-the walk back of #11.
+
+- **Real robot:** the walk under way ends (the page's pings or the pose
+  stop), and the lead with it. The real lead does not pause.
+- **Twin, walk back off:** the simulated link loss ends the lead with "the
+  simulated link was lost: the robot stopped, as the watchdog stops it".
+- **Twin, walk back on** (the Link loss card, `twin/recovery.py`): the lead
+  **pauses**, as the simulated search does. The real watchdog
+  (`onboard/medbot_watchdog.py` on the twin's clock) has the robot: it waits,
+  walks back in legs, and waits for the person's answer. No look counts and
+  no timer runs during the pause. When the watchdog drives again and the
+  link is up, the lead goes on:
+  - The watchdog did not walk: the lead goes back to the state it held. A
+    leg walks to its end again; a turn turns again; a look goes on with
+    the time it had left.
+  - The watchdog walked Cerber back: the robot is off its leg, and the
+    person may be anywhere. The lead asks the operator (**Cerber was walked
+    back**: Go back, Go on, End), from where Cerber stands on the path.
+
+  End works during a pause. A plan and a confirm are refused while the
+  watchdog has the robot or the link is down (`recovery`, `link`).
+
+What the lead shares with the simulated search (`twin/search.py`,
+`TwinSearch`): the twin's walk (`Twin.goto` with `own=True`), the turn on
+the spot (`Twin.spin`, `spun`), `Twin.stop` as the one place that decides
+pause or end, the watchdog's refusals (`HELD`, `Recovery.refuses`), and the
+same pause rule (`_go_on`: wait while the watchdog holds the robot, note a
+walk back). What stays the lead's own: the state machine
+(`lead/machine.py`, which the real robot runs too), the simulated person
+who follows, the look back for that person, and what a walk back means: the
+search goes to report, the lead asks the operator.
 
 The lead's own stop is the only one that does not end it: on the way back,
 when the camera sees the person, the lead stops that leg and walks on to
@@ -198,7 +231,8 @@ Each line has the pose (`x`, `y`, `heading`) and `source` (`sim` or
 `real`). The kinds: `lead.planned`, `lead.refused`, `lead.started`,
 `lead.leg` (`back` for a leg back), `lead.person_seen` (`by`: camera
 or operator, `distance_m`), `lead.waiting`, `lead.person_not_seen`,
-`lead.going_back`, `lead.resumed` (`how`), `lead.arrived`,
+`lead.going_back`, `lead.paused` (`why`, `was`; the twin only),
+`lead.resumed` (`how`; after a pause also `walked_back`), `lead.arrived`,
 `lead.ended` (`reason`). A real turn also logs `walk.turn`, and each real
 leg logs a walk's own lines.
 
@@ -232,6 +266,7 @@ yet**: nothing speaks it.
 | STOP during a wait and a leg, teleop, a page silent for 3 s | tests only | tests only | **never** |
 | A page that closes | tests only | not tested on its own: the socket's close calls the same stop | **never** |
 | Mobile size (390 × 844) | seen | | |
+| Pause on a lost link and go on (walk back on), walked back then the operator chooses | tests only (`tests/test_twin_lead.py`) | not in the real lead | **never** |
 
 The campus map: the twin starts in a small closed pocket of
 `campus-floor-v1`, where no exit can be reached. Put Cerber at
@@ -260,4 +295,6 @@ The bench needs the detector model: `scripts/get-person-model.sh`.
 - The robot's words have no sound.
 - The real lead does not know which person it saw: any person within 4 m
   counts.
-- The lead does not walk back to the link after a link loss (#11).
+- The real lead does not pause on a link loss: it ends. Only the twin
+  pauses, with the walk back switched on.
+- The twin's pause was not looked at in the browser; tests only.

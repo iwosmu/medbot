@@ -520,7 +520,7 @@ class Twin:
         `by`: what blocked it, when the log should say ("tag": a Blocked path tag with no way round).
         reason "search": the search itself stopped the walk (it saw a person and turns to it); the search goes on.
         reason "lead": the lead itself stopped the walk (it saw the person on its way back); the lead goes on.
-        reason "link" with the walk back switched on: the watchdog has the robot now, and the search pauses.
+        reason "link" with the walk back switched on: the watchdog has the robot now, and the search or the lead pauses.
         """
         self._used = True
         if reason == "operator":
@@ -550,6 +550,8 @@ class Twin:
         if self.lead is not None and self.lead.active:
             if reason == "arrived":
                 self.lead.arrived()
+            elif reason == "link" and self.recovery.enabled:
+                self.lead.pause("link")
             elif reason not in ("replaced", "lead"):
                 self.lead.end(reason)
         return message

@@ -275,6 +275,23 @@ def test_each_state_has_its_one_big_button():
     assert lead_words(base | {"state": "at_exit", "legs_done": 1, "seconds": 40})["line"].endswith("· 1 leg")
 
 
+def test_a_paused_lead_says_the_watchdog_has_cerber_and_a_walk_back_asks_the_operator():
+    base = PLANNED | {"along_m": 3.0, "legs_done": 1, "leg": 2, "seen_s": None}
+    w = lead_words(base | {"state": "paused", "paused_from": "walking"})
+    assert w["title"] == "Paused: the link was lost" and "The watchdog has Cerber" in w["line"] and w["buttons"] == [["end", "End the lead", False]]
+    w = lead_words(base | {"state": "not_following", "walked_back": True, "note": "The link was lost and the watchdog walked Cerber back: Go back, Go on or End"})
+    assert w["title"] == "Cerber was walked back" and w["line"] == "The link was lost and the watchdog walked Cerber back. Cerber stays here."
+    assert [b[1] for b in w["buttons"]] == ["Go back to the person", "Go on anyway", "End"]
+    lines = tell([
+        {"kind": "lead.paused", "data": {"why": "the simulated link was lost: the watchdog has Cerber", "source": "sim"}},
+        {"kind": "lead.resumed", "data": {"how": "the link is back", "walked_back": False, "source": "sim"}},
+        {"kind": "lead.resumed", "data": {"how": "the link is back", "walked_back": True, "source": "sim"}},
+    ])  # fmt: skip
+    assert lines[0]["text"] == "Simulated lead paused: the simulated link was lost: the watchdog has Cerber" and lines[0]["warn"]
+    assert lines[1]["text"] == "Simulated lead goes on: the link is back"
+    assert lines[2]["text"] == "Simulated lead: the link is back; the watchdog walked Cerber back"
+
+
 def test_the_log_says_what_the_lead_did_and_whose_it_was():
     lines = tell([
         {"kind": "lead.planned", "data": {"exit": "Main entrance", "length_m": 14.36, "legs": 5, "source": "sim"}},
