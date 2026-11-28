@@ -286,7 +286,8 @@ class Watchdog:
                 log("the link is back before the walk back: driving goes on")
                 self._to(DRIVE)
             else:
-                self.stop("the link is back" + (" while listening after leg %d" % self.leg if self.state == LISTEN else " in leg %d" % self.leg))
+                where = {True: " while listening after leg %d" % self.leg, False: " in leg %d" % self.leg}[self.state == LISTEN]
+                self.stop("the link is back" + (where if self.leg else " at the end of the pause"))
                 self._to(WAIT)
         took_over = False
         if self.state == PROBE:
