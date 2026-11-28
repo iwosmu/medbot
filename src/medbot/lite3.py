@@ -50,8 +50,10 @@ ACK_DRIVE_S = 0.5
 # Link quality: the part of our datagrams that were acked, over this long.
 QUALITY_S = 2.0
 
-# What the watchdog is doing, from its ack (onboard/medbot_watchdog.py).
-DRIVE, BACK, WAIT, PROBE, LISTEN = 0, 1, 2, 3, 4
+# What the watchdog is doing, from its ack (onboard/medbot_watchdog.py). HOLD comes only from a
+# watchdog with --phone-link: the link was lost and the phone runs an interview, so the robot stays.
+# An older watchdog never sends it.
+DRIVE, BACK, WAIT, PROBE, LISTEN, HOLD = 0, 1, 2, 3, 4, 5
 # The person's answers after a walk back.
 RELAY_RESUME = b"MBWDresu"
 RELAY_PROBE = struct.Struct("<8sdddd")  # magic, vx, vy, yaw (wire sign), seconds
