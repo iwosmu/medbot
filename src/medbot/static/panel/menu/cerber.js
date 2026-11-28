@@ -4,11 +4,17 @@
 //
 // Every number the twin makes up carries the word "simulated"; the laptop's
 // own wifi, read from macOS, says "measured" (CONTRACTS.md §6).
+//
+// With the real robot's odometry (medbot --robot-odom, state.odom) the state
+// block is the real robot's: where it stands, how far it walked, "measured";
+// "The robot is here" and "From the phone" place it on the map. Stop and the
+// time scale are the twin's, so they are off then: the panel never drives.
 
 import { state, on } from "../state.js";
 import * as api from "../api.js";
 import { h, put, typing } from "./dom.js";
 import { num, place, MODES } from "./words.js";
+import { odomWords } from "../odom.js";
 
 const SCALES = [1, 2, 4, 8];
 
@@ -62,9 +68,39 @@ export function createReadings() {
     walls, wifi);
 
   // State: what it does, in a word; where it is; how far it has walked.
+  // The real robot's (state.odom): the same two lines, a name with "measured", why, and the placing.
+  const realName = h("p", { class: "reading__name", hidden: true }, "Real robot", mark("measured"));
   const mode = h("p", { class: "mode", text: "Waiting for Cerber" });
   const where = h("p", { class: "reading__more", text: " " });
-  const doing = h("div", { class: "reading doing" }, mode, where);
+  const why = h("p", { class: "reading__more odom__why", hidden: true });
+  const here = h("button", { class: "button", type: "button", onclick: hereClick });
+  const fromPhone = h("button", { class: "button", type: "button", text: "From the phone", title: "Take the phone's place on the map: the phone fixed on the robot", onclick: () => api.placeRobotFromPhone() });
+  const placing = h("div", { class: "odom__place", hidden: true }, here, fromPhone);
+  const doing = h("div", { class: "reading doing" }, realName, mode, where, why, placing);
+
+  function hereClick() {
+    if (state.placing) return api.setPlacing(null);
+    api.setPlacing({ at: null });
+  }
+
+  // 7 times a second while medbot reads the robot's odometry; not at all without it.
+  function showOdom() {
+    const o = state.odom;
+    realName.hidden = !o;
+    why.hidden = placing.hidden = !o;
+    if (!o) return;
+    const w = odomWords(o, performance.now());
+    put(mode, w.mode);
+    mode.dataset.mode = "odom-" + w.kind;
+    put(where, w.where || " ");
+    const p = state.placing;
+    put(why, p ? (p.at ? "Now click toward where the robot faces." : "Click the robot's place on the map. Esc cancels.") : w.why);
+    why.classList.toggle("is-ask", !!p);
+    placing.hidden = !(w.place || p);
+    put(here, p ? "Cancel" : o.pose ? "Place again" : "The robot is here");
+    here.classList.toggle("button--go", !p && !o.pose);
+    fromPhone.hidden = !!p || !o.phone;
+  }
 
   function showTwin() {
     const t = state.twin;
@@ -82,6 +118,7 @@ export function createReadings() {
     put(dbm, num(s.rssi, 0) + " dBm");
     put(walls, s.walls === 0 ? "no walls crossed" : s.walls === 1 ? "1 wall crossed" : s.walls + " walls crossed");
 
+    if (state.odom) return; // the state block is the real robot's
     put(mode, MODES[t.mode] || t.mode);
     mode.dataset.mode = t.mode;
     put(where, "at " + place(t.pose.x, t.pose.y) + " m · walked " + num(t.odometer_m) + " m");
@@ -97,8 +134,11 @@ export function createReadings() {
   const readings = h("section", { class: "readings is-waiting", "aria-label": "Cerber" }, battery, signal, doing);
   on("twin", showTwin);
   on("wifi", showWifi);
+  on("odom", showOdom);
+  on("placing", showOdom);
   showTwin();
   showWifi();
+  showOdom();
   return readings;
 }
 
@@ -109,6 +149,7 @@ export function createControls() {
     h("i", { class: "stop__sign" }), h("span", { text: "Stop" }), h("kbd", { text: "Space" }));
 
   function stopNow() {
+    if (stop.disabled) return;
     api.stop();
     // The button answers the key as it answers a finger: the operator sees that Space was heard.
     stop.classList.add("is-hit");
@@ -168,5 +209,19 @@ export function createControls() {
   on("twin", showScale);
   showScale();
 
-  return h("div", { class: "controls" }, stop, scale);
+  // With the real robot on the map, the twin's controls would stop and speed up a robot that is not shown.
+  const why = h("p", { class: "controls__why", hidden: true, text: "Stop and the time scale belong to the simulation. The panel does not drive the real robot: use the Drive page." });
+  let real = null;
+  function showReal() {
+    if (!!state.odom === real) return;
+    real = !!state.odom;
+    stop.disabled = real;
+    choices.forEach((one) => { one.disabled = real; });
+    scale.setAttribute("aria-disabled", String(real));
+    why.hidden = !real;
+  }
+  on("odom", showReal);
+  showReal();
+
+  return h("div", { class: "controls" }, stop, scale, why);
 }

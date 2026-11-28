@@ -297,9 +297,37 @@ minutes, and the status line says "The source ended (exit N)".
   messages a second on the robot), `standing`, `stand_ups`, `x`, `y`, `z`,
   `yaw` in the odom frame, `us`, `scale`, `placed_by` (`operator`, `phone`
   or null), `alignment`, `not_placed_why`, `dropped_why`, `pose` (x, y,
-  heading on the map, or null), the line counts and `ended`. The routes:
+  heading on the map, or null), `walked_m` (metres walked while standing,
+  from the odometry and its scale, since medbot started: steps under 2 cm
+  and jumps over 1.5 m between two lines do not count), the line counts and
+  `ended`. The routes:
   `POST /api/pose/robot/alignment` (`{"x","y","heading"}`),
   `POST /api/pose/robot/alignment/phone`, `DELETE /api/pose/robot/alignment`.
+- **In the panel (`/panel`)** the 3D model is then the real robot, not
+  the twin. It stands at `pose` and walks with it (Model, Scan and Points
+  looks, 3D and Top). The state block is "Real robot", tagged "measured":
+  standing, lying down, not placed or no odometry; where it is, its heading
+  and `walked_m`. Battery and signal stay the twin's, tagged "simulated".
+  - Not placed: no model at all, and "The robot is here" (click its place on
+    the floor, then click toward where it faces; Esc cancels; a light model
+    shows the placement) and "From the phone" when a phone pose came.
+  - No fresh odometry (the server says stale, or the page did not hear from
+    medbot for a second): a grey, see-through model at the last place, and
+    how long ago the odometry stopped.
+  - Stop, Space and the time scale are the twin's, so they are off, with the
+    reason. A click on the floor walks nothing: the panel says to use the
+    Drive page. The panel never drives the robot.
+  - Without `--robot-odom` the panel is as it was: the twin, simulated.
+  The code: `static/panel/odom.js` (the words and the look, tested in node by
+  `tests/test_panel_odom.py`), `api.js` (asks `/api/pose` about 7 times a
+  second, only with the option), `menu/cerber.js`, `scene/index.js`.
+  Checked in a browser on the recording below only, at 1440 × 900 and
+  390 × 844 (screenshots in `~/medbot-screenshots/panel-live/`): lying,
+  standing and not placed, placing by clicks, placing from the phone (with
+  `scripts/fake-phone.py`), the walk, stale after the source ended, no
+  odometry yet, and no option. Not checked with the live robot. At 390 px the
+  panel keeps its 320 px menu and the 3D view is narrow; the panel has no
+  layout for phones.
 - **On the bench**, play the real recording at its own pace:
   `--robot-odom "cmd:uv run python scripts/replay-odom.py REC.jsonl --from 380"`
   (the robot stands up about 20 s later).

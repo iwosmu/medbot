@@ -266,13 +266,15 @@ export const state = {
   selected: null,     // an incident id
   layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true },
   online: false,      // /ws/twin is open
+  odom: null,         // /api/pose's "robot" (medbot --robot-odom), plus heard_at and phone; null without the option
+  placing: null,      // "The robot is here" under way: {at: null}, then {at: {x, y}}
 };
 export function on(name, fn)      // returns a function that removes the listener
 export function emit(name, data)
 ```
 
 Events: `map` `cloud` `twin` `path` `incidents` `types` `events` `wifi`
-`selected` `layers` `online` after the matching part of `state` changed;
+`selected` `layers` `online` `odom` `placing` after the matching part of `state` changed;
 and these, which carry what happened:
 
 | Event | From | Data |
@@ -293,8 +295,13 @@ and these, which carry what happened:
 export async function start()                       // loads everything, opens /ws/twin, fills state
 export function goto(x, y)   export function stop()   export function teleport(x, y, yaw)   export function setScale(v)
 export async function createIncident({type, x, y, name})   updateIncident(id, patch)   deleteIncident(id)
-export function setLayer(name, on)    export function select(id)
+export function setLayer(name, on)    export function select(id)    export function setPlacing(p)
+export async function placeRobot(x, y, heading)    placeRobotFromPhone()   // the real robot's place on the map; nothing goes to the robot
 ```
+
+With `--robot-odom` the model, the state block and a click on the floor are
+the real robot's, and Stop and the time scale are off (docs/position.md, "In
+the panel").
 
 `/panel?mock=1` runs with no server data: a small built-in room, a twin
 that walks a straight line to each click, incidents kept in memory. The
