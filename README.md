@@ -93,6 +93,14 @@ Cerber on 2026-11-26.
   phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
   older than 0.5 s, the tracking is not normal, or the place ids differ. See [docs/autonomy.md](docs/autonomy.md) and
   [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
+- **Explore and find a human (issue #30), simulation only.** `src/medbot/nav/explore.py`
+  (no network) builds a growing 2D floor map, picks frontiers by unseen floor per second,
+  keeps time to walk back to the start, and outputs a JSON report and `nav/draw.py` picture.
+  Run it on the laptop with `uv run scripts/explore-show.py`,
+  `uv run scripts/explore-compare.py` (or `--map <yaml> --start X,Y`), or against the
+  stand-in robot over loopback UDP with `uv run python -m medbot.nav.explore_bench`.
+  The planner ran on the laptop; simulated sensor (and stand-in robot in the bench), not
+  Cerber. See [docs/autonomy.md](docs/autonomy.md).
 - **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
   person in video and assesses their state with Gemini, or with a local model when there
   is no internet. See [assess/README.md](assess/README.md).
@@ -500,7 +508,8 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/nav/odom.py`, `src/medbot/static/robot.js` | The robot's own odometry (`--robot-odom`): the reader of its lines, its place on the map, its marker. |
 | `onboard/jetson_odom_reader.py` | Runs on the robot's Jetson: subscribes to the odometry topics and prints JSON lines. |
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
-| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`). |
+| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`); `explore.py`, `explore_sim.py`, `explore_bench.py`: exploration and human search in simulation (issue #30). |
+| `scripts/explore-compare.py`, `scripts/explore-show.py` | Benchmark and animate simulated exploration (issue #30; laptop + simulated sensor, not Cerber). |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
