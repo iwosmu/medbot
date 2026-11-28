@@ -236,16 +236,24 @@ async def test_pings_come_fast_while_the_watchdog_is_silent(relay):
     d.start()
     await asyncio.sleep(1.0)  # nothing answers
     silent = len([f for f in relay.answer(DRIVE) if f == b"MBWDping"])
-    await asyncio.sleep(0.3)
-    relay.answer(DRIVE)
-    heard, start = 0, time.monotonic()
-    for _ in range(20):  # the watchdog answers (each answer() also waits up to 50 ms)
-        await asyncio.sleep(0.05)
-        heard += len([f for f in relay.answer(DRIVE) if f == b"MBWDping"])
-    rate = heard / (time.monotonic() - start)
+
+    async def rate(state):
+        """Pings a second while the watchdog answers with this state (each answer() waits up to 50 ms)."""
+        relay.answer(state)
+        await asyncio.sleep(0.3)
+        relay.answer(state)
+        n, start = 0, time.monotonic()
+        for _ in range(20):
+            await asyncio.sleep(0.05)
+            n += len([f for f in relay.answer(state) if f == b"MBWDping"])
+        return n / (time.monotonic() - start)
+
+    walking_back = await rate(BACK)  # one ack is not yet the link for the watchdog: it needs 3
+    settled = await rate(DRIVE)
     await d.close()
     assert silent >= 12, silent  # every 50 ms, not every 200 ms
-    assert rate <= 6.5, rate  # back to every 200 ms
+    assert walking_back >= 9, walking_back
+    assert settled <= 6.5, settled  # back to every 200 ms
 
 
 def test_events_that_cannot_be_written_do_not_raise(tmp_path):
