@@ -107,8 +107,8 @@ class AheadWatch:
         self._page = Guard(rules, mount, require=True)  # for the pages and teleop: no walk's memory
 
     def guard(self) -> Guard:
-        """A new Guard for one walk."""
-        return Guard(self.rules, self.mount, require=True)
+        """A new Guard for one walk: it latches a stop for a thing seen near (Guard)."""
+        return Guard(self.rules, self.mount, require=True, latch=True)
 
     def ultrasound(self) -> tuple[float, float] | None:
         o = self.odom
@@ -127,10 +127,12 @@ class AheadWatch:
         return self._page.check(vx, vy, w, self.sample(), self.clock(), us=self.ultrasound(), people=self.people())
 
     def teleop_filter(self, vx: float, vy: float, yaw: float, full) -> tuple[float, float, float]:
-        """--teleop-guard: the Drive page's forward stick, slowed or stopped as a walk would be. Back, sideways and
-        turning are left as they are."""
+        """--teleop-guard: the Drive page's forward stick, slowed or stopped as a walk would be, and never faster than
+        the walk's top speed: the stop distance holds only up to it. Back, sideways and turning are left as they are."""
         if not self.teleop_guard or vx <= 0:
             return vx, vy, yaw
+        if full.vx > 0 and vx * full.vx > self.rules.top_speed:
+            vx = self.rules.top_speed / full.vx
         v = self.verdict(vx * full.vx, 0.0, 0.0)
         return vx * v.scale, vy, yaw
 

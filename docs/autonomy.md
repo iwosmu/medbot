@@ -128,10 +128,23 @@ The old `front` number stays in every pose.
   distance is how far it goes before a point the phone sees is inside it.
 - **Slow and stop.** Nearer than 1.0 m along the way: slower, in proportion,
   to 25 % at least. Nearer than 0.5 m: stand still.
+- **Not seen is not clear.** A sector with under 20 % of its pixels trusted
+  (a dark or glass thing can do that) may hold a thing at the phone's near
+  limit, 0.12 m: the check puts one there, so any motion whose path crosses
+  it stops. A report that does not see straight ahead is no reading, and so
+  is one narrower than 40° (ASSUMED; the app's is about 65°). A distance of
+  0 m counts as a thing at the body, never as clear.
 - **Blind sides.** Moving where the phone does not look (sideways, back):
-  half speed at most. Things seen are kept for 1.5 s on the pose's frame
-  (ASSUMED), so a turn still sees what went out of view; what the phone sees
-  now wins over what it remembers.
+  half speed at most. A turn on the spot too: **the phone does not see the
+  sides in a turn**, and the body's corners sweep 0.49 m from its centre.
+  Things the phone saw are kept for 1.5 s on the pose's frame (ASSUMED), each
+  report once, so a turn just after it saw something still counts it. A walk's
+  first turn has nothing in that memory.
+- **A near stop holds.** A walk stopped for a thing nearer than the stop
+  distance does not go on by itself: the walk ends "blocked" after 3 s. A thing
+  that near can drop under the view's lower edge while its sector reads the
+  floor beyond as clear (sectors have no height). The operator starts a new
+  walk. A slow-down is not held, and the Drive page's check does not hold.
 - **A person.** The person detector (`detect/person.py`) runs on the camera
   picture about twice a second while a walk runs. A person within 20° of the
   way of motion (ASSUMED), seen in the last 1.5 s, doubles both distances
@@ -150,7 +163,9 @@ The old `front` number stays in every pose.
   under way stops when the report is older than 0.5 s, untrusted, or missing,
   and ends "blocked" after 1 s of that.
 - **Blocked.** Held still longer than 3 s: the walk ends "blocked", with the
-  reason, for example "stop: something 0.48 m ahead along the way, for 3 s".
+  reason, for example "stop: something was 0.48 m ahead along the way; a thing
+  that near can leave the phone's view, so the walk does not go on by itself,
+  for 3 s".
 
 ### The stop distance at top speed
 
@@ -158,24 +173,27 @@ The old `front` number stays in every pose.
 |---|---|---|
 | The robot stands after a stop command | 0.40 | measured on Cerber |
 | A thing can wait this long for the next report | 0.10 | the report rate |
-| The depth picture to the datagram on the phone | 0.05 | ASSUMED (each report says its age) |
+| The oldest report the check takes (the depth picture on the phone, and since it came) | 0.50 | `max_age_s` |
 | The wifi to the laptop | 0.05 | ASSUMED |
 | The follower's tick | 0.05 | the code |
-| **Sum** | **0.65** | |
+| **Sum** | **1.10** | |
 
-At the walk's top speed, 0.3 m/s, the robot covers 0.3 × 0.65 = 0.195 m
-before it stands. With 0.10 m for noise (ASSUMED) it needs 0.295 m. The stop
+At the walk's top speed, 0.3 m/s, the robot covers 0.3 × 1.1 = 0.33 m before
+it stands. With 0.10 m for noise (ASSUMED) it needs 0.43 m. The stop
 distance is 0.5 m, from the grown body, so 0.6 m from the body itself.
 `GuardRules.check()` refuses a stop distance below that sum, so a faster top
-speed cannot be set without a longer stop distance.
+speed cannot be set without a longer stop distance. The follower refuses a
+speed cap above the check's top speed, and `--teleop-guard` caps the forward
+stick at it.
 
 ### Teleop
 
 The Drive page's keys are not held back. The page shows a red "Obstacle 0.4 m
 ahead" box and the fan whenever something is within the slow distance of the
 way straight ahead (and "(ultrasound)" for the ultrasound). `--teleop-guard`
-(off by default) also slows and stops the forward stick as a walk would; back,
-sideways and turning stay as they are.
+(off by default) also slows and stops the forward stick as a walk would, and
+caps it at the walk's top speed, 0.3 m/s; back, sideways and turning stay as
+they are.
 
 ### On the pages
 

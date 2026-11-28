@@ -110,6 +110,8 @@ class Follower:
         self.stall_s, self.guess_limit_m, self.tick_s = stall_s, guess_limit_m, tick_s
         self.front_wait_s = front_wait_s  # held still by the guard this long: blocked
         self.guard = guard if guard is not None else Guard(require=False)
+        if limits.vx > self.guard.rules.top_speed:  # the stop distance holds only up to the guard's top speed
+            raise ValueError(f"limits.vx {limits.vx} m/s is above the corridor check's top speed {self.guard.rules.top_speed} m/s")
         self.ultrasound = ultrasound  # () -> (metres, when) or None: the robot's front ultrasound
         self.people = people  # () -> [(bearing in the robot's frame, when)]: people the camera sees
         self.verdict: Verdict | None = None  # the guard's last word, for the pages

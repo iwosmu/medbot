@@ -78,6 +78,10 @@ class PhoneMount:
     look_yaw: float = 0.0
     max_tilt: float = math.radians(60)
 
+    def __post_init__(self) -> None:
+        if not all(math.isfinite(v) for v in (self.forward_m, self.left_m, self.look_yaw, self.max_tilt)):
+            raise ValueError("a phone mount needs finite numbers")  # NaN would put every point nowhere: full speed
+
     def floor_pose(self, p, q) -> tuple[Pose2D, bool]:
         """The ROBOT's centre and heading in the session's floor frame, and whether the heading can be trusted."""
         fx, fy, fz = rotate(q, (0.0, 0.0, -1.0))  # where the camera looks, in ARKit's world

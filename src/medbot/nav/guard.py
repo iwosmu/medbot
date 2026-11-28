@@ -7,7 +7,9 @@ height + a margin. Guard.check takes the speeds the follower wants to send
 (vx, vy forward and left in m/s, w in rad/s) and sweeps the robot's body,
 grown by a margin, along them, sideways and turning too. Anything inside
 that sweep nearer than `slow_m` slows the robot in proportion; nearer than
-`stop_m` stops it. A person in the way doubles both. The robot's own front
+`stop_m` stops it. What the phone does not see is not clear: a sector it
+cannot read may hold a thing at its near limit, and the phone does not see
+the sides in a turn. A person in the way doubles both. The robot's own front
 ultrasound is a second, independent stop. Every number is in GuardRules,
 with where it comes from; docs/autonomy.md, "Do not hit things", has them
 all. This module sends nothing: the follower multiplies its speeds by
@@ -38,8 +40,7 @@ class GuardRules:
     top_speed: float = 0.30  # m/s, the walk's cap (WalkRules.limits, follower.Limits)
     robot_stop_s: float = 0.40  # MEASURED: the robot stood 0.4 s after a stop command
     report_s: float = 0.10  # the phone makes a report each 0.1 s: a thing can wait that long to be in one
-    picture_s: float = 0.05  # ASSUMED: the depth picture to the datagram on the phone (each report says its own age)
-    link_s: float = 0.05  # ASSUMED: the wifi from the phone to the laptop
+    link_s: float = 0.05  # ASSUMED: the wifi from the phone to the laptop (not in a report's age)
     tick_s: float = 0.05  # the follower's tick
     noise_m: float = 0.10  # ASSUMED: the LiDAR's noise and where on the robot the phone sits
     stop_m: float = 0.50  # nearer than this along the way: stand still (needs at least stop_needed_m)
@@ -53,18 +54,21 @@ class GuardRules:
     us_max_age_s: float = 0.5  # an older ultrasound reading says nothing
     max_age_s: float = 0.5  # a report older than this (its own age + since it came) is no reading
     min_confidence: float = 0.2  # a sector with less of its pixels trusted is not seen
+    near_m: float = 0.12  # the phone's near limit (AheadSectors.covered): a sector it does not see may hold a thing this near
+    min_span_deg: float = 40.0  # ASSUMED: a report narrower than this does not cover the corridor: no reading (the app's is about 65)
     memory_s: float = 1.5  # ASSUMED: things seen are kept this long, on the pose's frame, for turns
     unseen_scale: float = 0.5  # ASSUMED: moving where the phone does not look: at most this share of the speed
     wait_s: float = 3.0  # a stop longer than this ends the walk "blocked"
 
     @property
     def reaction_s(self) -> float:
-        """From a thing in front of the phone to a robot that stands: 0.65 s."""
-        return self.robot_stop_s + self.report_s + self.picture_s + self.link_s + self.tick_s
+        """From a thing in front of the phone to a robot that stands, with the oldest report the check takes: 1.1 s.
+        The report's age (max_age_s) holds the depth picture's time on the phone and the time since it came."""
+        return self.robot_stop_s + self.report_s + self.max_age_s + self.link_s + self.tick_s
 
     @property
     def stop_needed_m(self) -> float:
-        """The shortest stop distance that holds at top speed: 0.3 m/s x 0.65 s + 0.10 m = 0.295 m."""
+        """The shortest stop distance that holds at top speed: 0.3 m/s x 1.1 s + 0.10 m = 0.43 m."""
         return self.top_speed * self.reaction_s + self.noise_m
 
     def check(self) -> None:
@@ -99,14 +103,21 @@ def _rotate(x: float, y: float, a: float) -> tuple[float, float]:
 
 
 class Guard:
-    """The corridor check. One per walk (it remembers what it saw for turns), or one for the pages."""
+    """The corridor check. One per walk (it remembers what it saw for turns), or one for the pages.
 
-    def __init__(self, rules: GuardRules = GuardRules(), mount: PhoneMount = PhoneMount(), *, require: bool = True):
+    latch: a walk's guard. Once it stops the robot for a thing seen nearer than stop_m, it keeps it stopped, and
+    the walk ends "blocked" after front_wait_s: a thing that near can drop out of the phone's view (low, under
+    the view's lower edge) while the sector behind it reads the floor beyond as clear. A new walk is a new
+    guard. The pages' and teleop's guard does not latch."""
+
+    def __init__(self, rules: GuardRules = GuardRules(), mount: PhoneMount = PhoneMount(), *, require: bool = True, latch: bool = False):
         rules.check()
         self.rules, self.mount = rules, mount
         self.require = require  # True: no reading stops the robot; False: a source with no depth (the bench's odometry) walks as before
+        self.latch = latch
         self._memory: list[tuple[float, float, float]] = []  # (x, y, when) on the pose source's frame
-        self._remembered_at: float | None = None
+        self._remembered_at: float | None = None  # the sample whose report is in the memory: each report once
+        self.latched: str | None = None  # why a walk's guard holds the robot still for good
         self.last: Verdict | None = None
 
     # --- what the phone sees ---------------------------------------------
@@ -125,39 +136,56 @@ class Guard:
                 return None, "the phone's tracking is not normal"
             if age > self.rules.max_age_s:
                 return None, f"the report ahead is {age:.2f} s old"
+            if ahead.left_deg - ahead.right_deg < self.rules.min_span_deg:
+                return None, f"the report ahead covers only {ahead.left_deg - ahead.right_deg:.0f}°, not the corridor"
             return ahead, None
         if sample.front_m is not None and sample.ok and now - sample.at <= self.rules.max_age_s:
             return sample.front_m, None  # an old app: one distance straight ahead
         return None, "no reading ahead from the phone"
 
-    def _points(self, ahead) -> tuple[list[tuple[float, float]], list[dict], list[tuple[float, float]]]:
-        """Obstacle points in the robot's frame, the fan (phone frame), and the bearings (robot frame) the phone sees."""
+    def _points(self, ahead) -> tuple[list[tuple[float, float]], list[bool], list[dict], list[tuple[float, float]]]:
+        """Points in the robot's frame, which of them are things the phone saw (to remember), the fan (phone frame),
+        and the bearings (robot frame) the phone sees.
+
+        A sector the phone does not see (too few trusted pixels: a dark or glass thing, or nothing there) may hold a
+        thing at the phone's near limit: its points go in at near_m, so any motion whose path crosses them stops.
+        A distance of 0 (or less) is taken as 1 cm: inside the body, never "clear"."""
         m = self.mount
         points: list[tuple[float, float]] = []
+        things: list[bool] = []
         fan: list[dict] = []
         seen: list[tuple[float, float]] = []
+
+        def add(r: float, b: float, thing: bool) -> None:
+            r = max(r, 0.01)
+            px, py = _rotate(r * math.cos(b), r * math.sin(b), m.look_yaw)
+            points.append((m.forward_m + px, m.left_m + py))
+            things.append(thing)
+
         if isinstance(ahead, float):  # "front" only: a corridor as wide as the old one (0.6 m) at that distance
+            ahead = max(ahead, 0.01)
             for side in (-0.3, 0.0, 0.3):
-                px, py = _rotate(ahead, side, m.look_yaw)
-                points.append((m.forward_m + px, m.left_m + py))
+                add(math.hypot(ahead, side), math.atan2(side, ahead), True)
             half = math.atan2(0.3, max(ahead, 0.3))
             seen.append((m.look_yaw - half, m.look_yaw + half))
             fan.append({"b": 0.0, "hw": half, "r": round(ahead, 2), "obstacle": True})
-            return points, fan, seen
+            return points, things, fan, seen
         hw = ahead.half_width
         for b, d, s, c in zip(ahead.bearings(), ahead.d, ahead.seen, ahead.c):
             if c < self.rules.min_confidence or s <= 0:
                 fan.append({"b": round(b, 4), "hw": round(hw, 4), "r": None, "obstacle": False})
+                for e in (-hw, 0.0, hw):
+                    add(self.rules.near_m, b + e, False)  # not seen: perhaps a thing at the near limit; not remembered
                 continue
             seen.append((m.look_yaw + b - hw, m.look_yaw + b + hw))
             r = d if d is not None else s  # nothing in it: clear as far as it is seen
-            fan.append({"b": round(b, 4), "hw": round(hw, 4), "r": round(r, 2), "obstacle": d is not None})
+            fan.append({"b": round(b, 4), "hw": round(hw, 4), "r": round(max(r, 0.01), 2), "obstacle": d is not None})
             for e in (-hw, 0.0, hw):
-                px, py = _rotate(r * math.cos(b + e), r * math.sin(b + e), m.look_yaw)
-                points.append((m.forward_m + px, m.left_m + py))
-        return points, fan, seen
+                add(r, b + e, d is not None)
+        return points, things, fan, seen
 
     def _remember(self, points: list[tuple[float, float]], obstacles: list[bool], pose: Pose2D, now: float) -> None:
+        """Keep the things of a report on the pose's frame. The caller gives each report once."""
         keep = now - self.rules.memory_s
         self._memory = [p for p in self._memory if p[2] >= keep]
         for (x, y), hit in zip(points, obstacles):
@@ -239,43 +267,58 @@ class Guard:
             self.last = v
             return v
 
+        m = self.mount
+
+        def colour(fan: list[dict]) -> list[dict]:
+            for f in fan:  # coloured by how near the thing is to the body, as the stop and slow distances count
+                if f["r"] is None:
+                    f["colour"] = "grey"
+                    continue
+                px, py = _rotate(f["r"] * math.cos(f["b"]), f["r"] * math.sin(f["b"]), m.look_yaw)
+                g = self.gap(m.forward_m + px, m.left_m + py)
+                f["colour"] = "red" if g < stop_m else "amber" if g < slow_m else "green"
+            return fan
+
         ahead, why_not = self._fresh(sample, now)
+        if ahead is not None:
+            ahead_points, things, fan, seen_spans = self._points(ahead)
+            if not isinstance(ahead, float) and not any(lo <= 0.0 <= hi for lo, hi in seen_spans):
+                ahead, why_not = None, "the phone does not see straight ahead"  # whatever else it sees
+            elif not isinstance(ahead, float) and sample.at != self._remembered_at:
+                self._remembered_at = sample.at
+                self._remember(ahead_points, things, sample.pose, now)
         if ahead is None:
             if self.require:
-                return verdict(0.0, f"stop: {why_not}", seen=False)
+                return verdict(0.0, f"stop: {why_not}", seen=False, fan=colour(fan) if why_not == "the phone does not see straight ahead" else ())
             ahead_points, fan, seen_spans = [], [], []
-        else:
-            ahead_points, fan, seen_spans = self._points(ahead)
-            if not isinstance(ahead, float):
-                obstacles = [f["obstacle"] for f in fan if f["r"] is not None for _ in range(3)]
-                self._remember(ahead_points, obstacles, sample.pose, now)
         points = ahead_points + (self._recalled(sample.pose, seen_spans) if sample is not None else [])
-        m = self.mount
-        for f in fan:  # coloured by how near the thing is to the body, as the stop and slow distances count
-            if f["r"] is None:
-                f["colour"] = "grey"
-                continue
-            px, py = _rotate(f["r"] * math.cos(f["b"]), f["r"] * math.sin(f["b"]), m.look_yaw)
-            g = self.gap(m.forward_m + px, m.left_m + py)
-            f["colour"] = "red" if g < stop_m else "amber" if g < slow_m else "green"
+        colour(fan)
 
         # The ultrasound: a second stop, whatever the phone says. Backing straight away from it is let through.
         if us_m is not None and us_m < r.us_stop_m and moving and not (vx < 0 and abs(vy) < 1e-6 and abs(w) < 1e-6):
             return verdict(0.0, f"stop: the ultrasound reads {us_m:.2f} m", seen=ahead is not None, fan=fan)
         if not moving:
             return verdict(1.0, None, seen=ahead is not None, fan=fan)
+        if self.latched is not None:
+            return verdict(0.0, self.latched, seen=ahead is not None, fan=fan)
 
         clear = self.clear_along(vx, vy, w, points, slow_m + 0.05)
         scale, why = 1.0, None
         what = "a person" if person else "something"
         if clear is not None and clear < stop_m:
             scale, why = 0.0, f"stop: {what} {clear:.2f} m ahead along the way"
+            if self.latch:
+                self.latched = f"stop: {what} was {clear:.2f} m ahead along the way; a thing that near can leave the phone's view, so the walk does not go on by itself"
         elif clear is not None and clear < slow_m:
             scale = max(r.min_scale, (clear - stop_m) / (slow_m - stop_m))
             why = f"slow: {what} {clear:.2f} m ahead along the way"
-        # Moving where the phone does not look (sideways, backwards): slower.
-        if ahead is not None and math.hypot(vx, vy) > 1e-6:
-            heading = math.atan2(vy, vx)
-            if not any(lo <= heading <= hi for lo, hi in seen_spans) and scale > r.unseen_scale:
-                scale, why = r.unseen_scale, why or "slow: the phone does not see that way"
+        # Moving where the phone does not look (sideways, backwards): slower. A turn on the spot too: the body's
+        # corners sweep the sides, which the phone does not see.
+        if ahead is not None and scale > r.unseen_scale:
+            if math.hypot(vx, vy) > 1e-6:
+                heading = math.atan2(vy, vx)
+                if not any(lo <= heading <= hi for lo, hi in seen_spans):
+                    scale, why = r.unseen_scale, why or "slow: the phone does not see that way"
+            else:
+                scale, why = r.unseen_scale, why or "slow: the phone does not see the sides in a turn"
         return verdict(scale, why, clear, fan=fan)
