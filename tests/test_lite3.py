@@ -1,0 +1,51 @@
+"""The bytes medbot sends, checked against robot-bridge's, which walked Cerber on 2026-11-26."""
+
+from medbot.lite3 import AUTO_MODE, HEARTBEAT, MANUAL_MODE, STAND_SIT, FullStick, Lite3Link, command, simple
+
+# Dumped from robot-bridge's lite3.py (command, simple).
+GOLDEN_CMD = "400100000800000001000000333333333333c33f450100000800000001000000333333333333b3bf410100000800000001000000000000000000d0bf"
+
+
+def test_velocity_matches_robot_bridge():
+    assert b"".join(command(0.15, -0.075, 0.25)).hex() == GOLDEN_CMD
+
+
+def test_simple_frames_match_robot_bridge():
+    assert simple(HEARTBEAT, 1).hex() == "010004210100000000000000"
+    assert simple(AUTO_MODE).hex() == "030c01210000000000000000"
+    assert simple(MANUAL_MODE).hex() == "020c01210000000000000000"
+    assert simple(STAND_SIT).hex() == "020201210000000000000000"
+
+
+class Recorder(Lite3Link):
+    def __init__(self, **kw):
+        super().__init__("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), **kw)
+        self.sent: list[bytes] = []
+
+    def _write(self, datagrams):
+        self.sent += datagrams
+        return True
+
+
+def test_send_scales_sticks_and_wraps_in_auto_mode():
+    link = Recorder(auto_mode=True)
+    link.send(0.5, -0.5, 0.5)
+    assert link.sent[0] == simple(HEARTBEAT, 1)
+    assert link.sent[1] == simple(AUTO_MODE)
+    assert link.sent[2:] == command(0.15, -0.075, 0.25)
+    link.send(0.5, 0, 0)
+    assert link.sent[5] == simple(HEARTBEAT, 2)  # the counter rises
+
+
+def test_stop_is_three_zeros_then_manual():
+    link = Recorder(auto_mode=True)
+    link.stop()
+    assert link.sent == command(0.0, 0.0, 0.0) * 3 + [simple(MANUAL_MODE)]
+
+
+def test_no_auto_mode_sends_velocities_only():
+    link = Recorder(auto_mode=False)
+    link.send(1, 0, 0)
+    link.stop()
+    assert link.sent == command(0.3, 0.0, 0.0) + command(0.0, 0.0, 0.0) * 3
+

@@ -1,0 +1,214 @@
+// The drive page. One WebSocket to /ws/drive. While a button or key is held it
+// sends stick values (-1..1) ten times a second. The server stops the robot
+// when they stop coming (the dead-man), when this socket closes, and at once
+// when the last key is let go.
+
+const $ = (sel) => document.querySelector(sel);
+const MOVES = {
+  forward: [1, 0, 0], back: [-1, 0, 0],
+  left: [0, 1, 0], right: [0, -1, 0],
+  "turn-left": [0, 0, 1], "turn-right": [0, 0, -1],
+};
+const KEYS = { KeyW: "forward", KeyS: "back", KeyQ: "left", KeyE: "right", KeyA: "turn-left", KeyD: "turn-right" };
+
+let ws = null;
+let fullStick = null;
+const held = new Set();
+
+function say(text, bad) {
+  $("#said").textContent = text;
+  $("#said").className = "said" + (bad ? " error" : "");
+}
+function pill(el, text, kind) { el.textContent = text; el.className = "pill " + (kind || ""); }
+
+// --- the drive socket ----------------------------------------------------------
+
+function connect() {
+  const mine = new WebSocket(`ws://${location.host}/ws/drive`);
+  ws = mine;
+  mine.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.t === "hello") { fullStick = m.full_stick; drawSpeed(); pill($("#session"), "this tab drives", "ok"); draw(); }
+    else if (m.t === "link") say(`Command not sent: ${m.error || "no route to the robot"}`, true);
+    else if (m.t === "rejected") say(`The server refused a message: ${m.reason}`, true);
+  };
+  mine.onclose = (e) => {
+    if (ws !== mine) return;
+    ws = null;
+    clearHeld();
+    pill($("#session"), e.code === 4409 ? "another tab drives" : "not connected", "bad");
+    draw();
+    setTimeout(connect, 2000);
+  };
+}
+
+const send = (m) => ws && ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m));
+const driving = () => ws && ws.readyState === WebSocket.OPEN && fullStick;
+
+let idle = 0;
+setInterval(() => {
+  if (!driving()) return;
+  if (held.size === 0) { if (++idle >= 10) { idle = 0; send({ t: "ping" }); } return; }
+  idle = 0;
+  const part = Number($("#speed").value) / 100;
+  let [vx, vy, yaw] = [0, 0, 0];
+  for (const m of held) { const [x, y, w] = MOVES[m]; vx += x; vy += y; yaw += w; }
+  const clip = (v) => Math.max(-1, Math.min(1, v)) * part;
+  send({ t: "cmd", vx: clip(vx), vy: clip(vy), yaw: clip(yaw) });
+}, 100);
+
+// --- holding and letting go --------------------------------------------------------
+
+function mark() {
+  for (const b of document.querySelectorAll("#pad [data-move]")) b.classList.toggle("held", held.has(b.dataset.move));
+  $("#posture").disabled = held.size > 0;
+}
+function hold(move) { if (!driving() || held.has(move)) return; held.add(move); mark(); }
+function letGo(move) {
+  if (!held.delete(move)) return;
+  if (held.size === 0) send({ t: "stop" }); // at once, not after the dead-man
+  mark();
+}
+function clearHeld() { const moving = held.size > 0; held.clear(); if (moving) send({ t: "stop" }); mark(); }
+
+for (const b of document.querySelectorAll("#pad [data-move]")) {
+  const move = b.dataset.move;
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); hold(move); });
+  for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(end, () => letGo(move));
+  b.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+document.addEventListener("keydown", (e) => {
+  if (e.code === "Space") { e.preventDefault(); stopAll(); return; }
+  const move = KEYS[e.code];
+  if (!move || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  e.preventDefault();
+  hold(move);
+});
+document.addEventListener("keyup", (e) => {
+  if (e.code === "Space") { e.preventDefault(); return; } // a focused button must not take Space as a click
+  if (KEYS[e.code]) letGo(KEYS[e.code]);
+});
+// A key let go outside the window is never heard: stop when the page is not in front.
+window.addEventListener("blur", clearHeld);
+document.addEventListener("visibilitychange", () => document.hidden && clearHeld());
+window.addEventListener("pagehide", () => { clearHeld(); ws && ws.close(); });
+
+// --- stop, stand / sit -------------------------------------------------------------
+
+async function post(path) {
+  const r = await fetch(path, { method: "POST" });
+  return { r, body: await r.json().catch(() => ({})) };
+}
+
+async function stopAll() {
+  held.clear(); mark(); send({ t: "stop" });
+  try {
+    const { body } = await post("/api/stop");
+    body.sent ? say("Stop sent to the robot.") : say(`Stop NOT sent: ${body.error || "no route to the robot"}`, true);
+  } catch { say("Stop failed: the server did not answer.", true); }
+}
+
+async function standSit() {
+  if (held.size) return;
+  say("…");
+  try {
+    const { r, body } = await post("/api/stand-sit");
+    if (body.sent) say("Stand / Sit sent. Look at the robot before you press it again.");
+    else say(`Stand / Sit NOT sent: ${body.detail || body.error || r.status}`, true);
+  } catch { say("Stand / Sit failed: the server did not answer.", true); }
+}
+
+$("#stop").addEventListener("click", stopAll);
+$("#posture").addEventListener("click", (e) => { e.currentTarget.blur(); standSit(); });
+$("#stop").addEventListener("pointerup", (e) => e.currentTarget.blur());
+
+// --- speed and state -----------------------------------------------------------------
+
+function drawSpeed() {
+  const part = Number($("#speed").value) / 100;
+  $("#speed-value").textContent = fullStick ? `${(fullStick.vx * part).toFixed(2)} m/s` : `${Math.round(part * 100)} %`;
+}
+$("#speed").addEventListener("input", drawSpeed);
+
+function draw() { for (const b of document.querySelectorAll("#pad [data-move]")) b.disabled = !driving(); mark(); }
+
+async function refresh() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    $("#robot").textContent = `${s.robot.host}:${s.robot.port}`;
+    if (s.link.ok === false) pill($("#link"), "no route to robot", "bad");
+    else if (s.link.ok) pill($("#link"), s.moving ? "walking" : "commands sent", "ok");
+    else pill($("#link"), "nothing sent yet");
+    const cam = s.camera;
+    const a = s.applied;
+    $("#facts").textContent = [
+      cam.ok ? (cam.streaming ? `camera streaming, ${cam.viewers} viewer(s)` : "camera not streaming") : `camera: ${cam.detail}`,
+      a ? `sticks vx ${a[0].toFixed(2)} vy ${a[1].toFixed(2)} yaw ${a[2].toFixed(2)}` : "standing still",
+      `dead-man ${s.deadman_ms} ms`,
+    ].join("  ·  ");
+    if (!pc && cam.ok) watch();
+  } catch {
+    pill($("#link"), "server not answering", "bad");
+  }
+}
+
+// --- live video (WHEP) ---------------------------------------------------------------
+
+let pc = null, session = null, retryAt = 0;
+
+function gathered(conn) {
+  if (conn.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((done) => {
+    conn.addEventListener("icegatheringstatechange", () => conn.iceGatheringState === "complete" && done());
+    setTimeout(done, 2000);
+  });
+}
+
+async function watch() {
+  if (Date.now() < retryAt) return;
+  retryAt = Date.now() + 5000;
+  const conn = new RTCPeerConnection();
+  pc = conn;
+  $("#note").textContent = "Starting the camera…";
+  conn.addTransceiver("video", { direction: "recvonly" });
+  conn.addEventListener("track", (e) => {
+    // Made here, not in the HTML: Safari paints nothing in a <video> it did not
+    // see made in script (seen on Cerber in robot-bridge, 2026-11-26).
+    const video = document.createElement("video");
+    video.autoplay = true; video.muted = true; video.playsInline = true;
+    video.srcObject = e.streams[0];
+    $("#preview video")?.remove();
+    $("#preview").prepend(video);
+    video.play().catch(() => {});
+    $("#preview").classList.add("playing");
+  });
+  conn.addEventListener("connectionstatechange", () => {
+    if (["failed", "closed", "disconnected"].includes(conn.connectionState) && pc === conn) stopWatching("Video lost. Trying again…");
+  });
+  try {
+    await conn.setLocalDescription(await conn.createOffer());
+    await gathered(conn);
+    const r = await fetch("/whep", { method: "POST", headers: { "Content-Type": "application/sdp" }, body: conn.localDescription.sdp });
+    if (r.status !== 201) throw new Error(r.status === 404 ? "the camera does not answer" : `the server answered ${r.status}`);
+    session = r.headers.get("Location");
+    await conn.setRemoteDescription({ type: "answer", sdp: await r.text() });
+  } catch (e) {
+    if (pc === conn) stopWatching(`No video: ${e.message}. Trying again…`);
+  }
+}
+
+function stopWatching(message) {
+  if (!pc) return;
+  pc.close(); pc = null;
+  if (session) fetch(session, { method: "DELETE" }).catch(() => {});
+  session = null;
+  $("#preview video")?.remove();
+  $("#preview").classList.remove("playing");
+  $("#note").textContent = message;
+}
+
+drawSpeed();
+draw();
+connect();
+refresh();
+setInterval(refresh, 1000);

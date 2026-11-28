@@ -1,0 +1,127 @@
+# medbot
+
+Drive Cerber (a DeepRobotics Lite3) from a laptop: its camera live in the
+browser, and walking with the keyboard or the on-screen pad.
+
+Status: **not yet tried on the robot.** Tried against a stand-in robot on
+this laptop (see "Try it without the robot"). The command bytes are the same
+as robot-bridge's, which walked Cerber on 2026-11-26.
+
+## How it works
+
+```
+ browser ──http/ws──► medbot (127.0.0.1:8000) ──UDP 43893──► Cerber's motion controller
+    ▲                     │ starts
+    └──WebRTC─── MediaMTX ◄──RTSP── Cerber's camera (rtsp://<robot>:8554/test)
+```
+
+- **Camera.** The robot's camera already sends H.264 over RTSP. MediaMTX
+  passes it on to the browser over WebRTC, with no re-encoding. It opens the
+  camera when the page opens and lets go about 10 s after the page closes.
+- **Walking.** While a key is held, the page sends stick values (-1 to 1)
+  ten times a second over one WebSocket. medbot turns each one into the
+  robot's UDP datagrams at once.
+- **Stops.** The robot gets a stop (3 zeros, then manual mode) when:
+  the last key is let go; the tab loses focus or closes; no command comes
+  for 300 ms (the dead-man); Space or STOP is pressed; medbot gets Ctrl-C.
+- **Auto mode.** On our robot, velocities did nothing until it was in auto
+  mode. So every velocity goes out with a heartbeat and the auto-mode frame,
+  and every stop ends with the manual-mode frame. The robot is in auto mode
+  only while medbot drives. `--no-auto-mode` turns this off.
+- **Stand / Sit** is one toggle frame. medbot cannot see the posture. Look at
+  the robot before you press it. It is refused while the robot walks.
+- **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
+  Host or Origin is not its own page. So no other web page in your browser
+  can drive the robot.
+
+The protocol notes are in `src/medbot/lite3.py`.
+
+## Set up
+
+Do this before you join the robot's wifi: that network has no internet.
+
+```bash
+uv sync
+./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
+uv run pytest                 # 10 tests, no robot needed
+```
+
+## Run with Cerber
+
+You need: a person at the robot with the vendor's pad or app, and an open
+space. The first time, put the robot on a stand with its legs free.
+
+1. Switch the robot on. Join its wifi (name and password on its warranty
+   card). Check: `ping 192.168.2.1`.
+   Over a cable into its Ethernet port, the controller is `192.168.1.120`:
+   use `--host 192.168.1.120`. The camera may then be at another address:
+   set it with `--camera`.
+2. Check the camera without medbot: open `rtsp://192.168.2.1:8554/test` in VLC.
+3. Start medbot:
+   ```bash
+   uv run medbot                  # robot at 192.168.2.1
+   ```
+   Open http://127.0.0.1:8000. The picture appears in a few seconds.
+4. Stand the robot up: the vendor's app, or **Stand / Sit** on the page.
+5. Hold **W** for a short step. Let go. The robot must stop.
+
+| Key | Move |
+|---|---|
+| W / S | forward / back |
+| Q / E | step left / right |
+| A / D | turn left / right |
+| Space | stop |
+
+Full stick is 0.3 m/s forward, 0.15 m/s sideways, 0.5 rad/s turning. The
+Speed slider sets 20 % to 100 % of that. Change full stick with `--vx`,
+`--vy`, `--yaw`. All options: `uv run medbot --help`.
+
+To take the robot back by hand, switch the vendor's app to manual mode.
+
+## Try it without the robot
+
+```bash
+uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
+uv run scripts/fake-robot.py                                         # terminal 2
+```
+
+`fake-robot.py` prints every command it gets, decoded, and sends a moving
+test picture as the camera. Seen working on 2026-11-28 in Chrome on macOS:
+live picture; W and its release; D held, then the tab closed while turning;
+Stop; Stand / Sit; Ctrl-C on medbot while walking; the dead-man (stop 308 ms
+after the last command, socket left open). Each stop sent 3 zeros and manual
+mode. Stand / Sit then Space, and a double click on Stand / Sit, sent one
+toggle only, in Chrome and WebKit. A second toggle within 8 s is refused.
+
+## Not known yet
+
+From robot-bridge's first run, still open:
+
+- What the robot does when commands stop with no zero (medbot crashed, wifi
+  lost). Find out with the robot on the stand.
+- Whether the camera's address is the same over the Ethernet cable.
+- Hold-to-move switches the robot to auto mode at every key press and back
+  to manual at every release. robot-bridge's walk did this once per leg, not
+  many times a second. Check on the stand that quick taps do not upset it.
+- "Stop sent" means the datagrams left this laptop. UDP cannot tell whether
+  the robot got them.
+- The robot's wifi and SSH login still have the vendor's defaults. Anyone in
+  range can join and send commands.
+
+Not built: Safari was not tried with medbot (robot-bridge's Safari fix is
+copied in); the robot's own reports (who holds the pad) are not read.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/medbot/lite3.py` | The robot's UDP commands. |
+| `src/medbot/drive.py` | One driver at a time, the dead-man, stops. |
+| `src/medbot/video.py` | Starts MediaMTX; passes the page's WebRTC request on. |
+| `src/medbot/app.py` | The web server. |
+| `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
+| `mediamtx.yml` | MediaMTX's configuration. |
+| `scripts/fake-robot.py` | A stand-in robot for this laptop. |
+
+Built from parts of `robot-bridge` (Cerber's command format, the MediaMTX
+setup, the page's video code), rewritten smaller for one robot and one laptop.

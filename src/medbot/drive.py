@@ -1,0 +1,109 @@
+"""Who drives, and the dead-man.
+
+One browser tab drives at a time. It sends stick values about ten times a
+second while a key is held. Each one goes to the robot at once. When no
+command comes for `deadman_s`, the robot gets a stop. A stop also goes out
+when the tab closes its socket and when the server shuts down.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+
+from .lite3 import Lite3Link
+
+
+class Moving(Exception):
+    """Stand/sit is refused while the robot walks."""
+
+
+class TooSoon(Exception):
+    """Stand/sit is refused while the last one may still be under way."""
+
+
+# The robot is up or down within about 6 s. A second toggle before that undoes the first.
+POSTURE_PAUSE_S = 8.0
+
+
+def _stick(v) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ValueError("not a number")
+    return max(-1.0, min(1.0, float(v)))
+
+
+class Driver:
+    def __init__(self, link: Lite3Link, deadman_s: float = 0.3, tick_s: float = 0.05):
+        self.link = link
+        self.deadman_s = deadman_s
+        self.tick_s = tick_s
+        self.owner: object | None = None  # the socket that drives
+        self.applied: tuple[float, float, float] | None = None  # the sticks now in force
+        self.link_ok: bool | None = None  # did the last write leave this host
+        self._last_cmd = 0.0
+        self._posture_at: float | None = None
+        self._task: asyncio.Task | None = None
+
+    @property
+    def moving(self) -> bool:
+        return self.applied is not None
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._watch())
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+        if self.moving:
+            self.stop()
+        self.link.close()
+
+    def take(self, who: object) -> bool:
+        if self.owner is not None and self.owner is not who:
+            return False
+        self.owner = who
+        return True
+
+    def leave(self, who: object) -> None:
+        if self.owner is who:
+            self.owner = None
+            if self.moving:
+                self.stop()
+
+    def command(self, who: object, vx, vy, yaw) -> bool:
+        """Sticks from the tab that drives. All zero is a stop."""
+        if who is not self.owner:
+            return False
+        sticks = (_stick(vx), _stick(vy), _stick(yaw))
+        if sticks == (0.0, 0.0, 0.0):
+            if self.moving:
+                self.stop()
+            return True
+        self.link_ok = self.link.send(*sticks)
+        self.applied = sticks if self.link_ok else None
+        self._last_cmd = time.monotonic()
+        return self.link_ok
+
+    def stop(self) -> bool:
+        """Always sent, moving or not, by anyone."""
+        self.applied = None
+        self.link_ok = self.link.stop()
+        return self.link_ok
+
+    def stand_sit(self) -> bool:
+        if self.moving:
+            raise Moving
+        now = time.monotonic()
+        if self._posture_at is not None and now - self._posture_at < POSTURE_PAUSE_S:
+            raise TooSoon
+        self.link_ok = self.link.stand_sit()
+        if self.link_ok:
+            self._posture_at = now
+        return self.link_ok
+
+    async def _watch(self) -> None:
+        while True:
+            await asyncio.sleep(self.tick_s)
+            if self.moving and time.monotonic() - self._last_cmd > self.deadman_s:
+                self.stop()

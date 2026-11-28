@@ -1,0 +1,76 @@
+"""The robot's camera in the browser.
+
+Cerber's camera already sends H.264 over RTSP. MediaMTX takes it as it is
+(no re-encoding) and hands it to the browser over WebRTC. It opens the
+camera when the first viewer comes and lets go after the last one leaves.
+The page asks for a WebRTC session through this server (WHEP), so the page
+talks to one origin only.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import httpx
+
+log = logging.getLogger("medbot.video")
+
+ROOT = Path(__file__).resolve().parents[2]
+MEDIAMTX = ROOT / ".tools" / "mediamtx"
+MEDIAMTX_CONFIG = ROOT / "mediamtx.yml"
+PATH = "cam"  # the one MediaMTX path, see mediamtx.yml
+API = "http://127.0.0.1:9997"
+WHEP = f"http://127.0.0.1:8889/{PATH}/whep"
+
+# A session ID as MediaMTX gives them out. Checked before it goes into a URL.
+SESSION_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+
+class Video:
+    def __init__(self, camera_url: str):
+        self.camera_url = camera_url
+        self.proc: subprocess.Popen | None = None
+        self.problem: str | None = None
+        self._http = httpx.AsyncClient(timeout=httpx.Timeout(15.0))
+
+    def start(self) -> None:
+        if not MEDIAMTX.exists():
+            self.problem = "MediaMTX is missing: run ./scripts/get-mediamtx.sh"
+            log.warning(self.problem)
+            return
+        # The camera's address goes in through MediaMTX's own override of paths.cam.source.
+        env = {**os.environ, "MTX_PATHS_CAM_SOURCE": self.camera_url}
+        self.proc = subprocess.Popen([str(MEDIAMTX), str(MEDIAMTX_CONFIG)], env=env)
+        log.info("MediaMTX started, camera %s", self.camera_url)
+
+    async def close(self) -> None:
+        await self._http.aclose()
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+    async def status(self) -> dict:
+        if self.problem:
+            return {"ok": False, "detail": self.problem}
+        if self.proc is not None and self.proc.poll() is not None:
+            return {"ok": False, "detail": f"MediaMTX exited ({self.proc.returncode})"}
+        try:
+            r = await self._http.get(f"{API}/v3/paths/get/{PATH}", timeout=1.0)
+        except httpx.HTTPError:
+            return {"ok": False, "detail": "MediaMTX is not answering"}
+        if r.status_code != 200:
+            return {"ok": True, "streaming": False, "viewers": 0}
+        info = r.json()
+        return {"ok": True, "streaming": bool(info.get("ready")), "viewers": len(info.get("readers") or [])}
+
+    async def whep(self, method: str, session: str | None, body: bytes, headers: dict) -> httpx.Response:
+        """Pass one WHEP request on to MediaMTX. `session` is None for the first offer."""
+        url = WHEP + (f"/{session}" if session else "")
+        return await self._http.request(method, url, content=body, headers=headers)

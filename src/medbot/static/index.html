@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>medbot · Cerber</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Cerber</h1>
+    <span id="robot" class="muted"></span>
+    <span id="link" class="pill">…</span>
+    <span id="session" class="pill">…</span>
+  </header>
+
+  <main>
+    <section class="view">
+      <div class="preview" id="preview">
+        <p class="note" id="note">Starting the camera…</p>
+      </div>
+      <p class="facts" id="facts"></p>
+    </section>
+
+    <section class="controls">
+      <button id="stop" class="stop">STOP <kbd>Space</kbd></button>
+
+      <!-- The robot moves only while a button or its key is held down. -->
+      <div class="pad" id="pad" aria-label="Drive pad">
+        <button data-move="left">Left <kbd>Q</kbd></button>
+        <button data-move="forward">Forward <kbd>W</kbd></button>
+        <button data-move="right">Right <kbd>E</kbd></button>
+        <button data-move="turn-left">Turn left <kbd>A</kbd></button>
+        <button data-move="back">Back <kbd>S</kbd></button>
+        <button data-move="turn-right">Turn right <kbd>D</kbd></button>
+      </div>
+
+      <label class="speed" for="speed">
+        <span>Speed</span>
+        <input id="speed" type="range" min="20" max="100" step="10" value="50">
+        <output id="speed-value"></output>
+      </label>
+
+      <button id="posture" class="quiet">Stand / Sit</button>
+      <p class="said" id="said" role="status"></p>
+      <p class="hint">Hold a button or key to walk. Let go and the robot stops. It also stops when this tab loses focus.
+        Stand / Sit is a toggle: look at the robot before you press it.</p>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

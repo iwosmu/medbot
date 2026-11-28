@@ -1,0 +1,40 @@
+:root {
+  color-scheme: dark;
+  --bg: #111315; --panel: #1a1d20; --line: #2a2f34; --text: #e6e8ea; --muted: #8b939b;
+  --ok: #3fb68b; --bad: #e5534b; --held: #3a7bd5;
+  font: 15px/1.4 system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+header { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; margin: 0 6px 0 0; }
+.muted, .facts, .hint { color: var(--muted); }
+.pill { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+.pill.ok { color: var(--ok); border-color: var(--ok); }
+.pill.bad { color: var(--bad); border-color: var(--bad); }
+
+main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; padding: 16px; }
+@media (max-width: 800px) { main { grid-template-columns: 1fr; padding: 10px; } }
+
+.preview { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
+.preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.preview.playing .note { display: none; }
+.note { color: var(--muted); padding: 0 16px; text-align: center; }
+.facts { font: 12px ui-monospace, monospace; margin: 8px 2px; min-height: 1.4em; }
+
+.controls { display: flex; flex-direction: column; gap: 12px; }
+button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; cursor: pointer;
+  user-select: none; -webkit-user-select: none; touch-action: none; -webkit-tap-highlight-color: transparent; }
+button:disabled { opacity: .4; cursor: default; }
+button.held { background: var(--held); border-color: var(--held); }
+button.stop { background: var(--bad); border-color: var(--bad); font-weight: 700; padding: 16px; }
+button.quiet { background: transparent; }
+kbd { font: 11px ui-monospace, monospace; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+button.held kbd, button.stop kbd { color: inherit; border-color: currentColor; }
+.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.pad button { min-height: 64px; }
+.speed { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; }
+.speed output { font: 12px ui-monospace, monospace; min-width: 7ch; text-align: right; }
+.said { min-height: 1.4em; margin: 0; }
+.said.error { color: var(--bad); }
+.hint { font-size: 13px; margin: 0; }
