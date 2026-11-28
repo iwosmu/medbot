@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -28,6 +29,15 @@ WHEP = f"http://127.0.0.1:8889/{PATH}/whep"
 
 # A session ID as MediaMTX gives them out. Checked before it goes into a URL.
 SESSION_ID = re.compile(r"\A[A-Za-z0-9-]{1,64}\Z")  # \Z, not $: $ also matches before a final newline
+
+
+def public_url(url: str) -> str:
+    """The address as it may go into a log: no user name or password."""
+    parts = urlsplit(url)
+    if parts.username is None and parts.password is None:
+        return url
+    host = (parts.hostname or "") + (f":{parts.port}" if parts.port else "")
+    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
 
 
 class Video:
@@ -45,7 +55,7 @@ class Video:
         # The camera's address goes in through MediaMTX's own override of paths.cam.source.
         env = {**os.environ, "MTX_PATHS_CAM_SOURCE": self.camera_url}
         self.proc = subprocess.Popen([str(MEDIAMTX), str(MEDIAMTX_CONFIG)], env=env)
-        log.info("MediaMTX started, camera %s", self.camera_url)
+        log.info("MediaMTX started, camera %s", public_url(self.camera_url))
 
     async def close(self) -> None:
         await self._http.aclose()
