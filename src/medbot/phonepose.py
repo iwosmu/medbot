@@ -119,12 +119,29 @@ def _refuse_constant(name: str):
     raise WireError(f"{name} is not allowed")
 
 
+def _small_int(text: str) -> int:
+    # A float cannot hold an integer of hundreds of digits: float() would raise OverflowError later.
+    if len(text) > 20:
+        raise WireError(f"an integer of {len(text)} digits")
+    return int(text)
+
+
+def _finite_number(v) -> bool:
+    """A JSON number that a float can hold, and finite."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
 def parse(datagram: bytes) -> Pose | Hello:
     """One datagram -> Pose or Hello. Raises Foreign (drop quietly) or WireError."""
     if len(datagram) > MAX_DATAGRAM:
         raise WireError(f"{len(datagram)} bytes, more than {MAX_DATAGRAM}")
     try:
-        obj = json.loads(datagram.decode("utf-8"), parse_constant=_refuse_constant)
+        obj = json.loads(datagram.decode("utf-8"), parse_constant=_refuse_constant, parse_int=_small_int)
     except (UnicodeDecodeError, ValueError, RecursionError) as error:  # also deep nesting and numbers of thousands of digits
         raise WireError(f"not UTF-8 JSON: {str(error)[:120]}") from None
     if not isinstance(obj, dict):
@@ -405,7 +422,7 @@ def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None) -> None:
             body = await request.json()
             x, y, heading = (body[k] for k in ("x", "y", "heading"))
             session = body.get("session")
-            ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (x, y, heading))
+            ok = all(_finite_number(v) for v in (x, y, heading))
             if not ok or not (session is None or isinstance(session, str)):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
