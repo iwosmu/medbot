@@ -72,6 +72,71 @@ class Foreign(WireError):
     """A JSON object with another "v" or "t": drop it without alarm."""
 
 
+AHEAD_VERSION = 1  # the "ahead" object's own "v"
+AHEAD_WHY = frozenset({"tracking", "no_depth", "covered", "tilted"})
+MAX_SECTORS = 64
+
+
+@dataclass(frozen=True)
+class Ahead:
+    """The phone's "ahead" report, version 1 (phone/README.md): the nearest thing in each sector
+    across the depth camera's view, in the phone's own frame, from the floor + 5 cm to the robot's height.
+
+    Sectors go from the left edge of the view (`left_deg`, positive) to the right edge (`right_deg`).
+    """
+
+    age: float  # seconds from the depth picture to the pose's sending, on the phone
+    left_deg: float
+    right_deg: float
+    d: tuple[float | None, ...]  # metres along the floor to the nearest obstacle in each sector; None: none
+    seen: tuple[float, ...]  # metres each sector is seen; 0: not seen
+    c: tuple[float, ...]  # the share of each sector's pixels the LiDAR trusts, 0 to 1
+    ok: bool  # False: the phone says the report cannot be trusted; why says why
+    why: str | None = None
+
+    def bearings(self) -> list[float]:
+        """Each sector's middle, in radians left of where the camera looks."""
+        n = len(self.d)
+        step = (self.left_deg - self.right_deg) / n
+        return [math.radians(self.left_deg - (i + 0.5) * step) for i in range(n)]
+
+    @property
+    def half_width(self) -> float:
+        """Half a sector, in radians."""
+        return math.radians(self.left_deg - self.right_deg) / len(self.d) / 2
+
+
+def _ahead(raw) -> Ahead | None:
+    """The optional "ahead" object. None when it is missing, of another version or broken:
+    a broken one is "no reading", never a reason to drop the pose."""
+    if not isinstance(raw, dict) or raw.get("v") != AHEAD_VERSION or isinstance(raw.get("v"), bool):
+        return None
+
+    def num(v, low=-math.inf, high=math.inf) -> float:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not low <= v <= high:
+            raise ValueError
+        return float(v)
+
+    try:
+        span = raw["span"]
+        d, seen, c = raw["d"], raw["seen"], raw["c"]
+        if not (isinstance(span, list) and len(span) == 2 and all(isinstance(x, list) for x in (d, seen, c))):
+            return None
+        n = len(d)
+        if not 0 < n <= MAX_SECTORS or len(seen) != n or len(c) != n:
+            return None
+        left, right = num(span[0], -180, 180), num(span[1], -180, 180)
+        if right >= left and raw.get("ok") is True:
+            return None
+        why = raw.get("why")
+        why = why if why in AHEAD_WHY else None
+        ok = raw.get("ok") is True and why is None
+        return Ahead(num(raw.get("age"), 0, 3600), left, right, tuple(None if x is None else num(x, 0, 100) for x in d),
+                     tuple(num(x, 0, 100) for x in seen), tuple(num(x, 0, 1) for x in c), ok, why)  # fmt: skip
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 @dataclass(frozen=True)
 class Pose:
     seq: int
@@ -85,6 +150,7 @@ class Pose:
     front: float | None = None  # metres to the nearest thing ahead; None = no reading or not sent
     place: str | None = None  # the saved place's id, if the app sends one (not in the app yet); a bad value counts as none
     said_session: str = field(default="", compare=False)  # "session" as the datagram spelled it
+    ahead: Ahead | None = None  # the sectors ahead (AheadSectors in the app); None: not sent, another version, or broken
 
 
 @dataclass(frozen=True)
@@ -195,7 +261,8 @@ def parse(datagram: bytes) -> Pose | Hello:
             except ValueError:
                 pass
         return Pose(
-            seq, _session(obj), _number(obj, "ts"), _number(obj, "wall"), _vector(obj, "p", 3), q, track, map_state, front, place, obj["session"]
+            seq, _session(obj), _number(obj, "ts"), _number(obj, "wall"), _vector(obj, "p", 3), q, track, map_state, front, place, obj["session"],
+            _ahead(obj.get("ahead")),
         )
     if kind == "hello":
         rate = _number(obj, "rate")
@@ -481,6 +548,8 @@ class Tracker:
             "stale_after": STALE_S,
             "track": pose.track if pose else None,
             "front": pose.front if pose else None,
+            # The nearest thing in the "ahead" sectors (nav/guard.py checks them all), when the report is good.
+            "ahead_m": min((d for d in pose.ahead.d if d is not None), default=None) if pose and pose.ahead and pose.ahead.ok else None,
             "session": self.session,
             "seq": pose.seq if pose else None,
             "rate": self.rate(now),

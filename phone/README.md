@@ -501,6 +501,49 @@ that does not know the key ignores it, so the format stays v1.
   middle third, lower two thirds). That window held the floor, so `front`
   read about 1 to 2 m in open space. The corridor replaces it.
 
+### One more key, still v1: `ahead`
+
+About 10 times a second a pose also carries `"ahead"`: the nearest thing in
+each of 9 sectors across the depth camera's whole view. The laptop's
+corridor check (docs/autonomy.md, "Do not hit things") reads it. The object
+has its own version; a receiver that does not know the key ignores it, and a
+broken or unknown `ahead` is "no reading", never a reason to drop the pose.
+`front` stays as it was.
+
+```
+"ahead": {"v":1, "age":0.043, "span":[32.6,-32.6],
+          "d":[1.35,1.41,null,null,null,null,null,null,null],
+          "seen":[1.42,5.39,5.26,5.09,5.01,5.09,5.26,5.52,5.92],
+          "c":[0.79,0.66,0.58,0.58,0.58,0.58,0.58,0.58,0.62],
+          "ok":true, "why":null}
+```
+
+| Key | Meaning |
+|---|---|
+| `v` | 1 |
+| `age` | seconds from the depth picture to this pose's sending, on the phone |
+| `span` | degrees left of the camera's heading: the left edge of the first sector, the right edge of the last (negative). The phone's own frame; the laptop turns it with `--phone-mount` |
+| `d` | metres along the floor to the nearest thing in each sector, or `null`: nothing there |
+| `seen` | metres each sector is seen (its farthest trusted pixel); 0: not seen |
+| `c` | the share of each sector's pixels the LiDAR trusts, 0 to 1 |
+| `ok` | `false`: do not trust this report; `why` says why |
+| `why` | `null`, `"tracking"` (tracking not normal), `"no_depth"` (no depth picture), `"covered"` (half the picture nearer than 12 cm, or almost none of it trusted), `"tilted"` (even the top of the view meets the floor nearer than 1.5 m, ASSUMED) |
+
+- Only points from the floor + 5 cm to 0.80 m above it count (the robot's
+  height and a margin): a 4 cm step, the floor and a table top above the
+  robot are not obstacles. The floor is ARKit's floor plane, or the phone's
+  height setting until it finds one, as for `front`.
+- A sector's distance needs 2 % of its trusted pixels, and at least 6, at
+  that distance or nearer (to 2 cm): one noisy pixel is not a thing. A sector
+  with fewer than 20 trusted pixels is not seen.
+- Medium and high confidence pixels are trusted, as for `front`.
+- The code is `MedbotPhone/Wire/AheadSectors.swift` (Foundation only).
+  `tests/test_phone_ahead.py` compiles it with `Tests/AheadSample` on the
+  Mac and checks it on ray-cast depth pictures: a bare floor, a box at the
+  left edge, a low step, a table top, a table edge at body height, a covered
+  lens, a phone looking down. CI on Linux skips it.
+- Not seen yet: the report from the phone on the walking robot.
+
 ### One more key, still v1: `place`
 
 While `"map"` is `"relocalized"`, every pose also carries the saved place's
@@ -788,6 +831,7 @@ robot.
 | `MedbotPhone/Wire/Wire.swift` | The wire format. Foundation only. |
 | `MedbotPhone/Wire/ScanWire.swift` | "medbot phone scan v1": the header the app sends, the answers it reads. Foundation only. |
 | `MedbotPhone/Wire/FrontCorridor.swift` | The nearest thing in the corridor ahead, above the floor. Foundation only. |
+| `MedbotPhone/Wire/AheadSectors.swift` | The "ahead" report: the nearest thing in each of 9 sectors across the view. Foundation only. |
 | `MedbotPhone/Tracking/FrontDistance.swift` | Feeds an ARFrame's depth, intrinsics and pose to `FrontCorridor`. |
 | `MedbotPhone/Net/UDPLink.swift` | UDP sending that never blocks the caller. |
 | `MedbotPhone/Net/ScanUpload.swift` | Send scan to laptop: one TCP upload, each way to the laptop in turn, a time limit on every step. |

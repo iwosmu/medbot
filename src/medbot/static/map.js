@@ -250,7 +250,8 @@ async function showPhone(map, section) {
     } else {
       text = "Tracking well";
       if (BY[phone.placed_by]) text += " · " + BY[phone.placed_by];
-      if (phone.aligned) text += phone.front == null ? " · no reading ahead" : " · " + phone.front.toFixed(1) + " m to the nearest thing ahead";
+      const ahead = phone.front != null ? phone.front : phone.ahead_m;  // the old single number, or the nearest sector
+      if (phone.aligned) text += ahead == null ? " · no reading ahead" : " · " + ahead.toFixed(1) + " m to the nearest thing ahead";
       text += ".";
     }
     if (!placing && !(note && now < note.until) && needs && state !== "stale") text = (text ? text + " " : "") + (NOT_PLACED[phone.not_placed_why] || 'Needs "The phone is here".');
@@ -294,10 +295,11 @@ async function showPhone(map, section) {
       show(marker, true);
       // To the nearest thing ahead: a dotted line of that length with a bar at its end. Not when the position is old.
       let d = "";
-      if (phone.front != null && state !== "stale") {
+      const front = phone.front != null ? phone.front : phone.ahead_m;
+      if (front != null && state !== "stale") {
         const ux = Math.cos(shown.heading), uy = Math.sin(shown.heading), bar = 0.15;
         const [c0, r0] = map.toPixel(shown.x + ux * 0.25, shown.y + uy * 0.25);
-        const ex = shown.x + ux * Math.max(0.25, phone.front), ey = shown.y + uy * Math.max(0.25, phone.front);
+        const ex = shown.x + ux * Math.max(0.25, front), ey = shown.y + uy * Math.max(0.25, front);
         const [c1, r1] = map.toPixel(ex, ey), [c2, r2] = map.toPixel(ex - uy * bar, ey + ux * bar), [c3, r3] = map.toPixel(ex + uy * bar, ey - ux * bar);
         d = "M" + c0.toFixed(1) + " " + r0.toFixed(1) + "L" + c1.toFixed(1) + " " + r1.toFixed(1) + "M" + c2.toFixed(1) + " " + r2.toFixed(1) + "L" + c3.toFixed(1) + " " + r3.toFixed(1);
       }

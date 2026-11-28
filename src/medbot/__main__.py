@@ -62,6 +62,7 @@ def main() -> None:
     p.add_argument("--allow-walk", action="store_true", help="let the panel walk the REAL robot to a clicked point (docs/autonomy.md). Off by default")
     p.add_argument("--walk-max-m", type=float, default=5.0, metavar="M", help="with --allow-walk: the longest path a walk may have (default 5)")
     p.add_argument("--walk-gap-m", type=float, default=0.5, metavar="M", help="with --allow-walk and --robot-odom: stop when the phone and the odometry are this far apart (default 0.5)")
+    p.add_argument("--teleop-guard", action="store_true", help="also slow and stop the Drive page's forward motion when something is ahead, as a walk would (docs/autonomy.md). Off by default: the page only warns")
     p.add_argument("--allow-search", action="store_true", help="let the panel's API start a search with the REAL robot: legs of real walks and the person detector on the camera (docs/search.md). Needs --allow-walk. Off by default; never run on the robot yet")
     p.add_argument("--search-leg-m", type=float, default=2.0, metavar="M", help="with --allow-search: the longest leg of a search (default 2)")
     p.add_argument("--search-camera", metavar="SOURCE", help="with --allow-search: the camera the detector reads (default: --camera); a .jpg or .png stands for a camera that shows that picture (the bench)")
@@ -123,11 +124,15 @@ def main() -> None:
         except ValueError as e:
             p.error(str(e))
 
+    try:
+        fwd, left, look = (float(v) for v in a.phone_mount.split(","))
+        mount = PhoneMount(fwd, left, math.radians(look))  # also for walks and the corridor check without --robot-odom
+    except ValueError:
+        p.error("--phone-mount: three numbers, FWD,LEFT,DEG")
     robot = None
     if a.robot_odom:
         try:
-            fwd, left, look = (float(v) for v in a.phone_mount.split(","))
-            robot = RobotOdom(a.robot_odom, scale=a.robot_odom_scale, mount=PhoneMount(fwd, left, math.radians(look)))
+            robot = RobotOdom(a.robot_odom, scale=a.robot_odom_scale, mount=mount)
         except ValueError as e:
             p.error(f"--robot-odom: {e}")
 
@@ -145,7 +150,7 @@ def main() -> None:
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
                          lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
                          allow_lead=a.allow_lead, lead_camera=a.lead_camera,
-                         events=Events(a.events), auth=fleet_auth)  # fmt: skip
+                         events=Events(a.events), auth=fleet_auth, teleop_guard=a.teleop_guard, phone_mount=mount)  # fmt: skip
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan

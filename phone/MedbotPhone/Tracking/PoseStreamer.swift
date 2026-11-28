@@ -14,6 +14,8 @@ nonisolated struct StreamSnapshot: Sendable {
   var front: Float?
   /// true: front is an obstacle; false: nothing in the corridor, front is how far it is seen.
   var frontIsObstacle = false
+  /// The last "ahead" report sent: nil when none; its why when it cannot be trusted.
+  var ahead: AheadSectors.Report?
   /// The saved place's id while the pose is in its frame (map relocalized).
   var place: UUID?
   /// The floor's height in the world, from an ARKit plane classified as
@@ -64,6 +66,8 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     var rate = Wire.defaultRate
     var nextDue: TimeInterval = 0
     var corridor = FrontCorridor()
+    /// The last "ahead" report and its depth picture's time; a new one each 0.1 s.
+    var ahead: (report: AheadSectors.Report, ts: TimeInterval)?
     /// The id of the saved place this session loaded or saved; it is the
     /// place's frame only once place == .found.
     var placeID: UUID?
@@ -233,6 +237,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     state.meshAnchors = []
     state.snapshot.meshBlocks = 0
     state.lastMotion = nil
+    state.ahead = nil
     state.snapshot.speed = 0
     state.snapshot.turn = 0
     state.floorY = nil
@@ -258,7 +263,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     let light = frame.lightEstimate.map { Float($0.ambientIntensity) }
 
     // 1. Is a pose due for this frame? ARKit gives 60 frames a second.
-    let now: (session: UUID, corridor: FrontCorridor, floorY: Float?, track: TrackState, map: MapState, isDue: Bool, isLooking: Bool)? = state.withLock { state in
+    let now: (session: UUID, corridor: FrontCorridor, floorY: Float?, track: TrackState, map: MapState, isDue: Bool, isLooking: Bool, aheadDue: Bool)? = state.withLock { state in
       guard !state.links.isEmpty, ts > state.notBefore else { return nil }
       var track = seen
       if state.place == .looking {
@@ -299,7 +304,9 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       if isDue {
         state.nextDue = ts - state.nextDue > interval ? ts + interval : state.nextDue + interval
       }
-      return (state.session, state.corridor, state.floorY, track, map, isDue, state.place == .looking)
+      // The ahead report about 10 a second, on a frame that goes out.
+      let aheadDue = isDue && ts - (state.ahead?.ts ?? 0) >= 0.095
+      return (state.session, state.corridor, state.floorY, track, map, isDue, state.place == .looking, aheadDue)
     }
     guard let due = now else { return }
 
@@ -314,16 +321,26 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     // 2. The depth picture, outside the lock. Only for frames that go out.
     let reading = due.corridor.reading(in: frame, floorY: due.floorY)
     let front = reading?.front
+    var report: AheadSectors.Report?
+    if due.aheadDue {
+      let sectors = AheadSectors(top: due.corridor.top, phoneHeight: due.corridor.phoneHeight)
+      report = sectors.report(in: frame, floorY: due.floorY)
+      // Without normal tracking the heading and the floor are not known.
+      if seen != .normal { report?.why = .tracking }
+    }
 
     // 3. Number it and send it, unless the origin changed meanwhile.
     let out: ([UDPLink], Data)? = state.withLock { state in
       guard !state.links.isEmpty, state.session == due.session else { return nil }
       state.snapshot.front = front
       state.snapshot.frontIsObstacle = reading?.obstacle != nil
+      if let report { state.ahead = (report, ts) }
+      state.snapshot.ahead = state.ahead?.report
+      let ahead = state.ahead.map { AheadMessage(report: $0.report, age: ProcessInfo.processInfo.systemUptime - $0.ts) }
       let message = PoseMessage(
         seq: state.seq, session: state.session, ts: ts, wall: wall, p: position,
         q: simd_normalize(simd_quatf(transform).vector), track: due.track, map: due.map, front: front,
-        place: due.map == .relocalized ? state.placeID : nil)
+        place: due.map == .relocalized ? state.placeID : nil, ahead: ahead)
       guard let data = message.encoded() else {
         state.snapshot.notFinite += 1
         return nil

@@ -139,7 +139,12 @@ is seen with a person at the pad.
   phone's pose on the map as `--phone-pose` places it and the page shows it (by itself from
   the saved place, or by the operator). medbot has one listener and one parser for the
   phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
-  older than 0.5 s, the tracking is not normal, or the place ids differ. See [docs/autonomy.md](docs/autonomy.md) and
+  older than 0.5 s, the tracking is not normal, or the place ids differ. Every walk passes a
+  corridor check (`nav/guard.py`): the phone's 9 sectors ahead, the body swept along the
+  command, slow under 1.0 m and stop under 0.5 m, doubled for a person the camera sees,
+  the front ultrasound as a second stop; the Drive page warns in red and draws the fan
+  (`--teleop-guard` also slows teleop). On the bench a person who stepped in 1.5 m ahead
+  stopped the robot 0.60 m short of them. See [docs/autonomy.md](docs/autonomy.md) and
   [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
 - **Search a room for a person.** The panel's **Search this room** walks the simulated
   Cerber to viewpoints that together see the floor, looks round at each, finds a

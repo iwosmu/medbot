@@ -38,11 +38,12 @@ from .links import Links, Network
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
-from .detect.person import PersonDetector
+from .detect.person import PersonDetector, model_path
 from .search.real import Frames, RealSearch, SearchRules, add_routes as add_search_routes
 from .lead.exits import ways_out
 from .lead.machine import LeadRules
 from .lead.real import RealLead, add_routes as add_lead_routes
+from .nav.watch import AheadWatch, PeopleWatch, add_routes as add_ahead_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
 from .video import SESSION_ID, Video
@@ -126,6 +127,8 @@ def create_app(
     allow_lead: bool = False,
     lead_camera: str | None = None,
     network: Network | None = None,
+    teleop_guard: bool = False,
+    phone_mount: PhoneMount | None = None,
 ) -> FastAPI:
     simulation = isinstance(link, SimulatedLink)
     if simulation:
@@ -335,9 +338,24 @@ def create_app(
         except ValueError as e:
             walk_floor_why = f"the map cannot be planned on: {e}"
     walk_place = read_place_frame(map_file) if walk_floor is not None else None
+
+    def person_model_missing() -> str | None:
+        p = model_path()
+        return None if p.exists() else f"{p.name} is not there: run scripts/get-person-model.sh"
+
+    # The corridor check's inputs (nav/watch.py): the phone's sectors ahead, the ultrasound, the person detector on
+    # the camera while a walk runs. /api/ahead gives the pages the fan and the warning.
+    mount = robot.mount if robot else (phone_mount or PhoneMount())  # --phone-mount
+    ahead = AheadWatch(None, robot, mount,  # RealWalk gives it the placed phone
+                       people=PeopleWatch(lambda: Frames(search_camera or camera_url), PersonDetector, missing=person_model_missing),
+                       teleop_guard=teleop_guard)  # fmt: skip
+    if teleop_guard:
+        driver.teleop_filter = ahead.teleop_filter
+    add_ahead_routes(app, guard, ahead)
     walk = RealWalk(driver, walk_floor, phone, robot, walk_rules or WalkRules(), emit=lambda kind, data: ctx.emit(kind, data),
-                    mount=robot.mount if robot else PhoneMount(), floor_why=walk_floor_why, map_file=map_file,
-                    map_place=walk_place.place if walk_place else None)  # fmt: skip
+                    mount=mount, floor_why=walk_floor_why, map_file=map_file,
+                    map_place=walk_place.place if walk_place else None, watch=ahead)  # fmt: skip
+
     def primary_grant(connection) -> str:
         """--fleet: the robot verification of this connection, rechecked during a walk; HTTPException when there is none."""
         fleet.require_app(connection)

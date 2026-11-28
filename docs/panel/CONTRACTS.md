@@ -403,7 +403,9 @@ With `--allow-walk` too, a click on the floor plans a real walk and draws its
 path; "Walk here" starts it; Stop and Space stop it. api.js opens `/ws/walk`
 only when `/api/walk` says walks are allowed, and pings it every second: the
 walk ends when this page closes or goes quiet for 3 s (docs/autonomy.md,
-"Click to walk in the panel").
+"Click to walk in the panel"). The walk block also reads `GET /api/ahead`
+(five times a second, only while it is shown) for the fan and the warning:
+read only, it moves nothing (docs/autonomy.md, "Do not hit things").
 
 ### The call card (`voice/`, issue #6)
 

@@ -436,7 +436,7 @@ class RealLead:
         h, w = frame.shape[:2]
         near = None
         for box in boxes:
-            s = locate.place((x, y, yaw), box, (w, h), self.cam, front_m=getattr(self.walk, "_front", None), pose_err_m=0.3)
+            s = locate.place((x, y, yaw), box, (w, h), self.cam, front_m=getattr(self.walk, "front_m", None), pose_err_m=0.3)
             if s is not None:
                 d = math.dist((s.x, s.y), (x, y))
                 near = d if near is None else min(near, d)

@@ -8,6 +8,7 @@ import { state, on, isReal } from "../state.js";
 import * as api from "../api.js";
 import { h, put } from "./dom.js";
 import { walkWords } from "../odom.js";
+import { createAhead, pollAhead } from "../../ahead.js";
 
 export function createWalk() {
   const title = h("p", { class: "mode", text: "Walk" });
@@ -18,8 +19,10 @@ export function createWalk() {
   const cancel = h("button", { class: "button", type: "button", text: "Cancel", onclick: () => api.forgetWalk() });
   const buttons = h("div", { class: "odom__place", hidden: true }, go, cancel);
   const tag = h("span", { class: "mark mark--walk", text: "real robot" });
+  const ahead = createAhead();  // the phone's sectors ahead, and the warning (nav/watch.py)
   const block = h("section", { class: "readings walk", "aria-label": "Real walk", hidden: true },
-    h("div", { class: "reading" }, h("p", { class: "reading__name" }, "Walk", tag), title, line, bar, buttons));
+    h("div", { class: "reading" }, h("p", { class: "reading__name" }, "Walk", tag), title, line, bar, buttons, ahead.node));
+  pollAhead(ahead.update, () => !block.hidden);
 
   function show() {
     const w = isReal() ? walkWords(state.walk, state.walkNote) : null;
