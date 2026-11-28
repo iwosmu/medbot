@@ -249,6 +249,37 @@ spotter's default. To use it: `medbot --spot --spot-model PATH/best.pt`.
 A first try, with the library's own training settings, unlearnt people
 altogether; the script's notes say what was changed.
 
+**What the training cost and what it gave elsewhere** (2026-11-28,
+confidence 0.35, picture size 640):
+
+| Check | `yolo26m.pt` as it comes | `yolo26m.pt` trained |
+|---|---|---|
+| COCO val2017, everyday pictures: people of 1 % of the picture or more, boxed | 91.4 % | 61.3 % |
+| COCO val2017: smaller people, boxed | 58.3 % | 18.9 % |
+| PST-RGB, the 2,465 pictures that are not PST900's: survivors boxed (IoU 0.5) | 60.8 % | 70.7 % |
+| PST-RGB, the building `b227` only (211 survivors) | 74.9 % | 82.0 % |
+| PST-RGB: boxes in pictures with nobody, per 100 | 3.9 | 2.3 |
+
+So the trained detector has unlearnt a third of the people in everyday
+pictures: **do not use it where people stand and walk in good light.** In
+other recordings of the mine project it gains 10 points, not the 46 it gains
+on PST900's own unseen recordings.
+
+**The datasets and what each is for.** None is in git; the scripts' notes
+say where each comes from.
+
+| Set | What it is | Trained on | To pick the epoch | To measure only |
+|---|---|---|---|---|
+| PST900 | a robot in a coal mine and dark rooms, 885 pictures | 23 recordings, 458 pictures | 4 recordings, 139 pictures | 5 recordings, 288 pictures, 125 survivors |
+| E-FPDS | fallen and upright people from a patrol robot, clean rooms | each third picture of train/, 1,603 | each third of valid/, 392 | test/, 973 pictures |
+| PST-RGB without PST900 | the same project: other rooms, tunnels and cameras, 2,465 pictures, 546 survivors | not yet | not yet | all of it, so far |
+| COCO val2017 | everyday pictures, 4,773 without a crowd | no | no | all: "does it still know people" |
+
+What no set here has: a camera 30 cm above the floor, rubble, smoke or dust
+with people marked, and a person in other clothes than the yellow vest the
+survivor wears in PST900 and PST-RGB. Most tunnels of PST-RGB are the same
+mine as PST900's.
+
 On E-FPDS the smallest model misses about 4 of 10 fallen people; from the small one
 up, the models are close. These numbers are kinder than a rescue: no rubble,
 smoke or dark, and the camera is higher than Cerber's. The dataset's test

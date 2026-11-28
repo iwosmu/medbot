@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""How often does the spotter's detector find a person? Measured on E-FPDS or PST900.
+"""How often does the spotter's detector find a person? Measured on E-FPDS, PST900 or COCO.
 
 PST900 (`--set pst900`) is our validation set: 885 pictures from a robot in
 a coal mine and dark rooms, DARPA Subterranean Challenge, with a "survivor"
@@ -15,6 +15,30 @@ The people who ran the robot are not labelled; one of them in a picture
 counts as a false box.
 
     uv run --group spotter scripts/eval-spotter.py --set pst900 PATH/TO/PST900_RGBT_Dataset yolo26n.pt yolo26m.pt
+
+PST-RGB (`--set pstrgb`) is the larger set of the same project: 3,359
+pictures in rgb/ and labels/, from the same link. Recordings 31 to 62 in
+it are PST900's own pictures and are left out here. The other 2,465 are
+other recordings: other rooms and tunnels, other cameras (a phone, other
+robots), 546 survivors. Most of the tunnels are the same mine as PST900's,
+and the survivor wears the same yellow vest; `b227` is another building.
+`--sites b227,exyn` takes only the recordings with one of these words in
+the name. The columns are PST900's.
+
+    uv run --group spotter scripts/eval-spotter.py --set pstrgb PATH/TO/PSTRGB_Dataset yolo26m.pt
+
+COCO (`--set coco`) is the check that a detector trained further still
+knows people in general: the 5,000 everyday pictures of COCO's val2017,
+https://cocodataset.org, with its "person" boxes. Give the folder that holds
+val2017/ and annotations/instances_val2017.json. Pictures with a "crowd"
+label are left out: in a crowd COCO does not box each person. The columns:
+  large      part of the people of 1 % of the picture or more that got a box
+  small      the same for the smaller people; every detector misses many
+  flagged    part of the pictures with a person that got any box at all
+  false      boxes on no labelled person, for each 100 pictures
+The detectors as they come were trained on COCO's other pictures, so this
+is home ground for them. Read it as "what did training cost", not as a
+measure of a rescue.
 
 
 E-FPDS (Fallen Person Dataset, University of Alcala) has pictures taken by a
@@ -73,6 +97,31 @@ def labels(txt: Path) -> list[tuple[bool, tuple[float, float, float, float]]]:
     return out
 
 
+def coco_people(folder: Path) -> tuple[list[Path], list[list[tuple[bool, tuple[float, float, float, float]]]]]:
+    """COCO val2017: the pictures and the people in each, (large, box). A person is large from 1 % of the picture."""
+    import json
+
+    data = json.loads((folder / "annotations" / "instances_val2017.json").read_text())
+    person = next(c["id"] for c in data["categories"] if c["name"] == "person")
+    people: dict[int, list] = {}
+    crowded = set()
+    for a in data["annotations"]:
+        if a["category_id"] != person:
+            continue
+        if a["iscrowd"]:
+            crowded.add(a["image_id"])
+            continue
+        people.setdefault(a["image_id"], []).append(a["bbox"])
+    pictures, truth = [], []
+    for im in sorted(data["images"], key=lambda i: i["file_name"]):
+        if im["id"] in crowded:
+            continue
+        area = im["width"] * im["height"]
+        pictures.append(folder / "val2017" / im["file_name"])
+        truth.append([(w * h >= 0.01 * area, (x, y, x + w, y + h)) for x, y, w, h in people.get(im["id"], [])])
+    return pictures, truth
+
+
 def survivors(label: Path) -> list[tuple[bool, tuple[float, float, float, float]]]:
     """The survivors in one PST900 picture, as boxes around the labelled pixels."""
     import cv2
@@ -111,9 +160,10 @@ def match(truth, found, conf: float, least: float = IOU):
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Measure person detectors on the E-FPDS or the PST900 pictures.")
-    p.add_argument("--set", choices=("efpds", "pst900"), default="efpds", help="which dataset `data` is (default efpds)")
+    p = argparse.ArgumentParser(description="Measure person detectors on the E-FPDS, the PST900 or the COCO pictures.")
+    p.add_argument("--set", choices=("efpds", "pst900", "pstrgb", "coco"), default="efpds", help="which dataset `data` is (default efpds)")
     p.add_argument("--split", choices=("all", "train", "test"), default="all", help="pst900 only: which half to measure on; a detector trained by scripts/train-spotter.py must be measured on test")
+    p.add_argument("--sites", help="pstrgb only: take the recordings with one of these words in the name, with commas (e.g. b227,exyn)")
     p.add_argument("data", type=Path, help="the folder with the pictures and their .txt files (searched with its subfolders)")
     p.add_argument("models", nargs="+", help="weights: names ultralytics knows, or files")
     p.add_argument("--size", type=int, default=640, help="the picture's longer side as the detector sees it")
@@ -123,10 +173,19 @@ def main() -> None:
     import torch
     from ultralytics import YOLO
 
-    mine = a.set == "pst900"
-    if mine:
+    mine = a.set in ("pst900", "pstrgb")
+    if a.set == "pstrgb":
+        words = a.sites.split(",") if a.sites else [""]
+        pictures = sorted(
+            f for f in (a.data / "rgb").glob("*.png")
+            if not 31 <= int(f.name[:2]) <= 62 and any(w in f.name for w in words) and (a.data / "labels" / f.name).exists()
+        )  # fmt: skip
+        truth = [survivors(a.data / "labels" / f.name) for f in pictures]
+    elif mine:
         pictures = sorted(f for f in a.data.glob(("*" if a.split == "all" else a.split) + "/rgb/*.png") if (f.parents[1] / "labels" / f.name).exists())
         truth = [survivors(f.parents[1] / "labels" / f.name) for f in pictures]
+    elif a.set == "coco":
+        pictures, truth = coco_people(a.data)
     else:
         pictures = sorted(f for f in a.data.rglob("*.png") if f.with_suffix(".txt").exists())
         truth = [labels(f.with_suffix(".txt")) for f in pictures]
@@ -140,6 +199,10 @@ def main() -> None:
     if mine:
         print(f"{len(pictures)} pictures, {fallen} survivors in {with_fallen} of them, {empty} pictures with none; {device}, size {a.size}")
         print(f"{'model':<26}{'conf':>6}{'survivor':>10}{'loose':>9}{'flagged':>9}{'false':>8}{'ms':>7}")
+    elif a.set == "coco":
+        with_fallen = sum(bool(t) for t in truth)  # for COCO "flagged" is over the pictures with any person
+        print(f"{len(pictures)} pictures, {fallen} large people, {upright} small, {with_fallen} pictures with a person; {device}, size {a.size}, IoU {IOU}")
+        print(f"{'model':<26}{'conf':>6}{'large':>9}{'small':>9}{'flagged':>9}{'false':>8}{'ms':>7}")
     else:
         print(f"{len(pictures)} pictures, {fallen} fallen people, {upright} upright, {with_fallen} pictures with a fallen person; {device}, size {a.size}, IoU {IOU}")
         print(f"{'model':<26}{'conf':>6}{'fallen':>9}{'upright':>9}{'flagged':>9}{'false':>8}{'ms':>7}")
@@ -167,7 +230,7 @@ def main() -> None:
                     stray_empty += 0 if t else s
                 hit_f += sum(h for h, (f, _) in zip(hit, t) if f)
                 hit_u += sum(h for h, (f, _) in zip(hit, t) if not f)
-                flagged += any(f for f, _ in t) and any(c >= conf for _, c in d)
+                flagged += (bool(t) if a.set == "coco" else any(f for f, _ in t)) and any(c >= conf for _, c in d)
             if mine:
                 print(
                     f"{shown[:25]:<26}{conf:>6.2f}{hit_f / fallen:>10.1%}{loose / fallen:>9.1%}{flagged / with_fallen:>9.1%}"
