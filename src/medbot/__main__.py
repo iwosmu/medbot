@@ -11,6 +11,7 @@ import uvicorn
 from .app import create_app, load_map
 from .lite3 import FullStick, Lite3Link
 from .panel import load_cloud
+from .phonepose import PhonePose, listen
 
 
 def main() -> None:
@@ -29,11 +30,19 @@ def main() -> None:
     p.add_argument("--no-video", action="store_true", help="do not start MediaMTX")
     p.add_argument("--map", type=Path, metavar="FILE.yaml", help="a floor map to show next to the camera (made by scripts/scan-to-map.py, see docs/mapping.md)")
     p.add_argument("--data-dir", type=Path, default=Path("~/medbot-data/missions"), metavar="DIR", help="where the panel keeps incidents and the mission log (default: ~/medbot-data/missions)")
+    p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
     a = p.parse_args()
     if a.map:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
             load_cloud(a.map)  # and so does a bad point cloud beside it
+        except ValueError as e:
+            p.error(str(e))
+
+    phone = None
+    if a.phone_pose:
+        try:
+            phone = PhonePose(listen(a.phone_pose))  # a taken port stops medbot here
         except ValueError as e:
             p.error(str(e))
 
@@ -45,11 +54,13 @@ def main() -> None:
     else:
         target = (a.host, a.cmd_port)
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
-    app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser())
+    app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone)
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     if a.map:
         print(f"medbot: map {m['name']}, {m['width']} x {m['height']} cells of {m['resolution']} m", flush=True)
+    if phone:
+        print(f"medbot: listening for the phone's pose on UDP {phone.address}" + ("" if a.map else " (give --map to see it on the page)"), flush=True)
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)
 
 

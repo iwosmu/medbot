@@ -22,8 +22,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
+from .files import MB, checked, read_text
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
+from .phonepose import PhonePose, add_routes as add_pose_routes
 from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
@@ -33,6 +35,8 @@ STATIC = Path(__file__).parent / "static"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # What a cell of the map is, as the page gets it: one byte for each cell.
 NOT_SEEN, FLOOR, IN_THE_WAY = 0, 1, 2
+# A map picture larger than this is refused (the 25 x 23 m scan is far below it).
+MAP_PICTURE_MAX_BYTES = 64 * MB
 
 
 def read_png(data: bytes) -> tuple[int, int, int, bytes | None, bytes | None, list[bytes]]:
@@ -146,8 +150,8 @@ def load_map(path: Path) -> dict:
     x goes right, y goes up, one pixel is 'resolution' metres.
     """
     try:
-        meta = yaml.safe_load(path.read_text())
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        meta = yaml.safe_load(read_text(path, (".yaml", ".yml"), MB))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as e:
         raise ValueError(f"{path}: cannot read the map file: {' '.join(str(e).split())}") from None
     if not isinstance(meta, dict):
         raise ValueError(f"{path}: not a map_server YAML file")
@@ -171,10 +175,16 @@ def load_map(path: Path) -> dict:
         raise ValueError(f"{path}: 'image' must name the picture")
     negate, occupied, free = int(number("negate", 0)), number("occupied_thresh", 0.65), number("free_thresh", 0.196)
     image = (path.parent / meta["image"]).resolve()  # map_server's rule: relative to the YAML file
+    if image.suffix.lower() != ".png":
+        raise ValueError(f"{path}: {image.name} is not a PNG; the page shows PNG maps only")
     try:
-        width, height, cells = map_cells(image.read_bytes(), negate, occupied, free)
+        png = checked(image, (".png",), MAP_PICTURE_MAX_BYTES).read_bytes()
     except OSError as e:
         raise ValueError(f"{path}: cannot read the picture {image}: {e.strerror}") from None
+    except ValueError as e:
+        raise ValueError(f"{path}: cannot use the picture: {e}") from None
+    try:
+        width, height, cells = map_cells(png, negate, occupied, free)
     except ValueError as e:
         raise ValueError(f"{path}: {image.name} is {e}") from None
     return {
@@ -194,6 +204,7 @@ def load_map(path: Path) -> dict:
 def create_app(
     link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
     data_dir: Path | None = None,
+    phone: PhonePose | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -219,11 +230,15 @@ def create_app(
         driver.start()
         if spawn_video:
             video.start()
+        if phone:
+            await phone.start()  # listens for the phone's pose; sends nothing
         try:
             for begin in ctx.startup:
                 await begin()
             yield
         finally:
+            if phone:
+                phone.close()
             await driver.close()  # a stop goes out if the robot was moving
             await video.close()
             for end in ctx.shutdown:  # after the robot's stop: the panel's code never delays it
@@ -280,6 +295,8 @@ def create_app(
     async def map_image(request: Request) -> FileResponse:
         # Not under /static: these routes have the guard.
         return FileResponse(the_map(request)["file"], media_type="image/png", headers=private)
+
+    add_pose_routes(app, guard, phone)  # the phone's position on the map: /api/pose
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:

@@ -10,8 +10,29 @@ It does two things:
     uv run scripts/fake-robot.py                                         # terminal 2
 
 The test picture goes into medbot's MediaMTX, so it appears once medbot runs.
+
+With --reports-to or --phone-to it is also a robot with a pose (off by
+default; docs/autonomy.md). It turns the velocity commands into movement the
+way the real one does as far as we know: only in auto mode, only while
+commands keep coming. It sends:
+  * --reports-to HOST:PORT  the controller's state reports in the vendor's
+    format (code 2305, with joint-less IMU and pad frames mixed in), at
+    --report-hz. The pose in them is odometry: it starts at --odom-start and
+    can drift (--drift-scale, --drift-yaw) and jitter (--noise).
+  * --phone-to HOST:PORT    "medbot phone pose v1" as a phone on its back
+    would, with its own drift (--phone-scale, --phone-drift-yaw), short
+    tracking losses (--phone-loss), a session reset (--phone-reset-at) and
+    something in the way ahead (--phone-obstacle, the optional "front" key).
+The true pose never goes on the wire. --truth-log FILE writes it to a file.
+
+    uv run scripts/fake-robot.py --port 43950 --no-camera --quiet \\
+        --reports-to 127.0.0.1:43951 --start 10,5.2,180 --drift-yaw 2 --truth-log truth.csv
 """
 
+import argparse
+import math
+import random
+import select
 import shutil
 import socket
 import struct
@@ -50,16 +71,302 @@ def camera() -> None:
         time.sleep(1.0)
 
 
+def _pose(text: str) -> tuple[float, float, float]:
+    x, y, deg = (float(v) for v in text.split(","))
+    return x, y, math.radians(deg)
+
+
+def _address(text: str) -> tuple[str, int]:
+    host, _, port = text.rpartition(":")
+    return host, int(port)
+
+
+class StandIn:
+    """A robot with a pose. Commands in (the vendor's frames), odometry and phone poses out.
+
+    The true pose is on the map (metres, radians). The reports carry the
+    odometry pose, the phone frames carry the phone's own estimate: each
+    starts somewhere else and drifts its own way.
+    """
+
+    def __init__(
+        self, *, start=(0.0, 0.0, 0.0), odom_start=(0.0, 0.0, 0.0), drift_scale=1.0, drift_yaw=0.0, noise=0.0,
+        cmd_timeout_s=0.5, response_s=0.15, require_auto=True, seed=0,
+        phone_scale=1.0, phone_drift_yaw=0.0, phone_loss=None, phone_reset_at=None,
+        phone_mount=(0.0, 0.0, 0.0), phone_height=0.45, phone_tilt=0.0, phone_obstacle=None,
+    ):  # fmt: skip
+        from medbot.nav.pose import Pose2D  # only in pose mode: the plain stand-in needs nothing from medbot
+
+        self.P = Pose2D
+        self.true = Pose2D(*start)
+        self.odom = Pose2D(*odom_start)
+        self.drift_scale, self.drift_yaw, self.noise = drift_scale, drift_yaw, noise  # drift_yaw: radians per metre walked
+        self.cmd_timeout_s, self.response_s, self.require_auto = cmd_timeout_s, response_s, require_auto
+        self.rng = random.Random(seed)
+        self.auto = False
+        self.cmd = [0.0, 0.0, 0.0]  # vx, vy, yaw rate (left positive)
+        self.cmd_at = -math.inf
+        self.vel = [0.0, 0.0, 0.0]  # what the body really does
+        self.walked = 0.0
+        self.moved_at: float | None = None  # when it first moved
+        self.stand_sit = 0  # how many stand/sit toggles came
+        self.frames = 0
+        self._at: float | None = None
+        # the phone
+        self.phone_scale, self.phone_drift_yaw = phone_scale, phone_drift_yaw
+        self.phone_loss, self.phone_reset_at = phone_loss, phone_reset_at
+        self.mount = Pose2D(*phone_mount)
+        self.phone_height, self.phone_tilt = phone_height, phone_tilt
+        self._new_session()
+        self.phone_frozen = None
+        # (after, distance, length): something appears `distance` m ahead `after` s into the walk, for `length` s (0: it stays)
+        self.phone_obstacle = phone_obstacle
+        self._obstacle_from: float | None = None  # metres walked when it appeared
+
+    def _new_session(self) -> None:
+        import uuid
+
+        # ARKit: origin and heading are the camera's when the session starts. The camera looks along -z,
+        # which is +Y on the session's floor (X = x, Y = -z): so the camera starts at (0, 0, 90 deg).
+        self.phone = self.P(0.0, 0.0, math.pi / 2).then(self.mount.inverse())  # the robot's centre, as the phone believes
+        self.session = str(uuid.UUID(int=self.rng.getrandbits(128)))
+        self.seq = 0
+
+    # --- commands in ---------------------------------------------------
+
+    def command(self, data: bytes, now: float) -> None:
+        self.frames += 1
+        if len(data) == 20:
+            code, _, _, value = struct.unpack("<iiid", data)
+            if code in (320, 325, 321) and math.isfinite(value):
+                self.cmd[{320: 0, 325: 1, 321: 2}[code]] = -value if code == 321 else value
+                self.cmd_at = now
+        elif len(data) == 12:
+            code = struct.unpack("<III", data)[0]
+            if code == 0x21010C03:
+                self.auto = True
+            elif code == 0x21010C02:
+                self.auto = False
+            elif code == 0x21010202:
+                self.stand_sit += 1
+
+    # --- time passes ---------------------------------------------------
+
+    def advance(self, now: float) -> None:
+        if self._at is None:
+            self._at = now
+            return
+        dt, self._at = now - self._at, now
+        if dt <= 0:
+            return
+        obeys = (self.auto or not self.require_auto) and now - self.cmd_at <= self.cmd_timeout_s
+        target = self.cmd if obeys else (0.0, 0.0, 0.0)
+        k = 1.0 if self.response_s <= 0 else min(1.0, dt / self.response_s)
+        self.vel = [v + (t - v) * k for v, t in zip(self.vel, target)]
+        vx, vy, w = self.vel
+        step = math.hypot(vx, vy) * dt
+        if step > 1e-7 or abs(w) > 1e-4:
+            if self.moved_at is None:
+                self.moved_at = now
+        self.walked += step
+        self.true = self.true.then(self.P(vx * dt, vy * dt, w * dt))
+        # what the legs and the IMU believe
+        s = self.drift_scale
+        self.odom = self.odom.then(self.P(vx * dt * s, vy * dt * s, w * dt + self.drift_yaw * step))
+        # what the phone believes
+        s = self.phone_scale
+        self.phone = self.phone.then(self.P(vx * dt * s, vy * dt * s, w * dt + self.phone_drift_yaw * step))
+
+    # --- reports out ---------------------------------------------------
+
+    def report(self) -> bytes:
+        from medbot.nav import reports
+
+        n = self.noise
+        seen = self.P(self.odom.x + self.rng.gauss(0, n), self.odom.y + self.rng.gauss(0, n), self.odom.yaw + self.rng.gauss(0, n / 2)) if n else self.odom
+        # The state numbers are placeholders: the real ones are not known yet.
+        return reports.encode(seen, vel_body=(self.vel[0], self.vel[1], 0.0), yaw_rate=self.vel[2], battery=87.0, z=0.32,
+                              basic_state=6, motion_state=1 if self.auto else 0)  # fmt: skip
+
+    def other_frames(self) -> list[bytes]:
+        """The other kinds the controller sends to the same port: a reader must not take them for the state."""
+        from medbot.nav import reports
+
+        imu = reports.IMU.pack(reports.IMU_CODE, 40, 1, self.frames, 0.0, 0.0, math.degrees(self.odom.yaw), 0.0, 0.0, self.vel[2], 0.0, 0.0, 9.81)
+        return [imu, reports.HANDLE.pack(reports.HANDLE_CODE, 48, 1, 0.0, 0.0, 0.0, *self.vel), reports.JOINT.pack(reports.JOINT_CODE, 96, 1, *([0.0] * 12))]
+
+    def phone_frame(self, now: float, since_start: float) -> bytes:
+        from medbot.nav import phone
+
+        if self.phone_reset_at is not None and since_start >= self.phone_reset_at:
+            self.phone_reset_at = None
+            self._new_session()
+        lost = self.phone_loss is not None and since_start % self.phone_loss[0] >= self.phone_loss[0] - self.phone_loss[1]
+        if lost:
+            self.phone_frozen = self.phone_frozen or self.phone  # tracking limited: the pose stands still
+        elif self.phone_frozen is not None:
+            self.phone_frozen = None
+        front = ...  # the key is left out unless an obstacle is asked for
+        if self.phone_obstacle is not None:
+            after, distance, length = self.phone_obstacle
+            since_move = None if self.moved_at is None else now - self.moved_at
+            front = None
+            if since_move is not None and since_move >= after and (length <= 0 or since_move < after + length):
+                if self._obstacle_from is None:
+                    self._obstacle_from = self.walked
+                front = round(max(0.05, distance - (self.walked - self._obstacle_from)), 3)  # it gets closer as the robot walks on
+        cam = (self.phone_frozen or self.phone).then(self.mount)
+        half = (cam.yaw - math.pi / 2) / 2
+        yaw_q = (0.0, math.sin(half), 0.0, math.cos(half))
+        tilt_q = (math.sin(self.phone_tilt / 2), 0.0, 0.0, math.cos(self.phone_tilt / 2))  # camera looking up by phone_tilt
+        ax, ay, az, aw = yaw_q
+        bx, by, bz, bw = tilt_q
+        q = (aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
+        frame = phone.encode(self.seq, self.session, since_start, (cam.x, self.phone_height, -cam.y), q,
+                             "limited:insufficient_features" if lost else "normal", wall=time.time(), front=front)  # fmt: skip
+        self.seq += 1
+        return frame
+
+
+class Runner(threading.Thread):
+    """Runs a StandIn on real UDP sockets. A thread, so tests can hold one; main() just joins it."""
+
+    def __init__(
+        self, robot: StandIn, *, host="127.0.0.1", port=0, reports_to=None, report_hz=100.0, phone_to=None, phone_hz=30.0,
+        truth_log=None, reports_cut_after=None, phone_cut_after=None, quiet=True, tick_s=0.005,
+    ):  # fmt: skip
+        super().__init__(daemon=True)
+        self.robot = robot
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind((host, port))
+        self.port = self.sock.getsockname()[1]
+        self.out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)  # reports leave from another port, like the controller's
+        self.reports_to, self.report_hz, self.phone_to, self.phone_hz = reports_to, report_hz, phone_to, phone_hz
+        self.truth_log, self.quiet, self.tick_s = truth_log, quiet, tick_s
+        self.reports_cut_after, self.phone_cut_after = reports_cut_after, phone_cut_after  # seconds after the first movement
+        self.reports_on = self.phone_on = True
+        self.received: list[bytes] = []  # every command datagram, for tests
+        self._halt = threading.Event()
+
+    def stop(self) -> None:
+        self._halt.set()
+        self.join(2.0)
+        self.sock.close()
+        self.out.close()
+
+    def _send(self, data: bytes, to) -> None:
+        try:
+            self.out.sendto(data, to)
+        except OSError:
+            pass  # nobody listens: a real controller would not care either
+
+    def run(self) -> None:
+        r = self.robot
+        t0 = time.monotonic()
+        next_report = next_phone = next_truth = t0
+        n_report = 0
+        log = open(self.truth_log, "w") if self.truth_log else None
+        if log:
+            log.write("t,x,y,yaw,odom_x,odom_y,odom_yaw,auto,stand_sit,vx,vy,w\n")
+        try:
+            while not self._halt.is_set():
+                ready, _, _ = select.select([self.sock], [], [], self.tick_s)
+                now = time.monotonic()
+                while ready:
+                    try:
+                        data = self.sock.recv(64)
+                    except OSError:
+                        break
+                    self.received.append(data)
+                    r.command(data, now)
+                    if not self.quiet:
+                        print(f"{now - t0:8.3f}  {decode(data)}", flush=True)
+                    ready, _, _ = select.select([self.sock], [], [], 0)
+                r.advance(now)
+                after_move = None if r.moved_at is None else now - r.moved_at
+                if self.reports_cut_after is not None and after_move is not None and after_move >= self.reports_cut_after:
+                    self.reports_on = False
+                if self.phone_cut_after is not None and after_move is not None and after_move >= self.phone_cut_after:
+                    self.phone_on = False
+                if self.reports_to and now >= next_report:
+                    next_report = max(next_report + 1.0 / self.report_hz, now - 0.05)
+                    if self.reports_on:
+                        n_report += 1
+                        self._send(r.report(), self.reports_to)
+                        for extra in r.other_frames()[: 1 if n_report % 2 else 3]:
+                            self._send(extra, self.reports_to)
+                if self.phone_to and now >= next_phone:
+                    next_phone = max(next_phone + 1.0 / self.phone_hz, now - 0.05)
+                    if self.phone_on:
+                        self._send(r.phone_frame(now, now - t0), self.phone_to)
+                if log and now >= next_truth:
+                    next_truth = now + 0.05
+                    log.write(f"{now - t0:.3f},{r.true.x:.4f},{r.true.y:.4f},{r.true.yaw:.4f},{r.odom.x:.4f},{r.odom.y:.4f},{r.odom.yaw:.4f},"
+                              f"{int(r.auto)},{r.stand_sit},{r.vel[0]:.3f},{r.vel[1]:.3f},{r.vel[2]:.3f}\n")  # fmt: skip
+                    log.flush()
+        finally:
+            if log:
+                log.close()
+
+
 def main() -> None:
+    p = argparse.ArgumentParser(description="A stand-in for Cerber on this laptop.")
+    p.add_argument("--port", type=int, default=43893, help="UDP port for commands (default: 43893, the robot's)")
+    p.add_argument("--no-camera", action="store_true", help="no test picture")
+    p.add_argument("--quiet", action="store_true", help="do not print every command")
+    g = p.add_argument_group("a robot with a pose (off unless --reports-to or --phone-to is given)")
+    g.add_argument("--reports-to", type=_address, metavar="HOST:PORT", help="send the controller's state reports here")
+    g.add_argument("--report-hz", type=float, default=100.0, help="state reports a second (default 100: ASSUMED, the vendor's rate is not known)")
+    g.add_argument("--start", type=_pose, default=(0.0, 0.0, 0.0), metavar="X,Y,DEG", help="the true pose on the map at the start")
+    g.add_argument("--odom-start", type=_pose, default=(0.0, 0.0, 0.0), metavar="X,Y,DEG", help="what the odometry says at the start")
+    g.add_argument("--drift-scale", type=float, default=1.0, help="odometry distance per true metre (1.05: it counts 5 %% too much)")
+    g.add_argument("--drift-yaw", type=float, default=0.0, metavar="DEG_PER_M", help="odometry heading error per metre walked")
+    g.add_argument("--noise", type=float, default=0.0, metavar="M", help="jitter on each reported position, one sigma")
+    g.add_argument("--cmd-timeout", type=float, default=0.5, metavar="S", help="it stops this long after the last velocity (ASSUMED)")
+    g.add_argument("--response", type=float, default=0.15, metavar="S", help="how fast the body follows a new velocity")
+    g.add_argument("--reports-cut-after", type=float, metavar="S", help="the reports stop this long after the first movement")
+    g.add_argument("--phone-to", type=_address, metavar="HOST:PORT", help="send 'medbot phone pose v1' here")
+    g.add_argument("--phone-hz", type=float, default=30.0)
+    g.add_argument("--phone-scale", type=float, default=1.0, help="the phone's distance per true metre")
+    g.add_argument("--phone-drift-yaw", type=float, default=0.0, metavar="DEG_PER_M", help="the phone's heading error per metre")
+    g.add_argument("--phone-loss", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="EVERY,LENGTH", help="tracking is 'limited' for LENGTH s every EVERY s")
+    g.add_argument("--phone-reset-at", type=float, metavar="S", help="the phone starts a new session at this time")
+    g.add_argument("--phone-cut-after", type=float, metavar="S", help="the phone goes silent this long after the first movement")
+    g.add_argument("--phone-mount", type=_pose, default=(0.0, 0.0, 0.0), metavar="FWD,LEFT,DEG", help="the camera against the robot's centre")
+    g.add_argument("--phone-tilt", type=float, default=0.0, metavar="DEG", help="the camera looks up by this much")
+    g.add_argument("--phone-obstacle", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="AFTER,DISTANCE,LENGTH",
+                   help="the phone's 'front' key: something DISTANCE m ahead, AFTER s into the walk, for LENGTH s (0: it stays)")  # fmt: skip
+    g.add_argument("--truth-log", metavar="FILE", help="write the TRUE pose here, 20 times a second (it is never sent)")
+    g.add_argument("--seed", type=int, default=0)
+    a = p.parse_args()
+
+    if not a.no_camera:
+        threading.Thread(target=camera, daemon=True).start()
+    if a.reports_to or a.phone_to:
+        robot = StandIn(
+            start=a.start, odom_start=a.odom_start, drift_scale=a.drift_scale, drift_yaw=math.radians(a.drift_yaw), noise=a.noise,
+            cmd_timeout_s=a.cmd_timeout, response_s=a.response, seed=a.seed, phone_scale=a.phone_scale,
+            phone_drift_yaw=math.radians(a.phone_drift_yaw), phone_loss=a.phone_loss, phone_reset_at=a.phone_reset_at,
+            phone_mount=a.phone_mount, phone_tilt=math.radians(a.phone_tilt), phone_obstacle=a.phone_obstacle,
+        )  # fmt: skip
+        runner = Runner(robot, port=a.port, reports_to=a.reports_to, report_hz=a.report_hz, phone_to=a.phone_to, phone_hz=a.phone_hz,
+                        truth_log=a.truth_log, reports_cut_after=a.reports_cut_after, phone_cut_after=a.phone_cut_after, quiet=a.quiet)  # fmt: skip
+        print(f"fake Cerber with a pose: commands on udp 127.0.0.1:{runner.port}, reports to {a.reports_to}, phone poses to {a.phone_to}", flush=True)
+        try:
+            runner.run()
+        except KeyboardInterrupt:
+            pass
+        return
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("127.0.0.1", 43893))
-    threading.Thread(target=camera, daemon=True).start()
-    print("fake Cerber: commands on udp 127.0.0.1:43893, picture to rtsp://127.0.0.1:8554/fake", flush=True)
+    sock.bind(("127.0.0.1", a.port))
+    print(f"fake Cerber: commands on udp 127.0.0.1:{a.port}" + ("" if a.no_camera else ", picture to rtsp://127.0.0.1:8554/fake"), flush=True)
     t0 = time.monotonic()
     try:
         while True:
             data, _ = sock.recvfrom(64)
-            print(f"{time.monotonic() - t0:8.3f}  {decode(data)}", flush=True)
+            if not a.quiet:
+                print(f"{time.monotonic() - t0:8.3f}  {decode(data)}", flush=True)
     except KeyboardInterrupt:
         pass
 

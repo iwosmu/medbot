@@ -43,7 +43,21 @@ Cerber on 2026-11-26.
 - **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
   the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
   See [docs/mapping.md](docs/mapping.md). Seen in Chrome and WebKit with the first real
-  scan, 2026-11-28. The robot's position is not on the map yet.
+  scan, 2026-11-28.
+- **The phone on the map (`--phone-pose`).** `uv run medbot --map maps/room.yaml --phone-pose 47800`
+  listens for the pose that our iPhone app (`phone/`, issue #7) sends, and shows it on the
+  map with a heading, a trail and the tracking state. The operator sets where the phone is
+  once ("The phone is here"). See [docs/position.md](docs/position.md). Seen in Chrome and
+  WebKit against `scripts/fake-phone.py` only: no real phone has sent to it yet.
+- **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
+  floor map and a follower that drives through the same `Driver` as the page; any teleop
+  action ends its walk. `src/medbot/localize/` corrects the position with printed tags
+  seen by the camera. `uv run python -m medbot.nav.bench` walks the stand-in robot on a
+  map. Nothing on the page starts a walk. See [docs/autonomy.md](docs/autonomy.md) and
+  [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
+- **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
+  person in video and assesses their state with Gemini, or with a local model when there
+  is no internet. See [assess/README.md](assess/README.md).
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
@@ -57,8 +71,13 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 63 tests, no robot needed
+uv run pytest                 # 300 tests, about 2 minutes, no robot needed
 ```
+
+If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
+run `uv self update`. It was tried with uv 0.11.30. With that setting uv takes a package
+version only after it has been public for 7 days. `get-mediamtx.sh` checks the download
+against a pinned SHA-256 and refuses a file that does not match.
 
 ## Run with Cerber
 
@@ -151,6 +170,15 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
 | `src/medbot/static/map.js` | The floor map on the page. |
 | `docs/mapping.md` | How to scan, make the map and show it. |
+| `src/medbot/phonepose.py` | Listens for the phone's pose and puts it in the map's frame. |
+| `scripts/fake-phone.py` | A stand-in for the iPhone app: sends poses in the same format. |
+| `docs/position.md` | How to see the phone on the map. |
+| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run. |
+| `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
+| `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
+| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
+| `onboard/medbot_reports.py` | A relay for the robot's own reports. Not installed. |
+| `assess/` | Find a person in video and assess their state. |
 | `tests/room.py` | A generated room as a point cloud, for the map tests. |
 | `onboard/` | The watchdog for the robot's own computer. |
 | `docs/PLAN.md` | The master plan. |
