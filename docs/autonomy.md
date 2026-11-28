@@ -21,13 +21,13 @@ controller and none from a real phone has been seen yet. The page has no
 |---|---|
 | `src/medbot/nav/pose.py` | `PoseSource`, `PoseSample`, `Pose2D`, and `MapAnchor`: the one place a source pose becomes a map pose. |
 | `src/medbot/nav/reports.py` | Source 1. Decodes the controller's state reports. Listener for UDP 43897. |
-| `src/medbot/nav/phone.py` | Source 2. "medbot phone pose v1" from an iPhone. `PhoneMount`: the phone on the robot. |
+| `src/medbot/nav/phone.py` | Source 2. `PlacedPhone`: the phone's pose on the map, as medbot's one phone listener (`phonepose.py`) places it. `PhoneMount`: the phone on the robot. |
 | `src/medbot/nav/deadreckon.py` | Source 3. A guess from the velocities medbot sends. |
 | `src/medbot/nav/floor.py`, `planner.py` | The map as a grid. `Planner.plan(floor, start, goal)`; `GridPlanner` is A*. |
 | `src/medbot/nav/follower.py` | Walks a path through the `Driver`. |
 | `src/medbot/nav/bench.py`, `draw.py`, `track.py` | The bench run, its pictures, and the phone-track picture. |
 | `src/medbot/drive.py` | New: `engage`, `auto_command`, `release`. Teleop kills the token. |
-| `scripts/fake-robot.py` | New options: a pose, reports in the vendor's format, phone poses, drift. Off by default. |
+| `scripts/fake-robot.py` | New options: a pose, reports in the vendor's format, phone poses, drift. Off by default. `--phone-place TURN,X,Y`: relocalized poses in fake-phone.py's saved place. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. |
 | `onboard/medbot_reports.py` | A relay for the robot's computer: copies the reports to the laptop. Not installed. |
 
@@ -130,6 +130,23 @@ corridor, goal (4.6, -7.0) in the south corridor, plan 16.3 m:
 | `phone-obstacle`: something 1.6 m ahead stays | blocked | 2.9 m | | stood 0.49 m from it |
 | `phone-passer`: something ahead for 5 s | arrived | 16.1 m, 55 s | 0.11 m | slowed, waited, walked on |
 
+The phone rows above were measured before the walk used the placed pose
+(2026-11-28, own listener). After that change, on a map made from
+fake-phone.py's scan (`bench-place`, start (2.2, -0.5), goal (5.5, 1.0),
+plan 3.6 m; the first scan's map was not on the laptop):
+
+| Case | Outcome | Walked | True error at the end | Note |
+|---|---|---|---|---|
+| `clean` | arrived | 3.5 m, 12 s | 0.11 m | |
+| `phone`: placed by the operator at the start | arrived | 3.5 m, 12 s | 0.11 m | |
+| `phone-lost` | lost pose | 2.2 m | | "limited:insufficient_features" |
+| `phone-obstacle` | blocked | 2.9 m | | stood 0.48 m from it |
+| `phone-reset` | lost pose | 2.8 m | | "the phone is not placed on the map" |
+| `phone-place`: placed by itself, the session restarts at 6 s | arrived | 4.1 m, 14 s | 0.11 m | its own start and goal in the room; no click |
+
+`uv run python -m medbot.nav.bench --case phone-place` makes its own map.
+The other cases need `--map`.
+
 Stand/sit frames in all runs: 0. The drift numbers are made up: nobody has
 measured Cerber's odometry. The `drift` row shows what the system cannot
 see by itself, not what Cerber will do.
@@ -193,6 +210,14 @@ stand until step 5. Plan section 4 applies.
 
 ## The relay on the robot (needs the user's go-ahead and a person at the robot)
 
+**Read this first (2026-11-28).** The second computer, a Jetson, already
+publishes the same reports as ROS 2 topics: `/leg_odom2`
+(`nav_msgs/Odometry`, 79 Hz), `/imu/data` (158 Hz), `/joint_states`,
+`/us_publisher/ultrasound_distance`; Humble, domain 42, CycloneDDS. Reading
+them changes nothing on the robot. The relay below changes the vendor's
+configuration, so use it only if the topics are not enough. Not measured:
+the leg odometry while the robot walks.
+
 `onboard/medbot_reports.py` installs nothing by itself. The steps below
 change the vendor's configuration. Do not do them without the user's
 go-ahead. The file's place and the restart commands are from the vendor's
@@ -229,17 +254,31 @@ the datagrams now come from another source port.
 
 ## The phone as a pose source
 
-- Wire format: "medbot phone pose v1", JSON over UDP to port 47800, 30 a
-  second. Fields in `src/medbot/nav/phone.py`. The optional `front` key is
-  the distance ahead from the phone's LiDAR.
+- **One position.** The walk uses the phone's pose on the map as
+  `src/medbot/phonepose.py` places it: by itself from the saved place (a
+  map from a scan in our app), or by the operator ("The phone is here").
+  That is the position the page shows. `PlacedPhone` reads it from the
+  listener's `Tracker`. nav has no parser and no socket for the phone.
+  Its frame is the map, so the follower's anchor is the identity
+  (`PlacedPhone.anchor()`).
+- **The rules are the page's.** No position when the phone is not placed,
+  has not found the saved place, or is in another place than the map's:
+  the follower does not start, and says why. A pose older than 0.5 s
+  (`phonepose.STALE_S`) or with tracking not `normal` stops it. When the
+  operator places the phone again, the frame's name changes and the walk
+  stops.
+- Wire format: "medbot phone pose v1", JSON over UDP, 30 a second
+  (phone/README.md). The optional `front` key is the distance ahead from
+  the phone's LiDAR. The follower reads it from the same pose.
 - `PhoneMount` holds everything about the phone on the robot: the offset
   from the robot's centre, the direction it looks, and the projection to x,
   y, yaw on the floor (X = ARKit x, Y = -ARKit z; heading = where the camera
   looks, on the floor). A camera more than 60 degrees from level is not
   trusted for heading.
 - ARKit's origin and heading are those of the phone when the session
-  started. A new session is a new frame: the follower stops, and the
-  operator gives the start pose again.
+  started. With the operator's place, a new session drops the place
+  (phonepose), and the follower stops. In a saved place every session that
+  has found the place is in the same frame, and the walk goes on.
 - iOS gives the camera to one app at a time. While our pose app runs ARKit,
   no other app can stream the phone's camera. Pose and the video for issue
   #5 must come from the same app.

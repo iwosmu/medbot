@@ -104,6 +104,8 @@ def test_the_same_verdicts_as_the_apps_reference_parser():
     sys.modules[spec.name] = rx
     spec.loader.exec_module(rx)
 
+    reference_fields = {"Pose": set(rx.Pose.__dataclass_fields__), "Hello": set(rx.Hello.__dataclass_fields__)}
+
     def verdict(module, datagram):
         try:
             got = module.parse(datagram)
@@ -111,9 +113,10 @@ def test_the_same_verdicts_as_the_apps_reference_parser():
             return "foreign"
         except module.WireError:
             return "refused"
-        return type(got).__name__, tuple(sorted(vars(got).items()))
+        kind = type(got).__name__  # medbot keeps more ("place", "said_session"): compare what both have
+        return kind, tuple(sorted((k, v) for k, v in vars(got).items() if k in reference_fields[kind]))
 
-    corpus = [raw(m) for m in GOOD + FOREIGN + BROKEN] + NOT_MESSAGES
+    corpus = [raw(m) for m in GOOD + FOREIGN + BROKEN] + NOT_MESSAGES + [raw(pose(place=OTHER)), raw(pose(place="junk")), raw(pose(place=5))]
     for datagram in corpus:
         assert verdict(pp, datagram) == verdict(rx, datagram), datagram
     assert pp.TRACK_STATES == rx.TRACK_STATES and pp.DEFAULT_PORT == rx.DEFAULT_PORT
@@ -209,8 +212,8 @@ def fed(seqs, **changes):
 def test_losses_and_late_datagrams_come_from_seq():
     t = fed((0, 1, 2, 5, 6, 9))
     assert (t.poses, t.lost, t.late) == (6, 4, 0) and t.pose.seq == 9
-    t = fed((0, 1, 3, 2, 3, 4))
-    assert (t.poses, t.lost, t.late) == (4, 1, 2) and t.pose.seq == 4
+    t = fed((0, 1, 3, 2, 3, 4))  # 2 comes late and fills its gap; the second 3 is a copy
+    assert (t.poses, t.lost, t.late, t.repeat) == (4, 0, 1, 1) and t.pose.seq == 4
     assert fed((900, 901)).lost == 0  # a stream joined in the middle has lost nothing
 
 
@@ -291,6 +294,260 @@ def test_listen_binds_and_a_taken_port_is_an_error():
     everywhere = pp.listen("0")
     assert everywhere.getsockname()[0] == "0.0.0.0"  # no host: every interface, the phone is another machine
     everywhere.close()
+
+
+# --- a map made in our app's place frame -------------------------------------------------
+
+
+def place_meta(matrix=None, **changes) -> dict:
+    t = math.radians(30)
+    c, s = math.cos(t), math.sin(t)
+    # map = turn(30 deg) . (ARKit x, -ARKit z) + (2, -1): rows of [x, y, z, 1].
+    matrix = matrix or [[c, 0, s, 2.0], [s, 0, -c, -1.0], [0, 1, 0, 1.3], [0, 0, 0, 1]]
+    key = {"frame": "arkit_world", "saved_place": True, "session": SESSION, "place": None, "matrix": matrix} | changes
+    return {"image": "m.png", "resolution": 0.05, "origin": [0, 0, 0], "medbot_place": key}
+
+
+def test_the_place_frame_becomes_an_alignment():
+    pf = pp.place_frame(place_meta())
+    assert pf.problem is None and pf.saved_place is True and pf.session == SESSION.lower()
+    assert (pf.alignment.theta, pf.alignment.tx, pf.alignment.ty) == pytest.approx((math.radians(30), 2.0, -1.0))
+    # The phone at the place's origin, looking along -z, is at (2, -1) on the map, looking 30 + 90 degrees.
+    assert pf.alignment.apply(pp.floor_pose((0, 0, 0), (0, 0, 0, 1))) == pytest.approx((2.0, -1.0, math.radians(120)))
+    assert pp.place_frame({"image": "m.png"}) is None  # any other map: no key, nothing changes
+
+
+@pytest.mark.parametrize(
+    "meta, says",
+    [
+        (place_meta([[1, 0, 0, 0], [0, 0, 1, 0]]), "mirror"),  # map y = +z: a mirror of the floor frame (x, -z)
+        (place_meta([[0.01, 0, 0, 0], [0, 0, -0.01, 0]]), "scale"),  # centimetres
+        (place_meta([[1, 0, 0, 0], [0, 1, 0, 0]]), "up"),  # the map's up is ARKit z
+        (place_meta([[1, 0, 0]]), "matrix"),
+        (place_meta([[1, 0, 0, "x"], [0, 0, -1, 0]]), "not a number"),
+        (place_meta([[1, 0, 0, 10**400], [0, 0, -1, 0]]), "too large to be a float"),  # raised OverflowError before
+        (place_meta(frame="scaniverse"), "frame"),
+        ({"medbot_place": "yes"}, "mapping"),
+    ],
+)
+def test_a_place_frame_that_is_not_a_turn_and_a_shift_is_not_used(meta, says):
+    pf = pp.place_frame(meta)
+    assert pf.alignment is None and says in pf.problem
+
+
+def test_place_in_a_pose_is_optional_and_lenient():
+    assert pp.parse(raw(pose())).place is None
+    assert pp.parse(raw(pose(place=OTHER))).place == OTHER.lower()
+    for odd in ("not-a-uuid", 5, None, ""):  # never a reason to refuse: phone/receiver.py does not know the key
+        assert pp.parse(raw(pose(place=odd))).place is None
+    assert pp.parse(raw(pose())).said_session == SESSION  # as the phone spelled it
+
+
+def placed_tracker(**key) -> pp.Tracker:
+    t = pp.Tracker()
+    t.place = pp.place_frame(place_meta(**key))
+    return t
+
+
+def test_relocalized_on_a_place_map_is_placed_with_no_click():
+    t = placed_tracker()
+    t.feed(raw(pose(map="none", track="limited:relocalizing")), now=100.0)
+    s = t.snapshot(100.0)
+    assert s["aligned"] is False and s["pose"] is None and s["placed_by"] is None and s["not_placed_why"] == pp.WHY_NOT_FOUND
+    t.feed(raw(pose(seq=1, map="relocalized", p=[0, 0, 0])), now=100.1)
+    s = t.snapshot(100.1)
+    assert s["placed_by"] == "place" and s["alignment"]["source"] == "place" and s["map"] == "relocalized"
+    assert s["pose"] == pytest.approx({"x": 2.0, "y": -1.0, "heading": math.radians(120)})
+    assert s["place"]["usable"] is True and s["place"]["same_session"] is True
+    # The place is not stored as an alignment: a pose that says "none" again is not placed.
+    t.feed(raw(pose(seq=2, map="none", track="limited:relocalizing")), now=100.2)
+    assert t.snapshot(100.2)["pose"] is None and t.alignment is None
+
+
+def test_the_operator_wins_until_the_session_changes_or_it_is_cleared():
+    t = placed_tracker()
+    t.feed(raw(pose(map="relocalized", p=[0, 0, 0])), now=100.0)
+    t.set_alignment(10.0, 10.0, 0.0, None, now=100.0)
+    s = t.snapshot(100.0)
+    assert s["placed_by"] == "operator" and s["pose"] == pytest.approx({"x": 10.0, "y": 10.0, "heading": 0.0})
+    t.alignment = None  # what DELETE /api/pose/alignment does
+    assert t.snapshot(100.0)["placed_by"] == "place"
+    t.set_alignment(10.0, 10.0, 0.0, None, now=100.0)
+    t.feed(raw(pose(session=OTHER, map="relocalized", p=[0, 0, 0])), now=100.1)  # a new session: the place again
+    assert t.snapshot(100.1)["placed_by"] == "place"
+
+
+def test_no_auto_place_from_a_scan_outside_a_saved_place_or_from_another_place():
+    t = placed_tracker(saved_place=False)
+    t.feed(raw(pose(map="relocalized")), now=100.0)
+    assert t.snapshot(100.0)["not_placed_why"] == pp.WHY_NO_SAVED_PLACE and t.snapshot(100.0)["pose"] is None
+    t = placed_tracker(place=SESSION)  # the map names its place
+    t.feed(raw(pose(map="relocalized", place=OTHER)), now=100.0)
+    assert t.snapshot(100.0)["not_placed_why"] == pp.WHY_OTHER_PLACE and t.snapshot(100.0)["pose"] is None
+    t.feed(raw(pose(seq=1, map="relocalized", place=SESSION)), now=100.1)
+    assert t.snapshot(100.1)["placed_by"] == "place"
+    t.feed(raw(pose(seq=2, map="relocalized")), now=100.2)  # a pose with no place: it cannot be compared, so the map's is taken
+    assert t.snapshot(100.2)["placed_by"] == "place"
+    t = placed_tracker(matrix=[[1, 0, 0, 0], [0, 0, 1, 0]])
+    t.feed(raw(pose(map="relocalized")), now=100.0)
+    s = t.snapshot(100.0)
+    assert s["not_placed_why"] == pp.WHY_BAD_FRAME and "mirror" in s["place"]["problem"]
+    plain = pp.Tracker()
+    plain.feed(raw(pose(map="relocalized")), now=100.0)
+    assert plain.snapshot(100.0)["not_placed_why"] == pp.WHY_NO_MAP_PLACE and plain.snapshot(100.0)["place"] is None
+
+
+# --- the ack: medbot answers the phone ----------------------------------------------------
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def acking():
+    """A PhonePose on a real socket, with a clock the test moves, and three phones that can send to it."""
+    phone = pp.PhonePose(pp.listen("127.0.0.1:0"), clock=Clock(), wall=lambda: 1795875000.0)
+    phones = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(6)]
+    for s in phones:
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(0.3)
+    yield phone, phones
+    phone.close()
+    for s in phones:
+        s.close()
+
+
+def from_phone(phone, sender, message):
+    phone.received(raw(message) if isinstance(message, dict) else message, sender.getsockname())
+
+
+def acks_to(sender) -> list[dict]:
+    got = []
+    while True:
+        try:
+            got.append(json.loads(sender.recv(65535)))
+        except (TimeoutError, BlockingIOError):
+            return got
+
+
+def test_a_valid_pose_gets_an_ack_once_a_second(acking):
+    phone, (a, *_) = acking
+    from_phone(phone, a, pose(seq=4))
+    (ack,) = acks_to(a)
+    assert ack == {"v": 1, "t": "ack", "session": SESSION, "seq": 4, "heard": 1, "wall": 1795875000.0}  # the session as the phone spelled it
+    for seq in range(5, 20):  # within the same second: no second ack
+        phone.clock.now += 0.03
+        from_phone(phone, a, pose(seq=seq))
+    a.settimeout(0.1)
+    assert acks_to(a) == []
+    phone.clock.now = 1001.0
+    from_phone(phone, a, pose(seq=20))
+    (ack,) = acks_to(a)
+    assert ack["seq"] == 20 and ack["heard"] == 16 and phone.snapshot()["acks"]["sent"] == 2
+
+
+def test_rubbish_and_hellos_get_nothing(acking):
+    phone, (a, b, *_) = acking
+    for junk in (b"junk", b'{"v":1,"t":"pose"}', raw(pose(v=2)), raw(hello()), raw(pose(q=[0, 0, 0, 0]))):
+        from_phone(phone, a, junk)
+    phone.clock.now += 5
+    phone.send_acks(phone.clock())
+    a.settimeout(0.1)
+    assert acks_to(a) == [] and phone.peers == {}  # never an answer to an address that sent no valid pose: no reflector
+
+
+def test_acks_go_on_for_ten_minutes_after_the_poses_stop(acking):
+    phone, (a, *_) = acking
+    from_phone(phone, a, pose(seq=7))
+    assert len(acks_to(a)) == 1
+    phone.clock.now += 0.5
+    phone.send_acks(phone.clock())
+    a.settimeout(0.1)
+    assert acks_to(a) == []  # not yet: one a second
+    phone.clock.now += 0.6
+    phone.send_acks(phone.clock())
+    (ack,) = acks_to(a)
+    assert (ack["seq"], ack["heard"]) == (7, 0)  # nothing heard in the last second, and still told so
+    phone.clock.now = 1000.0 + pp.ACK_KEEP_S - 1
+    phone.send_acks(phone.clock())
+    assert len(acks_to(a)) == 1
+    phone.clock.now = 1000.0 + pp.ACK_KEEP_S + 1
+    phone.send_acks(phone.clock())
+    assert acks_to(a) == [] and phone.peers == {}
+
+
+def test_at_most_four_senders_and_a_new_session_restarts_seq(acking):
+    phone, phones = acking
+    for i, s in enumerate(phones[:5]):  # five phones, each its own session
+        phone.clock.now += 0.01
+        from_phone(phone, s, pose(seq=100 + i, session=f"00000000-0000-4000-8000-00000000000{i}"))
+    assert len(phone.peers) == pp.ACK_PEERS and phones[0].getsockname() not in phone.peers  # the one heard from longest ago left
+    phone.clock.now += 2
+    from_phone(phone, phones[4], pose(seq=0, session=OTHER))
+    ack = acks_to(phones[4])[-1]
+    assert (ack["session"], ack["seq"]) == (OTHER, 0)
+
+
+def test_one_session_on_two_paths_gets_acks_and_counts_on_each(acking):
+    """The phone sends every pose to two laptop addresses (Tailscale and the wifi): the same session and seq from two senders."""
+    phone, (wifi, tailscale, *_) = acking
+    start = phone.clock.now
+    for seq in range(31):  # one second of poses, each one over both paths
+        phone.clock.now = start + seq / 30
+        from_phone(phone, wifi, pose(seq=seq))
+        from_phone(phone, tailscale, pose(seq=seq))
+    t = phone.tracker
+    assert (t.poses, t.repeat, t.late, t.lost) == (31, 31, 0, 0)  # the copies are repeats: not late, not new
+    # One ack a second on each path, not one for every pose: no flip between the two.
+    wifi_acks, tailscale_acks = acks_to(wifi), acks_to(tailscale)
+    assert len(wifi_acks) == 2 and len(tailscale_acks) == 2  # the first pose, then one a second later
+    assert wifi_acks[-1]["heard"] == 30 and tailscale_acks[-1]["heard"] == 30  # each counts what came over it
+    s = phone.snapshot()
+    assert [p["from"] for p in s["paths"]] == sorted("%s:%d" % x.getsockname() for x in (wifi, tailscale)) and {p["rate"] for p in s["paths"]} == {30}
+    assert (s["repeat"], s["late"]) == (31, 0)
+    # The wifi path stops; Tailscale goes on.
+    for seq in range(31, 61):
+        phone.clock.now = start + seq / 30
+        from_phone(phone, tailscale, pose(seq=seq))
+    phone.send_acks(phone.clock())  # the tick, every 0.2 s
+    paths = phone.snapshot()["paths"]
+    assert [p["from"] for p in paths] == ["%s:%d" % tailscale.getsockname()] and paths[0]["rate"] == 30
+    assert acks_to(wifi)[-1]["heard"] == 0 and acks_to(tailscale)[-1]["heard"] == 30  # the wifi path still gets its ack, saying 0
+    assert len(phone.peers) == 2
+
+
+def test_a_real_late_pose_still_counts_as_late_on_two_paths(acking):
+    phone, (wifi, tailscale, *_) = acking
+    for seq in (0, 1, 3):
+        from_phone(phone, wifi, pose(seq=seq))
+    from_phone(phone, tailscale, pose(seq=2))  # 2 never came over the wifi; it comes late over the other path
+    from_phone(phone, tailscale, pose(seq=3))  # and 3 again
+    t = phone.tracker
+    assert (t.poses, t.late, t.repeat, t.lost) == (3, 1, 1, 0) and t.pose.seq == 3
+
+
+def test_a_late_pose_of_an_old_session_does_not_move_the_ack_back(acking):
+    phone, (a, *_) = acking
+    from_phone(phone, a, pose(seq=50))
+    from_phone(phone, a, pose(seq=0, session=OTHER))  # a new session
+    from_phone(phone, a, pose(seq=51))  # late, from the old one
+    phone.clock.now += 1.5
+    phone.send_acks(phone.clock())
+    ack = acks_to(a)[-1]
+    assert (ack["session"], ack["seq"]) == (OTHER, 0)
+
+
+def test_fake_phone_hears_the_acks_or_fails_without_them(tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:  # a port where nobody answers: an old medbot
+        silent.bind(("127.0.0.1", 0))
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "fake-phone.py"), "--to", "127.0.0.1:%d" % silent.getsockname()[1],
+                            "--path", "1,1 4,1", "--seconds", "10", "--need-ack", "1"], capture_output=True, text=True, timeout=30)  # fmt: skip
+    assert r.returncode == 3 and "--need-ack: no ack from medbot for 1 s" in r.stdout
 
 
 # --- scripts/fake-phone.py: the bench sender speaks the real format ---------------------

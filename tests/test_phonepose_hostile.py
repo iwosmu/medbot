@@ -30,6 +30,25 @@ def test_a_hostile_datagram_is_refused_not_raised(datagram):
     assert t.poses == 1
 
 
+BIG = 10**400  # under 4096 bytes and under Python's 4300-digit limit, but too large for a float
+
+
+@pytest.mark.parametrize("key,value", [("ts", BIG), ("wall", BIG), ("front", BIG), ("p", [BIG, 0, 0]), ("q", [BIG, 0, 0, 1])])
+def test_a_number_too_large_for_a_float_is_refused_not_raised(key, value):
+    d = json.loads(pose(1))
+    d[key] = value
+    t = pp.Tracker()
+    t.feed(json.dumps(d).encode(), 0.0, "10.0.0.66")  # OverflowError before the fix
+    assert t.invalid == 1 and t.pose is None
+
+
+def test_a_hello_with_a_huge_rate_is_refused_not_raised():
+    hello = {"v": 1, "t": "hello", "session": SESSION, "device": "d", "app": "a", "rate": BIG, "mount": "portrait"}
+    t = pp.Tracker()
+    t.feed(json.dumps(hello).encode(), 0.0, "10.0.0.66")
+    assert t.invalid == 1
+
+
 def test_a_huge_seq_cannot_freeze_the_marker():
     t = pp.Tracker()
     t.feed(pose(1), 0.0, "10.0.0.2")

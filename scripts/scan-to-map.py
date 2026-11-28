@@ -22,6 +22,7 @@ import argparse
 import json
 import struct
 import sys
+import uuid
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -71,6 +72,7 @@ PLY_TYPES = {
 class Cloud:
     points: np.ndarray  # (N, 3) float64, as in the file
     info: str  # one line about the file, for the report
+    comments: list[str] = field(default_factory=list)  # the header's comment lines, without "comment "
     colours: np.ndarray | None = None  # (N, 3) uint8 red, green, blue: only when asked for and in the file
 
 
@@ -89,12 +91,15 @@ def read_ply(path: Path, colours: bool = False) -> Cloud:
         if f.readline().strip() != b"ply":
             raise ScanError(f"{path}: not a PLY file")
         fmt = None
+        comments: list[str] = []
         elements: list[tuple[str, int, list[tuple[str, str | None]]]] = []  # name, count, [(property, type or None for a list)]
         while True:
             raw = f.readline()
             if not raw:
                 raise ScanError(f"{path}: the PLY header has no end_header")
             words = raw.decode("ascii", "replace").split()
+            if words and words[0] == "comment":
+                comments.append(raw.decode("utf-8", "replace").strip()[len("comment") :].strip())
             if not words or words[0] in ("comment", "obj_info"):
                 continue
             if words[0] == "end_header":
@@ -162,7 +167,7 @@ def read_ply(path: Path, colours: bool = False) -> Cloud:
         raise ScanError(f"{path}: the file ends after {pts.shape[0]:,} of {count:,} points")
     if rgb and count:
         shades = np.stack([_as_bytes(data[n], kinds[n]) for n in rgb], axis=1)
-    return Cloud(pts, info, shades)
+    return Cloud(pts, info, comments, shades)
 
 
 # One reader for each file type. To add PCD: write read_pcd(path, colours) -> Cloud and put it here.
@@ -178,10 +183,67 @@ def read_cloud(path: Path, colours: bool = False) -> Cloud:
     good = np.isfinite(cloud.points).all(axis=1)
     if not good.all():
         kept = None if cloud.colours is None else cloud.colours[good]
-        cloud = Cloud(cloud.points[good], cloud.info + f"; {int((~good).sum()):,} points with no position dropped", kept)
+        cloud = Cloud(cloud.points[good], cloud.info + f"; {int((~good).sum()):,} points with no position dropped", cloud.comments, kept)
     if len(cloud.points) < 1000:
         raise ScanError(f"{path.name}: {len(cloud.points)} points is too few for a map")
     return cloud
+
+
+# --- a scan from our own app (phone/) ---------------------------------------------------
+
+# The app's PLY header (phone/MedbotPhone/App/AppModel.swift, exportScan) has these comment lines:
+#   medbot phone scan, app <version>, <device>
+#   frame: ARKit world, right-handed, y up along gravity, metres
+#   session <uuid> | session none
+#   saved_place yes: ... | saved_place no: ...
+# and, if the app adds it, "place <uuid>": the saved place's own id. Lines are read by their first word,
+# so the prose after it may change.
+APP_MARK = "medbot phone scan"
+
+
+@dataclass
+class AppScan:
+    """What the header of a scan from our app says. Its points are in the app's ARKit world frame."""
+
+    source: str  # the first line, e.g. "medbot phone scan, app 0.1.0, iPhone17,2"
+    frame: str  # the "frame:" line, or ""
+    session: str | None  # the AR session that made the scan, lower case
+    saved_place: bool | None  # True: the frame of the saved place, the one poses with "map":"relocalized" use
+    place: str | None  # the saved place's id, when the header has one
+
+    @property
+    def y_up_metres(self) -> bool:
+        f = self.frame.lower()
+        return "y up" in f and "metres" in f
+
+
+def _uuid(text: str) -> str | None:
+    try:
+        return str(uuid.UUID(text.strip().rstrip(":,")))
+    except ValueError:
+        return None
+
+
+def app_scan(comments: list[str]) -> AppScan | None:
+    """The header of a scan from our app, or None for any other file (Scaniverse, 3d Scanner App, ...)."""
+    source = next((c for c in comments if c.startswith(APP_MARK)), None)
+    if source is None:
+        return None
+    frame, session, saved, place = "", None, None, None
+    for c in comments:
+        words = c.split()
+        if not words:
+            continue
+        head = words[0].rstrip(":").lower()
+        if head == "frame":
+            frame = c
+        elif head == "session" and len(words) > 1:
+            session = _uuid(words[1])
+        elif head == "saved_place" and len(words) > 1:
+            saved = {"yes": True, "no": False}.get(words[1].rstrip(":,").lower())
+        elif head == "place" and len(words) > 1:
+            place = _uuid(words[1])
+    return AppScan(source, frame, session, saved, place)
 
 
 # --- which way is up, the units, the floor -----------------------------------------------
@@ -315,6 +377,9 @@ class FloorMap:
     origin: tuple[float, float, float]  # x, y of the lower-left corner in the map frame, and yaw (always 0)
     matrix: np.ndarray  # 4x4: map [x, y, height above the floor, 1] = matrix @ scan [x, y, z, 1]
     report: list[str] = field(default_factory=list)
+    # How matrix was made, in words: the scan's up direction ("+y"), the scan axes that became map x and y
+    # before the turn ("+x", "-z"), the turn about up in radians, and metres for one file unit.
+    axes: dict = field(default_factory=dict)
 
     def cell(self, x: float, y: float) -> tuple[int, int]:
         """The (row, column) of the cell that holds map point (x, y)."""
@@ -472,7 +537,9 @@ def build_map(
     said("map", f"{grid.shape[1]} x {grid.shape[0]} cells of {resolution} m = {grid.shape[1] * resolution:.2f} x {grid.shape[0] * resolution:.2f} m")
     said("cells", f"{n_occ:,} occupied, {n_free:,} free ({n_free * resolution**2:.1f} m2), {grid.size - n_occ - n_free:,} unknown")
     said("origin", f"[{origin[0]:.3f}, {origin[1]:.3f}, 0]: the map's lower-left corner; map (0, 0) is the scan's own origin")
-    return FloorMap(grid, resolution, origin, matrix, report)
+    axis_name = lambda a, sg: ("+" if sg > 0 else "-") + "xyz"[a]  # noqa: E731
+    axes = {"up": up_name, "map_x": axis_name(ax, sx), "map_y": axis_name(ay, sy), "turn": turn, "scale": scale}
+    return FloorMap(grid, resolution, origin, matrix, report, axes)
 
 
 # --- the point cloud for the panel -------------------------------------------------------
@@ -636,7 +703,48 @@ def png_bytes(grid: np.ndarray) -> bytes:
     ])  # fmt: skip
 
 
-def yaml_text(fm: FloorMap, image: str, source: str = "") -> str:
+def axis_vector(name: str) -> np.ndarray:
+    """"+x", "-z", ... -> the unit vector along that scan axis."""
+    v = np.zeros(3)
+    v["xyz".index(name[1])] = 1.0 if name[0] == "+" else -1.0
+    return v
+
+
+def place_lines(fm: FloorMap, app: AppScan) -> list[str]:
+    """The medbot_place key: the map's frame is our app's place frame, and the transform to the map.
+
+    The words (up, map_x, map_y, turn_deg) are checked here against the matrix the points really went
+    through. A reader needs only the matrix.
+    """
+    a = fm.axes
+    c, s = np.cos(a["turn"]), np.sin(a["turn"])
+    rebuilt = np.array([[c, -s], [s, c]]) @ np.stack([axis_vector(a["map_x"]), axis_vector(a["map_y"])]) * a["scale"]
+    if not np.allclose(rebuilt, fm.matrix[:2, :3], atol=1e-9) or not np.allclose(fm.matrix[2, :3] @ axis_vector(a["up"]), a["scale"], atol=0.01):
+        raise ScanError("internal: the map's transform does not match its description")  # never expected; better no key than a wrong one
+    q = json.dumps
+    return [
+        "# medbot_place: this map comes from a scan made with our phone app (phone/). Its x and y come from",
+        "# the app's ARKit world frame by the matrix below. With saved_place true that is the saved place's",
+        "# frame, the one the app's poses use after \"Load saved place\" (\"map\":\"relocalized\"), so medbot puts",
+        "# the phone on the map with no click (docs/position.md). map_server and other readers ignore this key.",
+        "#   up: the scan axis that is up. map_x, map_y: the scan axes that became map x and y before the",
+        "#   turn of turn_deg about up (from +x toward +y). matrix: map [x, y, height, 1] = matrix @ [x, y, z, 1].",
+        "medbot_place:",
+        "  frame: arkit_world",
+        f"  app: {q(app.source)}",
+        f"  saved_place: {'null' if app.saved_place is None else str(app.saved_place).lower()}",
+        f"  session: {q(app.session) if app.session else 'null'}",
+        f"  place: {q(app.place) if app.place else 'null'}",
+        f"  up: {q(a['up'])}",
+        f"  map_x: {q(a['map_x'])}",
+        f"  map_y: {q(a['map_y'])}",
+        f"  turn_deg: {np.degrees(a['turn']):.6f}",
+        f"  metres_per_unit: {a['scale']:g}",
+        "  matrix:",
+    ] + ["    - [" + ", ".join(f"{v:.9f}" for v in row) + "]" for row in fm.matrix]
+
+
+def yaml_text(fm: FloorMap, image: str, source: str = "", app: AppScan | None = None) -> str:
     num = lambda v: f"{v:.6f}".rstrip("0").rstrip(".") or "0"  # noqa: E731
     lines = [
         "# A floor map for ROS map_server and for medbot (uv run medbot --map <this file>).",
@@ -656,15 +764,17 @@ def yaml_text(fm: FloorMap, image: str, source: str = "") -> str:
         f"occupied_thresh: {OCCUPIED_THRESH}",
         f"free_thresh: {FREE_THRESH}",
     ]
+    if app is not None:
+        lines += place_lines(fm, app)
     return "\n".join(lines) + "\n"
 
 
-def write_map(fm: FloorMap, out: Path, source: str = "") -> tuple[Path, Path]:
+def write_map(fm: FloorMap, out: Path, source: str = "", app: AppScan | None = None) -> tuple[Path, Path]:
     """Write <out>.png and <out>.yaml. Returns the two paths."""
     out.parent.mkdir(parents=True, exist_ok=True)
     png, yml = out.with_name(out.name + ".png"), out.with_name(out.name + ".yaml")
     png.write_bytes(png_bytes(fm.grid))
-    yml.write_text(yaml_text(fm, png.name, source))
+    yml.write_text(yaml_text(fm, png.name, source, app))
     return png, yml
 
 
@@ -704,6 +814,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cloud = read_cloud(a.scan, colours=a.cloud)
         print(f"{'file':<11}{a.scan.name}: {cloud.info}")
+        app = app_scan(cloud.comments)
+        if app is not None:
+            where = {True: "the saved place's frame", False: "the frame of one session only, not a saved place", None: "saved_place not said"}[app.saved_place]
+            print(f"{'from':<11}our phone app ({app.source}); session {app.session or 'none'}; {where}")
+            if app.y_up_metres:  # the header says what the file is: no guessing
+                header_up, header_units = a.up == "auto", a.units == "auto"
+                a.up = "+y" if header_up else a.up
+                a.units = "m" if header_units else a.units
         lo, hi = cloud.points.min(axis=0), cloud.points.max(axis=0)
         print(f"{'bounds':<11}" + ", ".join(f"{n} {l:.4g} to {h:.4g}" for n, l, h in zip("xyz", lo, hi)) + " (file units)")
         fm = build_map(
@@ -715,9 +833,25 @@ def main(argv: list[str] | None = None) -> int:
     except (ScanError, OSError) as e:
         print(f"scan-to-map: {e}", file=sys.stderr)
         return 1
+    if app is not None and app.y_up_metres:  # say where a value came from: the header, not the person
+        told = {"up axis": header_up, "units": header_units}
+        fm.report = [line.replace("(given with --up)", "(from the scan's header)") if told["up axis"] and line.startswith("up axis") else
+                     line.replace("(given with --units)", "(from the scan's header)") if told["units"] and line.startswith("units") else line
+                     for line in fm.report]  # fmt: skip
     print("\n".join(fm.report + (pc.report if pc else [])))
     out = a.out or Path("maps") / a.scan.stem
-    png, yml = write_map(fm, out, a.scan.name)
+    try:
+        png, yml = write_map(fm, out, a.scan.name, app)
+    except ScanError as e:
+        print(f"scan-to-map: {e}", file=sys.stderr)
+        return 1
+    if app is not None:
+        ax = fm.axes
+        print(f"{'place':<11}map x is scan {ax['map_x']}, map y is scan {ax['map_y']}, then turned {np.degrees(ax['turn']):+.2f} deg; written as medbot_place in the YAML")
+        if app.saved_place is not True:
+            print(f"{'note':<11}not scanned in a saved place: medbot cannot place the phone by itself on this map. Save the place in the app before the export.")
+        if ax["up"] != "+y" or ax["scale"] != 1.0:
+            print(f"{'note':<11}up {ax['up']} and units {a.units} are not the app's (+y, m): medbot will not place the phone by itself on this map.")
     print(f"{'wrote':<11}{png} and {yml}")
     if pc:
         meta, points = write_cloud(pc, out, a.scan.name)

@@ -1,15 +1,19 @@
 """The phone's position: listen for "medbot phone pose v1" and put the pose on the floor map.
 
 An iPhone with our app (phone/) sends its ARKit pose over UDP, 30 times a
-second. This module has four parts:
+second. This module has these parts:
 
   parse()        one datagram -> Pose or Hello. Strict. It accepts and refuses
                  the same datagrams as the app's reference parser, phone/receiver.py.
   floor_pose()   the 6-DoF pose -> x, y and heading on the floor, in the phone's frame.
   Alignment      a turn about up plus a shift: the phone's floor frame -> the map's frame.
+  PlaceFrame     a map made from a scan by our app carries the transform from the app's
+                 saved place to the map (scan-to-map.py writes it as medbot_place). Then a
+                 pose with "map":"relocalized" goes on the map with no click.
   PhonePose      the listener, the newest pose and its counts, and the routes.
 
-It only listens. Nothing is sent to the phone, and nothing here reaches the robot.
+It sends one thing back: an "ack" to the phone, once a second, so the app can show
+whether the laptop hears it (PhonePose.send_acks). Nothing here reaches the robot.
 
 Frames. ARKit's world: right-handed, y up, metres; the camera looks along its
 own -z. Seen from above, the floor frame is (x, -z): right-handed with up out
@@ -26,10 +30,14 @@ import socket
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
+import yaml
 from fastapi import FastAPI, HTTPException, Request
+
+from .files import MB, read_text
 
 DEFAULT_PORT = 47800
 EVERY_INTERFACE = "0.0.0.0"  # the phone is another device on the wifi (docs/security.md)  # nosec B104
@@ -39,6 +47,11 @@ TRACK_STATES = frozenset(
 )
 MAP_STATES = frozenset({"none", "relocalized"})
 MOUNTS = frozenset({"landscape_left", "landscape_right", "portrait"})
+ACK_EVERY_S = 1.0  # at most one ack a second to each sender
+# Acks go on this long after a sender's last valid pose. On some wifi the path from the phone to the
+# laptop works again only once the laptop speaks to the phone first (seen 2026-11-28 after a roam).
+ACK_KEEP_S = 600.0
+ACK_PEERS = 4  # at most this many senders get acks
 QUAT_NORM_TOLERANCE = 1e-3  # q comes from 32-bit floats: its length is 1 only to about 1e-6
 # A pose is about 300 bytes. Anything far larger is not ours, and is refused before it is parsed.
 MAX_DATAGRAM = 4096
@@ -70,6 +83,8 @@ class Pose:
     track: str
     map: str
     front: float | None = None  # metres to the nearest thing ahead; None = no reading or not sent
+    place: str | None = None  # the saved place's id, if the app sends one (not in the app yet); a bad value counts as none
+    said_session: str = field(default="", compare=False)  # "session" as the datagram spelled it
 
 
 @dataclass(frozen=True)
@@ -119,12 +134,29 @@ def _refuse_constant(name: str):
     raise WireError(f"{name} is not allowed")
 
 
+def _small_int(text: str) -> int:
+    # A float cannot hold an integer of hundreds of digits: float() would raise OverflowError later.
+    if len(text) > 20:
+        raise WireError(f"an integer of {len(text)} digits")
+    return int(text)
+
+
+def _finite_number(v) -> bool:
+    """A JSON number that a float can hold, and finite."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
 def parse(datagram: bytes) -> Pose | Hello:
     """One datagram -> Pose or Hello. Raises Foreign (drop quietly) or WireError."""
     if len(datagram) > MAX_DATAGRAM:
         raise WireError(f"{len(datagram)} bytes, more than {MAX_DATAGRAM}")
     try:
-        obj = json.loads(datagram.decode("utf-8"), parse_constant=_refuse_constant)
+        obj = json.loads(datagram.decode("utf-8"), parse_constant=_refuse_constant, parse_int=_small_int)
     except (UnicodeDecodeError, ValueError, RecursionError) as error:  # also deep nesting and numbers of thousands of digits
         raise WireError(f"not UTF-8 JSON: {str(error)[:120]}") from None
     if not isinstance(obj, dict):
@@ -156,7 +188,15 @@ def parse(datagram: bytes) -> Pose | Hello:
             front = _number(obj, "front")
             if front < 0:
                 raise WireError('"front" must not be negative')
-        return Pose(seq, _session(obj), _number(obj, "ts"), _number(obj, "wall"), _vector(obj, "p", 3), q, track, map_state, front)
+        place = None
+        if isinstance(obj.get("place"), str):  # optional and lenient: receiver.py does not know the key, so it never refuses a datagram
+            try:
+                place = str(uuid.UUID(obj["place"]))
+            except ValueError:
+                pass
+        return Pose(
+            seq, _session(obj), _number(obj, "ts"), _number(obj, "wall"), _vector(obj, "p", 3), q, track, map_state, front, place, obj["session"]
+        )
     if kind == "hello":
         rate = _number(obj, "rate")
         if rate <= 0:
@@ -214,6 +254,98 @@ class Alignment:
         return c * floor[0] - s * floor[1] + self.tx, s * floor[0] + c * floor[1] + self.ty, wrap(floor[2] + self.theta)
 
 
+# --- a map made in our app's place frame ---------------------------------------------
+
+PLACE_KEY = "medbot_place"
+
+
+@dataclass(frozen=True)
+class PlaceFrame:
+    """The medbot_place key of a map: the map was made from a scan by our app.
+
+    alignment is the transform from the phone's floor frame (ARKit x, -z) to the map, taken from
+    the matrix. None, with 'problem' saying why, when the matrix is not a turn and a shift of that
+    floor frame (another up axis, other units, a mirror): then medbot does not place by itself.
+    """
+
+    saved_place: bool | None
+    session: str | None
+    place: str | None
+    alignment: Alignment | None
+    problem: str | None = None
+
+
+def place_frame(meta: dict) -> PlaceFrame | None:
+    """The medbot_place key of a map's YAML, already read. None when the map has none (any other scan)."""
+    raw = meta.get(PLACE_KEY) if isinstance(meta, dict) else None
+    if raw is None:
+        return None
+
+    def uid(v) -> str | None:
+        try:
+            return str(uuid.UUID(v)) if isinstance(v, str) else None
+        except ValueError:
+            return None
+
+    if not isinstance(raw, dict):
+        return PlaceFrame(None, None, None, None, f"{PLACE_KEY} is not a mapping")
+    saved = raw.get("saved_place") if isinstance(raw.get("saved_place"), bool) else None
+    session, place = uid(raw.get("session")), uid(raw.get("place"))
+
+    def bad(why: str) -> PlaceFrame:
+        return PlaceFrame(saved, session, place, None, why)
+
+    if raw.get("frame") != "arkit_world":
+        return bad(f"the frame is {raw.get('frame')!r}, not arkit_world")
+    m = raw.get("matrix")
+    if not (isinstance(m, list) and len(m) >= 2 and all(isinstance(r, list) and len(r) == 4 for r in m[:2])):
+        return bad("no 4 x 4 matrix")
+    rows = []
+    for r in m[:2]:
+        row = []
+        for v in r:
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                return bad("the matrix has a value that is not a number")
+            try:
+                v = float(v)  # an integer of hundreds of digits does not fit in a float
+            except OverflowError:
+                return bad("the matrix has a number too large to be a float")
+            if not math.isfinite(v):
+                return bad("the matrix has a value that is not a number")
+            row.append(v)
+        rows.append(row)
+    # map x, y = rows @ [ARKit x, y, z, 1]. ARKit's y (up) must not move the point on the map, and the
+    # floor point is (x, -z): so map = B @ (x, -z) + t, and B must be a turn (no scale, no mirror).
+    (a, b, c, tx), (d, e, f, ty) = rows
+    if abs(b) > 1e-3 or abs(e) > 1e-3:
+        return bad("the map's up is not the phone's up (ARKit +y); make the map again without --up")
+    b00, b01, b10, b11 = a, -c, d, -f
+    det, size = b00 * b11 - b01 * b10, math.hypot(b00, b10)
+    if det < 0:
+        return bad("the map is a mirror of the phone's frame")
+    if abs(size - 1) > 1e-3 or abs(b00 - b11) > 1e-3 or abs(b01 + b10) > 1e-3:
+        return bad(f"the map's scale is {size:.4g} m for the phone's metre; make the map again without --units")
+    return PlaceFrame(saved, session, place, Alignment(math.atan2(b10, b00), float(tx), float(ty)))
+
+
+def read_place_frame(path: Path | None) -> PlaceFrame | None:
+    """place_frame() of a map file. None without a map or without the key. The map loader has checked the file."""
+    if path is None:
+        return None
+    try:
+        return place_frame(yaml.safe_load(read_text(path, (".yaml", ".yml"), MB)))  # the same checked read as the map loader
+    except (OSError, ValueError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+
+
+# Why the phone is not placed by itself: a word for the page, which has the sentences.
+WHY_NO_MAP_PLACE = "map_has_no_place"  # the map is not from our app: the operator places it
+WHY_BAD_FRAME = "place_frame_unusable"  # the map's medbot_place cannot be used: see 'problem'
+WHY_NO_SAVED_PLACE = "scan_not_in_saved_place"  # the scan was exported without a saved place
+WHY_NOT_FOUND = "place_not_found"  # the phone's pose says "map":"none": it has not found the saved place yet
+WHY_OTHER_PLACE = "other_place"  # the pose names another place than the map
+
+
 # --- the newest pose and its counts ------------------------------------------------
 
 
@@ -231,45 +363,82 @@ class Tracker:
         self.at: float | None = None  # when the newest pose arrived, on the laptop's monotonic clock
         self.arrivals: deque[float] = deque()
         self.next_seq: int | None = None
-        self.sessions = self.poses = self.lost = self.late = self.invalid = self.foreign = 0
+        self.sessions = self.poses = self.lost = self.late = self.repeat = self.invalid = self.foreign = 0
+        # The seqs taken lately in this session: a second copy (the phone sends on two paths) is a repeat, not late.
+        self.taken: set[int] = set()
+        self.taken_order: deque[int] = deque()
         self.last_error = ""
         self.hello: Hello | None = None
         self.sender: str | None = None
-        self.alignment: Alignment | None = None
+        self.alignment: Alignment | None = None  # the operator's ("The phone is here"); it wins over the place's
+        self.place: PlaceFrame | None = None  # from the map, when it was made in our app's place frame
 
-    def feed(self, datagram: bytes, now: float, sender: str | None = None) -> None:
+    def placed(self) -> tuple[Alignment | None, str | None, str | None]:
+        """The alignment in use, who set it ("operator" or "place"), and why there is none (a WHY_ word)."""
+        if self.alignment is not None:
+            return self.alignment, "operator", None
+        pf, pose = self.place, self.pose
+        if pf is None:
+            return None, None, WHY_NO_MAP_PLACE
+        if pf.alignment is None:
+            return None, None, WHY_BAD_FRAME
+        if pf.saved_place is not True:
+            return None, None, WHY_NO_SAVED_PLACE
+        if pose is None or pose.map != "relocalized":
+            return None, None, WHY_NOT_FOUND
+        if pf.place and pose.place and pf.place != pose.place:
+            return None, None, WHY_OTHER_PLACE
+        return pf.alignment, "place", None
+
+    def feed(self, datagram: bytes, now: float, sender: str | None = None) -> Pose | None:
+        """Take one datagram. Returns the pose when it passed the decoder (even a late one), else None."""
         try:
             message = parse(datagram)
         except Foreign:
             self.foreign += 1
-            return
+            return None
         except WireError as error:
             self.invalid += 1
             self.last_error = str(error)
-            return
+            return None
         if isinstance(message, Hello):
             self.hello = message  # a greeting never starts a session: only a pose does
-            return
+            return None
         if message.session != self.session:
             if message.session in self.gone:
                 self.late += 1
-                return
+                return message
             if self.session is not None:
                 self.gone.append(self.session)
             # A new session is a new origin: the old alignment is wrong for it, and seq starts again.
             self.session, self.next_seq, self.alignment = message.session, None, None
-            self.lost = self.late = self.poses = 0
+            self.lost = self.late = self.repeat = self.poses = 0
+            self.taken.clear()
+            self.taken_order.clear()
             self.sessions += 1
+        if message.seq in self.taken:
+            self.repeat += 1  # a copy of a pose already taken, e.g. the same datagram over a second path
+            return message
         if self.next_seq is not None and message.seq < self.next_seq:
-            self.late += 1  # out of order or a repeat: never newer than what we have
-            return
+            self.late += 1  # really out of order: older than the newest, never shown
+            self.lost = max(0, self.lost - 1)  # the gap it left is filled after all
+            self._take(message.seq)
+            return message
         if self.next_seq is not None:
             self.lost += message.seq - self.next_seq
         self.next_seq = message.seq + 1
+        self._take(message.seq)
         self.poses += 1
         self.pose, self.at, self.sender = message, now, sender
         self.arrivals.append(now)
         self.rate(now)  # keeps the list to one second, also when no page asks
+        return message
+
+    def _take(self, seq: int) -> None:
+        self.taken.add(seq)
+        self.taken_order.append(seq)
+        while len(self.taken_order) > 1024:  # 34 s at 30 a second: a repeat comes within milliseconds
+            self.taken.discard(self.taken_order.popleft())
 
     def rate(self, now: float) -> float:
         """Poses in the last second."""
@@ -291,7 +460,9 @@ class Tracker:
         return self.alignment
 
     def snapshot(self, now: float) -> dict:
-        pose, a = self.pose, self.alignment
+        pose = self.pose
+        a, source, why = self.placed()
+        pf = self.place
         age = None if self.at is None else max(0.0, now - self.at)
         floor = floor_pose(pose.p, pose.q) if pose else None
         on_map = a.apply(floor) if a and floor else None
@@ -314,16 +485,28 @@ class Tracker:
             "seq": pose.seq if pose else None,
             "rate": self.rate(now),
             "lost": self.lost,
-            "late": self.late,
+            "late": self.late,  # older than the newest pose: out of order
+            "repeat": self.repeat,  # a second copy of a pose already taken (two paths from the phone)
             "refused": self.invalid,
             "refused_why": self.last_error,
             "device": self.hello.device if self.hello else None,
             "sender": self.sender,
             "floor": dict(zip(names, floor)) if floor else None,  # in the phone's own frame
             "height": pose.p[1] if pose else None,
+            "map": pose.map if pose else None,  # "relocalized": the pose is in the app's saved place
             "aligned": a is not None,
-            "alignment": {"theta": a.theta, "x": a.tx, "y": a.ty} if a else None,
-            "pose": dict(zip(names, on_map)) if on_map else None,  # on the map; None until "The phone is here"
+            "alignment": {"theta": a.theta, "x": a.tx, "y": a.ty, "source": source} if a else None,
+            "placed_by": source,  # "place": by itself, from the saved place. "operator": "The phone is here". None: not placed
+            "not_placed_why": why,  # a WHY_ word when not placed (or placed by the operator, why the place could not)
+            "place": None if pf is None else {  # the map's medbot_place, when it has one
+                "usable": pf.alignment is not None and pf.saved_place is True,
+                "problem": pf.problem,
+                "saved_place": pf.saved_place,
+                "place": pf.place,
+                "pose_place": pose.place if pose else None,
+                "same_session": (pose is not None and pf.session == self.session) if pf.session else None,  # the scan's own session: the same frame for sure
+            },
+            "pose": dict(zip(names, on_map)) if on_map else None,  # on the map; None until placed
         }
 
 
@@ -353,37 +536,133 @@ def listen(spec: str) -> socket.socket:
     return sock
 
 
-class PhonePose:
-    """The UDP listener around a Tracker. start() and close() belong to the app's lifespan."""
+@dataclass
+class Peer:
+    """A sender whose pose datagrams passed the decoder: it gets acks."""
 
-    def __init__(self, sock: socket.socket, clock: Callable[[], float] = time.monotonic) -> None:
-        self.sock, self.clock = sock, clock
+    session: str  # the session of its newest pose, as the phone spelled it
+    seq: int  # the newest seq heard in that session
+    last_pose: float  # when its newest valid pose came, on the laptop's monotonic clock
+    last_ack: float = -math.inf
+    heard: deque = field(default_factory=deque)  # arrival times in the last second
+
+
+class PhonePose:
+    """The UDP listener around a Tracker, and the acks. start() and close() belong to the app's lifespan.
+
+    The ack, laptop to phone, additive to "medbot phone pose v1":
+        {"v":1,"t":"ack","session":"<as the phone sent it>","seq":<newest seq>,"heard":<poses in the last second>,"wall":<laptop unix s>}
+    It goes from the listener's own socket to the address and port the poses came from. Only a
+    sender of a valid pose gets one: an address that sent only rubbish gets nothing, so this
+    is no reflector. At most one a second to each sender, at most ACK_PEERS senders, and for
+    ACK_KEEP_S after a sender's last valid pose, with "heard" 0 once its poses stop.
+    """
+
+    def __init__(self, sock: socket.socket, clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time) -> None:
+        self.sock, self.clock, self.wall = sock, clock, wall
         self.address = "%s:%d" % sock.getsockname()[:2]
         self.tracker = Tracker()
+        self.peers: dict[tuple[str, int], Peer] = {}
+        self.acks_sent = self.ack_errors = 0
         self._transport: asyncio.DatagramTransport | None = None
+        self._ticker: asyncio.Task | None = None
 
     async def start(self) -> None:
         outer = self
 
         class Listener(asyncio.DatagramProtocol):
             def datagram_received(self, data: bytes, addr) -> None:
-                outer.tracker.feed(data, outer.clock(), addr[0])
+                outer.received(data, addr)
+
+            def error_received(self, exc: Exception) -> None:
+                outer.ack_errors += 1  # an ack the network refused (e.g. the phone's port is closed)
 
         self._transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(Listener, sock=self.sock)
+        self._ticker = asyncio.create_task(self._tick())
+
+    async def _tick(self) -> None:
+        """Acks also when no pose comes: a path that drops the phone's datagrams may heal when the laptop speaks."""
+        while True:
+            await asyncio.sleep(0.2)
+            self.send_acks(self.clock())
+
+    def received(self, data: bytes, addr: tuple[str, int]) -> None:
+        now = self.clock()
+        pose = self.tracker.feed(data, now, addr[0])
+        if pose is None:
+            return  # rubbish, a hello or a foreign message: never a reason to send
+        peer = self.peers.get(addr)
+        if peer is None:
+            # One peer for each sender address. The phone may send one session on two paths at once
+            # (Tailscale and the wifi): both get their own acks, each with its own count.
+            if len(self.peers) >= ACK_PEERS:
+                del self.peers[min(self.peers, key=lambda a: self.peers[a].last_pose)]  # the one heard from longest ago
+            peer = self.peers[addr] = Peer(pose.said_session, pose.seq, now)
+        if pose.said_session != peer.session:
+            if pose.session != self.tracker.session:
+                return  # a late pose of a session already replaced: it does not move the ack back
+            peer.session, peer.seq = pose.said_session, pose.seq
+        peer.seq, peer.last_pose = max(peer.seq, pose.seq), now
+        peer.heard.append(now)
+        self.send_acks(now, only=addr)  # the others get theirs from the tick: a pose on one path is no news for the other
+
+    def send_acks(self, now: float, only: tuple[str, int] | None = None) -> None:
+        """One ack to each sender that is due: heard from in the last ACK_KEEP_S, no ack for ACK_EVERY_S."""
+        for addr, peer in list(self.peers.items()):
+            if only is not None and addr != only:
+                continue
+            if now - peer.last_pose > ACK_KEEP_S:
+                del self.peers[addr]
+                continue
+            if now - peer.last_ack < ACK_EVERY_S:
+                continue
+            while peer.heard and peer.heard[0] <= now - 1.0:
+                peer.heard.popleft()
+            ack = {"v": VERSION, "t": "ack", "session": peer.session, "seq": peer.seq, "heard": len(peer.heard), "wall": round(self.wall(), 3)}
+            data = json.dumps(ack, separators=(",", ":")).encode()
+            peer.last_ack = now
+            try:
+                if self._transport is not None:
+                    self._transport.sendto(data, addr)
+                else:
+                    self.sock.sendto(data, addr)
+                self.acks_sent += 1
+            except OSError:
+                self.ack_errors += 1
 
     def close(self) -> None:
+        if self._ticker:
+            self._ticker.cancel()
+            self._ticker = None
         if self._transport:
             self._transport.close()
             self._transport = None
         else:
             self.sock.close()
 
+    def paths(self, now: float) -> list[dict]:
+        """The senders heard in the last second, each with its poses a second (copies included)."""
+        out = []
+        for addr, peer in self.peers.items():
+            while peer.heard and peer.heard[0] <= now - 1.0:
+                peer.heard.popleft()
+            if peer.heard:
+                out.append({"from": "%s:%d" % addr, "rate": len(peer.heard), "session": peer.session, "seq": peer.seq})
+        return sorted(out, key=lambda p: p["from"])
+
     def snapshot(self) -> dict:
-        return {"listening": self.address} | self.tracker.snapshot(self.clock())
+        now = self.clock()
+        acks = {"to": sorted("%s:%d" % a for a in self.peers), "sent": self.acks_sent, "errors": self.ack_errors}
+        return {"listening": self.address, "acks": acks, "paths": self.paths(now)} | self.tracker.snapshot(now)
 
 
-def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None) -> None:
-    """/api/pose and the alignment, behind the same guard as medbot's other routes."""
+def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None, map_file: Path | None = None) -> None:
+    """/api/pose and the alignment, behind the same guard as medbot's other routes.
+
+    map_file: the map medbot shows. When it was made in our app's place frame, the phone is
+    placed on it by itself (PlaceFrame)."""
+    if phone is not None and map_file is not None:
+        phone.tracker.place = read_place_frame(map_file)
 
     def the_phone(request: Request) -> PhonePose:
         guard(request)
@@ -405,7 +684,7 @@ def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None) -> None:
             body = await request.json()
             x, y, heading = (body[k] for k in ("x", "y", "heading"))
             session = body.get("session")
-            ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (x, y, heading))
+            ok = all(_finite_number(v) for v in (x, y, heading))
             if not ok or not (session is None or isinstance(session, str)):
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -418,6 +697,7 @@ def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None) -> None:
 
     @app.delete("/api/pose/alignment")
     async def clear_alignment(request: Request) -> dict:
+        """Forget the operator's alignment. On a map from our app the saved place takes over again, if it can."""
         p = the_phone(request)
         p.tracker.alignment = None
         return {"phone": p.snapshot()}
