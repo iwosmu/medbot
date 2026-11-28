@@ -256,6 +256,46 @@ The app needs `NSBonjourServices` with `_medbot-pose._udp` and
 `NSLocalNetworkUsageDescription` in its Info.plist (Apple's TN3179); both
 are set (`Config/Info.plist`, `project.yml`).
 
+### Over Tailscale
+
+Use Tailscale when the phone and the laptop cannot reach each other on the
+wifi, for example on a building wifi that drops traffic between clients.
+Both must be signed in to the same tailnet in the Tailscale app. Type the
+laptop's Tailscale address (`100.x.y.z`, or its `.ts.net` name) as the
+laptop address. Run MediaMTX for the camera picture as usual.
+
+- The app pins its sockets to the wifi for an ordinary address, so it never
+  sends over the mobile network by mistake. For a Tailscale address
+  (100.64.0.0/10, fd7a:115c:a1e0::/48, a name that ends in `.ts.net`) it pins
+  nothing: the packets must go into Tailscale's tunnel (a `utun` interface),
+  and Tailscale picks the path. `Wire.isTailnet` holds the rule.
+- Tailscale needs internet on both ends, to sign in and, without a direct
+  path, to reach its relay. The robot's own wifi has no internet, so Tailscale
+  does not work there unless the phone stays on mobile data and the laptop has
+  a second link to the internet.
+- On the building's wifi Tailscale found no direct path. All traffic went
+  through Tailscale's relay (DERP) in Frankfurt.
+
+Seen on 2026-11-28, iPhone 16 Pro Max to the laptop over the Frankfurt relay,
+medbot's own reader (`/api/pose`) sampled 4 times a second, while a person
+walked a loop of about 147 m through the building (out to 42 m from the start)
+and back:
+
+| What | Seen |
+| --- | --- |
+| Poses received | 29.97 per second over 3 min 36 s; 1 session, 1 sender |
+| Lost (from `seq`) | 4 of 6 466, all in one moment |
+| Late (out of order) | 0 |
+| Tracking | `normal` the whole time |
+| Longest silence seen | 0.49 s (the reader calls the stream stale after 0.5 s); 99 % of samples under 0.38 s |
+| `tailscale ping`, round trip | 28 ms at best, 78 ms median, 293 ms at the 95th percentile, 632 ms worst |
+| Camera picture | H.264 960 x 720 at 15 pictures per second, about 2.1 Mbit/s, arrived in MediaMTX |
+| Back at the start point | 0.36 m from where the walk began |
+
+Not measured over the relay: `wall` against the laptop's clock (medbot's
+reader does not show it, and `receiver.py` could not listen on the same
+port). The round trip above is an upper bound for the network part.
+
 ### What the app does when something goes wrong
 
 - **Tracking limited or lost:** the pose still goes out, with `track` saying so.
