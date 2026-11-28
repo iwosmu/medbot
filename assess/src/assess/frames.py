@@ -10,11 +10,25 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit, urlunsplit
 
 import av
 from PIL import Image
 
 LIVE_SCHEMES = ("rtsp://", "rtsps://", "rtmp://", "srt://", "http://", "https://")
+
+
+def public_source(source: str) -> str:
+    """The source as it may be written down: a URL loses its user name and password."""
+    if "://" not in source:
+        return source
+    parts = urlsplit(source)
+    if parts.username is None and parts.password is None:
+        return source
+    host = parts.hostname or ""
+    if parts.port:
+        host += f":{parts.port}"
+    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
 
 
 def is_live(source: str) -> bool:
@@ -62,11 +76,15 @@ def read_frames(
     """
     stats = stats if stats is not None else ReadStats()
     options = {"rtsp_transport": "tcp"} if source.lower().startswith(("rtsp://", "rtsps://")) else {}
-    container = av.open(source, options=options, timeout=(open_timeout_s, read_timeout_s))
+    # FFmpeg's errors name the URL as given, password and all: they are said again without it.
+    try:
+        container = av.open(source, options=options, timeout=(open_timeout_s, read_timeout_s))
+    except av.error.FFmpegError as e:
+        raise OSError(f"cannot open {public_source(source)}: {e.strerror or type(e).__name__}") from None
     try:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
-            raise ValueError(f"no video in {source}")
+            raise ValueError(f"no video in {public_source(source)}")
         stream.thread_type = "AUTO"
         stats.codec = stream.codec_context.name
         stats.width, stats.height = stream.codec_context.width, stream.codec_context.height
@@ -110,5 +128,7 @@ def read_frames(
             if max_frames is not None and stats.sampled >= max_frames:
                 stats.ended = "max frames"
                 break
+    except av.error.FFmpegError as e:
+        raise OSError(f"cannot read {public_source(source)}: {e.strerror or type(e).__name__}") from None
     finally:
         container.close()

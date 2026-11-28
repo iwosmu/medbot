@@ -16,7 +16,6 @@ import statistics
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 from PIL import Image, ImageDraw
 
@@ -24,7 +23,7 @@ from .assess import Evidence, assess
 from .evidence import Detected, main_person, select, sharpness
 from .files import MB, checked, read_text
 from .find import Box, PersonDetector
-from .frames import ReadStats, is_live, read_frames
+from .frames import ReadStats, is_live, public_source, read_frames
 from .providers.base import Provider, ProviderError
 from .schema import DISCLAIMER, SCHEMA_VERSION, Assessment, BoxModel, ImageRef, Transcript
 
@@ -35,19 +34,6 @@ KEEP = ("detections", "all", "evidence")
 PICTURES = (".jpg", ".jpeg", ".png")
 PICTURE_MAX_BYTES = 64 * MB
 REPORT_MAX_BYTES = 16 * MB
-
-
-def public_source(source: str) -> str:
-    """The source as it may be written down: a URL loses its user name and password."""
-    if "://" not in source:
-        return source
-    parts = urlsplit(source)
-    if parts.username is None and parts.password is None:
-        return source
-    host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
-    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
 
 
 def _draw(image: Image.Image, boxes, main) -> Image.Image:
