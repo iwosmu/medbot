@@ -69,15 +69,48 @@ laptop.
   bigger and shows its distance along the floor seen ("7 m"). An arrow at the
   phone's dot points along the way there, 1.5 m on, so it leads round
   corners. Walk there and look: the cells fill and the mark goes by itself.
+- **Small gap** (faint amber, no dot): an open edge shorter than 0.8 m and
+  at least 2 cells (0.4 m) long, such as a narrow door or a gap between
+  posts. The guide does not lead to it, but the floor is not called closed
+  while one is left. A single cell alone is not counted.
 - **Wall end**: a wall line that stops with not-seen cells beyond it. It
   joins the open edge beside it.
-- **One line of words**: "Scan more: 6 open edges. Nearest: 7 m, to your
-  left." / "Walls here are only seen low: tilt up." / "No open edge left:
-  this floor is closed. Press Stop scan."
-- **I cannot go there** (a locked door, a glass wall): the nearest edge turns
-  grey and the guide moves to the next. Skipped edges are saved in the scan's
-  facts (`skipped` in `<id>.json`) and shown grey, and not asked for again,
-  in later scans of the same saved place.
+- **The line of words**, one of: "Scan more: 6 open edges. Nearest: 7 m, to
+  your left." (with "And 2 small gaps under 0.8 m." when there are some) /
+  "3 small gaps left (under 0.8 m). Look into them or press Stop scan." /
+  "No open edge left: this floor is closed. Press Stop scan." When the walls
+  near the phone are seen only low, "Walls here are only seen low: tilt up."
+  follows the edge words; it never hides them.
+- **I cannot go there** (a locked door, a glass wall) shows only when the
+  line names an edge. The nearest edge turns grey and the guide moves to the
+  next. Skipped edges are saved in the scan's facts (`skipped` in
+  `<id>.json`) and shown grey, and not asked for again, in later scans of the
+  same saved place.
+- **The phone's position** goes to the guide only while tracking is normal
+  and the saved place is not being looked for; before the place is found the
+  position is in another frame.
+
+**Go on from the saved scans of this place.** When a scan is on in a saved
+place that the phone has found again ("map relocalized"), and saved scans of
+that place are on the phone, the app reads their points from the disk on a
+background task, about 4 MB at a time, never a whole file in memory. It adds
+what they saw to the scan in hand's coverage. The line says "Reading the
+earlier scan: 40 %". Then the guide runs on the old and the new scans
+together, at once: the first screen after the read shows the arrow and the
+distance to the nearest open edge of the old scan. The new scan goes on from
+the newest saved scan of the place (`follows`), so **Send** joins them into
+one map. **Saved scans on this phone** also has **Go on from this scan** on
+each scan of a saved place; it is off, with one line why, while that place
+is not loaded and found. While the phone looks for the saved place, the line
+says "The phone has not found the saved place yet: walk to where you saved
+it and look around." Nothing is read then: frames are never mixed.
+
+Old scans (2 cm cubes, before 2026-11-28) and new ones (4 cm cubes) read
+back to the same cells as the collector made (`tests/test_phone_guide.py`).
+The laptop joins a 2 cm scan and a 4 cm scan into one cloud. The joined
+PLY's header names one cube size, the app's current 4 cm, so
+`scan-to-map.py` asks one point for a floor cell in the 2 cm part too. That
+is a little looser there, and it is not a blocker.
 
 The rules, on the 20 cm cells of the map:
 
@@ -85,31 +118,45 @@ The rules, on the 20 cm cells of the map:
 |---|---|---|
 | A cell is floor | a point under floor + 0.25 m, none from 0.5 to 1.8 m | as the map (Coverage) |
 | A cell is a wall | a point from floor + 0.5 to 1.8 m | ceiling points above 1.8 m make no wall |
+| A cell is a thing | points only from floor + 0.25 to 0.5 m (a low box) | stops edges, as a wall does |
 | Floor the walker can reach | joined over floor cells from where the phone has been | floor seen through glass beyond a wall line is not reachable: no edge there |
-| Shortest edge shown | 0.8 m | ASSUMED |
+| Shortest edge led to | 0.8 m | ASSUMED |
+| Small gap | 0.4 to 0.8 m (2 cells or more) | ASSUMED |
 | A hole counted as seen | under 0.5 m², seen cells all round | ASSUMED |
 | Long edges cut in pieces of | about 3 m | ASSUMED |
 | "Walls seen low" | more than half the wall cells within 3 m that face the floor reached and have nothing seen behind them end under 2 m | ASSUMED |
-| "Closed" | no open edge (skipped ones not counted) and at least 4 m² of floor reached | |
+| "Closed" | no open edge and no small gap (skipped ones not counted), at least 4 m² of floor reached, walls not "seen low" | |
 
-What counts as closed: only floor walled all round. A doorway into a room
-nobody entered stays an open edge until the room is scanned or the edge is
-skipped. A wall seen only below 0.5 m counts as floor, so its far side shows
-as an open edge: tilt up there.
+What counts as closed: floor bounded all round by walls and things, with no
+gap of 0.4 m or more. A doorway into a room nobody entered stays an open
+edge (0.8 m or wider) or a small gap (0.4 to 0.8 m) until the room is
+scanned or the edge is skipped. A gap of one cell (0.2 m) does not count. A
+wall seen only below 0.5 m counts as floor, so its far side shows as an open
+edge: tilt up there.
 
-Cost: worked out at most once a second, on a background task, from a copy of
-the coverage the app already keeps; one at a time, a second that comes while
-one runs is skipped. The scan's own work is not changed. A floor of 44 × 55 m
-(about 62,000 cells): 1.5 ms built optimised, 50 ms built for debugging (the
-build that goes on the phone now), measured on the laptop
-(`tests/test_phone_guide.py`). On the phone: not measured yet; the state log
-line says `guide=<open>open/<skipped>skipped/<ms>ms` each second. The copy
-of the coverage costs the scan one copy of the cell table a second (about
-62,000 cells at most), as the map did before.
+Cost, measured on the laptop only (`phone/Tests/GuideSample`); nothing of
+it is measured on the phone yet:
+
+- The guide: at most once a second, on a background task, one at a time (a
+  second that comes while one runs is skipped). A floor of 44 × 55 m (about
+  62,000 cells): 1.5 ms built optimised, 50 ms built for debugging (the build
+  that goes on the phone now). The state log line says
+  `guide=<open>open/<skipped>skipped/<ms>ms` each second.
+- What the scan pays: once a second the app takes a copy of the coverage for
+  the map and the guide. The next point the collector adds then copies the
+  cell table, on the AR queue, under the collector's lock. A floor of
+  4,000 m² is about 100,000 floor cells; a chain of scans keeps all of its
+  cells. For 240,000 cells the copy took 1.6 ms on the laptop.
+- Reading saved scans: 6 M points (72 MB) in 0.23 s built optimised, 1.9 s
+  built for debugging; peak memory 33 MB for the read alone (240,000 cells).
+  Adding them to the scan in hand: 17 ms optimised, 39 ms for debugging.
+
+These tests need macOS and swiftc; CI on Linux skips them.
 
 A scan that goes on from a full one (Start a new scan here) keeps the full
-one's coverage, so the guide does not ask again for the floor the full scan
-has. "Floor seen" then counts the scans joined.
+one's coverage and its skipped edges, so the guide does not ask again for
+the floor the full scan has. "Floor seen" then counts the scans joined, and
+Saved scans says so ("m² of floor with the scans it goes on from").
 
 **What one scan holds.** One point in each 4 cm cube, at most 8 M points
 (about 96 MB): a floor of about 4,000 m², or about 3,000 m² when it is all

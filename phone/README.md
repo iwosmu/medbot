@@ -197,8 +197,14 @@ says "Scan more: 6 open edges. Nearest: 7 m, to your left.", "Walls here are
 only seen low: tilt up." or "No open edge left: this floor is closed. Press
 Stop scan." **I cannot go there** skips the nearest edge (grey), saves it in
 the scan's facts (`skipped`) and shows it in later scans of the same saved
-place. It runs on the phone alone, at most once a second on a background task.
-The rules, the numbers and the cost: docs/mapping.md, "Scan guide".
+place. Narrow gaps (0.4 to 0.8 m) are "small gaps": the floor is not
+called closed while one is left. A scan in a saved place the phone has found
+again goes on from the saved scans of that place: the app reads their points
+from the disk in 4 MB slices ("Reading the earlier scan: 40 %") and the
+guide then leads to the old scan's open edges; **Go on from this scan** in
+Saved scans does it by hand. It runs on the phone alone, at most once a
+second on a background task. The rules, the numbers and the cost:
+docs/mapping.md, "Scan guide".
 
 **Saved scans.** Every 5 s, and at every stop, the scan's new points are
 appended to `Documents/Scans/<id>.xyz` (raw little-endian floats) and its
