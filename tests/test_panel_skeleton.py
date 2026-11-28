@@ -27,7 +27,7 @@ HOST = {"Host": "127.0.0.1:8000"}  # the test client's sockets do not take it fr
 READS = {
     "/panel": 200, "/api/map/cloud": 200, "/api/map/points": 200,
     "/api/incident-types": 200, "/api/incidents": 200, "/api/events": 200, "/api/wifi": 200,
-    "/api/twin/state": 501, "/api/twin/walkable": 501, "/api/events/export": 200,
+    "/api/twin/state": 200, "/api/twin/walkable": 200, "/api/events/export": 200,
 }  # fmt: skip
 CHANGES = [
     ("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"),
@@ -184,14 +184,10 @@ def test_the_stubs_answer_as_the_contract_says():
         assert all(set(t) == {"type", "label", "plural"} for t in types)
         assert client.get("/api/incidents").json() == {"incidents": []}
         assert client.get("/api/wifi").json() == {"wifi": None}
-        for method, path in CHANGES[:3]:  # the twin is not built yet, and says so (the incidents are: test_incidents_api.py)
-            assert client.request(method, path, json={}).status_code == 501, path
+        # Nothing answers 501 any more: the twin is in tests/test_twin_api.py, the incidents in tests/test_incidents_api.py.
         with client.websocket_connect("/ws/twin", headers={**HOST, "Origin": "http://localhost:8000"}) as ws:
             hello = ws.receive_json()
             assert hello["t"] == "hello" and hello["v"] == 1 and hello["robot"]["radius"] == 0.4 and hello["scale"] == 1
-            with pytest.raises(WebSocketDisconnect) as e:
-                ws.receive_json()
-            assert e.value.code == 4501
 
 
 def test_the_context_and_its_startup_and_shutdown(tmp_path, map_file):

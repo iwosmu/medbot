@@ -165,10 +165,16 @@ two numbers in `params.py` with where they come from; they are assumptions
 until read from Cerber.
 
 **Signal model:** from the access point (`ctx.access_point()`, else the
-start pose) to the robot: `rssi = −38 − 20·log10(max(d, 1)) − 5·walls`,
-`walls` = runs of cells with `2` the straight line crosses. Bars: 4 above
-−55, 3 above −65, 2 above −75, 1 above −85, else 0. At −88 or lower the
-twin stops with reason `link` (as #2 does to the real robot).
+start pose) to the robot: `rssi = −38 − 20·log10(max(d, 1)) − 5·walls`.
+`walls` = runs of cells with `2` that the straight line is inside for
+0.10 m or more: on the real map every chair leg counted as a wall, the
+count changed 38 times on one 3.5 m leg and the walk was stopped six times.
+The reported `rssi` is smoothed over 1 s of simulated time and the bars
+come from the smoothed value; `walls` is the raw count. Bars: 4 above −55,
+3 above −65, 2 above −75, 1 above −85, else 0. At −88 or lower the twin
+stops with reason `link` (as #2 does to the real robot), once for each
+drop: it can stop again only after the signal has been above −75. A walk
+started inside a dead spot goes on.
 
 **Events** through `ctx.emit(kind, data)`: `twin.goto`, `twin.arrived`,
 `twin.stopped`, `twin.rejected`, `twin.blocked`, `twin.teleport`,
@@ -389,3 +395,11 @@ text above differ, this section holds.
 13. **Spacing tokens.** `--space-1` 4px, `--space-2` 8px, `--space-3` 12px,
     `--space-4` 16px, `--space-5` 24px, `--space-6` 32px. T4 adds them.
 14. **README and `docs/PLAN.md`** are T7's and the coordinator's.
+15. **The twin, as built (T2).** A cell is allowed when the robot's whole
+    circle is on floor anywhere inside it, so a doorway must be 0.85 m wide
+    for the radius and 1.15 m for the comfort clearance. A frame the socket
+    cannot read is answered with `rejected`, reason `invalid`. A tab that
+    joins during a walk gets `hello`, the `path` under way, then `state`.
+    A teleport during a walk sends `stopped` with `operator`. An empty
+    battery does not stop the twin. `eta_s` counts the turning; `ts` is
+    simulated seconds. The 3 s of "nobody watching" are real seconds.
