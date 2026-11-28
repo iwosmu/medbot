@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import os
 from pathlib import Path
 
 import uvicorn
 
 from .app import create_app, load_map
+from .incidents import InUse
 from .lite3 import FullStick, Lite3Link
 from .panel import load_cloud
 from .nav.odom import RobotOdom
 from .nav.phone import PhoneMount
+from .panel.mesh import load_mesh
 from .phonepose import PhonePose, listen
 
 
@@ -32,7 +35,9 @@ def main() -> None:
     p.add_argument("--deadman-ms", type=int, default=300, help="no command for this long and the robot gets a stop")
     p.add_argument("--no-video", action="store_true", help="do not start MediaMTX")
     p.add_argument("--map", type=Path, metavar="FILE.yaml", help="a floor map to show next to the camera (made by scripts/scan-to-map.py, see docs/mapping.md)")
-    p.add_argument("--data-dir", type=Path, default=Path("~/medbot-data/missions"), metavar="DIR", help="where the panel keeps incidents and the mission log (default: ~/medbot-data/missions)")
+    # MEDBOT_DATA_DIR is for the tests (tests/conftest.py): one that forgets --data-dir must not write into the real log.
+    p.add_argument("--data-dir", type=Path, default=Path(os.environ.get("MEDBOT_DATA_DIR") or "~/medbot-data/missions"), metavar="DIR",
+                   help="where the panel keeps incidents and the mission log, in a folder for each map (default: ~/medbot-data/missions). One medbot at a time uses it")  # fmt: skip
     p.add_argument("--robot-odom", metavar="SOURCE", help='the robot\'s leg odometry as JSON lines from onboard/jetson_odom_reader.py: a file being appended, "-" for stdin, or "cmd:COMMAND" to start your own SSH command (see docs/position.md)')
     p.add_argument("--robot-odom-scale", type=float, default=1.0, metavar="K", help="multiply the odometry's x and y by this (default 1.0: the scale is not measured yet)")
     p.add_argument("--phone-mount", default="0,0,0", metavar="FWD,LEFT,DEG", help='where the phone sits on the robot, for "From the phone": metres forward and left of the robot\'s centre, and its look in degrees (default 0,0,0)')
@@ -42,6 +47,7 @@ def main() -> None:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
             load_cloud(a.map)  # and so does a bad point cloud beside it
+            load_mesh(a.map)  # and a bad solid model
         except ValueError as e:
             p.error(str(e))
 
@@ -68,7 +74,10 @@ def main() -> None:
     else:
         target = (a.host, a.cmd_port)
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
-    app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot)
+    try:
+        app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot)
+    except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
+        p.error(str(e))
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     if a.map:

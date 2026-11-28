@@ -1,13 +1,14 @@
 """The mission log: one append-only JSONL file, and the incidents its events add up to.
 
-Every change is one event, one line of `mission.jsonl` under the data
-folder. Nothing in the file is ever rewritten. The incidents are not stored
+Every change is one event, one line of `mission.jsonl` in the mission's
+folder (folder.py: one for each map, under the data folder). Nothing in
+the file is ever rewritten. The incidents are not stored
 on their own: at the start the file is read and each event applied in
 order, with the same code that applies an event when it is written, so what
 is in memory and what a restart gives cannot differ.
 
 Everything else talks to the Store class only. Another database (issue #12,
-ClickHouse) takes its place by giving the same six methods.
+ClickHouse) takes its place by giving the same methods.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ LABELS = {t["type"]: t["label"] for t in TYPES}
 STATUSES = ("open", "confirmed", "resolved", "false_alarm")
 FIELDS = ("name", "type", "note", "x", "y", "z", "status", "outcome")  # what an update may change
 ONLY_ONE = "access_point"  # the twin's signal model starts from it: there is one place, not two
+BLOCKS = "blocked"  # the twin keeps away from these
+IN_FORCE = ("open", "confirmed")  # a Blocked path tag that is resolved, or was a false alarm, blocks nothing
 ID_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 
@@ -56,8 +59,8 @@ class Store:
     'skipped' counts the lines of the file that could not be read.
     """
 
-    def __init__(self, data_dir: Path, now: Callable[[], str] = utc_now) -> None:
-        self.path = Path(data_dir) / FILE
+    def __init__(self, folder: Path, now: Callable[[], str] = utc_now) -> None:
+        self.path = Path(folder) / FILE
         self.skipped = 0
         self._now = now
         self._lock = threading.RLock()  # create() calls update() for the second access point
@@ -251,3 +254,16 @@ class Store:
                 return None if ap is None else (float(ap["x"]), float(ap["y"]))
             except (KeyError, TypeError, ValueError):  # a hand-edited file
                 return None
+
+    def blocked(self) -> list[tuple[float, float]]:
+        """Where the Blocked path tags in force are, for the twin's planner: those open or confirmed."""
+        with self._lock:
+            places = []
+            for incident in self._incidents.values():
+                if incident.get("type") != BLOCKS or incident.get("status") not in IN_FORCE:
+                    continue
+                try:
+                    places.append((float(incident["x"]), float(incident["y"])))
+                except (KeyError, TypeError, ValueError):  # a hand-edited file
+                    continue
+            return places

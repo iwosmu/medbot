@@ -329,7 +329,9 @@ def test_the_battery_falls_faster_walking_than_standing():
     assert standing.report(0.0) == {"pct": 91.7, "watts": 63, "eta_min": 111, "used_wh": 10.5, "source": "sim"}
     assert walking.report(0.3) == {"pct": 89.0, "watts": 84, "eta_min": 81, "used_wh": 14.0, "source": "sim"}
     # The vendor says 1.5 to 2 h with no load: standing is the 2 h, walking at full speed the 1.5 h.
-    assert Battery().report(0.0)["eta_min"] == 121 and Battery().report(0.3)["eta_min"] == 91
+    full_and_walking = Battery()
+    full_and_walking.average_w = full_and_walking.watts(0.3)  # it has walked for a while: the minutes left are from the last minute's watts
+    assert Battery().report(0.0)["eta_min"] == 121 and full_and_walking.report(0.3)["eta_min"] == 91
     # In the twin: ten minutes standing, then the same with a walk in it.
     still, moving = Twin(house()), Twin(house())
     for twin in (still, moving):
@@ -340,6 +342,52 @@ def test_the_battery_falls_faster_walking_than_standing():
     assert still.time == pytest.approx(600) and still.battery.used_wh == pytest.approx(10.5, rel=1e-6) and moving.odometer > 4
     assert moving.battery.used_wh == pytest.approx(10.5 + 70 * moving.odometer / 3600, rel=1e-3)  # 70 W for each m/s is 70 Ws for each metre
     assert moving.state()["battery"]["pct"] < still.state()["battery"]["pct"] and still.state()["battery"]["source"] == "sim"
+
+
+def test_the_minutes_left_do_not_jump_between_a_turn_and_a_straight_piece():
+    """They were counted from the watts of now: 63 W turning, 84 W walking, so 86 and 114 minutes by turns at every corner."""
+    assert params.BATTERY_ETA_AVERAGE_S == 60.0
+    twin = Twin(house())
+    twin.battery.used_wh = 6.0  # some way into a mission
+    twin.goto(4.0, 3.0)  # out of the left room by the door: turns and straight pieces
+    seen, now = [], 0.0
+    while twin.follower is not None:
+        now = run(twin, 0.1, now)
+        seen.append((twin.mode, twin.state()["battery"]))
+    modes = [mode for mode, _ in seen]
+    assert modes.count("turning") > 20 and modes.count("walking") > 100 and "".join(m[0] for m in modes).count("tw") >= 2  # it turned more than once
+    minutes = [battery["eta_min"] for _, battery in seen]
+    assert max(abs(b - a) for a, b in zip(minutes, minutes[1:])) <= 1  # from one report to the next: a minute at most
+    assert max(minutes) - min(minutes) <= 12 and {battery["watts"] for _, battery in seen} >= {63, 84}  # the watts of now still jump: they are of now
+    # What the watts of now would have said, from the same reports: a quarter apart at each corner.
+    jumpy = [60 * (126.72 - battery["used_wh"]) / battery["watts"] for _, battery in seen]
+    assert max(abs(b - a) for a, b in zip(jumpy, jumpy[1:])) > 25
+    # Standing for some minutes after it, the minutes left come back to those of standing.
+    twin.set_scale(8)
+    run(twin, 60.0, now)
+    battery = twin.state()["battery"]
+    assert battery["eta_min"] == round(60 * (126.72 - battery["used_wh"]) / 63)
+
+
+def test_the_battery_counts_from_the_first_page_or_command():
+    """A medbot left running with nobody at the panel showed 67 % to the first one who opened it."""
+    twin = Twin(house())
+    now = run(twin, 300.0, tick=0.5)  # five minutes, nobody there
+    assert twin.time == pytest.approx(300) and twin.battery.used_wh == 0 and twin.state()["battery"] == {"pct": 100.0, "watts": 63, "eta_min": 121, "used_wh": 0.0, "source": "sim"}
+    twin.socket_opened()  # the panel is opened
+    now = run(twin, 60.0, now, tick=0.5)
+    assert twin.battery.used_wh == pytest.approx(63 * 60 / 3600)
+    twin.socket_closed(now)  # and closed again: Cerber is switched on now, it goes on
+    run(twin, 60.0, now, tick=0.5)
+    assert twin.battery.used_wh == pytest.approx(63 * 120 / 3600)
+    # A command with no page ever open (a script over REST) starts it too: a walk is not free.
+    for command in (lambda t: t.goto(1.2, 2.5), lambda t: t.teleport(1.0, 1.0, 0.0), lambda t: t.stop(), lambda t: t.set_scale(2)):
+        other = Twin(house())
+        run(other, 10.0, tick=0.5)
+        assert other.battery.used_wh == 0
+        command(other)
+        run(other, 1.0, 10.0)
+        assert other.battery.used_wh > 0
 
 
 def test_battery_low_is_said_once_at_20_percent():
@@ -367,7 +415,7 @@ def test_the_signal_falls_with_distance_and_with_walls():
     assert signal.strength(10.0, 0) == pytest.approx(-58) and signal.strength(100.0, 0) == pytest.approx(-78)
     assert signal.strength(10.0, 3) == pytest.approx(-73) and signal.strength(2.0, 0) > signal.strength(4.0, 0) > signal.strength(4.0, 1)
     assert [signal.bars(r) for r in (-38, -54, -55, -56, -65, -66, -75, -76, -85, -86, -100)] == [4, 4, 3, 3, 2, 2, 1, 1, 0, 0, 0]
-    assert signal.report(-60.6, 2) == {"rssi": -61, "bars": 3, "walls": 2, "source": "sim"}
+    assert signal.report(-60.6, 2) == {"rssi": -61, "bars": 3, "walls": 2, "walls_counted": 2, "source": "sim"}
 
 
 def test_walls_are_runs_of_cells_in_the_way_on_the_straight_line():
@@ -405,12 +453,56 @@ def test_a_run_is_a_wall_from_10_cm_on():
     assert signal.walls_between(grid, (0.6, 0.1), slant) == 1 and signal.walls_between(grid, (0.6, 0.1), (slant[0], 0.1)) == 0
 
 
+def test_walls_cost_15_db_at_most():
+    """The map knows what is in the way, not what is a wall: on the real one 7 "walls" of desks and chairs gave -91 dBm at 8 m and stopped a walk."""
+    assert params.SIGNAL_MAX_WALLS == 3 and params.SIGNAL_PER_WALL_DB == 5.0
+    assert signal.strength(8.0, 2) > signal.strength(8.0, 3) == signal.strength(8.0, 4) == signal.strength(8.0, 7) == pytest.approx(-38 - 20 * math.log10(8.0) - 15)
+    assert [signal.counted(n) for n in (0, 1, 3, 4, 7)] == [0, 1, 3, 3, 3]
+    # The page gets both: what was on the line, and what the dBm were taken off for.
+    assert signal.report(-71.2, 7) == {"rssi": -71, "bars": 2, "walls": 7, "walls_counted": 3, "source": "sim"}
+
+    # A hall 12 m long with seven rows of things 10 cm thick across it, each with a gap to walk through.
+    cells = np.ones((80, 240), dtype=np.uint8)
+    for n, x in enumerate(range(40, 180, 20)):
+        cells[:, x : x + 2] = 2
+        cells[(4, 44)[n % 2] : (36, 76)[n % 2], x : x + 2] = 1  # the gap: at the top, then at the bottom
+    m = a_map(cells, 0.05, (-1.0, -2.0))
+    log = Log()
+    twin = Twin(m, emit=log, access_point=lambda: (0.0, 0.0))
+    twin.teleport(0.0, 0.0, 0.0)
+    twin.set_scale(8)
+    assert twin.goto(8.5, 0.0)["t"] == "path"
+    run(twin, 20.0)
+    there = twin.state()["signal"]
+    assert (twin.pose.x, twin.pose.y) == pytest.approx((8.5, 0.0), abs=1e-9) and twin.mode == "idle"  # it arrived: no "link" stop
+    assert there == {"rssi": round(-38 - 20 * math.log10(8.5) - 15), "bars": 2, "walls": 7, "walls_counted": 3, "source": "sim"} and there["rssi"] == -72
+    assert round(-38 - 20 * math.log10(8.5) - 5 * 7) == -92 <= params.SIGNAL_STOP_DBM  # what every one of them as a wall gave: a stop
+    assert "twin.arrived" in log.kinds() and "signal.low" not in log.kinds() and not [e for e in log.events if e[1].get("reason") == "link"]
+
+
+def test_who_counts_the_walls_can_be_replaced():
+    """One function answers "how many walls between A and B". The map's count is the one used until true walls are known."""
+    asked = []
+
+    def two_walls(a, b):
+        asked.append((a, b))
+        return 2
+
+    twin = Twin(house(), walls=two_walls)
+    twin.teleport(3.0, 4.0, 0.0)  # the map's own count says 1 here (the test above)
+    far = math.hypot(3.0 - twin.home[0], 4.0 - twin.home[1])
+    assert twin.state()["signal"] == {"rssi": round(-38 - 20 * math.log10(far) - 10), "bars": 3, "walls": 2, "walls_counted": 2, "source": "sim"}
+    assert asked[-1] == (twin.home, (twin.pose.x, twin.pose.y))  # from the access point to the robot, in map metres
+    run(twin, 0.2)
+    assert len(asked) > 2 and Twin(None).state()["signal"]["walls"] == 0  # at every step; with no map nobody counts
+
+
 def test_the_twins_signal_is_from_the_access_point_to_the_robot():
     twin = Twin(house())  # no tag: the access point is where the twin started
-    assert twin.state()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "source": "sim"}
+    assert twin.state()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "walls_counted": 0, "source": "sim"}
     twin.teleport(3.0, 4.0, 0.0)  # behind the wall between the rooms (to (4, 3) the line goes through the door)
     far = math.hypot(3.0 - twin.home[0], 4.0 - twin.home[1])
-    assert twin.state()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"} and round(-38 - 20 * math.log10(far) - 5) == -57  # at once: it was put there
+    assert twin.state()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "walls_counted": 1, "source": "sim"} and round(-38 - 20 * math.log10(far) - 5) == -57  # at once: it was put there
     twin.teleport(4.95, -0.45, 0.0)
     assert twin.state()["signal"]["walls"] == 2 and twin.state()["signal"]["rssi"] == round(-38 - 20 * math.log10(math.hypot(4.95 - twin.home[0], -0.45 - twin.home[1])) - 10)
     # With a tag, from the tag. It may move, come and go, and its code may fail: the twin goes on.
@@ -423,10 +515,10 @@ def test_the_twins_signal_is_from_the_access_point_to_the_robot():
 
     twin = Twin(house(), access_point=access_point)
     now = run(twin, 10.0)
-    assert twin.state()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"}
+    assert twin.state()["signal"] == {"rssi": -57, "bars": 3, "walls": 1, "walls_counted": 1, "source": "sim"}
     tag["at"] = (0.5, 0.5)
     now = run(twin, 10.0, now)
-    assert twin.state()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "source": "sim"}
+    assert twin.state()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "walls_counted": 0, "source": "sim"}
     for gone in (None, "broken", "nonsense", (1.0,), (float("nan"), 2.0)):
         tag["at"] = (3.0, 4.0)
         now = run(twin, 0.1, now)
@@ -451,9 +543,9 @@ def test_the_signal_on_the_page_is_smoothed_over_a_second_of_simulated_time():
         seen.append((twin._dbm, twin.state()["signal"]))
     assert seen[0][1]["walls"] == 1 and seen[0][1]["rssi"] == -39  # the walls are those of now; the strength has only begun to move
     step = -38 + (-56.98 + 38) * (1 - math.exp(-1))  # after one time constant: 63 % of the way
-    assert seen[19][0] == pytest.approx(step, abs=0.01) and seen[19][1] == {"rssi": -50, "bars": 4, "walls": 1, "source": "sim"}  # the bars are of the smoothed number
+    assert seen[19][0] == pytest.approx(step, abs=0.01) and seen[19][1] == {"rssi": -50, "bars": 4, "walls": 1, "walls_counted": 1, "source": "sim"}  # the bars are of the smoothed number
     assert seen[39][0] == pytest.approx(-38 + (-56.98 + 38) * (1 - math.exp(-2)), abs=0.01)
-    assert [s[0] for s in seen] == sorted((s[0] for s in seen), reverse=True) and seen[-1][1] == {"rssi": -57, "bars": 3, "walls": 1, "source": "sim"}
+    assert [s[0] for s in seen] == sorted((s[0] for s in seen), reverse=True) and seen[-1][1] == {"rssi": -57, "bars": 3, "walls": 1, "walls_counted": 1, "source": "sim"}
     # In simulated time: 8 times faster it is there in an eighth of the clock.
     tag["at"] = (0.0, 0.0)
     twin.set_scale(8)
@@ -557,6 +649,19 @@ def test_the_link_stop_waits_until_the_signal_was_above_minus_75_again():
     assert (twin.pose.x, twin.pose.y) == pytest.approx((6.0, 0.0), abs=1e-9) and twin.outbox == [{"t": "stopped", "reason": "arrived"}] and stops() == 2
 
 
+def test_every_line_the_twin_writes_says_it_is_of_the_simulation():
+    """"Cerber stopped: signal too weak" in a log taken away must not read as a measurement."""
+    twin, _, log, now = a_drop_to_minus_88()  # goto, signal.low, a "link" stop, arrivals
+    twin.goto(99.0, 99.0)  # rejected
+    twin.teleport(1.0, 0.0, 0.0)
+    twin.goto(2.0, 0.0)
+    twin.stop()
+    twin.battery.used_wh = twin.battery.capacity_wh * 0.81
+    run(twin, 0.2, now)
+    assert {"twin.goto", "twin.arrived", "twin.stopped", "twin.rejected", "twin.teleport", "signal.low", "battery.low"} <= set(log.kinds())
+    assert log.unmarked == []
+
+
 def test_a_mission_log_that_fails_does_not_stop_the_twin():
     def broken(kind, data):
         raise OSError("the disk is full")
@@ -574,7 +679,7 @@ def test_the_messages_are_as_the_contract_writes_them():
     state = twin.state()
     assert list(state) == ["t", "seq", "ts", "pose", "v", "w", "mode", "goal", "path_id", "odometer_m", "scale", "walkable_rev", "battery", "signal"]
     assert state["t"] == "state" and state["seq"] == 1 and state["ts"] == 0.0 and set(state["pose"]) == {"x", "y", "yaw"}
-    assert set(state["battery"]) == {"pct", "watts", "eta_min", "used_wh", "source"} and set(state["signal"]) == {"rssi", "bars", "walls", "source"}
+    assert set(state["battery"]) == {"pct", "watts", "eta_min", "used_wh", "source"} and set(state["signal"]) == {"rssi", "bars", "walls", "walls_counted", "source"}
     assert twin.state()["seq"] == 2  # each one counts on
     twin.goto(4.0, 3.0)
     run(twin, 12.35)

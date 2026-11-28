@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from medbot.app import create_app
+from medbot.incidents.folder import NO_MAP
 from medbot.incidents.store import FILE
 from medbot.lite3 import FullStick, Lite3Link
 
@@ -122,7 +123,9 @@ def test_a_wrong_request_gets_422_and_a_plain_reason(client):
     # A name of 80 characters is fine; the 81st is not. Spaces around it do not count.
     assert post(client, type="note", x=0, y=0, name=" " + "n" * 80 + " ")["name"] == "n" * 80
     # Not JSON, not an object, NaN (Python reads it, JSON does not have it), too large.
-    for raw, says in ((b"{type: fire}", "the body must be JSON"), (b"", "the body must be JSON"), (b"\xff\xfe", "the body must be JSON"), (b'["fire", 0, 0]', "the body must be a JSON object"), (b'{"type": "fire", "x": NaN, "y": 0}', "'x' must be a number"), (b'{"type": "fire", "x": 0, "y": -Infinity}', "'y' must be a number")):
+    for raw, says in ((b"{type: fire}", "the body must be JSON"), (b"", "the body must be JSON"), (b"\xff\xfe", "the body must be JSON"), (b'["fire", 0, 0]', "the body must be a JSON object"), (b'{"type": "fire", "x": NaN, "y": 0}', "'x' must be a number"), (b'{"type": "fire", "x": 0, "y": -Infinity}', "'y' must be a number"),
+                      # A whole number of 400 digits: a number to JSON, too large for a float. It was a 500.
+                      (b'{"type": "fire", "x": 1' + b"0" * 400 + b', "y": 0}', "'x' must be a number"), (b'{"type": "fire", "x": 0, "y": 0, "z": -1' + b"0" * 400 + b"}", "'z' must be a number")):
         for r in (client.post("/api/incidents", content=raw), client.patch(f"/api/incidents/{fire['id']}", content=raw.replace(b'"type": "fire", ', b""))):
             assert r.status_code == 422 and says in r.json()["detail"], (raw, r.text)
     r = client.post("/api/incidents", content=b'{"type": "fire", "x": 0, "y": 0, "note": "' + b"n" * 20_000 + b'"}')
@@ -228,7 +231,7 @@ def test_a_restart_keeps_everything(tmp_path):
 def test_a_broken_last_line_does_not_stop_the_server(tmp_path):
     with TestClient(app(tmp_path), base_url=BASE) as client:
         fire = post(client, type="fire", x=1, y=2)
-    with open(tmp_path / FILE, "a") as f:
+    with open(tmp_path / NO_MAP / FILE, "a") as f:
         f.write('{"seq":3,"ts":"2026-11-28T15:00:03Z","kind":"incident.del')  # the laptop died here
     with TestClient(app(tmp_path), base_url=BASE) as client:
         assert client.get("/api/incidents").json() == {"incidents": [fire]}
@@ -248,12 +251,31 @@ def test_the_export(client):
     assert re.fullmatch(r'attachment; filename="medbot-mission-\d{8}T\d{6}Z\.json"', r.headers["content-disposition"])
     assert r.headers["cache-control"] == "no-store"
     file = json.loads(r.content)  # a file: it must read without the server
-    assert set(file) == {"schema", "exported_at", "last", "incidents", "events"}
+    assert set(file) == {"schema", "exported_at", "last", "about", "incidents", "events"} and '"source": "sim"' in file["about"]
     assert file["schema"] == "medbot.mission/1" and TS.fullmatch(file["exported_at"]) and file["last"] == 5
     # The whole log, not a page of it, and the incidents as they are now.
     assert file["events"] == events(client) and [e["seq"] for e in file["events"]] == [1, 2, 3, 4, 5]
     assert file["incidents"] == client.get("/api/incidents").json()["incidents"] and file["incidents"][0]["note"] == "żar"
     assert "żar".encode() in r.content
+
+
+def test_the_export_marks_what_the_simulation_wrote(tmp_path):
+    """A file taken away must not read as if the robot had walked or its link had been measured."""
+    made = app(tmp_path)
+    made.state.incidents.append_event("signal.low", {"rssi": -76, "walls": 2, "x": 1.0, "y": 2.0})  # as the twin wrote them until 2026-11-28: no "source"
+    made.state.incidents.append_event("twin.stopped", {"reason": "link", "x": 1.0, "y": 2.0})
+    made.state.incidents.append_event("battery.low", {"pct": 20.0, "used_wh": 101.4, "source": "sim"})  # as it writes them now
+    made.state.incidents.append_event("battery.low", {"pct": 19.0, "source": "measured"})  # one day, from the robot: left as it says
+    with TestClient(made, base_url=BASE) as client:
+        post(client, type="fire", x=1, y=2)
+        file = json.loads(client.get("/api/events/export").content)
+        assert [(e["kind"], e["data"].get("source")) for e in file["events"]] == [
+            ("signal.low", "sim"), ("twin.stopped", "sim"), ("battery.low", "sim"), ("battery.low", "measured"), ("mission.started", None), ("incident.created", None),
+        ]  # fmt: skip
+        # Only the file says it for the old lines: the log itself is never rewritten.
+        assert [e["data"].get("source") for e in events(client)] == [None, None, "sim", "measured", None, None]
+        assert [e | {"data": {k: v for k, v in e["data"].items() if k != "source"}} for e in file["events"][:2]] == [e for e in events(client)[:2]]
+    assert '"source"' not in (tmp_path / NO_MAP / FILE).read_text().splitlines()[0]
 
 
 def test_every_changing_route_refuses_a_wrong_host_or_origin(client):
@@ -310,7 +332,7 @@ def test_the_wifi_route(tmp_path):
         assert thread.is_alive() and thread.daemon
     assert not thread.is_alive()  # and the server's stop stops it
     # No reading is in the mission file: it is the laptop's, not the mission's.
-    assert "rssi" not in (tmp_path / FILE).read_text()
+    assert "rssi" not in (tmp_path / NO_MAP / FILE).read_text()
 
 
 def test_no_wifi_reading_before_the_first_answer(client):

@@ -140,9 +140,12 @@ export function createRig(dom, { onChange, onRest }) {
     view(name) {
       if (!box) return;
       const now = here();
-      if (name === "fit") glideTo(fitted({ azimuth: now.azimuth, polar: now.polar }));
-      else if (name === "top") glideTo({ ...now, azimuth: 0, polar: TOP_POLAR });
-      else glideTo({ ...now, ...THREE_QUARTER });
+      if (name === "fit") return glideTo(fitted({ azimuth: now.azimuth, polar: now.polar }));
+      const angles = name === "top" ? { azimuth: 0, polar: TOP_POLAR } : THREE_QUARTER;
+      // From a view of the whole map the new view shows the whole map too: the same distance from another
+      // angle would cut an edge off. From close by the camera stays over its place, as close as it was.
+      const whole = now.distance > 0.7 * fitted({ azimuth: now.azimuth, polar: now.polar }).distance;
+      glideTo(whole ? fitted(angles) : { ...now, ...angles });
     },
     flyTo(x, y) {
       const now = here();
