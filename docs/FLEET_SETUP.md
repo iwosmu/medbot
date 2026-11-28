@@ -14,6 +14,10 @@ With `--fleet` on, these rules hold (`tests/test_fleet_stops.py`):
 - **A stop never waits for a sign-in.** `POST /api/stop`, `/api/walk/stop` and `/api/search/stop` need only
   the Host and Origin check, as without `--fleet`: they send the stop with no session and after the
   verification expired. The dead-man works as always.
+- **Not yet true of every stop (review, 2026-11-28; fix in work, issue #3).** Three stop paths can be
+  refused or dropped with `--fleet`: the panel's Stop or Space can go to the simulated twin while a real
+  walk runs; `POST /api/fleet/<robot>/stop` sits behind the sign-in; a stop path with a trailing slash is
+  refused. **Do not use `--fleet` with the real robot until the fix is merged.**
 - **The drive page is `/console`** and needs Cerber 01's verification. The physical grant lasts 15 minutes.
   When it ends (expiry, **Release robot access**, sign-out), the drive socket closes with 4403 and the robot
   gets a stop if it moves; a stop or a command that comes after the end is not taken, the stop goes out. A
@@ -116,7 +120,7 @@ Open **http://127.0.0.1:8000**. For the first rehearsal choose **Cerber 02** or 
 2. Choose a site in the fleet workspace. Each venue shows its assigned capture or its camera view in the shared training scan. Drag its 3D preview to orbit or use the zoom buttons. The station's 3D panel (`/panel`) stays Cerber 01's own and has no site selector. Browsing needs no additional SMS.
 3. Choose **Send robot access code** and enter the new code. On a simulated robot, click the floor to set a destination. Look in **Activity** for the goal, position and velocity samples, and the arrival or stop.
 4. Release access or switch robots while a simulator walk is in progress. The walk stops and other verified simulators remain available in this session. Physical transport grants last up to 15 minutes. Individual codes last up to three minutes.
-5. For physical controls, follow the [hardware setup](../README.md#run-with-cerber), start with `--fleet` and without `--no-video`, verify **Cerber 01** and open its operator console (`/console`). A stop never waits for the sign-in; when the verification ends the console stops the robot and says how to verify again. The separate vendor controller remains available at the station. The web gateway protects its own remote-control and media entry points. Keep the underlying robot UDP/RTSP network restricted to the station.
+5. For physical controls, follow the [hardware setup](../README.md#run-with-cerber), start with `--fleet` and without `--no-video`, verify **Cerber 01** and open its operator console (`/console`). Do not do this with the real robot until the stop fix in section "Off by default" is merged. The stop routes named there do not wait for the sign-in; when the verification ends the console stops the robot and says how to verify again. The separate vendor controller remains available at the station. The web gateway protects its own remote-control and media entry points. Keep the underlying robot UDP/RTSP network restricted to the station.
 
 ## 3. Turn on the partner services
 

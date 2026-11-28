@@ -5,10 +5,15 @@ browser, and walking with the keyboard or the on-screen pad.
 
 What we are building overall, and in which order: [docs/PLAN.md](docs/PLAN.md).
 
-Status: camera seen live on Cerber through medbot, 2026-11-28. Walking
-tried against a stand-in robot on this laptop (see "Try it without the
-robot"). The command bytes are the same as robot-bridge's, which walked
-Cerber on 2026-11-26.
+Status: camera seen live on Cerber through medbot, 2026-11-28. Cerber was
+driven from the medbot page on 2026-11-28 (stand up, walk, stop).
+Everything else can be tried against a stand-in robot on
+this laptop (see "Try it without the robot").
+
+**Rules until the fixes are merged** (issue #10): do not drive the real robot
+with the panel (`/panel`) open; no `--fleet` with the real robot; no
+`--walk-back` on the floor until the new watchdog is on the robot and one run
+is seen with a person at the pad.
 
 ## How it works
 
@@ -39,7 +44,9 @@ Cerber on 2026-11-26.
 - **Watchdog (`--relay`).** With the watchdog running on the robot's own
   computer, medbot sends through it. It stops the robot when medbot goes
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
-  Built and tested on the laptop; not yet on the robot.
+  Run on Cerber by hand on 2026-11-28 (PR #23's version): it stopped the
+  robot after a staged cut and on 9 real link breaks. It does not start at
+  boot yet (issue #2).
 - **Walking back after a lost link (the watchdog's `--walk-back`, issue #11).**
   The robot stops after 500 ms of silence. After 2 s more of silence it walks
   back the way it came, from a record of its last 10 s of movement: slowly
@@ -58,7 +65,12 @@ Cerber on 2026-11-26.
   the Jetson, both ways; not a real wifi loss). The stop came 0.4 s after
   the cut, and the walk back ran and then waited. But it went 3.34 m back
   after 2.47 m forward. The legs, the slow pace and the honest record above
-  are the fix. They are seen end to end on the laptop, not yet on Cerber.
+  are the fix (PR #37). They are seen end to end on the laptop, not yet on
+  Cerber: the watchdog on the robot is still PR #23's. medbot from `main`
+  works with that old watchdog (the leg rides in the state's high byte, and
+  the old watchdog sends 0). Do not run `--walk-back` on the floor until the
+  new watchdog is copied to the robot and one run is seen with a person at
+  the pad.
   `scripts/staged-link-loss.py` still stages a loss with the watchdog on the
   laptop.
   The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
@@ -76,21 +88,24 @@ Cerber on 2026-11-26.
   hand: 30 poses a second over Tailscale, a 147 m walk that ended 0.36 m from its start, a
   room scan of 1.1 million points made into a map with no options, and after a restart of
   the app the phone found the saved place and stood within about 0.15 m of where it was.
-  Not tried: the phone fixed to the walking robot. The app is on the branch
-  `iwosmu/phone-app`, not on `main` yet.
-- **The robot's own odometry (`--robot-odom`), bench only.** The robot's Jetson
+  Also seen taped on the walking Cerber, 2026-11-28 ([docs/autonomy.md](docs/autonomy.md)).
+  The app is in `phone/`.
+- **The robot's own odometry (`--robot-odom`).** The robot's Jetson
   publishes its leg odometry as ROS 2 topics. `onboard/jetson_odom_reader.py` reads them
   there and prints JSON lines; medbot reads the lines from a file, from stdin, or from a
   command you give (`cmd:...`, your own SSH command). The page shows the robot as a
   second marker with its own trail, placed once after each stand-up ("The robot is here",
   or "From the phone" when the phone is placed and fixed on the robot). `/api/pose` has a
-  `robot` block. See [docs/position.md](docs/position.md). Tried with a real 10-minute
-  recording played at its pace; not against the live robot.
+  `robot` block. See [docs/position.md](docs/position.md). Live on Cerber on
+  2026-11-28, on the page and in the panel; its scale is not checked against a tape.
 - **Places (exits, ways in, AED, Stop the bleed kit).** With `--map`, the panel's Places
   layer puts exits, ways in and emergency equipment on the map, kept in
   `<map stem>.places.json`, and says the nearest AED, Stop the bleed kit and exit by path
   from a person tag or the robot. See [docs/places.md](docs/places.md). Seen in the laptop
-  browser against the stand-in robot; not on Cerber.
+  browser against the stand-in robot; not on Cerber. **Do not drive the real robot with
+  the panel open** until the review fixes are merged (issue #44): the panel's nearest-place
+  searches held medbot's event loop up to 0.4 s with one panel tab and 1.45 s with three,
+  measured on the laptop, so a STOP can wait that long.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
@@ -137,8 +152,10 @@ Cerber on 2026-11-26.
 - **The medic fleet (`--fleet`, PR #38), off by default.** With `--fleet` a medic signs in with a
   password and a Vonage SMS code, and verifies each robot with a second code before driving it;
   a fleet workspace at `/` adds two simulated robots, Gemini, Gradium, Tavily and an event spool.
-  A stop never waits for the sign-in. Without `--fleet` nothing of this is on, and the drive page
-  is at `/` as before. See [docs/FLEET_SETUP.md](docs/FLEET_SETUP.md).
+  Without `--fleet` nothing of this is on, and the drive page is at `/` as before. All of it
+  is tested with stand-ins only: no SMS was sent. **No `--fleet` with the real robot yet:** a
+  review found three stop paths that `--fleet` can refuse or drop (issue #3; the fix is in work).
+  See [docs/FLEET_SETUP.md](docs/FLEET_SETUP.md).
 
 The protocol notes are in `src/medbot/lite3.py`.
 

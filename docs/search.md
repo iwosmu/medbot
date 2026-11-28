@@ -4,7 +4,7 @@ The ask: the robot scans a room with its camera and the LiDAR map, finds a
 person, and as soon as it has found one it goes back to a place with a link
 and reports.
 
-What exists, on branch `iwosmu/search-mission`:
+What exists, on `main` (merged from `iwosmu/search-mission`, e25ecf8):
 
 | Part | Where | State |
 |---|---|---|

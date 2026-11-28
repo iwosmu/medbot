@@ -75,6 +75,14 @@ The drive page's small map shows the signs too, read only, with "Hide places".
 
 - Seen in the laptop browser against the stand-in robot and in tests only.
   Not on Cerber.
+- Open from the review of PR #41 (issue #44; fixes in work):
+  - The panel's automatic nearest-place searches can delay a STOP. Measured
+    on the laptop: medbot's event loop was held up to 0.4 s with one panel
+    tab and 1.45 s with three. **Do not drive the real robot with the panel
+    open until the fix is merged.**
+  - medbot writes a places file and then refuses that file at start.
+  - A place put on a wall snaps through the wall.
+  - Nearest plans across floor that nobody scanned.
 - Leading a person to the nearest exit is another piece of work; it uses
   `Places.nearest` and `/api/places/nearest`.
 - The drive page cannot add or change places.
