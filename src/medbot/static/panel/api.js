@@ -149,13 +149,13 @@ function real() {
       try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === "hello") {
         state.robot = m.robot;
+        set("spacePeople", Array.isArray(m.hidden_people) ? m.hidden_people : []); // the space's test people, for the Hidden people layer
         mapSaid(m.map, m.model); // a tab that missed a "map" while its socket was closed catches up here
         // A new socket, perhaps to a medbot that was started again: its twin stands still until it says
         // otherwise. A walk under way comes next, as a "path" of its own.
         if (state.path) set("path", null);
         pullSoon();
       } else if (m.t === "state") set("twin", m);
-      else if (m.t === "explore") { const { t, ...explore } = m; set("explore", explore); pullSoon(); }
       else if (m.t === "recovery") { const { t, ...recovery } = m; set("recovery", recovery); pullSoon(); }
       else if (m.t === "path") { set("path", m); pullSoon(); }
       else if (m.t === "rejected") { emit("rejected", m); pullSoon(); }
@@ -241,7 +241,6 @@ function real() {
         load("cloud", "/api/map/cloud", (j) => j.cloud),
         load("types", "/api/incident-types", (j) => j),
         load("wifi", "/api/wifi", (j) => j.wifi),
-        ask("GET", "/api/twin/explore").then((j) => set("explore", j), () => {}),
         ask("GET", "/api/twin/recovery").then((j) => set("recovery", j), () => {}),
         loadIncidents(),
         pullEvents(),
@@ -290,24 +289,9 @@ function real() {
     placeRobotFromPhone: () => placed("place the robot from the phone", "/api/pose/robot/alignment/phone"),
     goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
     stop: () => tell({ t: "stop" }),
-    search: () => tell({ t: "search" }),
+    search: (opts = {}) => tell({ ...opts, t: "search" }),
     teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
     setScale: (value) => tell({ t: "scale", value }),
-    async startExplore(opts = {}) {
-      const answer = await change("start exploration", "POST", "/api/twin/explore/start", opts);
-      if (answer) set("explore", answer);
-      return answer;
-    },
-    async stopExplore() {
-      const answer = await change("stop exploration", "POST", "/api/twin/explore/stop", {});
-      if (answer) set("explore", answer);
-      return answer;
-    },
-    async resetExplore() {
-      const answer = await change("reset exploration", "POST", "/api/twin/explore/reset", {});
-      if (answer) set("explore", answer);
-      return answer;
-    },
     async setRecovery(opts = {}) {
       const answer = await change("update link-loss simulation", "POST", "/api/twin/recovery/config", opts);
       if (answer) set("recovery", answer);
@@ -601,9 +585,6 @@ function mock() {
     async stopWalk() {},
     async forgetWalk() {},
     async placeRobotFromPhone() { say("The mock has no real robot.", "warn"); return false; },
-    async startExplore() { say("Exploration needs the medbot server.", "warn"); return null; },
-    async stopExplore() { return null; },
-    async resetExplore() { return null; },
     async setRecovery() { say("Link-loss simulation needs the medbot server.", "warn"); return null; },
     async resumeRecovery() { return null; },
     async probeRecovery() { return null; },
@@ -642,13 +623,11 @@ export async function start() { return backend.start(); }
 // The twin. Answers come as events: `path`, `twin`, `rejected`, `stopped`.
 export function goto(x, y) { backend.goto(x, y); }
 export function stop() { backend.stop(); }
-// Search this room with the simulated Cerber (docs/search.md). Its progress comes in state.twin.search.
-export function search() { backend.search(); }
+// The simulated search (docs/search.md), one mission with two starts. {} or {area: "room"}: Search this room.
+// {area: "building", strategy: "gain" | "nearest", budget_s}: Explore the building. Its progress comes in state.twin.search.
+export function search(opts) { backend.search(opts); }
 export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
 export function setScale(v) { backend.setScale(v); }
-export async function startExplore(opts) { return backend.startExplore(opts); }
-export async function stopExplore() { return backend.stopExplore(); }
-export async function resetExplore() { return backend.resetExplore(); }
 export async function setRecovery(opts) { return backend.setRecovery(opts); }
 export async function resumeRecovery() { return backend.resumeRecovery(); }
 export async function probeRecovery(vx, vy, seconds) { return backend.probeRecovery(vx, vy, seconds); }

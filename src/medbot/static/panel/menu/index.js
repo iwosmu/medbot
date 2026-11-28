@@ -5,7 +5,9 @@
 //   the header      "Cerber", whether the simulation runs, the map's name    cerber.js
 //   the readings    battery, signal, state: simulated, and marked so
 //   a real walk     with the real robot only: the plan, Walk here, how far   walk.js
-//   search          with the simulation only: Search this room, its progress, the find   search.js
+//   search          with the simulation only: the simulated search, one card with two starts (Search this room,
+//                   Explore the building), its progress, the find   search.js
+//   link loss       with the simulation only: the robot's watchdog and its walk back   recovery.js
 //   the controls    Stop (also Space) and the time scale; they stay in sight while the rest scrolls
 //   connections     what is connected now, as a small picture (GET /api/links)   links.js
 //   tags            the chips to drag onto the map, and the name box    tags.js
@@ -19,7 +21,6 @@
 import { h } from "./dom.js";
 import { installIcons } from "./icons.js";
 import { createHeader, createReadings, createControls } from "./cerber.js";
-import { createExplore } from "./explore.js";
 import { createRecovery } from "./recovery.js";
 import { createTags } from "./tags.js";
 import { createWalk } from "./walk.js";
@@ -39,7 +40,6 @@ export function createMenu(root) {
     createWalk(),
     createSearch(),
     createControls(),
-    createExplore(),
     createRecovery(),
     createLinks(),
     createTags(),
