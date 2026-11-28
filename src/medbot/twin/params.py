@@ -73,4 +73,4 @@ SIGNAL_AT_1M_DBM = -38.0  # an assumption of the contract, not a measurement
 SIGNAL_PER_WALL_DB = 5.0  # the same
 SIGNAL_BARS_ABOVE_DBM = (-85, -75, -65, -55)  # 1, 2, 3 and 4 bars above these
 SIGNAL_LOW_DBM = -75  # "signal.low" goes to the log once for each drop under this
-SIGNAL_STOP_DBM = -88  # at this or lower the twin stops with "link", as #2 does to the real robot
+SIGNAL_STOP_DBM = -88  # when the signal falls to this or lower the twin stops with "link", as #2 does to the real robot

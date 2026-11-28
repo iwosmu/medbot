@@ -61,7 +61,7 @@ class Hub:
         self._walkable: tuple[int, bytes] | None = None
 
     async def start(self) -> None:
-        self.twin.advance(self.clock())  # the twin's time starts when the server does
+        self.twin.start(self.clock())  # the twin's time starts when the server does
         self._task = asyncio.create_task(self._run())
 
     async def close(self) -> None:

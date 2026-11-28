@@ -31,6 +31,11 @@ ROBOT = {"radius": params.ROBOT_RADIUS_M, "length": params.ROBOT_LENGTH_M, "widt
 EDGE = 1e-9
 
 
+def _r(v: float, places: int) -> float:
+    """Rounded for a message; a zero is written 0.0, never -0.0."""
+    return round(v, places) + 0.0
+
+
 def _number(v, name: str) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         raise ValueError(f"'{name}' must be a number")
@@ -67,7 +72,7 @@ class Twin:
         self.battery = Battery()
         self.scale = 1
         self.seq = 0
-        self.time = 0.0  # simulated seconds since the start
+        self.steps = 0  # of simulated time, since the start
         self.odometer = 0.0
         self.walkable_rev = 1
         self.mode = "idle"
@@ -86,6 +91,7 @@ class Twin:
         self._watched = False  # did a socket see this walk?
         self._battery_low_said = False
         self._signal_low_said = False
+        self._link_gone = False  # is the signal at the stop level now? The stop is for the drop, not for being there
         self._ap = self.home
         self._dbm, self._walls = signal.measure(self.grid, self._ap, self.home)
 
@@ -100,13 +106,15 @@ class Twin:
             log.exception("the mission log refused %s", kind)
 
     def _find_access_point(self) -> None:
-        place = None
-        if self._access_point is not None:
-            try:
-                place = self._access_point()
-            except Exception:
-                log.exception("no access point from the incidents")
-        self._ap = (float(place[0]), float(place[1])) if place is not None else self.home
+        self._ap = self.home
+        if self._access_point is None:
+            return
+        try:
+            place = self._access_point()
+            if place is not None:
+                self._ap = (_number(place[0], "x"), _number(place[1], "y"))
+        except Exception:
+            log.exception("no access point from the incidents")
 
     # --- places ---
 
@@ -232,6 +240,7 @@ class Twin:
             self.area = area
             self.walkable_rev += 1
         self._dbm, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
+        self._link_gone = round(self._dbm) <= params.SIGNAL_STOP_DBM  # put down where there is no signal: no drop to stop for
         self._say("twin.teleport", {"x": round(aim[0], 3), "y": round(aim[1], 3), "yaw": round(yaw, 3), "snapped": aim[2]})
         return None
 
@@ -256,6 +265,15 @@ class Twin:
             self._alone_since = now
 
     # --- time ---
+
+    @property
+    def time(self) -> float:
+        """Simulated seconds since the start."""
+        return self.steps * params.STEP_S
+
+    def start(self, now: float) -> None:
+        """The caller's clock starts here: nothing is run for the time before it."""
+        self._clock = now
 
     def advance(self, now: float) -> None:
         """Run the simulation up to the caller's `now`: whole steps of simulated time, the rest is kept."""
@@ -290,12 +308,11 @@ class Twin:
                 if self.follower.done(to):
                     self.stop("arrived")
         self.battery.use(self.v, dt)
-        self.time += dt
+        self.steps += 1
         if not self._battery_low_said and self.battery.pct <= params.BATTERY_LOW_PCT:
             self._battery_low_said = True
             self._say("battery.low", {"pct": round(self.battery.pct, 1), "used_wh": round(self.battery.used_wh, 2)})
 
-        before = self._dbm
         self._dbm, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
         rssi = round(self._dbm)
         if rssi >= params.SIGNAL_LOW_DBM:
@@ -303,10 +320,12 @@ class Twin:
         elif not self._signal_low_said:  # once for each drop
             self._signal_low_said = True
             self._say("signal.low", {"rssi": rssi, "walls": self._walls, "x": round(self.pose.x, 3), "y": round(self.pose.y, 3)})
-        # The link is gone: stop, as #2 does to the real robot. Only a step that made it worse stops
-        # the walk, so the operator can still walk the twin back to where the signal is.
-        if self.follower is not None and rssi <= params.SIGNAL_STOP_DBM and self._dbm < before - 1e-9:
+        # The link is gone: stop, as #2 does to the real robot. Once for each drop, as "signal.low": a walk
+        # the operator starts from in there is let go on, else the twin could never be walked out again.
+        gone = rssi <= params.SIGNAL_STOP_DBM
+        if gone and not self._link_gone and self.follower is not None:
             self.stop("link")
+        self._link_gone = gone
 
     # --- messages ---
 
@@ -321,8 +340,8 @@ class Twin:
             self._dbm, self._walls = signal.measure(self.grid, self._ap, (self.pose.x, self.pose.y))
         return {
             "t": "state", "seq": self.seq, "ts": round(self.time, 2),
-            "pose": {"x": round(self.pose.x, 3), "y": round(self.pose.y, 3), "yaw": round(self.pose.yaw, 4)},
-            "v": round(self.v, 3), "w": round(self.w, 3), "mode": self.mode,
+            "pose": {"x": _r(self.pose.x, 3), "y": _r(self.pose.y, 3), "yaw": _r(self.pose.yaw, 4)},
+            "v": _r(self.v, 3), "w": _r(self.w, 3), "mode": self.mode,
             "goal": None if self.goal is None else {"x": round(self.goal[0], 3), "y": round(self.goal[1], 3)},
             "path_id": self.path_id, "odometer_m": round(self.odometer, 2), "scale": self.scale, "walkable_rev": self.walkable_rev,
             "battery": self.battery.report(self.v), "signal": signal.report(self._dbm, self._walls),

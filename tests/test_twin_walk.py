@@ -301,7 +301,8 @@ def test_only_1_2_4_and_8_are_scales(bad):
 
 
 def test_time_passes_in_whole_steps_and_a_held_up_server_does_not_make_the_twin_leap():
-    twin = Twin(None, now=100.0)
+    twin = Twin(None, now=3.0)
+    twin.start(100.0)  # the server starts later than the twin was made: that time is not run
     twin.advance(100.04)
     assert twin.time == 0.0  # less than a step: kept for later
     twin.advance(100.06)
@@ -403,10 +404,13 @@ def test_the_twins_signal_is_from_the_access_point_to_the_robot():
     assert twin.state()["signal"]["walls"] == 1 and twin.state()["signal"]["rssi"] < -50
     tag["at"] = (0.5, 0.5)
     assert twin.state()["signal"] == {"rssi": -38, "bars": 4, "walls": 0, "source": "sim"}  # at the next state, with no walk needed
-    for gone in (None, "broken"):
+    for gone in (None, "broken", "nonsense", (1.0,), (float("nan"), 2.0)):
+        tag["at"] = (3.0, 4.0)
+        run(twin, 0.1)
+        assert twin._ap == (3.0, 4.0)
         tag["at"] = gone
         run(twin, 0.1)
-        assert twin.state()["signal"]["rssi"] == -38 and twin._ap == twin.home
+        assert twin.state()["signal"]["rssi"] == -38 and twin._ap == twin.home, gone
 
 
 def test_signal_low_is_said_once_for_each_drop_under_minus_75():
@@ -448,17 +452,36 @@ def test_at_minus_88_the_twin_stops_with_link():
     pose = twin.pose
     now = run(twin, 2.0, now)
     assert twin.pose == pose
-    # Farther out is refused at the first step that makes it worse; turning on the spot is not a step out.
+    # The stop is for the drop, once: a walk the operator starts from in there goes on, deeper too.
+    twin.goto(3.0, 0.0)
+    twin.outbox.clear()
+    now = run(twin, 6.0, now)
+    assert (twin.pose.x, twin.pose.y) == pytest.approx((3.0, 0.0), abs=1e-9) and twin.outbox == [{"t": "stopped", "reason": "arrived"}]
+    assert twin.state()["signal"]["rssi"] == -88 and [e for e in log.events if e[1].get("reason") == "link"] == [("twin.stopped", {"reason": "link", "x": round(pose.x, 3), "y": 0.0})]
+    # Back to where the signal is, and out again: a second drop, a second stop.
+    twin.goto(0.5, 0.0)
+    now = run(twin, 6.0, now)
+    assert (twin.pose.x, twin.pose.y) == pytest.approx((0.5, 0.0), abs=1e-9) and twin.state()["signal"]["rssi"] == -87
     twin.goto(10.0, 0.0)
     twin.outbox.clear()
-    now = run(twin, 1.0, now)
-    assert twin.outbox == [{"t": "stopped", "reason": "link"}] and twin.pose.x - pose.x <= 0.3 * STEP + 1e-9
-    # Back towards the access point it may walk: that is the way out.
-    twin.goto(0.5, 0.0)
+    now = run(twin, 6.0, now)
+    assert twin.outbox == [{"t": "stopped", "reason": "link"}] and twin.pose.x == pytest.approx(pose.x, abs=0.3 * STEP)
+    # A twin put down where there is no signal has no drop behind it: it may walk.
+    twin.teleport(5.0, 0.0, 0.0)
+    twin.goto(6.0, 0.0)
     twin.outbox.clear()
-    run(twin, 6.0, now)
-    assert (twin.pose.x, twin.pose.y) == pytest.approx((0.5, 0.0), abs=1e-9) and twin.outbox == [{"t": "stopped", "reason": "arrived"}]
-    assert twin.state()["signal"]["rssi"] == -87
+    now = run(twin, 2.0, now)
+    assert (twin.pose.x, twin.pose.y) == pytest.approx((6.0, 0.0), abs=1e-9) and twin.outbox == [{"t": "stopped", "reason": "arrived"}]
+    # And the access point's tag moved away during a walk is a drop as well.
+    tag = {"at": (0.0, 0.0)}
+    twin = Twin(m, access_point=lambda: tag["at"])
+    twin.teleport(0.0, 0.0, 0.0)
+    twin.goto(10.0, 0.0)
+    now = run(twin, 3.0)
+    tag["at"] = (-500.0, 0.0)
+    twin.outbox.clear()
+    run(twin, 0.1, now)
+    assert twin.outbox == [{"t": "stopped", "reason": "link"}] and twin.follower is None
 
 
 def test_a_mission_log_that_fails_does_not_stop_the_twin():
@@ -483,4 +506,4 @@ def test_the_messages_are_as_the_contract_writes_them():
     twin.goto(4.0, 3.0)
     run(twin, 12.35)
     state = twin.state()
-    assert state["ts"] == 12.35 and state["mode"] == "walking" and state["v"] == 0.3 and state["goal"] == {"x": 4.0, "y": 3.0} and state["path_id"] == 1
+    assert state["ts"] == 12.35 and twin.steps == 247 and state["mode"] == "walking" and state["v"] == 0.3 and "-0.0" not in str(state) and state["goal"] == {"x": 4.0, "y": 3.0} and state["path_id"] == 1
