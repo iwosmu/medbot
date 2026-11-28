@@ -71,8 +71,13 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 290 tests, about 2 minutes, no robot needed
+uv run pytest                 # 300 tests, about 2 minutes, no robot needed
 ```
+
+If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
+run `uv self update`. It was tried with uv 0.11.30. With that setting uv takes a package
+version only after it has been public for 7 days. `get-mediamtx.sh` checks the download
+against a pinned SHA-256 and refuses a file that does not match.
 
 ## Run with Cerber
 
