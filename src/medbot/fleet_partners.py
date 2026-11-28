@@ -294,7 +294,7 @@ async def _futurium_schedule(schedule, raw, day, headers, domains):
             "https://api.tavily.com/search",
             headers,
             {
-                "query": f'site:futurium.de/en Futurium Berlin event "{day.day} {day:%b %Y}" OR "{day:%B} {day.day}, {day.year}" programme start time',
+                "query": f'site:futurium.de/en Futurium Berlin event "{day.day} {day:%b %Y}" OR "{day:%B} {day.day}, {day.year}" -inurl:events',
                 "include_domains": ["futurium.de"],
                 "search_depth": "basic",
                 "max_results": 5,
@@ -304,7 +304,11 @@ async def _futurium_schedule(schedule, raw, day, headers, domains):
         )
     except PartnerError:
         return
-    candidates = []
+    candidates = {}
+    day_text = re.compile(
+        rf"\b(?:{day.day}\.?\s+(?:{day:%b}|{day:%B})\.?\s+{day.year}|(?:{day:%b}|{day:%B})\s+{day.day},?\s+{day.year}|{day.isoformat()})\b",
+        re.I,
+    )
     for hit in (result.get("results") or [])[:5]:
         url = hit.get("url") if isinstance(hit, dict) else None
         if not _public_link(url):
@@ -317,19 +321,21 @@ async def _futurium_schedule(schedule, raw, day, headers, domains):
             and not parts.query
             and not parts.fragment
             and re.fullmatch(
-                r"/en/(?:[a-z0-9-]+/){1,5}[0-9]+(?:-[0-9]+)*/?", parts.path
+                r"/en/(?:[a-z0-9-]+/){1,5}-?[0-9]+(?:-[0-9]+)*/?", parts.path
             )
         ):
             url = url.rstrip("/")
-            if url not in candidates:
-                candidates.append(url)
-        if len(candidates) == 2:
-            break
+            teaser = f"{hit.get('title', '')} {hit.get('content', '')}"[:1400]
+            candidates[url] = candidates.get(url, False) or bool(
+                day_text.search(teaser)
+            )
     if not candidates:
         return
-    pages = await fleet_publisher.read_official_pages(candidates, domains)
+    # A date in the snippet helps spend the two page reads. Only a verified page can supply evidence.
+    shortlist = sorted(candidates, key=candidates.get, reverse=True)[:2]
+    pages = await fleet_publisher.read_official_pages(shortlist, domains)
     for url, page in pages.items():
-        if url not in candidates:
+        if url not in shortlist:
             continue
         excerpt = futurium_dated_event(page, day)
         if excerpt:

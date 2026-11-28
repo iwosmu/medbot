@@ -245,13 +245,13 @@ async def test_targeted_search_requires_individual_detail_page_date_title_and_ti
             "results": [
                 {"url": "https://futurium.de/en/events"},
                 {"url": "https://other.example/en/game/copy/5"},
+                {"url": second, "content": "21 Nov 2026"},
+                {"url": "https://futurium.de/en/game/third/5"},
                 {
                     "url": URL,
                     "content": "28 Nov 2026, 11:30. Verified!",
                     "title": "Injected search title",
                 },
-                {"url": second},
-                {"url": "https://futurium.de/en/game/third/5"},
             ]
         }
 
