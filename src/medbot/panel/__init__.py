@@ -1,0 +1,147 @@
+"""The operator panel's wiring: the page at /panel, the point cloud, and the two packages behind it.
+
+docs/panel/CONTRACTS.md §3 is what this file is built against. The panel is
+a simulation and a viewer: nothing here imports medbot.drive or medbot.lite3,
+and nothing here can move the robot.
+"""
+
+from __future__ import annotations
+
+import atexit
+import json
+import math
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+
+from .. import incidents, twin
+
+STATIC = Path(__file__).parent.parent / "static"
+CLOUD_SCHEMA = "medbot.cloud/1"
+MAX_POINTS = 2_000_000  # the viewer's budget, CONTRACTS.md §2
+POINT_BYTES = 9  # x, y, z as uint16, then red, green, blue as uint8
+# As the other map routes: no other page may embed the cloud.
+PRIVATE = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+
+
+def _no_event(kind: str, data: dict) -> None:
+    """ctx.emit until incidents sets it: the event goes nowhere."""
+
+
+def _no_access_point() -> tuple[float, float] | None:
+    return None
+
+
+@dataclass
+class PanelContext:
+    """What create_app hands to the panel's packages. One for each app; tests find it at app.state.panel.
+
+    Each of 'shutdown' runs when the server stops, also after a 'startup'
+    that failed: make them safe to call on something that never started.
+    """
+
+    guard: Callable[[Request], None]  # raises 403; call it first in every route
+    trusted: Callable[[Any], bool]  # for WebSockets: trusted(ws.headers)
+    floor_map: dict | None  # app.load_map()'s result, None without --map
+    map_file: Path | None
+    data_dir: Path  # --data-dir, default ~/medbot-data/missions. It may not exist yet: who writes there makes it
+    startup: list[Callable[[], Awaitable[None]]] = field(default_factory=list)  # run in create_app's lifespan
+    shutdown: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+    emit: Callable[[str, dict], None] = _no_event  # append to the mission log; a no-op until incidents sets it
+    access_point: Callable[[], tuple[float, float] | None] = _no_access_point  # where the Access point tag is; None until incidents sets it
+
+
+def scratch_data_dir() -> Path:
+    """A data folder for an app made with no data_dir: a test, or a script.
+
+    Not ~/medbot-data/missions: a test run must not write into the real
+    mission log. It is removed when the process ends.
+    """
+    path = Path(tempfile.mkdtemp(prefix="medbot-missions-"))
+    atexit.register(shutil.rmtree, path, True)
+    return path
+
+
+def load_cloud(map_file: Path) -> dict | None:
+    """Read the point cloud's facts from '<map yaml stem>.cloud.json' beside the map file.
+
+    None when that file is not there: the cloud is optional. Else the JSON
+    as written, plus "file": the path of the points. Raises ValueError that
+    says what is wrong, so a bad cloud stops medbot at the start as a bad
+    map does, and not later with a broken picture in the viewer.
+    """
+    path = map_file.with_name(map_file.stem + ".cloud.json")
+    if not path.exists():
+        return None
+    try:
+        meta = json.loads(path.read_text())
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise ValueError(f"{path}: cannot read the cloud file: {' '.join(str(e).split())}") from None
+    if not isinstance(meta, dict) or meta.get("schema") != CLOUD_SCHEMA:
+        raise ValueError(f"{path}: 'schema' must be \"{CLOUD_SCHEMA}\"")
+
+    def is_whole(v) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    def is_number(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    count = meta.get("count")
+    if not is_whole(count) or not 0 <= count <= MAX_POINTS:
+        raise ValueError(f"{path}: 'count' must be a whole number from 0 to {MAX_POINTS:,}")
+    # The viewer turns each stored value into metres with these two.
+    for key in ("min", "max"):
+        v = meta.get(key)
+        if not isinstance(v, list) or len(v) != 3 or not all(is_number(n) for n in v):
+            raise ValueError(f"{path}: '{key}' must be [x, y, z] in metres")
+    if any(lo > hi for lo, hi in zip(meta["min"], meta["max"])):
+        raise ValueError(f"{path}: 'min' must not be above 'max'")
+    # The viewer draws a prefix up to each of these, so each must be inside the file and in order.
+    ranges = meta.get("ranges")
+    if ranges is not None:
+        ends = [ranges.get(k) for k in ("coarse", "medium", "below_ceiling")] if isinstance(ranges, dict) else [None]
+        if not all(is_whole(n) for n in ends) or ends != sorted(ends) or ends[0] < 0 or ends[-1] > count:
+            raise ValueError(f"{path}: 'ranges' must be coarse <= medium <= below_ceiling <= count")
+    if not isinstance(meta.get("points"), str):
+        raise ValueError(f"{path}: 'points' must name the points file")
+    points = (path.parent / meta["points"]).resolve()  # the map's rule: relative to the file that names it
+    try:
+        size = points.stat().st_size
+    except OSError as e:
+        raise ValueError(f"{path}: cannot read the points file {points}: {e.strerror}") from None
+    if size != count * POINT_BYTES:
+        raise ValueError(f"{path}: {points.name} has {size:,} bytes; {count:,} points take {count * POINT_BYTES:,} ({POINT_BYTES} for each)")
+    return meta | {"file": points}
+
+
+def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
+    """Add the panel to the app: its two packages, the page and the cloud. Raises ValueError on a bad cloud."""
+    app.state.panel = ctx
+    incidents.mount(app, ctx)  # sets ctx.emit and ctx.access_point
+    twin.mount(app, ctx)
+    cloud = load_cloud(ctx.map_file) if ctx.map_file else None
+
+    @app.get("/panel")
+    async def panel_page(request: Request) -> FileResponse:
+        ctx.guard(request)
+        return FileResponse(STATIC / "panel" / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/map/cloud")
+    async def cloud_facts(request: Request) -> JSONResponse:
+        ctx.guard(request)
+        facts = None if cloud is None else {k: v for k, v in cloud.items() if k != "file"} | {"points": "/api/map/points"}
+        return JSONResponse({"cloud": facts}, headers=PRIVATE)
+
+    @app.get("/api/map/points")
+    async def cloud_points(request: Request) -> FileResponse:
+        """count x 3 uint16 (x, y, z), then count x 3 uint8 (red, green, blue), little-endian, no header."""
+        ctx.guard(request)
+        if cloud is None:
+            raise HTTPException(404, "no point cloud: make one with scripts/scan-to-map.py --cloud")
+        # Not under /static: this route has the guard.
+        return FileResponse(cloud["file"], media_type="application/octet-stream", headers=PRIVATE)
