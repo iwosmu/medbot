@@ -112,6 +112,15 @@ class WatchdogTest(unittest.TestCase):
             self.send(b"junk")
         self.assertEqual(self.ctl.drain(), wd.stop_frames())
 
+    def test_stand_sit_is_dropped_while_walking(self):
+        self.send(vel(wd.VX, 0.15), simple(wd.STAND_SIT))
+        self.assertEqual(self.ctl.drain(), [vel(wd.VX, 0.15)])
+        self.assertEqual(self.dog.dropped, 1)
+
+    def test_stand_sit_passes_while_standing(self):
+        self.send(simple(wd.STAND_SIT))
+        self.assertEqual(self.ctl.drain(), [simple(wd.STAND_SIT)])
+
     def test_silence_while_standing_sends_nothing(self):
         self.send(wd.PING)
         time.sleep(0.4)

@@ -21,7 +21,7 @@ laptop: medbot ──UDP 43990──► robot computer: watchdog ──UDP 43893
 - Stops the robot (3 zeros, then manual mode) when the robot walks and
   no velocity comes from medbot for 500 ms. Pings and dropped datagrams do
   not count. One stop, not a stream.
-- Never sends stand/sit by itself.
+- Never sends stand/sit by itself, and drops medbot's while the robot walks.
 - One client at a time.
 
 ## Try it on the laptop

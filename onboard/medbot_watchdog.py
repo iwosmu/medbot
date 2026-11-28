@@ -119,6 +119,8 @@ class Watchdog:
             return VELOCITY.pack(code, 8, 1, value)
         if len(data) == SIMPLE.size:
             code, _, kind = SIMPLE.unpack(data)
+            if code == STAND_SIT and self.moving:
+                return None  # medbot refuses it while walking too; a toggle mid-walk could drop the robot
             if code in PASS_SIMPLE and kind == 0:
                 return data
         return None
