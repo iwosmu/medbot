@@ -9,8 +9,22 @@ test starts.
 """
 
 import os
+from pathlib import Path
 
 import pytest
+
+SLOW = {
+    line.strip()
+    for line in (Path(__file__).parent / "slow.txt").read_text().splitlines()
+    if line.strip() and not line.startswith("#")
+}
+
+
+def pytest_collection_modifyitems(items):
+    """Mark the tests of tests/slow.txt "slow", so that -m "not slow" is a fast run."""
+    for item in items:
+        if item.nodeid.split("[")[0] in SLOW:
+            item.add_marker(pytest.mark.slow)
 
 
 @pytest.fixture(scope="session", autouse=True)
