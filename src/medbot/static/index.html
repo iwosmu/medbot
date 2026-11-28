@@ -19,6 +19,8 @@
       <a class="away" href="/panel">Panel</a>
       <p class="head__row"><span id="link" class="pill">…</span></p>
       <p class="head__row"><span id="session" class="pill">…</span><span id="robot" class="muted"></span></p>
+      <!-- What is connected now: one line per link (drive-links.js, GET /api/links). -->
+      <div id="links"></div>
     </header>
 
     <div class="stopbar">
@@ -141,5 +143,6 @@
   <script src="/static/app.js"></script>
   <script src="/static/map.js"></script>
   <script src="/static/robot.js"></script>
+  <script type="module" src="/static/drive-links.js"></script>
 </body>
 </html>

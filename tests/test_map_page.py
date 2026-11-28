@@ -80,6 +80,7 @@ def test_map_facts_cells_and_picture(map_file):
         assert m == {
             "name": "room", "image": "/api/map/image", "cells": "/api/map/cells", "width": 40, "height": 30, "resolution": 0.05,
             "origin": [-1.5, 2.25, 0.0], "negate": 0, "occupied_thresh": 0.65, "free_thresh": 0.196,
+            "version": 0, "model_rev": 0,  # the panel's map version and model revision: 0 until a scan from the phone
         }  # fmt: skip
         r = client.get(m["image"])
         assert r.status_code == 200 and r.headers["content-type"] == "image/png"

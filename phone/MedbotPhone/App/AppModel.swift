@@ -54,6 +54,23 @@ final class AppModel {
   var exportedScan: ExportedScan?
   /// "Send scan to laptop": nil before the first press.
   private(set) var scanSend: ScanSend?
+  /// The scans on this phone's disk, the newest first; the scan in hand too, once it has points.
+  private(set) var savedScans: [ScanInfo] = []
+  private let disk = ScanDisk(folder: ScanDisk.appFolder)
+  /// The writes to the disk, one after the other: each waits for the one before.
+  private var writing: Task<Void, Never>?
+  private var secondsSinceWrite = 0
+  /// Laptop addresses that answered, the latest first: one tap to use again.
+  private(set) var recentHosts: [String] = []
+  /// Addresses Connect tried that were not typed: closed once one answers.
+  private var guessed: Set<String> = []
+  /// Every address the last Connect tried.
+  private(set) var tried: [String] = []
+  /// medbot found by its own announcement (medbot --announce).
+  private let finder = LaptopFinder()
+  /// The scan in hand from above, for the coverage map; once a second.
+  private(set) var coverage = Coverage.Picture()
+  private(set) var floorArea = 0.0
   /// The pose port in use, for the scan port (ScanWire.port).
   private var posePort: UInt16 = Wire.defaultPort
 
@@ -61,6 +78,8 @@ final class AppModel {
     enum Kind { case working, done, problem }
     var kind: Kind
     var words: String
+    /// The scan it is about.
+    var scan: UUID
     var busy: Bool { kind == .working }
   }
 
@@ -88,6 +107,7 @@ final class AppModel {
     let savedHeight = defaults.integer(forKey: Key.phoneHeight)
     phoneHeightCm = Self.phoneHeightRange.contains(savedHeight) ? savedHeight : 40
     findsLaptop = defaults.bool(forKey: Key.findsLaptop)
+    recentHosts = defaults.stringArray(forKey: Key.recentHosts) ?? []
     sendsVideo = defaults.bool(forKey: Key.sendsVideo)
     let savedVideoPort = defaults.integer(forKey: Key.videoPort)
     videoPort = String(savedVideoPort == 0 ? Int(VideoStreamer.defaultPort) : savedVideoPort)
@@ -104,6 +124,7 @@ final class AppModel {
   /// closed, it streams again, to the same address and with the same switches.
   func opened() {
     log("opened version=\(Self.appVersion) streamsWhenOpened=\(defaults.bool(forKey: Key.streamsWhenOpened)) phone=\(phoneAddress ?? "no-wifi")")
+    reloadScans()
     guard defaults.bool(forKey: Key.streamsWhenOpened), !isStreaming else { return }
     if startByItself() { notice = "Started by itself: the app was streaming when it last closed." }
   }
@@ -112,21 +133,32 @@ final class AppModel {
   private func startByItself() -> Bool {
     let inPlace = defaults.bool(forKey: Key.usesSavedPlace) && savedPlace != nil
     if start(inSavedPlace: inPlace) { return true }
+    // Looking for medbot's announcement: it starts, in the saved place, once found.
+    if findingSince != nil { return false }
     // The saved place may be unreadable. A stream in a new frame is better than none.
     return inPlace && start(inSavedPlace: false)
   }
 
   /// inSavedPlace: load the saved map, so the pose is in the saved place's frame.
   @discardableResult
-  func start(inSavedPlace: Bool = false) -> Bool {
+  func start(inSavedPlace: Bool = false, found: (endpoint: NWEndpoint, name: String)? = nil) -> Bool {
     guard !isStreaming else { return true }
     guard canTrack else { return false }
+    findingSince = nil
     // One address, or several in order of preference: the phone moves on to
     // the next when the laptop does not answer on one (see PathChoice).
-    let addresses = Wire.addresses(host)
-    let address = addresses.first ?? ""
-    guard !address.isEmpty || (findsLaptop && !sendsVideo) else {
-      notice = findsLaptop ? "The camera picture needs the laptop's address." : "Type the laptop's address first."
+    // What is typed, the addresses that answered before, and the cable's: all
+    // at once. The first that answers wins; the guesses are then closed.
+    let typed = Wire.addresses(host)
+    let addresses = findsLaptop ? typed : Wire.candidates(typed: host, recent: recentHosts, cable: cableAddresses())
+    let address = typed.first ?? addresses.first ?? ""
+    if address.isEmpty, found == nil, !findsLaptop {
+      // Nothing known to try: look for medbot's announcement first.
+      lookForLaptop(inSavedPlace: inSavedPlace)
+      return false
+    }
+    guard !address.isEmpty || (findsLaptop && !sendsVideo) || found != nil else {
+      notice = findsLaptop ? "The camera picture needs the laptop's address." : "No laptop address to try. Plug the phone into the laptop with the cable and switch Personal Hotspot on, or type the laptop's address."
       return false
     }
     guard let number = UInt16(port.trimmingCharacters(in: .whitespaces)), number > 0,
@@ -145,7 +177,15 @@ final class AppModel {
       defaults.set(Int(number), forKey: Key.videoPort)
     }
     defaults.set(sendsVideo, forKey: Key.sendsVideo)
-    defaults.set(addresses.joined(separator: ", "), forKey: Key.host)
+    defaults.set(typed.joined(separator: ", "), forKey: Key.host)
+    guessed = findsLaptop ? [] : Set(addresses).subtracting(typed)
+    tried = addresses + (found.map { [$0.name] } ?? [])
+    if !findsLaptop {
+      finder.start { [weak self] endpoint, name, scanPort in
+        self?.foundScanPorts[name] = scanPort
+        self?.foundLaptop(endpoint, name: name)
+      }
+    }
     defaults.set(Int(number), forKey: Key.port)
     posePort = number
     defaults.set(rate, forKey: Key.rate)
@@ -179,17 +219,19 @@ final class AppModel {
     let endpoints: [NWEndpoint] =
       findsLaptop
       ? [.service(name: Wire.bonjourName, type: Wire.bonjourType, domain: "local.", interface: nil)]
-      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) }
+      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) } + (found.map { [$0.endpoint] } ?? [])
     streamer.start(
       to: endpoints, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
       rate: rate, corridor: corridor, savedPlace: place?.id)
+    writeScan()  // a scan in another frame ended: to the disk
     session.run(Tracking.makeConfiguration(place: place?.map), options: Tracking.freshStart)
     isStreaming = true
     sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
+    log("interfaces \(interfaceList()) cable=\(cableAddresses().count)")
     log("start target=\(findsLaptop ? "bonjour\(defaults.bool(forKey: Key.peerToPeerOnly) ? "-awdl-only" : "")" : "\(addresses.joined(separator: ",")):\(number)") rate=\(rate) savedPlace=\(place != nil)")
-    target = findsLaptop ? "the laptop it found" : addresses.joined(separator: " or ")
+    target = findsLaptop ? "the laptop it found" : addresses.count > 3 ? "\(addresses.count) addresses" : addresses.joined(separator: " or ")
     usesPeerToPeer = findsLaptop
     // Remembered so the app can start by itself next time (see opened()).
     defaults.set(true, forKey: Key.streamsWhenOpened)
@@ -219,6 +261,7 @@ final class AppModel {
     guard isStreaming else { return }
     poll?.cancel()
     poll = nil
+    finder.stop()
     session.pause()
     streamer.stop()
     streamer.video.stop()
@@ -229,6 +272,7 @@ final class AppModel {
     snapshot = streamer.snapshot
     streamer.scan.setOn(false)
     scan = streamer.scan.status
+    writeScan()
     sentPerSecond = 0
     notice = reason
     log("stop reason=\(reason ?? "button")")
@@ -238,6 +282,7 @@ final class AppModel {
     guard isStreaming else { return }
     streamer.resetOrigin()
     defaults.set(false, forKey: Key.usesSavedPlace)
+    writeScan()
     scan = streamer.scan.status
     session.run(Tracking.makeConfiguration(), options: Tracking.freshStart)
     log("reset origin")
@@ -281,6 +326,7 @@ final class AppModel {
       let place = try PlaceStore.load()
       streamer.lookForSavedPlace(id: place.id)
       defaults.set(true, forKey: Key.usesSavedPlace)
+      writeScan()
       scan = streamer.scan.status
       session.run(Tracking.makeConfiguration(place: place.map), options: Tracking.freshStart)
       notice = nil
@@ -294,63 +340,164 @@ final class AppModel {
     guard isStreaming else { return }
     streamer.scan.setOn(!scan.isOn)
     scan = streamer.scan.status
+    if !scan.isOn {
+      writeScan()
+      // The saved place grows to cover what was just scanned, so the robot can
+      // find its place anywhere on it. Same id: the same frame (placeIDForSave).
+      if snapshot.map == .relocalized, snapshot.mapping.canSave, !isSavingPlace { savePlace() }
+    }
     log("scan on=\(scan.isOn) points=\(scan.points)")
   }
 
-  /// The points collected so far as a binary PLY file, with the header
-  /// comments scripts/scan-to-map.py reads. nil when there are no points.
-  private func scanFile() -> (data: Data, points: Int, inSavedPlace: Bool, place: UUID?)? {
-    let cloud = streamer.scan.cloud
-    guard cloud.count > 0 else { return nil }
-    let inSavedPlace = snapshot.map == .relocalized
-    let placeID = inSavedPlace ? snapshot.place : nil
-    let data = cloud.ply(comments: [
-      "medbot phone scan, app \(Self.appVersion), \(Self.deviceModel)",
-      "frame: ARKit world, right-handed, y up along gravity, metres",
-      "session \(snapshot.session?.uuidString ?? "none")",
-      inSavedPlace
-        ? "saved_place yes: the same frame as poses sent with map relocalized"
-        : "saved_place no: the frame of this session only",
-      "points: LiDAR depth, high confidence, at most one in each \(PointCloud.voxel) m cube",
-    ] + (placeID.map { ["place \($0.uuidString)"] } ?? []))
-    return (data, cloud.count, inSavedPlace, placeID)
+  /// Writes the scan's new points, and the points of a scan that ended, to
+  /// the disk (ScanDisk), after the writes before. Every few seconds while
+  /// streaming, and at every stop, so a scan is never lost.
+  @discardableResult
+  private func writeScan() -> Task<Void, Never> {
+    secondsSinceWrite = 0
+    let pieces = streamer.scan.drain()
+    let before = writing
+    let disk = disk
+    let task = Task { [weak self] in
+      await before?.value
+      guard !pieces.isEmpty else { return }
+      var problem: String?
+      for piece in pieces {
+        do { try await disk.write(piece) } catch { problem = error.localizedDescription }
+      }
+      let list = await disk.list()
+      guard let self else { return }
+      self.savedScans = list
+      if let problem {
+        self.notice = "The scan could not be saved on this phone: \(problem)"
+        self.log("scan write failed: \(problem)")
+      }
+    }
+    writing = task
+    return task
   }
 
-  /// Writes the points collected so far as a binary PLY file and offers it
-  /// through the share sheet (AirDrop, Files, a cable: no internet needed).
-  func exportScan() {
-    guard let file = scanFile() else { return }
+  private func reloadScans() {
+    let disk = disk
+    let before = writing
+    Task { [weak self] in
+      await before?.value
+      let list = await disk.list()
+      self?.savedScans = list
+    }
+  }
+
+  /// "Clear scan": the scan in hand ends and a new, empty one begins. The
+  /// scan that ended stays in Saved scans unless deleteToo.
+  func clearScan(deleteToo: Bool) {
+    let id = scan.id
+    streamer.scan.startNew()
+    scan = streamer.scan.status
+    let written = writeScan()
+    log("scan cleared deleted=\(deleteToo)")
+    guard deleteToo else { return }
+    deleteSaved(id, after: written)
+  }
+
+  /// Deletes a saved scan. Not the scan in hand: Clear scan is for that.
+  func deleteScan(_ id: UUID) {
+    guard id != scan.id || scan.points == 0, scanSend?.busy != true || scanSend?.scan != id else { return }
+    deleteSaved(id, after: writing)
+  }
+
+  private func deleteSaved(_ id: UUID, after before: Task<Void, Never>?) {
+    let disk = disk
+    writing = Task { [weak self] in
+      await before?.value
+      do { try await disk.delete(id) } catch { self?.notice = "The scan could not be deleted: \(error.localizedDescription)" }
+      let list = await disk.list()
+      self?.savedScans = list
+      self?.log("scan deleted")
+    }
+  }
+
+  /// The scan as a PLY file, offered through the share sheet (AirDrop, Files,
+  /// a cable: no internet needed). nil: the scan in hand.
+  func exportScan(_ id: UUID? = nil) {
+    exportScans([id ?? scan.id])
+  }
+
+  func exportScans(_ ids: [UUID]) {
+    let written = writeScan()
+    let disk = disk
     let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
     let url = URL.temporaryDirectory.appending(path: "medbot-scan-\(stamp).ply")
-    do {
-      try file.data.write(to: url, options: .atomic)
-      exportedScan = ExportedScan(url: url)
-      log("scan exported points=\(file.points) bytes=\(file.data.count) savedPlace=\(file.inSavedPlace) place=\(file.place?.uuidString ?? "none")")
-    } catch {
-      notice = "The scan could not be written: \(error.localizedDescription)"
+    Task { [weak self] in
+      await written.value
+      do {
+        try await disk.export(ids, to: url)
+        self?.exportedScan = ExportedScan(url: url)
+        self?.log("scan exported bytes=\((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)")
+      } catch {
+        self?.notice = "The scan could not be written: \(error.localizedDescription)"
+      }
     }
   }
 
   /// The laptop takes a scan only from the phone whose poses it hears now
   /// (medbot --phone-scan): so only while streaming, and not over peer-to-peer.
-  var canSendScan: Bool {
-    isStreaming && !usesPeerToPeer && !scan.isOn && scan.points > 0 && !(scanSend?.busy ?? false)
+  var canSendScans: Bool {
+    isStreaming && !usesPeerToPeer && !(scanSend?.busy ?? false)
   }
 
-  /// "Send scan to laptop": the same file as Export, over TCP to medbot's scan
-  /// port. The laptop makes the map and says its size. The scan stays here.
-  func sendScan() {
-    guard canSendScan, let session = snapshot.session, let file = scanFile() else { return }
+  /// Why a saved scan cannot be sent now, in words; nil when it can.
+  var whyNoSend: String? {
+    if scanSend?.busy == true { return nil }
+    if !isStreaming { return "To send: type the laptop's address, press Start, then Send. The laptop takes a scan only from a phone whose poses it hears." }
+    if usesPeerToPeer { return "To send: switch off \"Find the laptop by itself\" and type its address. A scan goes over the wifi." }
+    return nil
+  }
+
+  /// "Send": the scan, as Export writes it, over TCP to medbot's scan port.
+  /// The laptop makes the map and says its size. The scan stays here, and
+  /// can be sent again, as often as needed. nil: the scan in hand.
+  func sendScan(_ id: UUID? = nil) {
+    sendScans([id ?? scan.id])
+  }
+
+  /// Several saved scans of one saved place, joined into one PLY on the way:
+  /// one map of all of them (ScanDisk.upload refuses scans in different frames).
+  func sendScans(_ ids: [UUID]) {
+    guard let id = ids.first else { return }
+    guard canSendScans, let session = snapshot.session else { return }
+    if ids.contains(scan.id), scan.isOn { streamer.scan.setOn(false); scan = streamer.scan.status }
     let links = snapshot.links
-    let heard = links.filter { $0.isHeard(session: session) }.map(\.address)
-    let hosts = heard + links.map(\.address).filter { !heard.contains($0) }
+    // A link to a Bonjour name goes by the address it resolved to.
+    let heard = links.filter { $0.isHeard(session: session) }.map { $0.remote ?? $0.address }
+    var hosts = heard + links.map { $0.remote ?? $0.address }.filter { !heard.contains($0) && Wire.addresses($0) == [$0] }
     let saved = defaults.integer(forKey: Key.scanPort)
-    let port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
+    var port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
+    // A medbot found by its announcement says its own scan port: to it, on that port.
+    if let found = links.first(where: { $0.isHeard(session: session) && foundScanPorts[$0.address] != nil }),
+      let remote = found.remote, let announced = foundScanPorts[found.address]
+    {
+      hosts = [remote]
+      port = announced
+    }
     let started = ProcessInfo.processInfo.systemUptime
-    scanSend = ScanSend(kind: .working, words: "Connecting to the laptop…")
-    log("scan send points=\(file.points) bytes=\(file.data.count) addresses=\(hosts.count) heard=\(heard.count) port=\(port)")
+    scanSend = ScanSend(kind: .working, words: ids.count > 1 ? "Joining \(ids.count) scans…" : "Saving the scan on this phone…", scan: id)
+    let written = writeScan()
+    let disk = disk
     Task { [weak self] in
-      let outcome = await ScanUpload.send(file.data, session: session, to: hosts, port: port) { event in
+      await written.value
+      let upload: ScanDisk.Upload
+      do { upload = try await disk.upload(ids) } catch {
+        self?.scanSent(.unreadable(error.localizedDescription), started: started)
+        return
+      }
+      // medbot takes at most 300 MB (phonescan.MAX_BYTES).
+      guard upload.bytes <= Self.maxUploadBytes else {
+        self?.scanSent(.unreadable(String(format: "%.0f MB is more than the %.0f MB medbot takes; send fewer scans together", Double(upload.bytes) / 1e6, Double(Self.maxUploadBytes) / 1e6)), started: started)
+        return
+      }
+      self?.scanSend?.words = "Connecting to the laptop…"
+      self?.log("scan send points=\(upload.points) bytes=\(upload.bytes) addresses=\(hosts.count) heard=\(heard.count) port=\(port)")
+      let outcome = await ScanUpload.send(upload, session: session, to: hosts, port: port) { event in
         Task { @MainActor in self?.scanProgress(event, started: started) }
       }
       self?.scanSent(outcome, started: started)
@@ -373,21 +520,30 @@ final class AppModel {
 
   private func scanSent(_ outcome: ScanUpload.Outcome, started: TimeInterval) {
     let secs = String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started)
+    let id = scanSend?.scan ?? scan.id
+    let kept = " The scan is kept on this phone: send it again from Saved scans."
     switch outcome {
     case .done(let map):
       var words = "Map made: \(ScanWire.size(map)) (\(map.name)). The laptop's page shows it."
       if let note = map.note { words += " Note: \(note)" }
-      scanSend = ScanSend(kind: .done, words: words)
+      scanSend = ScanSend(kind: .done, words: words, scan: id)
       log("scan send done map=\(map.name) size=\(ScanWire.size(map)) version=\(map.version) secs=\(secs)")
     case .failed(let why):
-      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why)")
+      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why).", scan: id)
       log("scan send failed secs=\(secs) why=\(why)")
     case .refused(let why):
-      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)")
+      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)." + kept, scan: id)
       log("scan send refused secs=\(secs) why=\(why)")
     case .unreachable(let why):
-      scanSend = ScanSend(kind: .problem, words: "Not sent: \(why). Does medbot run with --phone-scan?")
+      scanSend = ScanSend(
+        kind: .problem,
+        words: "Not sent: \(why)." + kept
+          + " Is the laptop's address still right (it changes when the laptop changes networks)? Does medbot run with --phone-scan? Stop, type the address, Start, and send again.",
+        scan: id)
       log("scan send unreachable secs=\(secs) why=\(why)")
+    case .unreadable(let why):
+      scanSend = ScanSend(kind: .problem, words: "Not sent: \(why). The scans stay on this phone.", scan: id)
+      log("scan send unreadable why=\(why)")
     }
   }
 
@@ -500,10 +656,10 @@ final class AppModel {
     // The camera picture goes to one address: the one it is on while that is
     // heard, else the first address that is heard (LinkRules.cameraAddress).
     if video.isOn, !usesPeerToPeer, let port = videoPortNumber, !new.links.isEmpty {
-      let current = new.links.firstIndex { $0.address == videoHost }
+      let current = new.links.firstIndex { ($0.remote ?? $0.address) == videoHost }
       let heardAt = new.links.map { $0.isHeard(session: new.session, now: now) ? $0.ackAt : nil }
       if let pick = LinkRules.cameraAddress(current: current, heardAt: heardAt, now: now), pick != current {
-        let address = new.links[pick].address
+        let address = new.links[pick].remote ?? new.links[pick].address
         streamer.video.start(host: address, port: port)
         videoHost = address
         videoHistory = []
@@ -511,6 +667,18 @@ final class AppModel {
       }
     }
     guard everySecond else { return }
+    rememberHeard(new)
+    dropGuesses(new, now: now)
+    if scan.points > 0 {
+      let seen = streamer.scan.coverage
+      coverage = seen.picture()
+      floorArea = seen.area()
+    } else if !coverage.isEmpty {
+      coverage = Coverage.Picture()
+      floorArea = 0
+    }
+    secondsSinceWrite += 1
+    if secondsSinceWrite >= Self.writeEvery { writeScan() }
     phoneAddress = wifiAddress()
     streamer.sendHello()
     let links = new.links.map { link in
@@ -526,6 +694,257 @@ final class AppModel {
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
   }
 
+  // MARK: The guide: what to do next, in order
+
+  enum Step: Int, CaseIterable {
+    case connect, place, scan, send
+    var title: String {
+      switch self {
+      case .connect: "Connect"
+      case .place: "Place"
+      case .scan: "Scan"
+      case .send: "Send"
+      }
+    }
+  }
+
+  /// A step is done, or the one to do now, or later.
+  enum StepState { case done, now, later }
+
+  var steps: [(step: Step, state: StepState)] {
+    let done: [Step: Bool] = [
+      .connect: isStreaming && headline.hearing == .heard,
+      .place: isStreaming && snapshot.map == .relocalized,
+      .scan: scan.points > 0 && !scan.isOn,
+      .send: scanSend?.kind == .done && scanSend?.scan == scan.id,
+    ]
+    let now = next.step
+    return Step.allCases.map { step in (step, done[step] == true ? .done : step == now ? .now : .later) }
+  }
+
+  /// The one big button: the next sensible step.
+  enum Next: Equatable {
+    case cannotTrack
+    case typeAddress
+    case finding
+    case start
+    case lookingForPlace
+    /// canSave: ARKit has seen enough to save.
+    case savePlace(canSave: Bool)
+    case savingPlace
+    case startScan
+    case stopScan
+    case send(can: Bool)
+    case sending
+    case scanMore
+
+    var step: Step {
+      switch self {
+      case .cannotTrack, .typeAddress, .finding, .start: .connect
+      case .lookingForPlace, .savePlace, .savingPlace: .place
+      case .startScan, .stopScan: .scan
+      case .send, .sending, .scanMore: .send
+      }
+    }
+  }
+
+  var next: Next {
+    if !canTrack { return .cannotTrack }
+    guard isStreaming else { return findingSince != nil ? .finding : .start }
+    if scan.isOn { return .stopScan }
+    if scanSend?.busy == true { return .sending }
+    if scan.points > 0 {
+      if scanSend?.kind == .done, scanSend?.scan == scan.id { return .scanMore }
+      return .send(can: canSendScans && headline.hearing == .heard)
+    }
+    if snapshot.lookingForPlace { return .lookingForPlace }
+    if snapshot.map != .relocalized {
+      return isSavingPlace ? .savingPlace : .savePlace(canSave: snapshot.mapping.canSave)
+    }
+    return .startScan
+  }
+
+  /// Does what the big button says.
+  func doNext() {
+    switch next {
+    case .start:
+      notice = nil
+      start(inSavedPlace: savedPlace != nil)
+    case .savePlace(true): savePlace()
+    case .startScan, .stopScan: toggleScan()
+    case .send(true): sendScan()
+    case .scanMore: toggleScan()
+    default: break
+    }
+  }
+
+  /// The state line: what the app does now, and what to do when something is wrong.
+  enum Mood { case good, working, problem }
+
+  var stateLine: (mood: Mood, words: String) {
+    if !canTrack { return (.problem, "This phone has no ARKit world tracking. Use an iPhone with LiDAR (Pro).") }
+    guard isStreaming else {
+      if let notice { return (.problem, notice) }
+      if findingSince != nil { return (.working, "Looking for the laptop on the cable and the network (medbot --announce)…") }
+      return (.working, "Ready. Press Connect: it finds the laptop by itself (cable, wifi, addresses used before).")
+    }
+    if snapshot.interrupted { return (.problem, "The camera is interrupted. Close other camera apps and come back here.") }
+    if let send = scanSend, send.kind == .problem, next.step == .send { return (.problem, send.words) }
+    switch headline.hearing {
+    case .heard: break
+    case .noAnswer, .notHeard, .notSending:
+      if scan.isOn {
+        return (.working, "Scanning. The laptop does not hear the phone now; that is fine for scanning. Send when it does.")
+      }
+      return (.problem, laptopProblem)
+    }
+    if let advice = advice.first { return (.problem, advice) }
+    switch next {
+    case .lookingForPlace:
+      return (.working, "Connected to the laptop \(connectedWords ?? ""). Finding the saved place: point the phone at the room where you saved it, slowly.")
+    case .savePlace(let can):
+      let connected = "Connected to the laptop \(connectedWords ?? "")."
+      return can
+        ? (.working, connected + " Press Save this place here, so the map and the robot share one frame.")
+        : (.working, connected + " Look around this room slowly until Save this place lights up.")
+    case .savingPlace: return (.working, "Saving this place…")
+    case .startScan: return (.good, "Connected \(connectedWords ?? ""), in the saved place. Read the tips, then press Start scan.")
+    case .stopScan: return (.good, "Scanning. Walk slowly; watch the map grow. Press Stop scan at the end.")
+    case .send: return (.good, "Scan stopped and saved on this phone. Press Send to make the map on the laptop.")
+    case .sending: return (.working, scanSend?.words ?? "Sending…")
+    case .scanMore: return (.good, scanSend?.words ?? "Map made.")
+    default: return (.good, headline.words)
+    }
+  }
+
+  /// What to do when the laptop does not hear the phone, in one sentence.
+  private var laptopProblem: String {
+    if phoneAddress == nil { return "This phone is on no wifi. Join the same wifi as the laptop." }
+    if snapshot.links.isEmpty || !snapshot.links.contains(where: \.ready) {
+      return "No way to the laptop. Is wifi on? Is Local Network allowed for Medbot Phone in Settings?"
+    }
+    if snapshot.links.contains(where: { $0.acks > 0 }) {
+      return "The laptop stopped answering. Is medbot still running? Did the laptop change wifi? Then Stop, type its new address, Connect."
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    if now - sessionBegan <= LinkRules.silence { return "Looking for the laptop at \(tried.count) address\(tried.count == 1 ? "" : "es")…" }
+    let cable = tried.filter { $0.hasPrefix("172.20.10.") }.count
+    let others = tried.filter { !$0.hasPrefix("172.20.10.") }
+    var words = "No answer from " + (others.isEmpty ? "" : others.joined(separator: ", ")) + (others.isEmpty || cable == 0 ? "" : " or ") + (cable > 0 ? "the cable (\(cable) addresses)" : "") + ". "
+    words += cable > 0
+      ? "Is medbot running on the laptop with --phone-pose \(port)?"
+      : "Plug the phone into the laptop, switch Personal Hotspot on, then Stop and Connect. Or put both on the same wifi."
+    return words
+  }
+
+  /// Scanning advice, the most urgent first: what is wrong and what to do.
+  var advice: [String] {
+    guard isStreaming, !snapshot.interrupted else { return [] }
+    var words: [String] = []
+    switch snapshot.track {
+    case .limitedExcessiveMotion?: words.append("Too fast: slow down and turn slowly.")
+    case .limitedInsufficientFeatures?: words.append("Not enough detail: point at a wall with things on it, not a blank wall or the floor. Lights on?")
+    case .limitedInitializing?: words.append("Starting: move the phone slowly from side to side.")
+    case .limitedRelocalizing?: if !snapshot.lookingForPlace { words.append("Lost its place: go back to where it last tracked and hold still a moment.") }
+    case .notAvailable?: words.append("No tracking: hold the phone still, lights on.")
+    default: break
+    }
+    guard scan.isOn else { return words }
+    if snapshot.speed > Self.fastWalk { words.append("Walk slower: half your normal pace.") }
+    if snapshot.turn > Self.fastTurn { words.append("Turn slower: the map smears when you swing the phone.") }
+    if let light = snapshot.light, light < Self.darkLight { words.append("Too dark: switch the lights on.") }
+    if scan.isFull {
+      words.append("The scan is full. Press Stop scan and Send; then Clear scan for the next part.")
+    } else if scan.points > PointCloud.maxPoints * 85 / 100 {
+      words.append("The scan is nearly full. Finish this part soon: Stop scan, Send, then Clear scan.")
+    }
+    return words
+  }
+
+  static let fastWalk: Float = 0.8
+  static let fastTurn: Float = 60
+  static let darkLight: Float = 150
+
+  /// Laptop addresses that answered, remembered for one tap next time.
+  private func rememberHeard(_ new: StreamSnapshot) {
+    guard !usesPeerToPeer else { return }
+    let heard = new.links.filter { $0.isHeard(session: new.session) }.map { $0.remote ?? $0.address }
+    guard let first = heard.first, Wire.addresses(first) == [first], recentHosts.first != first else { return }
+    recentHosts = Array(([first] + recentHosts.filter { $0 != first }).prefix(4))
+    defaults.set(recentHosts, forKey: Key.recentHosts)
+  }
+
+  /// When Connect began looking for medbot's announcement, with nothing else to try.
+  private(set) var findingSince: TimeInterval?
+  /// The scan port each announced medbot gave (its TXT "scan").
+  private var foundScanPorts: [String: UInt16] = [:]
+  private var findingInSavedPlace = false
+  static let findFor: TimeInterval = 15
+
+  private func lookForLaptop(inSavedPlace: Bool) {
+    notice = nil
+    findingInSavedPlace = inSavedPlace
+    let began = ProcessInfo.processInfo.systemUptime
+    findingSince = began
+    log("looking for medbot's announcement")
+    finder.start { [weak self] endpoint, name, scanPort in
+      guard let self, self.findingSince == began else { return }
+      self.foundScanPorts[name] = scanPort
+      self.log("found \(name) by its announcement")
+      self.start(inSavedPlace: self.findingInSavedPlace, found: (endpoint, name))
+    }
+    Task { [weak self] in
+      try? await Task.sleep(for: .seconds(Self.findFor))
+      guard let self, self.findingSince == began else { return }
+      self.findingSince = nil
+      self.finder.stop()
+      self.notice = "Found no laptop by itself. Plug the phone into the laptop with the cable, check that medbot runs with --announce, or type the laptop's address. Then press Connect."
+    }
+  }
+
+  /// medbot announced itself: send to it too, unless a laptop already answers.
+  private func foundLaptop(_ endpoint: NWEndpoint, name: String) {
+    guard isStreaming, !usesPeerToPeer, !tried.contains(name) else { return }
+    if snapshot.links.contains(where: { $0.isHeard(session: snapshot.session) }) { return }
+    tried.append(name)
+    guessed.insert(name)
+    streamer.addLinks([endpoint])
+    log("found \(name) by its announcement")
+  }
+
+  /// One address answered: close the guessed ones that did not, and show the
+  /// winner in the box when no typed address answered.
+  private func dropGuesses(_ new: StreamSnapshot, now: TimeInterval) {
+    guard !guessed.isEmpty, !usesPeerToPeer else { return }
+    let heard = new.links.filter { $0.isHeard(session: new.session, now: now) }.map(\.address)
+    guard let winner = heard.first else { return }
+    let typed = Wire.addresses(host)
+    streamer.keepLinks(Set(new.links.map(\.address)).subtracting(guessed).union(heard))
+    guessed = []
+    let address = new.links.first { $0.address == winner }?.remote ?? winner
+    if !heard.contains(where: typed.contains), Wire.addresses(address) == [address] {
+      host = address
+      defaults.set(address, forKey: Key.host)
+    }
+    target = Self.describe(address)
+    log("connected via \(winner) tried=\(tried.count)")
+  }
+
+  /// "over the cable (172.20.10.2)", or "at 192.168.1.10": where the laptop answers from.
+  var connectedWords: String? {
+    guard isStreaming, let link = snapshot.links.first(where: { $0.isHeard(session: snapshot.session) }) else { return nil }
+    let address = link.remote ?? link.address
+    if address.hasPrefix("172.20.10.") || address.hasPrefix("169.254.") { return "over the cable (\(address))" }
+    return "at \(Self.describe(address))"
+  }
+
+  func useRecent(_ address: String) {
+    guard !isStreaming else { return }
+    host = address
+    findsLaptop = false
+    notice = nil
+  }
+
   /// One line per second while streaming, on stdout and in a small file in
   /// the app's Documents (StateLog). With the phone on a cable the laptop can
   /// read either. The lines hold the laptop's address, no pose and nothing personal.
@@ -534,6 +953,10 @@ final class AppModel {
     StateLog.shared.add(line)
   }
 
+  /// Seconds between writes of the scan to the disk while streaming: at most this much is lost if the app dies.
+  static let writeEvery = 5
+  /// medbot's own limit for one upload (phonescan.MAX_BYTES, 300 MiB).
+  static let maxUploadBytes = 300 * 1024 * 1024
   static let corridorWidthRange = 30...150
   static let corridorTopRange = 30...200
   static let phoneHeightRange = 10...200
@@ -551,6 +974,7 @@ final class AppModel {
     static let videoPort = "videoPort"
     /// No field on the screen: a launch argument when medbot's scan port is not the pose port + 1.
     static let scanPort = "scanPort"
+    static let recentHosts = "recentHosts"
     static let corridorWidth = "corridorWidthCm"
     static let corridorTop = "corridorTopCm"
     static let phoneHeight = "phoneHeightCm"

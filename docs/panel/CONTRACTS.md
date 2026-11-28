@@ -3,17 +3,23 @@
 The panel is a second page of medbot, at `/panel`: a menu on the left, the
 space in 3D on the right. The operator sees the LiDAR map, drops incident
 tags on it, and walks a **simulated** Cerber through it by clicking. It
-shows battery use and signal strength and keeps a mission log.
+shows battery use and signal strength and keeps a mission log. A call card
+(issue #6, `static/panel/voice/`) shows Cerber's camera, carries the voice
+link to the person and writes the interview down as text (section 6, "The
+call card").
 
 Tracking: issue [#1](https://github.com/iwosmu/medbot/issues/1). This file
 is what the packages are built against. It is frozen while they are in
 work: to change it, ask the coordinator.
 
-**It is a simulation.** Nothing here knows where the real robot is (#7) and
-nothing here can move it. `src/medbot/twin/` must not import
+**It started as a simulation.** `src/medbot/twin/` must not import
 `medbot.drive`, and from `medbot.lite3` nothing at all. The panel page
 never opens `/ws/drive`: one tab drives at a time, and the panel would lock
-the teleop page out.
+the teleop page out. Three real things came later, each behind its own
+rule: the real robot's place with `--robot-odom` (nothing goes to the
+robot), a real walk to a clicked point only with `--allow-walk` (section 6,
+`api.js`), and the call card, which carries sound and the camera picture
+and never moves the robot. `tests/test_panel_safety.py` holds all three.
 
 ## 1. Packages and who owns which files
 
@@ -27,6 +33,7 @@ the teleop page out.
 | T5 | 3D scene | `src/medbot/static/panel/scene/**` |
 | T6 | Cerber model | `src/medbot/static/panel/robot/**` |
 | T7 | Integration | `src/medbot/panel/**`, `src/medbot/static/panel/{main.js,state.js,api.js}`, and the frozen files below |
+| #6 | Call card (added after the packages) | `src/medbot/static/panel/voice/**`, `src/medbot/voice/**`, `tests/test_voice*.py` |
 
 Frozen for T1–T6: `src/medbot/app.py`, `src/medbot/__main__.py`,
 `src/medbot/panel/**`, `pyproject.toml`, `uv.lock`, `README.md`,
@@ -194,7 +201,9 @@ client → server
   {"t":"ping"}                              // once a second; the server ignores it (it keeps proxies from closing the socket)
 
 server → client
-  {"t":"hello","v":1,"robot":{"radius":0.4,"length":0.61,"width":0.37,"v_max":0.3,"w_max":0.5},"scale":1}
+  {"t":"hello","v":1,"robot":{"radius":0.4,"length":0.61,"width":0.37,"v_max":0.3,"w_max":0.5},"scale":1,"map":0,"model":0}
+  {"t":"map","version":1,"model":1}         // a scan from the phone made a new map: load /api/map and the cloud again; a new twin follows (hello, state)
+  {"t":"model","model":2}                   // the model beside the map was made after it: fetch /api/map/model again
   {"t":"state","seq":120,"ts":12.35,
    "pose":{"x":1.2,"y":0.4,"yaw":1.57},"v":0.3,"w":0.0,
    "mode":"idle|walking|turning|blocked",
@@ -203,8 +212,13 @@ server → client
    "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"}}          // 10 times a second
   {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
   {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|out_of_map|no_map","nearest":{"x":3.0,"y":-1.2}|null}
-  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link"}
+  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map"}
 ```
+
+`map` in `hello` is the panel's map version (0: the map medbot started
+with), `model` the model's revision. `/api/map` has both too, as
+`version` and `model_rev`: a tab whose map has another version loads it
+again. The tabs stay connected over a new map.
 
 ### REST (the same things, for tests and scripts)
 
@@ -234,6 +248,7 @@ event      {"seq":41,"ts":"2026-11-28T15:02:11Z","kind":"incident.created","data
 - `GET /api/events?after=<seq>&limit=200` → `{"events":[…],"last":41}`. `GET /api/events/export` → the whole log as a JSON file to download.
 - Event kinds from here: `incident.created`, `incident.updated` (with the changed fields), `incident.deleted`, `mission.started` (at each server start).
 - `GET /api/wifi` → `{"wifi": {"rssi":-52,"noise":-90,"ssid_known":true,"on_robot_net":false,"age_s":3.1,"source":"measured"} | null}`. A thread asks macOS every 10 s (`system_profiler SPAirPortDataType -json` takes about 4.5 s); `null` on other systems, when wifi is off, or before the first answer. Never the network's name or password in the answer or the log.
+- `GET /api/links` → `{"at": <unix s>, "links": [{"id","name","end","state","word","number","detail","todo","since_s"}, …], "first": {"id","name","state","todo"} | null}`. `state` is `up`, `stale`, `down`, `off` or `unknown`; `first` is the first link that is down (else stale) and has a `todo`. `Cache-Control: no-store`. Read only; the README's "Connections" section says what each link means (src/medbot/links.py).
 
 ## 6. The page (T4, T5, T6, T7)
 
@@ -248,6 +263,7 @@ static/panel/
   state.js        the store                  api.js      REST, /ws/twin, mock mode
   main.js         creates everything and wires it
   menu/           the left side              scene/      the 3D view          robot/   the Cerber model
+  voice/          the call card: Cerber's camera, the voice link, the interview as text, and the stand-in phone
 ```
 
 ### `state.js`
@@ -291,6 +307,7 @@ and these, which carry what happened:
 | `stopped` | api | the `stopped` message |
 | `fly-to` | menu | `{x, y}`: turn the camera to this place |
 | `say` | anyone | `{text, kind: "info" \| "warn"}`: one line for the operator |
+| `model` | api | the new `model_rev`: the clean model beside the map was made again (after a scan from the phone) |
 
 ### `api.js`
 
@@ -313,6 +330,47 @@ path; "Walk here" starts it; Stop and Space stop it. api.js opens `/ws/walk`
 only when `/api/walk` says walks are allowed, and pings it every second: the
 walk ends when this page closes or goes quiet for 3 s (docs/autonomy.md,
 "Click to walk in the panel").
+
+### The call card (`voice/`, issue #6)
+
+`main.js` puts the card on the stage. It shows Cerber's camera, and with
+"Talk with the person" it opens the voice link to the phone on the robot.
+The card talks to this server only, under `/voice/`. The server passes each
+WebRTC request on to medbot's MediaMTX (`src/medbot/voice/__init__.py`):
+
+| Route | What |
+|---|---|
+| `POST /voice/operator/watch` (WHEP) | Cerber's camera, the same MediaMTX path as the drive page's `/whep`, as a viewer |
+| `POST /voice/operator/listen` (WHEP) | the phone's microphone (`phone-mic`) |
+| `POST /voice/operator/talk` (WHIP) | the operator's microphone to the phone (`phone-speaker`); one page at a time, a second one gets 409 |
+| `POST /voice/operator/take` | ends the page that talks now, so this one can; only a press asks for it |
+| `GET`, `POST /voice/operator/transcript` | the interview as text; `{"on": true}` starts it, `{"on": false}` ends and saves it |
+| `GET /voice/phone` | a stand-in for the phone in a second tab of this laptop (the phone app's sound is not built) |
+| `GET /api/voice` | what MediaMTX has on the two sound paths |
+
+Every route that changes anything calls the guard, as the panel's do.
+
+**What the safety test holds for the card** (`tests/test_panel_safety.py`):
+the card's files are the only files of the page that may open an
+`RTCPeerConnection`. They name no address of this server outside
+`/voice/`, and the drive page's addresses (`/ws/drive`, `/api/stop`,
+`/api/stand-sit`, `/api/status`, `/whep`) stay banned in every file of
+the page. No other file of the page names a `/voice/` route. The page still
+opens exactly two sockets, both in `api.js`: `/ws/twin` and `/ws/walk`.
+`src/medbot/voice/` imports no drive code (`tests/test_voice.py`).
+
+**The interview as text** (`src/medbot/voice/interview.py`, `stt.py`).
+The card starts an interview when the operator starts the link, and ends it
+with "End the voice link". The server then reads both sound paths itself
+and sends them to **Gradium, a cloud service**: the sound of both people
+leaves this laptop while the interview is on. The card says so above the
+text. Nothing goes out before that, and nothing without a key: the key comes
+from `GRADIUM_API_KEY` or the macOS keychain (item `gradium-api-key`), is
+read only when the first interview starts, and is in no file of the repo.
+With no key the card says "No transcript". An interview with no operator
+for 60 s ends by itself. The words go to one file in the mission folder
+(`interviews/`, mode 0600); the mission log gets the interview's id and
+counts, never the words.
 
 `/panel?mock=1` runs with no server data: a small built-in room, a twin
 that walks a straight line to each click, incidents kept in memory. The

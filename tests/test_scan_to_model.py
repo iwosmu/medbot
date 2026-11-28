@@ -199,8 +199,9 @@ def test_the_file_is_small_and_in_the_maps_frame(room, tmp_path):
 def test_command_line(room, tmp_path, capsys):
     scan = tmp_path / "room.ply"
     R.write_ply(scan, R.as_phone_scan(R.make_room()))
-    assert s2model.main([str(scan), "--map", str(room["yaml"]), "--out", str(tmp_path / "out"), "--picture", str(tmp_path / "over.png")]) == 0
+    assert s2model.main([str(scan), "--map", str(room["yaml"]), "--out", str(tmp_path / "out"), "--picture", str(tmp_path / "over.png"), "--compare", str(tmp_path / "both.png")]) == 0
     said = capsys.readouterr().out
+    assert (tmp_path / "both.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and "compare" in said
     assert "no normals" in said and "walls      5 from" in said and "wrote" in said
     assert json.loads((tmp_path / "out.model.json").read_text())["walls"] == room["model"]["walls"]
     assert (tmp_path / "over.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
@@ -215,10 +216,84 @@ def test_the_script_says_what_is_wrong_and_ends_with_1(room, tmp_path, capsys):
     assert "no matrix in its comments" in capsys.readouterr().err
     assert s2model.main([str(tmp_path / "none.ply"), "--map", str(room["yaml"])]) == 1
     assert "none.ply" in capsys.readouterr().err
-    # A scan of nothing upright: no walls, and it says so.
+    # A map with no floor and a scan with no walls: nothing to draw, and it says so.
+    empty = s2model.MapFile(room["map"].matrix, room["map"].origin, room["map"].resolution, np.zeros_like(room["map"].cells))
+    with pytest.raises(s2model.ModelError, match="nothing to draw"):
+        s2model.build_model(room["points"][np.abs(room["points"][:, 2]) < 0.05], None, empty)
+
+
+# --- a scan that does not reach the wall top: never no model -----------------------------------------
+
+
+def test_a_full_scan_keeps_the_wall_top_asked_for(room):
+    """The room reaches its ceiling: walls are read to above 2 m, as always, and there is no note for the panel."""
+    model = room["model"]
+    assert model["walls_from"]["wall_top"] == 2.0 and model["walls_from"]["asked"] == 2.0 and model["walls_from"]["why"] is None
+    assert model["walls_from"]["reach"] > 2.4 and "note" not in model
+    assert any(line.startswith("height     the scan reaches") and "not 2" not in line for line in room["report"])
+
+
+def test_the_wall_top_comes_from_how_high_the_scan_reaches():
+    assert s2model.choose_wall_top(2.0, 3.1) == (2.0, None)
+    assert s2model.choose_wall_top(2.0, 2.2)[0] == 2.0  # just enough: seen 0.2 m above it
+    used, why = s2model.choose_wall_top(2.0, 1.39)
+    assert used == 1.1 and "1.39 m" in why and "above 1.1 m" in why
+    assert s2model.choose_wall_top(2.0, 1.2)[0] == 1.0
+    assert s2model.choose_wall_top(2.0, 0.5)[0] == s2model.LOWEST_TOP  # never under a counter's height
+    assert s2model.choose_wall_top(1.0, 1.39) == (1.0, None)  # a wall top asked for low stays
+
+
+def test_the_reach_is_the_height_under_which_nearly_all_points_lie(room):
+    points = room["points"]
+    assert abs(s2model.scan_reach(points, room["map"]) - np.percentile(points[points[:, 2] >= 0, 2], 99.5)) < 0.05
+    low = points[points[:, 2] < 1.4]
+    assert 1.3 < s2model.scan_reach(low, room["map"]) < 1.4
+    # Points off the map do not count: a stray point high above is no wall.
+    stray = np.concatenate([low, np.full((len(low) // 10, 3), [500.0, 500.0, 9.0], np.float32)])
+    assert s2model.scan_reach(stray, room["map"]) == s2model.scan_reach(low, room["map"])
+
+
+def test_a_scan_from_a_phone_held_low_still_gets_its_walls(room):
+    """The room seen to 1.4 m only, as from a phone held low: the walls are read to above 1.1 m, and the model says so."""
+    place = room["place"]
+    model, report = s2model.build_model(room["points"][room["points"][:, 2] < 1.4], None, room["map"])
+    assert model["walls_from"] == {"wall_top": 1.1, "asked": 2.0, "reach": model["walls_from"]["reach"], "why": model["walls_from"]["why"]}
+    assert "1.1 m" in model["walls_from"]["why"] and 1.3 < model["walls_from"]["reach"] < 1.4
+    assert model["note"].startswith("A low scan:") and "1.1 m" in model["note"] and model["note"].endswith(".")
+    assert any(line.startswith("note       A low scan") for line in report)
+    X, Y, _ = R.SIZE
+    for a, b in (((0, 0), (0, Y)), ((X, 0), (X, Y)), ((0, Y), (X, Y)), ((0, 0), (R.DOOR[0], 0)), ((R.DOOR[1], 0), (X, 0))):
+        for k in np.linspace(0.05, 0.95, 20):
+            assert to_wall(model, place(a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1]))) < 0.05, f"no wall at the room's {a} to {b}"
+    for x in np.linspace(R.DOOR[0] + 0.12, R.DOOR[1] - 0.12, 8):
+        assert to_wall(model, place(x, 0.0)) > 0.05, "a wall stands in the doorway"
+    # The cabinet (1.8 m) reaches over the scan's top: in a low scan it cannot be told from a wall. Said in docs/mapping.md.
+    assert model["height"] < 1.6  # the ceiling was not seen: the walls are as high as what was seen
+
+
+def test_a_scan_with_nothing_upright_gets_the_floor_alone(room):
     floor_only = room["points"][np.abs(room["points"][:, 2]) < 0.05]
-    with pytest.raises(s2model.ModelError, match="no wall found"):
-        s2model.build_model(floor_only, None, room["map"])
+    model, report = s2model.build_model(floor_only, None, room["map"])
+    assert model["walls"] == [] and len(model["floor"]) == 1
+    assert model["note"].startswith("No walls:") and "floor" in model["note"]
+    assert model["walls_from"]["why"].startswith("no walls:")
+    assert any(line.startswith("walls      none:") for line in report)
+    lo = np.array(model["floor"][0]["outline"]).min(axis=0)
+    assert np.allclose(model["min"][:2], lo, atol=0.001)
+
+
+def test_the_command_line_makes_a_model_of_a_low_scan_and_ends_with_0(room, tmp_path, capsys):
+    scan = tmp_path / "low.ply"
+    room_points = R.as_phone_scan(R.make_room())
+    # Cut in the map's frame: the scan's own frame is turned and moved (tests/room.py, as_phone_scan).
+    m = room["map"].matrix
+    heights = room_points @ m[2, :3] + m[2, 3]
+    R.write_ply(scan, room_points[heights < 1.4])
+    assert s2model.main([str(scan), "--map", str(room["yaml"]), "--out", str(tmp_path / "low")]) == 0
+    said = capsys.readouterr().out
+    assert "walls are read to above 1.1 m, not 2 m" in said and "note       A low scan" in said
+    written = json.loads((tmp_path / "low.model.json").read_text())
+    assert written["walls_from"]["wall_top"] == 1.1 and written["note"].startswith("A low scan")
 
 
 def test_an_outline_runs_along_the_cells_edges():

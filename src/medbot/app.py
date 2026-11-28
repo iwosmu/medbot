@@ -25,6 +25,7 @@ from .drive import POSTURE_PAUSE_S, STATES, Busy, Driver, Moving, NotWaiting, To
 from .events import Events
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
+from .links import Links, Network
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
@@ -264,6 +265,7 @@ def create_app(
     robot: RobotOdom | None = None,
     events: Events | None = None,
     walk_rules: WalkRules | None = None,
+    network: Network | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s, events=events)
     floor_map = load_map(map_file) if map_file else None
@@ -310,6 +312,8 @@ def create_app(
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.driver = driver
+    # What is connected now (links.py): read from the states above, never measured twice. app.state.links.scan: phonescan.mount.
+    links = app.state.links = Links(link, driver, video, video_on=spawn_video, phone=phone, robot=robot, network=network)
 
     @app.middleware("http")
     async def no_framing(request: Request, call_next):
@@ -347,27 +351,39 @@ def create_app(
             "camera": await video.status(),
         }
 
+    @app.get("/api/links")
+    async def links_now(request: Request) -> JSONResponse:
+        """Every link of the system, and whether it is up at this moment (links.py)."""
+        guard(request)
+        return JSONResponse(await links.snapshot(), headers={"Cache-Control": "no-store"})
+
     # --- the floor map ----------------------------------------------------------
+
+    # The panel's map: the one medbot started with, until a scan from the phone makes a new one (ctx.use_map).
+    # "version" goes up with each new map, "model_rev" each time the model beside it may have changed.
+    packed = {"version": 0, "cells": cells_gz}
 
     @app.get("/api/map")
     async def map_facts(request: Request) -> dict:
         guard(request)
-        if floor_map is None:
+        if ctx.floor_map is None:
             return {"map": None}
-        facts = {k: v for k, v in floor_map.items() if k not in ("file", "cells")}
-        return {"map": facts | {"image": "/api/map/image", "cells": "/api/map/cells"}}
+        facts = {k: v for k, v in ctx.floor_map.items() if k not in ("file", "cells")}
+        return {"map": facts | {"image": "/api/map/image", "cells": "/api/map/cells", "version": ctx.map_version, "model_rev": ctx.model_rev}}
 
     def the_map(request: Request) -> dict:
         guard(request)
-        if floor_map is None:
+        if ctx.floor_map is None:
             raise HTTPException(404, "no map loaded: start medbot with --map")
-        return floor_map
+        return ctx.floor_map
 
     @app.get("/api/map/cells")
     async def map_cells_route(request: Request) -> Response:
         """One byte for each cell, the top row first: 0 not seen, 1 floor seen, 2 in the way."""
-        the_map(request)
-        return Response(cells_gz, media_type="application/octet-stream", headers={**private, "Content-Encoding": "gzip"})
+        floor = the_map(request)
+        if packed["version"] != ctx.map_version:
+            packed["version"], packed["cells"] = ctx.map_version, gzip.compress(floor["cells"], 6)
+        return Response(packed["cells"], media_type="application/octet-stream", headers={**private, "Content-Encoding": "gzip"})
 
     @app.get("/api/map/image")
     async def map_image(request: Request) -> FileResponse:

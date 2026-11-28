@@ -67,6 +67,11 @@ class Video:
                 self.proc.kill()
 
     async def status(self) -> dict:
+        s = await self.detail()
+        return {k: s[k] for k in ("ok", "detail", "streaming", "viewers") if k in s}
+
+    async def detail(self) -> dict:
+        """status(), and for /api/links the packets lost when this MediaMTX reports them (else None)."""
         if self.problem:
             return {"ok": False, "detail": self.problem}
         if self.proc is not None and self.proc.poll() is not None:
@@ -76,9 +81,10 @@ class Video:
         except httpx.HTTPError:
             return {"ok": False, "detail": "MediaMTX is not answering"}
         if r.status_code != 200:
-            return {"ok": True, "streaming": False, "viewers": 0}
+            return {"ok": True, "streaming": False, "viewers": 0, "lost": None}
         info = r.json()
-        return {"ok": True, "streaming": bool(info.get("ready")), "viewers": len(info.get("readers") or [])}
+        lost = next((info[k] for k in ("inboundRTPPacketsLost", "rtpPacketsLost") if isinstance(info.get(k), int)), None)
+        return {"ok": True, "streaming": bool(info.get("ready")), "viewers": len(info.get("readers") or []), "lost": lost}
 
     async def whep(self, method: str, session: str | None, body: bytes, headers: dict) -> httpx.Response:
         """Pass one WHEP request on to MediaMTX. `session` is None for the first offer."""

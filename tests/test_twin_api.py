@@ -124,7 +124,7 @@ def test_a_walk_over_the_socket_and_every_tab_hears_the_same(house_file):
     hub = made.state.twin_hub
     with TestClient(made, base_url=BASE) as client:
         with client.websocket_connect("/ws/twin", headers={**HOST, "Origin": "http://localhost:8000"}) as a:
-            assert a.receive_json() == {"t": "hello", "v": 1, "robot": {"radius": 0.4, "length": 0.61, "width": 0.37, "v_max": 0.3, "w_max": 0.5}, "scale": 1}
+            assert a.receive_json() == {"t": "hello", "v": 1, "robot": {"radius": 0.4, "length": 0.61, "width": 0.37, "v_max": 0.3, "w_max": 0.5}, "scale": 1, "map": 0, "model": 0}
             first = a.receive_json()
             assert set(first) == STATE_KEYS and first["t"] == "state" and first["mode"] == "idle"
 
@@ -395,3 +395,32 @@ def test_walkable_is_packed_once_for_each_change():
     assert hub.walkable_gz() is first and gzip.decompress(first) == hub.twin.walkable()
     hub.twin.teleport(4.95, -0.45, 0.0)
     assert hub.walkable_gz() is not first and gzip.decompress(hub.walkable_gz()) == hub.twin.walkable()
+
+
+def test_a_new_map_ends_the_walk_and_brings_a_new_twin_to_every_tab(house_file, tmp_path):
+    """ctx.use_map, as a scan from the phone calls it: the walk on the old map stops, the tabs stay, and hear "map"."""
+    made = app(house_file)
+    (tmp_path / "other").mkdir()
+    other = write_map(tmp_path / "other", house())  # the same house in another file: a new map all the same
+    with TestClient(made, base_url=BASE) as client, client.websocket_connect("/ws/twin", headers=HOST) as ws:
+        hello, _ = until(ws, "hello")
+        assert hello["map"] == 0 and hello["model"] == 0
+        old = made.state.twin_hub.twin
+        state = client.get("/api/twin/state").json()
+        client.post("/api/twin/goto", json={"x": state["pose"]["x"] + 2.0, "y": state["pose"]["y"]})
+        wait_for(lambda: old.follower is not None)
+        ctx = made.state.panel
+        client.portal.call(_use, ctx, other)  # on the server's loop, as phonescan's job calls it
+        new = made.state.twin_hub.twin
+        assert new is not old and old.follower is None and new.sockets == 1
+        message, _ = until(ws, "map")
+        assert message == {"t": "map", "version": 1, "model": 1}
+        hello, _ = until(ws, "hello")
+        assert hello["map"] == 1
+        assert client.get("/api/map").json()["map"]["version"] == 1
+        assert len(client.get("/api/twin/walkable").content) == 160 * 120
+        assert client.get("/api/twin/state").json()["mode"] == "idle"
+
+
+async def _use(ctx, map_file):
+    ctx.use_map(map_file, load_map(map_file))

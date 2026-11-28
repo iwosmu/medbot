@@ -1,4 +1,4 @@
-# The robot beyond its own wifi (seen working for watching, 2026-11-28)
+# The robot beyond its own wifi (driven through it on 2026-11-28, with the watchdog)
 
 Goal: the laptop reaches Cerber from anywhere in the building, not only inside the robot's own
 wifi range. The Jetson's wifi joins the building's guest wifi. Tailscale carries the path, so only
@@ -6,19 +6,25 @@ machines of our tailnet reach the robot; other guests on the wifi do not.
 
     laptop (Tailscale) <-- guest wifi, internet --> Jetson (Tailscale, the rules of medbot-remote-fw)
                                                       |-- Ethernet --> motion computer 192.168.5.1
-                                                                        controller UDP 43893, camera TCP 8554
+                                                                        controller UDP 43893, camera TCP 8554,
+                                                                        watchdog UDP 43990
     phone on the robot: sends its pose to the laptop as before (same wifi as the laptop, or its cable)
 
 What was seen (2026-11-28, 20:07): the camera (H.264, 1280 x 720) and the leg odometry (about 95
 readings a second) on medbot's pages through this path, 35 to 110 ms, relayed by Tailscale (no
-direct path: the guest wifi keeps its clients apart). **Nobody drove through it.**
+direct path: the guest wifi keeps its clients apart).
+
+Driven through it the same evening, with the watchdog on the motion computer and medbot on
+`--relay <jetson>:43990`: the link cut on purpose while the robot walked, and the robot stood
+still about 0.4 s later (issue #11, PR #23). Then a range walk: see "Range" below.
 
 ## Rule
 
-**No driving through this path before the watchdog runs on the robot** (`onboard/medbot_watchdog.py`,
+**No driving through this path unless the watchdog runs on the robot** (`onboard/medbot_watchdog.py`,
 issue #2), with medbot on `--relay <jetson>:43990`. The path stalls (one answer in ten took a
-second); without the watchdog nothing on the robot stops it. Until then start medbot with
-`--no-auto-mode` and without `--allow-walk`, and do not press the drive keys.
+second) and it breaks when the wifi moves to another access point; without the watchdog nothing
+on the robot stops it. The watchdog is started by hand for now, not at boot. When it does not
+run, start medbot with `--no-auto-mode` and without `--allow-walk`, and do not press the drive keys.
 
 ## Files
 
@@ -28,7 +34,8 @@ second); without the watchdog nothing on the robot stops it. Until then start me
 | `2-join.sh` | `tailscale up`: prints the login link |
 | `guest-wifi.sh` | Brings the guest wifi profile up and accepts its sign-in page (UniFi, no password) |
 | `medbot-guest-wifi.service`, `.timer` | Run `guest-wifi.sh` after boot and every 2 minutes |
-| `medbot-remote-fw.sh`, `.service` | The forwarding rules: from `tailscale0` only, to the controller's port and the camera |
+| `medbot-guest-wifi-watch.service` | Checks every 3 s that the internet is open and accepts the sign-in page again (it never brings the wifi up itself) |
+| `medbot-remote-fw.sh`, `.service` | The forwarding rules: from `tailscale0` only, to the controller's port, the camera and the watchdog's port |
 | `9-uninstall.sh` | Removes all of it |
 
 The tarball is not in the repo. Get `tailscale_1.104.7_arm64.tgz` from pkgs.tailscale.com/stable.
@@ -47,7 +54,8 @@ The tarball is not in the repo. Get `tailscale_1.104.7_arm64.tgz` from pkgs.tail
    `sudo systemctl daemon-reload && sudo systemctl enable --now medbot-remote-fw`.
 6. On the laptop, Tailscale on, with J = the Jetson's Tailscale address:
    `medbot --host J --robot-net 100.64.0.0/10 --camera rtsp://J:8554/test --no-auto-mode ...`
-   and the odometry reader over SSH straight to J (`docs/position.md`).
+   and the odometry reader over SSH straight to J (`docs/position.md`). To drive: the watchdog
+   running on the motion computer, and `--relay J:43990` in place of `--no-auto-mode`.
 
 7. To join by itself after every boot (optional; it changes what the Jetson's wifi does at boot):
    `sudo install -m 755 guest-wifi.sh /usr/local/sbin/medbot-guest-wifi.sh`,
@@ -57,6 +65,11 @@ The tarball is not in the repo. Get `tailscale_1.104.7_arm64.tgz` from pkgs.tail
    `sudo nmcli con mod medbot-guest connection.autoconnect yes connection.autoconnect-priority 200`
    (higher than the hotspot's). Undo: `sudo systemctl disable --now medbot-guest-wifi.timer` and
    `sudo nmcli con mod medbot-guest connection.autoconnect no`.
+8. For a robot that walks between access points (after step 7):
+   `sudo install -m 644 medbot-guest-wifi-watch.service /etc/systemd/system/`,
+   `sudo systemctl daemon-reload && sudo systemctl enable --now medbot-guest-wifi-watch`, and the
+   wifi card's power saving off: `sudo nmcli con mod medbot-guest 802-11-wireless.powersave 2`.
+   Undo: `sudo systemctl disable --now medbot-guest-wifi-watch`.
 
 ## Why the rules are our own
 
@@ -64,6 +77,19 @@ Tailscale runs with `--netfilter-mode=off`. The owner's NetBird VPN on the Jetso
 in 100.64.0.0/10, the range Tailscale's own rules guard: they would drop NetBird's traffic. So
 `medbot-remote-fw.sh` adds the few rules needed and no more. Docker keeps the forward policy at
 DROP, so nothing from the wifi side is passed on to the robot.
+
+## Range (one walk, 2026-11-28)
+
+The robot was driven away from the laptop through this path until the link broke.
+
+- The link broke 18.4 m from the start. The signal was never weak there (never under -70 dBm).
+- The cause was the move to another access point. The sign-on to the new one failed for 10 to
+  25 s, and after it the guest wifi's sign-in page closed the internet again for about a minute.
+- The watchdog stopped the robot within 0.5 s every time: 9 times in that walk.
+- Two changes were made after it (step 8): the watch service and power saving off. **They have
+  not been proven by a second walk.** Not tried: the wifi's variant without OWE.
+
+So this path is good for one access point's area. Beyond it, expect stops of up to a minute.
 
 ## Limits
 

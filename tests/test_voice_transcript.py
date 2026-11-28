@@ -644,4 +644,6 @@ def test_the_phones_end_has_no_transcript_route(client):
 def test_the_card_shows_the_words_as_text_and_names_only_its_own_route(client):
     code = client.get("/static/panel/voice/transcript.js", headers=HOST).text
     assert '"/voice/operator/transcript"' in code and "innerHTML" not in code  # words from a microphone are never markup
+    # The operator is told, on the card, that the sound leaves the laptop while the interview is on.
+    assert "a cloud service" in code and "leaves this laptop" in code and "cloud.hidden = !s.on" in code
     assert 'import { createTranscript } from "./transcript.js"' in client.get("/static/panel/voice/index.js", headers=HOST).text
