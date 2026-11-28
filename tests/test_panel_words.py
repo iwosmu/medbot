@@ -190,6 +190,24 @@ def test_a_new_map_from_the_phone_has_its_own_line():
     ]  # fmt: skip
 
 
+def test_the_log_says_what_happened_to_a_place():
+    """The places beside the map (docs/places.md): added, renamed, moved, checked, noted, removed, all by the operator."""
+    aed = {"id": "p1", "kind": "aed", "label": "AED", "name": "AED by the lab", "x": 1.0, "y": 2.0, "by": "operator"}
+    lines = tell([
+        {"kind": "place.added", "data": aed | {"source": "operator"}},
+        {"kind": "place.changed", "data": aed | {"changed": {"name": "AED by the lab"}, "was": {"name": "AED 1"}}},
+        {"kind": "place.changed", "data": aed | {"changed": {"x": 1.5, "source": "operator"}, "was": {"x": 1.0, "source": "plan"}}},
+        {"kind": "place.changed", "data": aed | {"changed": {"source": "operator"}, "was": {"source": "plan"}}},
+        {"kind": "place.changed", "data": aed | {"changed": {"note": "behind the door"}, "was": {"note": ""}}},
+        {"kind": "place.removed", "data": aed},
+    ])  # fmt: skip
+    assert [line["text"] for line in lines] == [
+        "Place added: AED by the lab (AED)", "Place renamed: AED 1 is now AED by the lab", "Place moved: AED by the lab",
+        "Place checked: AED by the lab is there", "AED by the lab: note written", "Place removed: AED by the lab",
+    ]  # fmt: skip
+    assert not any(line["sim"] for line in lines)
+
+
 # --- Lead to safety (docs/lead.md) ---------------------------------------------------------
 
 

@@ -10,6 +10,7 @@
 //   mesh.js    the scan's surface (glb.js reads it)
 //   cloud.js   the points, one draw call        floor.js   the floor's picture, the blocks
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
+//   places.js  the places' signs (exits, AEDs), and the routes to the nearest way out and AED
 //   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
 //   lead.js    Lead to safety: the path to the exit, the legs, the exit, the simulated person
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
@@ -30,6 +31,7 @@ import { createMarks } from "./marks.js";
 import { createSearchMarks } from "./search.js";
 import { createLeadMarks } from "./lead.js";
 import { createPins } from "./pins.js";
+import { createPlaceSigns } from "./places.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
@@ -111,7 +113,8 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object);
+  const places = createPlaceSigns({ placeLabels, requestRender }); // exits, ways in, AEDs, and the routes to the nearest
+  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object);
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -481,6 +484,7 @@ export function createScene(container) {
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
+    places.update(rig.camera, height * ratio, ratio);
     markView();
     const began = performance.now();
     renderer.render(scene, rig.camera);
@@ -650,6 +654,7 @@ export function createScene(container) {
       labelLayer.removeEventListener("wheel", onPinWheel);
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
+      places.dispose();
       rig.dispose();
       cloud.dispose();
       mesh.dispose();

@@ -22,6 +22,7 @@ from .nav.walk import WalkRules
 from .search.real import SearchRules
 from .lead.machine import LeadRules
 from .panel.mesh import load_mesh
+from .places import Places
 from .phonepose import PhonePose, listen
 from . import phonescan
 from .announce import SERVICE, Announcer
@@ -88,6 +89,7 @@ def main() -> None:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
             load_cloud(a.map)  # and so does a bad point cloud beside it
             load_mesh(a.map)  # and a bad solid model
+            Places.load(a.map)  # and a bad places file (exits, AEDs: docs/places.md)
         except ValueError as e:
             p.error(str(e))
 
@@ -154,7 +156,8 @@ def main() -> None:
     if a.announce:
         announcer = Announcer(int(phone.address.rpartition(":")[2]), int(scan.address.rpartition(":")[2]) if scan else None)
         if announcer.start():
-            print(f"medbot: announcing {SERVICE} as \"{announcer.name}\" on the local network", flush=True)
+            cable, tail = announcer.facts
+            print(f"medbot: announcing {SERVICE} as \"{announcer.name}\" on the local network (cable {','.join(cable) or 'none'}, Tailscale {tail or 'none'}; renewed when they change)", flush=True)
     try:
         uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)
     finally:

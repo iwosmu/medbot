@@ -1,14 +1,17 @@
-"""A small RTSP reader: the Opus packets of one sound path of MediaMTX, as they come.
+"""A small RTSP reader and sender: the Opus packets of one sound path of MediaMTX, as they come and as they go.
 
-It is the PLAY side of what the phone app does to publish: RTSP over one TCP
-connection, with the RTP packets inside it. It reads from this laptop's own
-MediaMTX only. Nothing is decoded here.
+RTSP over one TCP connection, with the RTP packets inside it. The reader
+is the PLAY side of what the phone app does to publish; the sender
+(Publisher) is that publishing itself, for the robot's own voice. Both
+speak to this laptop's own MediaMTX only. Nothing is decoded or encoded here.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
+import secrets
 import struct
 from typing import AsyncIterator
 from urllib.parse import urlsplit
@@ -140,3 +143,89 @@ async def opus_packets(url: str) -> AsyncIterator[tuple[int, int, bytes]]:
         raise Lost(type(e).__name__) from None
     finally:
         writer.close()
+
+
+class Publisher:
+    """Sends Opus packets onto one sound path: the RECORD side. open() first, then send() for each packet, at the
+    packet's own pace (the caller keeps the clock), then close().
+
+    The path is told "opus/48000/2", as every Opus path is (RFC 7587); the packets say themselves whether they
+    hold one channel or two. Raises NotThere when the server will not take a sender there (the server is not up,
+    or the path has one already) and Lost when the connection ends.
+    """
+
+    PAYLOAD_TYPE = 111
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._reader, self._writer = reader, writer
+        self._sequence = secrets.randbits(16)
+        self._timestamp = secrets.randbits(32)
+        self._source = secrets.randbits(32)
+        self._drain: asyncio.Task | None = None
+
+    @classmethod
+    async def open(cls, url: str) -> "Publisher":
+        parts = urlsplit(url)
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(parts.hostname, parts.port or 554), OPEN_S)
+        except (OSError, asyncio.TimeoutError) as e:
+            raise NotThere(f"no RTSP server: {type(e).__name__}") from None
+        cseq = 0
+
+        async def ask(method: str, target: str, body: bytes = b"", **headers: str) -> tuple[int, dict[str, str]]:
+            nonlocal cseq
+            cseq += 1
+            lines = [f"{method} {target} RTSP/1.0", f"CSeq: {cseq}", "User-Agent: medbot"] + [f"{k.replace('_', '-')}: {v}" for k, v in headers.items()]
+            if body:
+                lines.append(f"Content-Length: {len(body)}")
+            writer.write(("\r\n".join(lines) + "\r\n\r\n").encode() + body)
+            await writer.drain()
+            status, answered, _ = await asyncio.wait_for(_answer(reader), OPEN_S)
+            return status, answered
+
+        try:
+            sdp = "\r\n".join([
+                "v=0", "o=- 0 0 IN IP4 127.0.0.1", "s=medbot", "c=IN IP4 0.0.0.0", "t=0 0",
+                f"m=audio 0 RTP/AVP {cls.PAYLOAD_TYPE}", f"a=rtpmap:{cls.PAYLOAD_TYPE} opus/48000/2", "a=control:trackID=0", "",
+            ]).encode()  # fmt: skip
+            status, _ = await ask("ANNOUNCE", url, sdp, Content_Type="application/sdp")
+            if status != 200:
+                raise NotThere(f"ANNOUNCE answered {status}")
+            status, headers = await ask("SETUP", f"{url}/trackID=0", Transport="RTP/AVP/TCP;unicast;interleaved=0-1;mode=record")
+            if status != 200:
+                raise NotThere(f"SETUP answered {status}")
+            session = headers.get("session", "").split(";")[0]
+            status, _ = await ask("RECORD", url, Session=session, Range="npt=0.000-")
+            if status != 200:
+                raise NotThere(f"RECORD answered {status}")
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, asyncio.LimitOverrunError) as e:
+            writer.close()
+            raise NotThere(type(e).__name__) from None
+        except (NotThere, Lost):
+            writer.close()
+            raise
+        self = cls(reader, writer)
+        self._drain = asyncio.create_task(self._read_away())
+        return self
+
+    async def _read_away(self) -> None:
+        """What the server sends back (its reports on what it got) is read and dropped, so it never piles up."""
+        with contextlib.suppress(Exception):
+            while await self._reader.read(4096):
+                pass
+
+    def send(self, packet: bytes, samples: int) -> None:
+        """One Opus packet that holds 'samples' of sound. Raises Lost when the server has gone."""
+        if self._writer.is_closing() or (self._drain is not None and self._drain.done()):
+            raise Lost("the sound server closed the connection")
+        rtp = struct.pack(">BBHII", 0x80, self.PAYLOAD_TYPE, self._sequence, self._timestamp, self._source) + packet
+        self._sequence = (self._sequence + 1) & 0xFFFF
+        self._timestamp = (self._timestamp + samples) & 0xFFFFFFFF
+        self._writer.write(b"$\x00" + struct.pack(">H", len(rtp)) + rtp)
+
+    async def close(self) -> None:
+        if self._drain is not None:
+            self._drain.cancel()
+        self._writer.close()
+        with contextlib.suppress(Exception):
+            await self._writer.wait_closed()

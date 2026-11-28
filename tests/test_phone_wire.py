@@ -377,13 +377,13 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
     # Looking straight down, or only untrusted pixels: no reading.
     assert readings["down"] == "nil" and readings["untrusted"] == "nil"
 
-    # PointCloud: one point for each 2 cm cube (the PLY file: tests/test_phone_scandisk.py).
+    # PointCloud: one point for each 4 cm cube (the PLY file: tests/test_phone_scandisk.py).
     words = cloud[0].split()
     assert words[:2] == ["cloud", "4"]
     values = [float(w) for w in words[2:]]
     points = [tuple(values[i : i + 3]) for i in range(0, 12, 3)]
     assert points[0] == pytest.approx((0.001, 0.001, 0.001))
-    assert points[1] == pytest.approx((0.021, 0.001, 0.001))
+    assert points[1] == pytest.approx((0.041, 0.001, 0.001))
     assert points[2] == pytest.approx((-0.001, 0.001, 0.001))
     assert points[3] == (1.5, -2.25, 3.125)
 

@@ -25,7 +25,7 @@ const FIND_LIFT_M = 0.25; // it stands around the robot's body, not around its f
 // WebGL draws lines one pixel wide. So the line is a strip of triangles
 // lying on the floor, and the vertex shader gives it its width: as many
 // metres as LINE_PX pixels are at that distance.
-const VERTEX = /* glsl */ `
+export const VERTEX = /* glsl */ `
   attribute vec2 edge;      // which way this corner of the strip is from the path's middle, on the floor
   attribute float along;    // metres from the path's start
   uniform float uPx;
@@ -46,8 +46,8 @@ const FRAGMENT = /* glsl */ `
     gl_FragColor = vec4(uColour, 1.0);
   }`;
 
-// The strip for a path's points [[x, y], …] in the map's frame.
-function strip(points) {
+// The strip for a path's points [[x, y], …] in the map's frame. scene/places.js draws its routes with it too.
+export function strip(points) {
   const position = [], edge = [], along = [], index = [];
   const put = (p, sx, sy, d) => {
     position.push(p[0], LIFT.path, -p[1]);

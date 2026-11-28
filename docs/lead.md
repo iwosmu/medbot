@@ -9,7 +9,7 @@ person. It stops 1.5 m before the exit point, says so, and logs each step.
 | Part | Where | State |
 |---|---|---|
 | The lead's rules (one state machine) | `src/medbot/lead/machine.py` | Built. Every state and stop has a test. |
-| The ways out | `src/medbot/lead/exits.py` | Built. **Temporary**: `medbot.places` replaces it (section 4). |
+| The ways out | `src/medbot/lead/exits.py` | Built. Reads them through `medbot.places` (section 4). |
 | The lead with the simulated Cerber | `src/medbot/twin/lead.py`, panel | Built. **Seen in the browser**, every state. |
 | The lead with the real robot | `src/medbot/lead/real.py` | Wired behind `--allow-lead`. **Off by default. Never run on the robot.** Seen against the stand-in robot only. |
 | The turn on the spot | `src/medbot/nav/follower.py` `Turner`, `RealWalk.turn` | Built. Tested against the stand-in robot. |
@@ -117,7 +117,9 @@ the end.
 
 ## 4. The exits
 
-The ways out come from `<map stem>.places.json` beside the map:
+The ways out come from `<map stem>.places.json` beside the map, the file of
+`medbot.places` ([places.md](places.md)). Add an exit in the panel's
+Places layer, or in the file:
 
 ```json
 {"schema": "medbot.places/1", "places": [
@@ -136,9 +138,11 @@ The ways out come from `<map stem>.places.json` beside the map:
   reached from here", with each exit's reason. Within 1.5 m of an exit:
   "already near".
 
-**`lead/exits.py` is temporary.** The places work (`medbot.places`)
-replaces it. It is behind one function, `ways_out(map_file)`, so the
-change is one import.
+The lead reads them through one function, `ways_out(map_file)` in
+`lead/exits.py`: `Places.load(map).of_kind("exit", "entry")`, read again
+only when the file changes. A file `medbot.places` refuses gives no exit,
+and the card says why. (The first version of this work had its own small
+reader of the same file; `medbot.places` replaced it when it reached main.)
 
 ## 5. Every stop
 
@@ -250,4 +254,3 @@ The bench needs the detector model: `scripts/get-person-model.sh`.
 - The real lead does not know which person it saw: any person within 4 m
   counts.
 - The lead does not walk back to the link after a link loss (#11).
-- `lead/exits.py` stays until `medbot.places` lands.

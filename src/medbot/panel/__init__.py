@@ -157,6 +157,7 @@ def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
     app.state.panel = ctx
     incidents.mount(app, ctx)  # sets ctx.emit and ctx.access_point
     twin.mount(app, ctx)
+    from .. import places; places.mount(app, ctx)  # noqa: E702  exits, ways in, AEDs and the rest beside the map (medbot/places.py)
     from . import mesh; mesh.mount(app, ctx)  # noqa: E702  the solid model beside the map (panel/mesh.py)
     from . import model; model.mount(app, ctx)  # noqa: E702  the clean model beside the map (panel/model.py)
     held = {"cloud": load_cloud(ctx.map_file) if ctx.map_file else None}

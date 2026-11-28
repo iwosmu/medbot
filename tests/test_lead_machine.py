@@ -98,21 +98,24 @@ def test_the_places_file_beside_the_map(tmp_path):
     places.write_text(json.dumps({"schema": "medbot.places/1", "places": [
         {"id": "p1", "kind": "exit", "name": "Front door", "x": 3, "y": -0.5, "note": "", "source": "operator"},
         {"id": "p2", "kind": "entry", "name": "Garage", "x": 1.5, "y": 4.0, "note": "", "source": "operator"},
-        {"id": "p3", "kind": "assembly", "name": "Car park", "x": 9, "y": 9},
+        {"id": "p3", "kind": "assembly_point", "name": "Car park", "x": 9, "y": 9},
         {"id": "p6", "kind": "elevator", "name": "Lift A", "x": 2, "y": 2, "source": "plan"},  # never a way out
-        {"id": "p7", "kind": "exit", "name": "Stairs", "x": 5, "y": 5, "source": "plan"},
-        {"id": "p4", "kind": "exit", "name": "Broken", "x": "a", "y": 1},
-        {"id": "p5", "kind": "exit", "name": "Huge", "x": float("1e300"), "y": 1},
+        {"id": "p8", "kind": "stairs", "name": "Stairs B", "x": 2, "y": 3},  # nor stairs: they lead to another floor
+        {"id": "p7", "kind": "exit", "name": "Side door", "x": 5, "y": 5, "source": "plan"},
     ]}))  # fmt: skip
     got, why = ways_out(m)
-    assert why is None and [(e.name, e.kind, e.x, e.y) for e in got] == [("Front door", "exit", 3.0, -0.5), ("Garage", "entry", 1.5, 4.0), ("Stairs", "exit", 5.0, 5.0)]
+    assert why is None and [(e.name, e.kind, e.x, e.y) for e in got] == [("Front door", "exit", 3.0, -0.5), ("Garage", "entry", 1.5, 4.0), ("Side door", "exit", 5.0, 5.0)]
     assert [e.unchecked for e in got] == [False, False, True] and got[2].as_dict()["source"] == "plan"
+    # medbot.places reads the file: one wrong place and it says which; the lead then has no exit, and says why.
+    places.write_text(json.dumps({"schema": "medbot.places/1", "places": [{"id": "p1", "kind": "exit", "name": "Front door", "x": "a", "y": 1}]}))
+    exits_mod._cache.clear()
+    assert ways_out(m)[0] == [] and "place 1" in ways_out(m)[1]
     places.write_text(json.dumps({"schema": "medbot.places/2", "places": []}))
     exits_mod._cache.clear()
-    assert ways_out(m)[0] == [] and "not a medbot.places/1 file" in ways_out(m)[1]
+    assert ways_out(m)[0] == [] and "'schema' must be" in ways_out(m)[1]
     places.write_text("{not json")
     exits_mod._cache.clear()
-    assert ways_out(m)[0] == [] and "cannot be read" in ways_out(m)[1]
+    assert ways_out(m)[0] == [] and "cannot read the places file" in ways_out(m)[1]
     assert ways_out(None)[0] == []
 
 

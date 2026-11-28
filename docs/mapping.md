@@ -31,7 +31,9 @@ and, when something is wrong, what to do.
 4. **Stop scan**, then **Send scan to laptop**. Stop scan saves the place
    again, so the saved place covers the whole scan. medbot, started with
    `--phone-scan`, makes the map and the page shows it with no restart:
-   section 4, "One button".
+   section 4, "One button". With the USB cable in and medbot started with
+   `--announce`, the scan goes over the cable by itself; when nothing takes
+   it, the app says "Plug in the cable and press Send again".
 
 **A scan is never lost.** It is written to the phone every 5 s and at every
 stop. Connect, Stop, a new origin and closing the app do not throw it away.
@@ -55,12 +57,99 @@ The app shows this card before a scan starts (`ScanTips` in
 4. Go through each door slowly and straight; look back into the room from the door.
 5. Glass and mirrors fool the depth sensor: walk past them, do not scan into them.
 6. Lights on. Aim at walls with things on them, not at blank walls.
-7. Watch the map on the right: fill the grey gaps before you leave a room.
-8. One scan holds a floor of about 800 m² (6 M points); the app warns before it is full.
+7. Follow the amber marks on the map: each is an open edge, where the scan stops. Go there until it goes. Stop only when the map says the floor is closed.
+8. One scan holds a floor of about 4,000 m²; when it is full, Start a new scan here: Send joins them.
 
-Why 800 m²: the first real floor scan (2026-11-28) gave 1.69 M points for
-about 226 m² of floor in 2 minutes, so 6 M points is about 800 m². The
-app warns at 85 % and stops adding at 100 %.
+**Scan guide.** While a scan is on, the map on the right says where to scan
+more (`ScanGuide` in `phone/MedbotPhone/Scan/ScanGuide.swift`). It needs no
+laptop.
+
+- **Open edge** (amber line with a dot): floor the walker can reach that
+  touches cells nobody has seen, with no wall between. The nearest one is
+  bigger and shows its distance along the floor seen ("7 m"). An arrow at the
+  phone's dot points along the way there, 1.5 m on, so it leads round
+  corners. Walk there and look: the cells fill and the mark goes by itself.
+- **Wall end**: a wall line that stops with not-seen cells beyond it. It
+  joins the open edge beside it.
+- **One line of words**: "Scan more: 6 open edges. Nearest: 7 m, to your
+  left." / "Walls here are only seen low: tilt up." / "No open edge left:
+  this floor is closed. Press Stop scan."
+- **I cannot go there** (a locked door, a glass wall): the nearest edge turns
+  grey and the guide moves to the next. Skipped edges are saved in the scan's
+  facts (`skipped` in `<id>.json`) and shown grey, and not asked for again,
+  in later scans of the same saved place.
+
+The rules, on the 20 cm cells of the map:
+
+| Rule | Value | Status |
+|---|---|---|
+| A cell is floor | a point under floor + 0.25 m, none from 0.5 to 1.8 m | as the map (Coverage) |
+| A cell is a wall | a point from floor + 0.5 to 1.8 m | ceiling points above 1.8 m make no wall |
+| Floor the walker can reach | joined over floor cells from where the phone has been | floor seen through glass beyond a wall line is not reachable: no edge there |
+| Shortest edge shown | 0.8 m | ASSUMED |
+| A hole counted as seen | under 0.5 m², seen cells all round | ASSUMED |
+| Long edges cut in pieces of | about 3 m | ASSUMED |
+| "Walls seen low" | more than half the wall cells within 3 m that face the floor reached and have nothing seen behind them end under 2 m | ASSUMED |
+| "Closed" | no open edge (skipped ones not counted) and at least 4 m² of floor reached | |
+
+What counts as closed: only floor walled all round. A doorway into a room
+nobody entered stays an open edge until the room is scanned or the edge is
+skipped. A wall seen only below 0.5 m counts as floor, so its far side shows
+as an open edge: tilt up there.
+
+Cost: worked out at most once a second, on a background task, from a copy of
+the coverage the app already keeps; one at a time, a second that comes while
+one runs is skipped. The scan's own work is not changed. A floor of 44 × 55 m
+(about 62,000 cells): 1.5 ms built optimised, 50 ms built for debugging (the
+build that goes on the phone now), measured on the laptop
+(`tests/test_phone_guide.py`). On the phone: not measured yet; the state log
+line says `guide=<open>open/<skipped>skipped/<ms>ms` each second. The copy
+of the coverage costs the scan one copy of the cell table a second (about
+62,000 cells at most), as the map did before.
+
+A scan that goes on from a full one (Start a new scan here) keeps the full
+one's coverage, so the guide does not ask again for the floor the full scan
+has. "Floor seen" then counts the scans joined.
+
+**What one scan holds.** One point in each 4 cm cube, at most 8 M points
+(about 96 MB): a floor of about 4,000 m², or about 3,000 m² when it is all
+narrow corridors with high walls. Measured: the second floor scan of
+2026-11-28 reached the old cap (6 M points in 2 cm cubes) at 872 m²; thinned
+to 4 cm cubes it keeps 29 % of its points (1.74 M), so 8 M points hold
+about 872 × 8 / 1.74 ≈ 4,000 m². A generated corridor ring 2 m wide with
+2.6 m walls filled 8 M points at 3,061 m². Until 2026-11-28 the app kept a
+point in each 2 cm cube and stopped at 6 M points, about 800 m²: the
+whole-floor walk ran full after 448 s and lost its end.
+
+**When a scan is full** a red bar across the whole screen says "This scan
+is full. Press Stop scan, then Start a new scan here: the two are joined",
+and the phone gives an error haptic. At 85 % an amber bar and a warning
+haptic say it first. After Stop scan the big button is **Start a new scan
+here**: the full scan stays saved, and the new one goes on from it in the
+same saved place (it keeps the full one's id, `follows`). **Send** then
+sends the new scan and every full scan before it as one map (up to 300 MB:
+three full scans).
+
+**4 cm cubes give the same map and model** (2026-11-28, the two real floor
+scans thinned from 2 cm to 4 cm, `scan-to-map.py` with `--yaw` fixed, then
+`scan-to-model.py`):
+
+| | 2 cm (old) | 4 cm (now) |
+|---|---|---|
+| 2206 scan, points | 6,000,000 | 1,742,802 |
+| map: wall cells | 17,321 | 14,044 (99.0 % of the 2 cm wall cells have one within 5 cm) |
+| map: free floor | 569 m² | 614 m² (97 % of the 2 cm free cells are free) |
+| model: walls | 137, 164 m | 139, 173 m |
+| model: floor | 734 m² | 775 m² |
+| scan-to-model memory | 1.18 GB | 0.71 GB |
+| 2146 scan, model walls | 50, 63 m | 49, 65 m |
+
+A floor is one layer of points: a 5 cm cell holds about 6 of them at 2 cm
+and 1.5 at 4 cm. So `scan-to-map.py` reads the cube from the scan's header
+("at most one in each 0.04 m cube") and lets a floor cell count with 1 point
+in cubes over 2 cm; a wall cell (the 0.2 to 0.5 m slice, several layers)
+still needs 3. Without that, the 4 cm floor would lose 43 % of its free
+cells. Older scans (2 cm) are read as before.
 
 Why tip 3 tilts up: the clean 3D model needs the walls seen to 2 m or more,
 or the walls come out low. Section 7, "How to scan so the model comes out
@@ -263,10 +352,37 @@ uv run medbot --map maps/old.yaml --phone-pose 47800 --phone-scan 47801   # --ma
 
 In the app: **Stop scan**, then **Send scan to laptop**. The app sends the
 same PLY file that Export writes to medbot's scan port: the pose port + 1
-(the launch argument `-scanPort` sets another). It tries the laptop
-addresses whose acks come first, then the others. Under the button it shows
-the progress, then "Map made: 14.5 × 12.2 m", or the laptop's reason for a
-refusal. The scan stays on the phone; send it again or export it.
+(the launch argument `-scanPort` sets another, and an announced medbot says
+its own). Under the button it shows the way it uses ("Sending over the
+cable (169.254.x.x)"), the progress, then "Map made: 14.5 × 12.2 m", or the
+laptop's reason for a refusal. The scan stays on the phone; send it again or
+export it.
+
+**Which way the scan goes.** At each press of Send the app looks for the
+laptop again (a replug gives the laptop a new address on the cable) and tries
+every way it finds, one after another, 3 s each to connect:
+
+1. **the cable**: the laptop's addresses on the USB cable that medbot
+   `--announce` says in its announcement (`cable=`, renewed within 2 s of a
+   replug), and medbot's announcement resolved on the phone's cable
+   interface;
+2. **the wifi**: the announcement resolved on the wifi, the address that
+   answers the poses, the address in the box;
+3. **Tailscale**: the laptop's Tailscale address (announced as `tail=`, or
+   typed or used before), only when the phone itself is in the tailnet.
+
+medbot takes a scan only from an address that sends it poses. So the app
+first opens a pose link on each way not heard yet and gives the best one up
+to 3 s to be heard. When no way takes the scan, the first line says what to
+do: "Not sent. Plug in the cable and press Send again." (or, when the cable
+was tried: check that medbot runs with `--phone-scan`, plug the cable in
+again). The lines under it say what each way answered.
+
+Why (2026-11-28, the first floor scan): on a guest wifi that passes UDP but
+drops TCP between its clients, the poses arrived and the scan did not: "no
+answer while connecting" on the wifi, and "Host is down" on a link-local
+address remembered from an earlier plug-in. The app had never tried the
+cable's current address. It no longer remembers link-local addresses.
 
 medbot then, off the request path:
 
@@ -1039,13 +1155,17 @@ reaches 91 m²). Not checked against the building.
   listener, map included, over loopback: 72 MB in 2.5 s, 144 MB in 5.9 s. Over
   wifi at the 13 Mbit/s seen on 2026-11-28: about 45 s for 72 MB. medbot's
   limits (300 MB, 15 min for the upload, 20 s with no data, 300 s for the
-  map) leave room for both. On the phone, 6 M points take about 320 MB of
-  memory (measured with the app's `PointCloud` and `Coverage` on the Mac).
-- **One scan holds about 6 M points.** Past that the app adds nothing and
-  says so; it warns at 85 %. A bigger floor: Stop scan, Clear scan, and scan
-  the rest in the same saved place. Under Saved scans, **Send the N scans of
-  one place as one map** joins them on the way into one PLY (one header, then
-  each scan's points) and medbot makes one map. The app refuses to join scans
+  map) leave room for both. On the phone, 6 M points took about 320 MB of
+  memory and 8 M points (the cap since 2026-11-28) take 473 MB at peak,
+  0.04 µs for each point offered (measured with the app's `PointCloud` and
+  `Coverage` on the Mac).
+- **One scan holds 8 M points, a floor of about 4,000 m²** (section 1, "What
+  one scan holds"). Past that the app adds nothing, and a red bar and a
+  haptic say so; at 85 % an amber bar. A bigger floor: Stop scan, then
+  **Start a new scan here**; Send joins the full scans and the new one. Under
+  Saved scans, **Send the N scans of one place as one map** also joins them
+  on the way into one PLY (one header, then each scan's points) and medbot
+  makes one map. The app refuses to join scans
   of different saved places, or a scan not in a saved place: their frames
   differ. Up to 300 MB together (medbot's limit), about 25 M points.
 - **How well joined scans line up is not measured.** Each scan's session
