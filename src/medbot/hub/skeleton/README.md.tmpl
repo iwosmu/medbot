@@ -1,0 +1,15 @@
+# medbot-__name__
+
+The `__name__` capability for medbot's hub (docs/ARCHITECTURE.md).
+
+```bash
+uv pip install -e plugins/medbot-__name__
+uv run medbot hub enable __name__
+uv run medbot hub doctor
+uv run pytest plugins/medbot-__name__/tests
+```
+
+`uv sync` removes a package installed with `uv pip`: install it again after a sync.
+
+State: a stand-in only. Nothing here was checked against a partner service.
+Example values in code and tests are placeholders, never real keys or tokens.

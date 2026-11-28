@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -15,6 +16,10 @@ from .phonepose import PhonePose, listen
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["hub"]:  # medbot hub ...: the capability hub's plugins and tokens (docs/ARCHITECTURE.md)
+        from .hub.cli import main as hub_main
+
+        raise SystemExit(hub_main(sys.argv[2:]))
     p = argparse.ArgumentParser(description="Stream Cerber's camera and walk it from this laptop.")
     p.add_argument("--host", default="192.168.2.1", help="the robot: 192.168.2.1 on its wifi, 192.168.1.120 on its Ethernet port")
     p.add_argument("--cmd-port", type=int, default=43893, help="the motion controller's UDP port")

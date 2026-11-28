@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .files import MB, checked, read_text
+from .hub import mount_hub
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .phonepose import PhonePose, add_routes as add_pose_routes
@@ -440,4 +441,5 @@ def create_app(
         return await _whep(request, "DELETE", session)
 
     mount_panel(app, ctx)
+    mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     return app
