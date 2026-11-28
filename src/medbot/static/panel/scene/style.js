@@ -10,9 +10,11 @@ export const STYLE = `
 .scene-labels { position: absolute; inset: 0; pointer-events: none; }
 .scene-note { position: absolute; left: 0; right: 0; top: 45%; margin: 0; text-align: center; color: var(--text-2); pointer-events: none; }
 
-/* 3D, Top, Fit: one small quiet group in the corner. */
+/* Model, Points and 3D, Top, Fit: two small quiet groups in the corner. */
+.scene-corner { position: absolute; top: 12px; right: 12px; display: flex; gap: 8px; }
+.scene-views[hidden] { display: none; }
 .scene-views {
-  position: absolute; top: 12px; right: 12px; display: flex; padding: 2px; gap: 2px;
+  display: flex; padding: 2px; gap: 2px;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-s, 8px);
   box-shadow: 0 1px 2px rgb(0 0 0 / .04);
 }

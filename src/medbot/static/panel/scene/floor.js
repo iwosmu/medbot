@@ -12,6 +12,8 @@ import {
 } from "three";
 import { rgbOf, mix } from "./util.js";
 
+const GLASS = 34;            // of 255: how much of the green lies over the model's floor
+const TINT_LIFT_M = 0.006;   // and how high: over the model's floor, which mesh.js presses flat under 0.004 m
 export const BLOCK_M = 0.25; // how high a block is: low, so it hides neither the floor behind it nor the robot
 
 export function createFloor(maxAnisotropy = 1) {
@@ -20,13 +22,14 @@ export function createFloor(maxAnisotropy = 1) {
   plane.visible = false;
   object.add(plane);
   let blocks = null;      // an InstancedMesh, made when first shown
-  let map = null, cells = null, walkable = null, tint = true;
+  let map = null, cells = null, walkable = null, tint = true, glass = false;
 
   const byte = (c) => Math.round(c * 255);
   const paint = {
     unseen: rgbOf("--stage", "#FAFAFA"),
     floor: rgbOf("--surface", "#FFFFFF"),
     area: rgbOf("--accent-soft", "#E6F5EC"),
+    glass: rgbOf("--accent", "#1E9E52"),
     wall: mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text", "#1D1D1F"), 0.1), // a soft grey
   };
 
@@ -37,7 +40,15 @@ export function createFloor(maxAnisotropy = 1) {
     for (let r = 0; r < H; r++) {
       // The cells have the top row first; a texture has its first row at the bottom.
       const out = 4 * (H - 1 - r) * W;
-      for (let c = 0; c < W; c++) {
+      for (let c = 0; c < W && glass; c++) {
+        // Over the model's floor: one green everywhere, and how much of it shows says where the robot can go.
+        const i = r * W + c;
+        data[out + 4 * c] = byte(paint.glass[0]);
+        data[out + 4 * c + 1] = byte(paint.glass[1]);
+        data[out + 4 * c + 2] = byte(paint.glass[2]);
+        data[out + 4 * c + 3] = tint && walkable && walkable[i] === 2 ? GLASS : 0;
+      }
+      for (let c = 0; c < W && !glass; c++) {
         const i = r * W + c;
         const colour = cells[i] === 2 ? paint.wall : cells[i] !== 1 ? paint.unseen : tint && walkable && walkable[i] === 2 ? paint.area : paint.floor;
         data[out + 4 * c] = byte(colour[0]);
@@ -114,13 +125,25 @@ export function createFloor(maxAnisotropy = 1) {
       plane.material.map = texture;
       plane.material.needsUpdate = true;
       plane.scale.set(W * res, 1, H * res);
-      plane.position.set(ox + (W * res) / 2, 0, -(oy + (H * res) / 2));
+      plane.position.set(ox + (W * res) / 2, glass ? TINT_LIFT_M : 0, -(oy + (H * res) / 2));
       draw();
     },
 
     // The twin's mask (0 not allowed, 1 allowed, 2 the robot's area), or null.
     setWalkable(next) {
       walkable = next;
+      draw();
+    },
+
+    // The solid model draws its own floor, with the scan's colours. Then this plane is only the tint over it:
+    // clear, but for a light green where the robot can go.
+    setGlass(on) {
+      if (glass === !!on) return;
+      glass = !!on;
+      plane.material.transparent = glass;
+      plane.material.depthWrite = !glass;
+      plane.position.y = glass ? TINT_LIFT_M : 0;
+      plane.material.needsUpdate = true;
       draw();
     },
 
