@@ -135,8 +135,9 @@ def main() -> int:
 
     try:
         points = [tuple(float(v) for v in pair.split(",")) for pair in a.path.split()]
-        assert len(points) >= 2 and all(len(pt) == 2 for pt in points)
-    except (ValueError, AssertionError):
+        if len(points) < 2 or any(len(pt) != 2 for pt in points):
+            raise ValueError("too few points")
+    except ValueError:
         p.error('--path: give at least two points as "x,y x,y"')
     path = Path_(points)
     host, _, port = a.to.rpartition(":")
