@@ -9,7 +9,9 @@ import { h, put } from "./dom.js";
 import { sign } from "../../places-icons.js";
 import { num, place as at } from "./words.js";
 
-const SOURCE = { operator: "put by the operator", plan: "from a building plan, not measured", scan: "from a scan" };
+const SOURCE = { operator: "put or checked by the operator", plan: "from a building plan, not checked", scan: "from a scan, not checked" };
+// A place the operator did not put or check carries a small mark in the list, until they move it or press "It is here".
+const UNCHECKED = { plan: "from the plan, not checked", scan: "from the scan, not checked" };
 
 export function createPlaces() {
   const count = h("span", { class: "sec__count" });
@@ -60,8 +62,7 @@ export function createPlaces() {
     const a = (state.nearest || {})[n.key];
     if (a && a.place) {
       const again = state.nearestShown === n.key;
-      drawNearest(again ? null : n.key);
-      if (!again) emit("fly-to", { x: a.place.x, y: a.place.y });
+      drawNearest(again ? null : n.key); // the camera stays: the whole way is in view more often than not
       return;
     }
     if (state.placeEditable && !state.places.some((p) => n.kinds.includes(p.kind))) {
@@ -108,11 +109,13 @@ export function createPlaces() {
 
   function makeRow(id) {
     const name = h("span", { class: "incident__name" });
+    const unchecked = h("span", { class: "place-row__unchecked" });
+    const names = h("span", { class: "place-row__names" }, name, unchecked);
     const kind = h("span", { class: "incident__status" });
     const mark = h("span", { class: "incident__sign" });
-    const headBtn = h("button", { class: "incident__row", type: "button", "aria-expanded": "false" }, mark, name, kind);
+    const headBtn = h("button", { class: "incident__row", type: "button", "aria-expanded": "false" }, mark, names, kind);
     const li = h("li", { class: "incident place-row", "data-id": id }, headBtn);
-    const row = { id, li, head: headBtn, name, kind, mark, shownKind: null, form: null };
+    const row = { id, li, head: headBtn, name, unchecked, kind, mark, shownKind: null, form: null };
     headBtn.addEventListener("click", () => {
       const p = state.places.find((one) => one.id === id);
       if (!p) return;
@@ -129,6 +132,8 @@ export function createPlaces() {
       row.mark.replaceChildren(sign(p.kind, groupOf(p.kind)));
     }
     put(row.name, p.name);
+    put(row.unchecked, UNCHECKED[p.source] || "");
+    row.unchecked.hidden = !UNCHECKED[p.source];
     put(row.kind, labelOf(p.kind));
     const open = p.id === state.placeSelected;
     row.li.classList.toggle("is-selected", open);
@@ -172,6 +177,8 @@ export function createPlaces() {
 
     const facts = h("p", { class: "form__facts" });
     const move = h("button", { class: "button", type: "button", text: "Move", onclick: () => setAdding({ move: id }) });
+    // From the plan or a scan: the operator saw it there. The mark in the list goes; the place stays where it is.
+    const check = h("button", { class: "button", type: "button", text: "It is here", title: "Checked: the place is where the map shows it", onclick: () => changePlace(id, { source: "operator" }) });
     const foot = h("div", { class: "form__foot" });
     const ask = h("button", { class: "link link--bad", type: "button", text: "Delete", onclick: () => confirmDelete(true) });
     const sure = h("span", { class: "form__sure" });
@@ -183,11 +190,12 @@ export function createPlaces() {
         foot.replaceChildren(sure, yes, no);
         no.focus();
       } else {
-        foot.replaceChildren(move, ask);
+        foot.replaceChildren(...buttons());
         ask.focus();
       }
     }
-    foot.append(move, ask);
+    const buttons = () => [...(UNCHECKED[(now() || {}).source] ? [check] : []), move, ask];
+    foot.append(...buttons());
     foot.addEventListener("keydown", (e) => { if (e.key === "Escape" && foot.contains(no)) confirmDelete(false); });
     const field = (label, control) => h("label", { class: "field" }, h("span", { class: "field__name", text: label }), control);
     const node = h("div", { class: "incident__form" }, field("Name", name), field("Note", note), facts, foot);
@@ -197,6 +205,8 @@ export function createPlaces() {
       if (idle(name)) name.value = p.name;
       if (idle(note)) note.value = p.note || "";
       put(facts, labelOf(p.kind) + " · at " + at(p.x, p.y) + " m · " + (SOURCE[p.source] || p.source));
+      const want = buttons();
+      if (!foot.contains(sure) && (want.length !== foot.children.length || want.some((b, i) => foot.children[i] !== b))) foot.replaceChildren(...want);
     }
     return { node, show, close };
   }

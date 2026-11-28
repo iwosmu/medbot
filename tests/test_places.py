@@ -237,6 +237,18 @@ def test_the_routes_add_change_and_remove_and_the_log_says_so(client, map_file):
     assert mine[2][1]["was"] == {"x": 5.0, "note": "", "source": "plan"}
 
 
+
+def test_a_place_from_the_plan_is_checked_by_the_operator_where_it_is(client, map_file):
+    """The panel's "It is here": the source becomes operator, the place does not move, the log says so once."""
+    plan = client.post("/api/places", json={"kind": "exit", "x": 2, "y": 3, "name": "Stairs A", "source": "plan"}).json()
+    checked = client.patch(f"/api/places/{plan['id']}", json={"source": "operator"}).json()
+    assert checked["source"] == "operator" and (checked["x"], checked["y"]) == (2, 3)
+    assert client.patch(f"/api/places/{plan['id']}", json={"source": "operator"}).status_code == 200  # again: no change, no line
+    changed = [e["data"] for e in client.get("/api/events").json()["events"] if e["kind"] == "place.changed"]
+    assert [(d["changed"], d["was"]) for d in changed] == [({"source": "operator"}, {"source": "plan"})]
+    assert Places.load(map_file).get(plan["id"]).source == "operator"
+
+
 def test_the_routes_refuse_what_is_wrong_in_plain_words(client):
     assert client.post("/api/places", json={"kind": "door", "x": 1, "y": 1}).json()["detail"].startswith("'kind' must be one of")
     assert client.post("/api/places", json={"x": 1, "y": 1}).json()["detail"] == "'kind' is missing"
@@ -254,12 +266,30 @@ def test_nearest_route_answers_the_place_the_metres_and_the_path(client):
     client.post("/api/places", json={"kind": "entry", "x": 0.3, "y": 0.5, "name": "B"})
     client.post("/api/places", json={"kind": "aed", "x": 7.0, "y": 3.0, "name": "AED"})
     near = client.get("/api/places/nearest?kinds=exit,entry&x=3.0&y=0.5").json()
+    assert near["planned_on"] == "scanned"
     assert near["place"]["name"] == "B" and near["by"] == "path" and near["path_m"] == pytest.approx(2.7, abs=0.15)
     assert near["path"][0] == [3.0, 0.5] and near["path"][-1] == [0.3, 0.5]
     exit_only = client.get("/api/places/nearest?kinds=exit&x=3.0&y=0.5").json()
     assert exit_only["place"]["name"] == "A" and exit_only["path_m"] > 6.0 and max(y for _, y in exit_only["path"]) > 2.8
     none = client.get("/api/places/nearest?kinds=stretcher&x=3&y=0.5").json()
     assert none == {"place": None, "path_m": None, "path": [], "by": None, "reason": "no stretcher on this map"}
+
+
+def test_with_a_space_beside_the_map_the_way_is_planned_on_its_closed_map(map_file, tmp_path):
+    """A strip the scan did not see cuts the scanned map in two; the space's closed map (the twin's world) has floor there."""
+    from medbot.space import write_space
+
+    m = two_rooms()
+    cells = np.frombuffer(m["cells"], dtype=np.uint8).reshape(m["height"], m["width"]).copy()
+    fill(cells, RES, (0.0, 0.0), 1.5, 2.5, 0.0, 4.0, 0)  # not seen: the left room is cut across
+    scanned = write_map(tmp_path, a_map(cells, RES, (0.0, 0.0)), "cut")
+    closed = write_map(tmp_path, two_rooms(), "cut.closed")
+    write_space(scanned, name="cut", start=(3.0, 1.0, 0.0), access_point=None, people=[], made_from={}, closed_map=closed)
+    with TestClient(app(scanned, tmp_path / "data"), base_url=BASE) as c:
+        c.post("/api/places", json={"kind": "aed", "x": 0.5, "y": 1.0})
+        near = c.get("/api/places/nearest?kinds=aed&x=3.0&y=1.0").json()
+    assert near["place"] is not None and near["planned_on"] == "closed" and near["path_m"] == pytest.approx(2.5, abs=0.2)
+    assert Routes.on(load_map(scanned)).route((3.0, 1.0), (0.5, 1.0)) is None  # the scanned map alone has no way
 
 
 def test_without_a_map_there_is_nothing_and_nothing_can_be_added(tmp_path):

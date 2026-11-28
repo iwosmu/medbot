@@ -46,6 +46,8 @@ import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from .space import find_space
+
 if TYPE_CHECKING:  # medbot.panel imports this module: the other way round only for the type
     from .nav.floor import FloorMap
     from .nav.planner import GridPlanner
@@ -61,14 +63,19 @@ class Kind:
     kind: str
     label: str
     group: str  # "way" | "equipment"
+    proper: bool = False  # the label keeps its capital inside a sentence: "no AED on this map", but "no exit on this map"
+
+    @property
+    def in_text(self) -> str:
+        return self.label if self.proper else self.label[0].lower() + self.label[1:]
 
 
 # The kinds, in the order the panel lists them. A new kind is one line here (and, for its own picture, one line in
 # static/places-icons.js; without that the panel draws a plain sign in its group's colour).
 # AED and the Stop the bleed kit first: the two a rescuer needs fastest, so the panel offers and lists them first.
 KINDS: tuple[Kind, ...] = (
-    Kind("aed", "AED", "equipment"),
-    Kind("bleeding_control_kit", "Stop the bleed kit", "equipment"),  # tourniquet and gauze, for heavy bleeding
+    Kind("aed", "AED", "equipment", proper=True),
+    Kind("bleeding_control_kit", "Stop the bleed kit", "equipment", proper=True),  # tourniquet and gauze, for heavy bleeding
     Kind("exit", "Exit", "way"),
     Kind("entry", "Entry for rescuers", "way"),
     Kind("assembly_point", "Assembly point", "way"),
@@ -81,6 +88,7 @@ KINDS: tuple[Kind, ...] = (
 )
 GROUPS = {"equipment": "Emergency equipment", "way": "Ways out and in"}  # in this order in the panel's list
 LABELS = {k.kind: k.label for k in KINDS}
+IN_TEXT = {k.kind: k.in_text for k in KINDS}
 SOURCES = ("operator", "plan", "scan")
 
 MAX_PLACES = 2000
@@ -478,7 +486,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     Every route calls the guard first, as the panel's others do. A bad places file beside --map raises ValueError
     here, so medbot stops at the start and says why. Tests find the places at app.state.places().
     """
-    held: dict = {}
+    held: dict = {"planned_on": None}
 
     def take_map() -> None:
         held["routes"] = None  # made at the first question about a path: it takes a moment on a large map
@@ -500,13 +508,28 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     routes_lock = threading.Lock()
 
     def routes() -> Routes | None:
+        """The planner on the map. With a space beside the map (medbot.space) on its closed map, the twin's world: the
+        scanned map alone is ragged (a strip the scan missed cuts a corridor), and a person is led through the building,
+        not through what one scan happened to see. Else on the scanned map, as a real walk plans."""
         with routes_lock:
             if held["routes"] is None and held["routes_why"] is None and ctx.floor_map is not None:
                 try:
-                    held["routes"] = Routes.on(ctx.floor_map)
-                except (ValueError, KeyError) as e:
+                    space = find_space(ctx.map_file) if ctx.map_file else None
+                    if space is not None and space.closed_map is not None:
+                        from .app import load_map  # here: medbot.app imports the panel, which imports this module
+
+                        held["routes"], held["planned_on"] = Routes.on(load_map(space.closed_map)), "closed"
+                    else:
+                        held["routes"], held["planned_on"] = Routes.on(ctx.floor_map), "scanned"
+                except (ValueError, KeyError, OSError) as e:
                     held["routes_why"] = f"the map cannot be planned on: {e}"
             return held["routes"]
+
+    async def warm() -> None:
+        # The planner's masks take a second or two on a large map: made now, in the background, not at the first question.
+        asyncio.get_running_loop().run_in_executor(None, routes)
+
+    ctx.startup.append(warm)
 
     async def body_of(request: Request) -> dict:
         raw = await request.body()
@@ -544,7 +567,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
             raise HTTPException(500, f"the places file cannot be written: {e.strerror or type(e).__name__}") from None
 
     def said(place: Place) -> dict:
-        return {"id": place.id, "kind": place.kind, "name": place.name, "x": round(place.x, 3), "y": round(place.y, 3), "source": place.source}
+        return {"id": place.id, "kind": place.kind, "label": LABELS[place.kind], "name": place.name, "x": round(place.x, 3), "y": round(place.y, 3), "source": place.source}
 
     @app.get("/api/places")
     async def place_list(request: Request) -> dict:
@@ -605,7 +628,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         except ValueError:
             raise HTTPException(422, "'x' and 'y' must be numbers of metres in the map's frame") from None
         places = held["places"]
-        words = " or ".join(LABELS[k] for k in kinds).lower()
+        words = " or ".join(IN_TEXT[k] for k in kinds)
         if not places.of_kind(*kinds):
             return {"place": None, "path_m": None, "path": [], "by": None, "reason": f"no {words} on this map"}
         found = await asyncio.to_thread(routes)
@@ -616,6 +639,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
                     "reason": held["routes_why"] or "no map to plan on"}  # fmt: skip
         near = await asyncio.to_thread(places.nearest, kinds, x, y, found)
         if near is None:
-            return {"place": None, "path_m": None, "path": [], "by": "path", "reason": f"no path to any {words} for the robot's body"}
+            return {"place": None, "path_m": None, "path": [], "by": "path", "reason": f"no path to any {words} for the robot's body", "planned_on": held["planned_on"]}
         route = found.route((x, y), (near[0].x, near[0].y))
-        return {"place": near[0].to_dict(), "path_m": round(near[1], 2), "path": [[round(px, 3), round(py, 3)] for px, py in route.points], "by": "path"}
+        return {"place": near[0].to_dict(), "path_m": round(near[1], 2), "path": [[round(px, 3), round(py, 3)] for px, py in route.points], "by": "path",
+                "planned_on": held["planned_on"]}  # fmt: skip

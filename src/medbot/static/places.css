@@ -53,7 +53,7 @@
   transition: scale var(--fast, 160ms) var(--ease, ease), box-shadow var(--fast, 160ms) var(--ease, ease);
 }
 /* The name, under the pointer and on the selected one only: a map with every door named is hard to read. */
-.place span {
+.place__name {
   position: absolute;
   left: calc(100% + 8px);
   top: 50%;
@@ -65,11 +65,11 @@
   box-shadow: 0 0 0 .5px rgb(0 0 0 / .1), 0 1px 4px rgb(0 0 0 / .14);
 }
 .place:hover { z-index: 3; }
-.place:hover span, .place.is-selected span { display: block; }
+.place:hover .place__name, .place.is-selected .place__name { display: block; }
 .place:hover .place-sign { scale: 1.1; }
 .place.is-selected { z-index: 2; }
 .place.is-selected .place-sign { scale: 1.18; box-shadow: 0 0 0 2px var(--surface, #FFFFFF), 0 0 0 4.5px var(--tone), 0 4px 12px rgb(0 0 0 / .3); }
-.place.is-selected span { background: var(--text); color: #FFFFFF; }
+.place.is-selected .place__name { background: var(--text); color: #FFFFFF; }
 :root[data-places="off"] .place { display: none !important; } /* CSS2DRenderer writes display itself: this wins */
 /* While the next click is a place's, the floor says so. The scene writes its own cursor: this wins. */
 :root[data-placing-place] #scene canvas { cursor: crosshair !important; }
@@ -91,6 +91,14 @@
 .place-group__name { margin: 0 0 4px; color: var(--text-2); font-size: 12px; font-weight: 600; }
 .incidents.places { margin-top: 0; }
 .place-row .place-sign { width: 22px; height: 22px; }
+.place-row__names { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.place-row__names .incident__name { flex: none; }
+/* From the plan or a scan, not yet seen by the operator: a quiet line, an orange dot (a fill) before it. */
+.place-row__unchecked { display: flex; align-items: center; gap: 5px; color: var(--text-2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.place-row__unchecked::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn, #E07800); }
+.place-row__unchecked[hidden] { display: none; }
+.place-row .form__foot { justify-content: flex-start; gap: var(--space-2, 8px); }
+.place-row .form__foot > .link--bad { margin-left: auto; }
 
 .nearest { margin: 0 0 var(--space-3); padding: 10px 12px; border-radius: 12px; background: var(--surface-2); }
 .nearest__from { margin-bottom: 4px; color: var(--text-2); font-size: 12px; }
@@ -129,7 +137,7 @@
 .map-place { position: absolute; left: 0; top: 0; width: 18px; height: 18px; margin: -9px 0 0 -9px; pointer-events: auto; cursor: default; }
 .map-place .place-sign { width: 18px; height: 18px; border-radius: 5px; box-shadow: 0 0 0 1.5px var(--surface, #FFFFFF), 0 1px 3px rgb(0 0 0 / .3); }
 .map-place .place-sign svg { width: 12px; height: 12px; }
-.map-place span {
+.map-place .place__name {
   position: absolute;
   left: calc(100% + 6px);
   top: 50%;
@@ -144,6 +152,6 @@
   z-index: 2;
 }
 .map-place:hover, .map-place:focus-visible { z-index: 2; }
-.map-place:hover span, .map-place:focus-visible span { display: block; }
+.map-place:hover .place__name, .map-place:focus-visible .place__name { display: block; }
 .map-places[hidden] { display: none; }
 .key .place-key { width: 10px; height: 10px; border: 0; border-radius: 3px; background: var(--place-safe); }

@@ -42,7 +42,7 @@ function draw() {
     one.tabIndex = 0;
     one.style.left = (100 * c) / map.width + "%";
     one.style.top = (100 * r) / map.height + "%";
-    const name = document.createElement("span");
+    const name = Object.assign(document.createElement("span"), { className: "place__name" });
     name.textContent = p.name + " · " + labelOf(p.kind);
     one.setAttribute("aria-label", name.textContent);
     one.append(sign(p.kind, groupOf(p.kind)), name);

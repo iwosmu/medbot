@@ -31,7 +31,7 @@ export function createPlaceSigns({ placeLabels, requestRender }) {
   function make(place) {
     const el = document.createElement("div");
     el.className = "place";
-    el.append(sign(place.kind, groupOf(place.kind)), document.createElement("span"));
+    el.append(sign(place.kind, groupOf(place.kind)), Object.assign(document.createElement("span"), { className: "place__name" }));
     el.style.pointerEvents = "auto";
     el.addEventListener("click", () => {
       if (state.placeAdding) return; // the next click is a new place's: the floor under it, not this sign
