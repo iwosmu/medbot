@@ -71,6 +71,63 @@ With no map to plan on, the answer is a straight line and says so (`by:
 
 The drive page's small map shows the signs too, read only, with "Hide places".
 
+## The floor from the plan, not scanned
+
+A scan seldom covers a whole building. A space (`spaces/<name>/`, see
+`src/medbot/space.py`) can hold a closed map: the scan where it measured,
+and elsewhere the floor of the building plan. `<name>.guessed.png` marks the
+floor cells nobody scanned. Without them, places taken from the plan (an
+exit at the far end) hang in empty space.
+
+- The panel draws those cells as their own layer, **From the plan, not
+  scanned**: a flat pale floor with thin 45° lines, in the 3D and top views.
+  It never looks like scanned floor, and it has no walls: the plan's walls
+  were not measured.
+- Under the Layers switches: "Pale: from the building plan, not scanned", and
+  once "Scanned: 569 m² of about 2,900 m²". Both numbers come from the two
+  pictures: scanned floor cells, and the closed map's floor cells.
+- The switch is there, on at the start, only when the space has a guessed
+  map. Without one: no layer, no switch.
+- Served by `GET /api/map/plan-floor` and `/api/map/plan-floor/cells`
+  (`src/medbot/panel/planfloor.py`), behind the same guard.
+- Information only. A real walk plans on the scanned map (`nav/walk.py`). The
+  closed map is used today by the simulated Cerber (`twin/`) and by the
+  nearest place by path (above), nowhere else.
+
+## Rooms: the areas of the floor
+
+`<map stem>.areas.json` beside the map holds the rooms and zones of the
+floor as data, made from the building plan (`schema: "medbot.areas/1"`).
+Each area has an `id`, `name`, `code` (as "A.14", or empty), `kind`, a
+`polygon` in map metres, an optional `label` point, a `note`, a `source`
+(`plan`, `operator` or `scan`) and free `facts` (kept and shown as they
+are). Kinds: room, meeting room, kitchen, restroom, elevator, stairs,
+corridor, open space, library, workshop, office, service desk, entrance,
+atrium, zone, other (`KINDS` in `src/medbot/areas.py`: one line each).
+
+- `Areas.load(map_yaml)`: no file is no areas; a bad file stops medbot at the
+  start and says what and where. `.at(x, y)`: the area a point is in, the
+  smallest when several hold it (a room inside a zone); a point on an edge is
+  in. `.named(text)`: by name or code, exact matches first.
+- `GET /api/areas` (read only in this version): the areas with `label_at`
+  (where the name goes), `area_m2` and `kind_label`, and the kinds.
+- The panel's **Rooms** layer, on at the start: each area's outline as a thin
+  line on the floor and its name as a label, the code small under it, a small
+  sign for a kitchen, restroom, elevator or stairs. Labels thin out: a label
+  that would cover a larger area's is hidden, and so is the name of an area
+  smaller on the screen than its label.
+- Click a label (or a row in **Rooms (N)**, closed at the start, with a
+  search box): the area's card opens. Name, code, kind, size, "from the plan,
+  not checked", the note, the facts as a table, and the places in it.
+- Where things are: a person tag ("Injured person 1 · in Kitchen"), Cerber
+  ("at 0.4, 0.0 m · in Hall"), each place ("Exit · in Hall"), and the
+  nearest lines ("Nearest exit: Main entrance (Hall), 16 m"). In the
+  mission log, events with a point carry `area` (the name), and the line
+  ends "· in Kitchen".
+- Information only: an area never changes what the robot may do and is never
+  an obstacle. Names, notes and facts come from a file: the panel puts them
+  in as text, never as HTML.
+
 ## What is not done
 
 - Seen in the laptop browser against the stand-in robot and in tests only.
@@ -78,3 +135,7 @@ The drive page's small map shows the signs too, read only, with "Hide places".
 - Leading a person to the nearest exit is another piece of work; it uses
   `Places.nearest` and `/api/places/nearest`.
 - The drive page cannot add or change places.
+- Areas cannot be edited in the panel yet; the file is made by hand or from
+  the plan. The hub's resources do not carry the area name yet.
+- The plan floor and the rooms were seen in the laptop browser on a scratch
+  copy of a real space only; how well the plan fits the scan is not checked.

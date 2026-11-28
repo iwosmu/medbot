@@ -86,6 +86,12 @@ Cerber on 2026-11-26.
   `<map stem>.places.json`, and says the nearest AED, Stop the bleed kit and exit by path
   from a person tag or the robot. See [docs/places.md](docs/places.md). Seen in the laptop
   browser against the stand-in robot; not on Cerber.
+- **Rooms, and the floor from the plan.** A map beside a space shows the floor known
+  only from the building plan as a pale hatched layer, with "Scanned: N m² of about
+  M m²". `<map stem>.areas.json` names the rooms: the panel's Rooms layer draws them,
+  and a person tag, the robot, each place and the mission log say which room a point
+  is in. Information only. See [docs/places.md](docs/places.md). Seen in the laptop
+  browser on a scratch copy; not on Cerber.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
