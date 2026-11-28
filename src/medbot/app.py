@@ -29,6 +29,12 @@ from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
 STATIC = Path(__file__).parent / "static"
+SECURITY_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -237,6 +243,14 @@ def create_app(
 
     app = FastAPI(title="medbot", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.driver = driver
+
+    @app.middleware("http")
+    async def no_framing(request: Request, call_next):
+        # The guard trusts a request from medbot's own page. A page framed by another site is still
+        # medbot's own page, so a click there would pass it: no other page may frame medbot.
+        response = await call_next(request)
+        response.headers.update(SECURITY_HEADERS)
+        return response
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/")
