@@ -107,6 +107,15 @@ async def check_tavily(latitude, longitude):
     )
     if missing:
         print("  Unavailable searches:", ", ".join(missing))
+    if schedule.get("verification_method") == "publisher_direct_after_tavily":
+        print(
+            (
+                "  Schedule date verified directly on the organizer’s website:"
+                if schedule.get("status") == "matched"
+                else "  Organizer page checked directly; no dated listing was verified:"
+            ),
+            public_url(schedule.get("url")),
+        )
     print("  Summary:", public_text(summary["text"]), flush=True)
     print(
         "  Review evidence:",
@@ -175,8 +184,10 @@ async def check_gemini(sources):
         Path(__file__).resolve().parents[1] / "tests/fixtures/cerber-gate-a-drill.jpg"
     )
     observations = [
-        "The operator selected a synthetic training illustration. It is separate from the public venue research. "
-        "Summarize the visible training scene and the public venue evidence separately."
+        (
+            "The operator selected a synthetic training illustration. It is separate from the public venue research. "
+            "Summarize the visible training scene and the public venue evidence separately."
+        )
     ]
     try:
         handoff = await partners.logistics_brief(
@@ -192,7 +203,9 @@ async def check_gemini(sources):
         f"Gemini {'OK' if valid else 'PARTIAL'} — {handoff['model']} returned a handoff citing {citations}.",
         flush=True,
     )
-    print("  Illustrated exercise handoff:", public_text(handoff["summary"]), flush=True)
+    print(
+        "  Illustrated exercise handoff:", public_text(handoff["summary"]), flush=True
+    )
     return valid
 
 

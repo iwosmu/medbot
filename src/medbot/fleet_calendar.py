@@ -110,8 +110,8 @@ def date_rows(markdown: str, day: date) -> list[str]:
 
 
 _FUTURIUM_DAY = re.compile(
-    r"^[#>* 	]*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),[ \t]+"
-    r"([A-Za-z]+)[ \t]+(\d{1,2})(?:,?[ \t]+(\d{4}))?[#* \t]*$",
+    r"^[#>* \t]*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+"
+    r"([A-Za-z]+)\s+(\d{1,2})(?:,?[ \t]+(\d{4}))?[#* \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _TIME_RANGE = re.compile(
@@ -136,9 +136,19 @@ def futurium_event_links(markdown: str, day: date) -> dict:
         section = text[
             head.end() : headings[i + 1].start() if i + 1 < len(headings) else len(text)
         ][:16_000]
+        last = 0
         for card in re.finditer(r"\[([^\]]{1,500})\]\(([^\s()]{1,500})\)", section):
             label, href = card.groups()
-            label = " ".join(label.replace("*", "").split())
+            if label.strip().casefold() == "more details":
+                preceding = section[last : card.start()][-420:]
+                # Some cards end in a separate link after their time and title.
+                label = (
+                    preceding[preceding.rfind("\n\n\n") + 3 :]
+                    if "\n\n\n" in preceding
+                    else preceding
+                )
+            last = card.end()
+            label = " ".join(label.replace("*", "").replace("#", "").split())
             hours = _TIME_RANGE.search(label)
             title = label[hours.end() :].strip(" |·–—-") if hours else ""
             try:
@@ -151,7 +161,7 @@ def futurium_event_links(markdown: str, day: date) -> dict:
                 or len(title) > 200
                 or not re.search(r"[A-Za-z]{3}", title)
                 or parts.scheme != "https"
-                or parts.netloc != "futurium.de"
+                or parts.netloc not in {"futurium.de", "www.futurium.de"}
                 or not re.fullmatch(r"/en/(?:[a-z0-9-]+/)+[a-z0-9-]+/?", parts.path)
                 or parts.query
                 or parts.fragment
@@ -165,7 +175,7 @@ def futurium_event_links(markdown: str, day: date) -> dict:
 
 
 def futurium_dated_event(
-    markdown: str, day: date, hours: str, title: str
+    markdown: str, day: date, hours: str | None = None, title: str | None = None
 ) -> str | None:
     """Confirm a card on the event's own page using the printed year, date, and time range."""
     text = unescape(markdown[:160_000]).replace("\xa0", " ")
@@ -183,20 +193,36 @@ def futurium_dated_event(
     def normal(value):
         return re.sub(r"[^\w]+", " ", value).strip().casefold()
 
+    if title is None:
+        # Search hits are hints only. Take the title from the detail page's own main heading.
+        headings = re.findall(r"^# (?!#)([^\n]{3,200})$", text, re.MULTILINE)
+        if len(headings) != 1 or normal(headings[0]) in {
+            "events",
+            "all events",
+            "programme",
+            "calendar",
+        }:
+            return None
+        title = headings[0].strip()
     if not any(normal(title) == normal(line) for line in lines):
         return None
-    listed = _TIME_RANGE.fullmatch(hours)
-    date_pattern = rf"{day.day}\s+(?:{day:%b}|{day:%B})\.?\s+{day.year}"
+    listed = _TIME_RANGE.fullmatch(hours) if hours else None
+    month = rf"(?:{day:%b}|{day:%B})\.?"
+    date_pattern = (
+        rf"(?:{day.day}\.?\s+{month}\s+{day.year}|{month}\s+{day.day},?\s+{day.year})"
+    )
     for i, line in enumerate(lines):
         printed = re.match(date_pattern + r"(?=$|[ |·])", line, re.IGNORECASE)
-        if not printed:
+        if not printed or i and lines[i - 1].rstrip().endswith(("–", "—", "-")):
             continue
         suffix = line[printed.end() :].strip(" |·")
         time_lines = [suffix] if suffix else lines[i + 1 : i + 3]
         for following in time_lines:
             event_time = _TIME_RANGE.fullmatch(following)
-            if event_time and listed and event_time.groups() == listed.groups():
-                return f"{day:%d %b %Y} · {hours} · {title}"
+            if event_time and (
+                listed is None or event_time.groups() == listed.groups()
+            ):
+                return f"{day:%d %b %Y} · {event_time.group()} · {title}"
             if OTHER_DATE.search(following):
                 break
     return None
@@ -288,27 +314,31 @@ def campus_event_rows(markdown: str, day: date) -> list[str]:
     """Check both the event and its published date before naming the weekend programme."""
     if day not in HACK_DAYS:
         return []
-    # Extract can return either headings or plain text, and puts the date above the
-    # title on some renderings. Only this organizer's individual event URL calls here.
     text = unescape(markdown[:160_000]).replace("\u200b", "").replace("\xa0", " ")
-    text = re.sub(r"\[([^\]\n]+)\]\([^)]*\)", r"\1", text)
+    # Use the canonical event's main content; a "next up" nav or related card is
+    # not evidence about this event's date. Ignore dates inside all URLs.
+    heading = re.search(r"(?im)^#\s+BIG\s+BERLIN\s+HACK\b", text)
+    if heading:
+        text = text[heading.start() :]
+    text = re.split(
+        r"\b(?:more events on campus|related events|other upcoming events)\b",
+        text,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    text = _CARD_LINK.sub(lambda m: "" if "/events/" in m[2] else m[1], text)
     text = re.sub(r"https?://\S+", "", text)
-    title = re.compile(r"\bbig\s+berlin\s+hack\b", re.IGNORECASE)
-    date_pattern = re.compile(
-        r"\b(?:2026-11-28|28[./]11[./]2026|28(?:th)?\s+(?:Nov(?:ember)?)[.,]?\s+2026|"
-        r"Nov(?:ember)?[.]?\s+28(?:th)?[,]?\s+2026)\b",
-        re.IGNORECASE,
-    )
-    dated = next(
-        (
-            m
-            for m in date_pattern.finditer(text)
-            if title.search(text[max(0, m.start() - 800) : m.end() + 800])
-        ),
-        None,
-    )
-    if not dated or re.search(
-        r"\b(cancelled|canceled|postponed|abgesagt|verschoben)\b", text, re.IGNORECASE
+    if not _HACK_TITLE.search(text) or _CANCELED.search(text):
+        return []
+    # The date can follow the event intro or appear lower in the "Save your spot" section.
+    if not any(
+        _HACK_TITLE.search(text[max(0, m.start() - 800) : m.end() + 800])
+        or re.search(
+            r"(?:save your spot|register for (?:this |the )?event)[^\n]{0,50}$",
+            text[max(0, m.start() - 100) : m.start()],
+            re.IGNORECASE,
+        )
+        for m in _NOV_28_2026.finditer(text)
     ):
         return []
     if day == HACK_DAYS[1] and not (
@@ -317,6 +347,40 @@ def campus_event_rows(markdown: str, day: date) -> list[str]:
     ):
         return []
     return [f"{day:%A, %d %B %Y} · BIG BERLIN HACK (published programme)"]
+
+
+def campus_schedule(detail: str, calendar: str, day: date) -> dict:
+    """Verify the published event start, and require a timed agenda on day two."""
+    if day not in HACK_DAYS or _CANCELED.search(detail):
+        return {}
+    if matches := campus_event_rows(detail, day):
+        return {
+            "status": "matched",
+            "scope": "BIG BERLIN HACK at The Delta Campus",
+            "url": HACK_LISTING,
+            "excerpts": matches,
+        }
+    if not campus_calendar_start(calendar):
+        return {}
+    calendar_url = CALENDARS[DELTA_CAMPUS][1]
+    if day == HACK_DAYS[0]:
+        return {
+            "status": "matched",
+            "scope": "The Delta Campus event calendar",
+            "url": calendar_url,
+            "excerpts": [f"{day:%d %B %Y} · BIG BERLIN HACK (published start date)"],
+        }
+    if campus_sunday_programme(detail):
+        return {
+            "status": "matched",
+            "scope": "BIG BERLIN HACK · Sunday programme",
+            "url": HACK_LISTING,
+            "excerpts": [
+                f"{day:%d %B %Y} · Sunday activities listed in the event agenda"
+            ],
+            "supporting_url": calendar_url,
+        }
+    return {}
 
 
 def campus_visitor_excerpt(markdown: str) -> str:

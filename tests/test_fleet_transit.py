@@ -128,7 +128,16 @@ async def test_nearby_transit_notice_retains_publisher_and_scope_in_research_and
 
     monkeypatch.setattr(partners, "_post_json", provider)
     result = await partners.search_venue("Futurium", public_pin=(52.524, 13.374))
-    assert len(searches) == 3
+    assert (
+        len(
+            [
+                search
+                for search in searches
+                if search["include_domains"] != ["futurium.de"]
+            ]
+        )
+        == 3
+    )
     (notice_query,) = [r for r in searches if r.get("time_range")]
     assert (
         "Berlin Hauptbahnhof" in notice_query["query"]

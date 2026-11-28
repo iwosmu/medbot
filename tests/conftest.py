@@ -50,3 +50,12 @@ def medic_credentials():
 @pytest.fixture
 def enrolled_medic(medic_credentials):
     return MedicAccount(*medic_credentials)
+
+
+@pytest.fixture(autouse=True)
+def offline_public_calendar_pages(monkeypatch):
+    """Unit and ASGI tests use local fixtures for publisher HTML."""
+    async def offline(_client, _url):
+        return ""
+
+    monkeypatch.setattr("medbot.fleet_publisher._read_page", offline)

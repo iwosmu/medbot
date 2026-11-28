@@ -385,6 +385,40 @@ async def test_handoff_keeps_valid_report_level_references(monkeypatch, summary,
             await request
 
 
+async def test_handoff_does_not_present_an_unverified_search_date_as_a_schedule(
+    monkeypatch,
+):
+    async def answer(payload, *, selected=None):
+        evidence = json.loads(payload["contents"][0]["parts"][0]["text"])["evidence"]
+        assert "November 19" not in evidence[0]["excerpt"]
+        assert "does not establish an event date" in evidence[0]["excerpt"]
+        assert "28 November 2026" in evidence[1]["excerpt"]
+        return partners.GEMINI_MODEL, json.dumps(
+            {
+                "summary": "The organizer published a scheduled event [S2].",
+                "source_ids": ["S2"],
+                "unknowns": [],
+            }
+        )
+
+    monkeypatch.setattr(partners, "_gemini_json", answer)
+    listing = {
+        "id": "S1",
+        "title": "Campus events",
+        "url": "https://example.org/calendar",
+        "category": "calendar",
+        "snippet": "Latest update on November 19, then a list of event titles.",
+    }
+    schedule = {
+        **listing,
+        "id": "S2",
+        "category": "schedule",
+        "snippet": "28 November 2026 · Public programme",
+    }
+    result = await partners.logistics_brief("Campus", [], [listing, schedule])
+    assert result["source_ids"] == ["S2"]
+
+
 class _SpeechSocket:
     def __init__(self, replies):
         self.sent = []
