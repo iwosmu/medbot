@@ -6,6 +6,7 @@
 #   scripts/watchdog-on-robot.sh status
 #   scripts/watchdog-on-robot.sh log                 # copy the watchdog's log to this laptop
 #   scripts/watchdog-on-robot.sh stop
+#   scripts/watchdog-on-robot.sh camera              # the robot's camera answers 404: start its sender again
 #
 # Then, on this laptop:   uv run medbot --relay 192.168.2.1:43990
 #
@@ -21,6 +22,11 @@
 # With --walk-back the robot walks by itself after a lost link. The first time:
 # the robot on a stand, legs free. A person at the robot, always.
 #
+# `camera`: the vendor's camera sender stops when the robot stands up (the USB
+# camera drops for a moment) and nothing starts it again. This runs the vendor's
+# own pipeline again, as root (sudo asks you for the password), until the robot
+# is switched off. The watchdog does not need the camera.
+#
 # Another robot or login:  ROBOT_SSH=user@host scripts/watchdog-on-robot.sh ...
 
 set -euo pipefail
@@ -34,7 +40,7 @@ RUNS="[m]edbot_watchdog.py --controller"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=6 "$ROBOT_SSH")
 
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 reach() {
   if ! "${SSH[@]}" true 2>/dev/null; then
@@ -103,6 +109,26 @@ case "$cmd" in
     scp -q -o BatchMode=yes "$ROBOT_SSH:$DIR/watchdog.log" "$out"
     echo "The watchdog's log is in: $out"
     tail -n 25 "$out"
+    ;;
+  camera)
+    reach
+    # The vendor's own pipeline (~/rtsp_stream/push_video.sh). It must run as root: the hardware
+    # encoder (/dev/mpp_service) is root's only. So sudo asks for the robot's login password here.
+    # You type it; it is not stored anywhere.
+    ssh -t -o ConnectTimeout=6 "$ROBOT_SSH" "
+      if pgrep -x gst-launch-1.0 >/dev/null; then
+        echo 'camera sender: already running'
+      else
+        echo 'The camera sender needs root on the robot. sudo asks for the login password of this user:'
+        sudo -b nohup gst-launch-1.0 v4l2src device=/dev/video0 ! image/jpeg, width=1280, height=720, framerate=30/1 ! jpegdec ! videoconvert ! mpph264enc ! rtspclientsink location=rtsp://127.0.0.1:8554/test latency=10 >/dev/null 2>&1
+        sleep 4
+        if pgrep -x gst-launch-1.0 >/dev/null; then
+          echo 'camera sender: started. The picture comes back on the page in a few seconds.'
+        else
+          echo 'camera sender: did NOT start.'
+        fi
+      fi
+    "
     ;;
   -h|--help|help) usage 0 ;;
   *) usage 1 ;;
