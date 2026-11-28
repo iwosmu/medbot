@@ -55,8 +55,9 @@ Cerber on 2026-11-26.
   seen by the camera. `uv run python -m medbot.nav.bench` walks the stand-in robot on a
   map. Nothing on the page starts a walk. See [docs/autonomy.md](docs/autonomy.md) and
   [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
-- **Find and assess a person (issue #5).** `assess/` is its own uv project: see
-  [assess/README.md](assess/README.md).
+- **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
+  person in video and assesses their state with Gemini, or with a local model when there
+  is no internet. See [assess/README.md](assess/README.md).
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
