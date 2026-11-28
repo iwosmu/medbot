@@ -383,6 +383,20 @@ remembered, the app found "medbot 47860" at once and medbot heard it from
 the phone's link-local address at 30 a second. The name goes by IPv4 (medbot listens on
 IPv4), and a scan goes to the announced scan port.
 
+The announcement's TXT record says more (`src/medbot/announce.py`):
+`scan=` the scan port, `pose=` the pose port, `cable=` the laptop's own
+addresses on the cable (`169.254.x.x`, or `172.20.10.x` from the hotspot) and
+`tail=` its Tailscale address. medbot reads its interfaces every 2 s and
+announces again when these change: the cable's link-local address changes at
+every replug. The app needs `cable=` because Bonjour on Apple's Network
+framework may not look on a link-local-only interface: on the Mac,
+`dns-sd -B` sees the service on the cable (`en12`) but `NWBrowser` and
+`NWPathMonitor` list only the wifi and the tunnel (checked 2026-11-28).
+Connect puts the cable's announced addresses first, then one link for each
+interface the service was seen on; the cable gets 3 s to answer before
+another path wins. A link-local address is never remembered and never left
+in the box: the next plug-in gives the laptop another one.
+
 Connect adds the hotspot's client addresses (`172.20.10.2` to `.14`) by
 itself, only when this phone has a `172.20.10.x` interface, so nothing goes
 to those addresses over the wifi. The ones that do not answer are closed once
@@ -561,10 +575,14 @@ swiftc -swift-version 6 -O -o /tmp/video-sample RTP.swift H264Encoder.swift RTSP
 ## The scan's wire: "medbot phone scan v1"
 
 **Send scan to laptop** opens one TCP connection to medbot's scan port: the
-pose port + 1 (47800 -> 47801), or the launch argument `-scanPort`. It tries
-the laptop addresses in turn, those whose acks come first, and uses the
-first that answers (4 s to connect). Like the poses, it never uses the
-mobile network for a plain address; a Tailscale address goes by its tunnel.
+pose port + 1 (47800 -> 47801), the launch argument `-scanPort`, or the port
+an announced medbot gives. It looks for the laptop again at each press and
+tries each way one after another, best first: the cable, then the wifi, then
+Tailscale (`Net/Routes.swift`, docs/mapping.md "Which way the scan goes"),
+3 s each to connect. It first opens a pose link on each way not heard yet:
+medbot takes a scan only from an address that sends poses. Like the poses,
+it never uses the mobile network for a plain address; a Tailscale address
+goes by its tunnel.
 The app's half is `Wire/ScanWire.swift` and `Net/ScanUpload.swift`; medbot's
 is `src/medbot/phonescan.py`.
 
@@ -686,6 +704,15 @@ robot.
   app, given the Mac's link-local address, was heard by medbot from the
   phone's link-local address at 30 a second; at 21:06 it found medbot by
   `--announce` with nothing typed.
+- **Send failed on a guest wifi** (2026-11-28, 21:46, build 37a0eec): the
+  floor scan (2,398,363 points, 356 m², 164 s) was saved, but Send said
+  "unreachable": the laptop's wifi address gave "no answer while connecting"
+  (the wifi passed the poses, UDP, and dropped TCP), and a link-local address
+  remembered from an earlier plug-in gave "Host is down". The log said
+  `cable=0` although `en2` held a link-local address: the app counted only
+  the hotspot's `172.20.10.x`. Fixed after it (Send tries the cable first,
+  from the announcement's `cable=`; `cable=en2` in the log); the fix is
+  built and tested on the Mac, **not yet run on the phone**.
 
 ## Known limits
 
@@ -708,7 +735,11 @@ robot.
 - **UDP.** Datagrams can be lost or come out of order. Nothing is sent again.
 - **Send scan to laptop needs the pose stream**: connected, the laptop
   hearing it, not over peer-to-peer (Bonjour) wifi. A saved scan can be sent
-  later, from any session the laptop hears.
+  later, from any session the laptop hears. Send adds a pose link on the way
+  it uses; it stays open (the laptop hears the phone on two ways) until Stop.
+- **The cable without `--announce`**: the app cannot learn the laptop's
+  link-local address, so Send uses the cable only when medbot announces it
+  (or the phone's hotspot serves the cable).
 - **Landscape only.** The mount, the pose's `mount` and the camera picture
   assume landscape right; the screen is not laid out for portrait.
 - **One scan holds 6 M points** (about 72 MB on disk, about 320 MB of memory
@@ -737,7 +768,8 @@ robot.
 | `MedbotPhone/Wire/FrontCorridor.swift` | The nearest thing in the corridor ahead, above the floor. Foundation only. |
 | `MedbotPhone/Tracking/FrontDistance.swift` | Feeds an ARFrame's depth, intrinsics and pose to `FrontCorridor`. |
 | `MedbotPhone/Net/UDPLink.swift` | UDP sending that never blocks the caller. |
-| `MedbotPhone/Net/ScanUpload.swift` | Send scan to laptop: one TCP upload, each laptop address in turn, a time limit on every step. |
+| `MedbotPhone/Net/ScanUpload.swift` | Send scan to laptop: one TCP upload, each way to the laptop in turn, a time limit on every step. |
+| `MedbotPhone/Net/Routes.swift` | The ways to the laptop, best first (cable, wifi, Tailscale); which interface is the cable. Foundation only. |
 | `MedbotPhone/Tracking/Tracking.swift` | The ARKit configuration; tracking state to words. |
 | `MedbotPhone/Tracking/PlaceStore.swift` | The saved place (ARWorldMap) on the phone's disk. |
 | `MedbotPhone/Tracking/PoseStreamer.swift` | ARKit frames in, datagrams out. Sessions, rate, reset. |
@@ -750,8 +782,8 @@ robot.
 | `MedbotPhone/Video/H264Encoder.swift` | The hardware encoder (VideoToolbox). |
 | `MedbotPhone/Video/RTSPPublisher.swift` | ANNOUNCE, SETUP, RECORD to MediaMTX; reconnects. |
 | `MedbotPhone/Video/VideoStreamer.swift` | Pictures in, RTSP out. Knows nothing of ARKit. |
-| `MedbotPhone/Net/LaptopFinder.swift` | Looks for medbot's own announcement (`medbot --announce`). |
-| `MedbotPhone/Net/WifiAddress.swift` | The phone's own wifi address; the laptop's possible addresses over the cable. |
+| `MedbotPhone/Net/LaptopFinder.swift` | Looks for medbot's own announcement (`medbot --announce`) on each interface; reads its TXT; resolves it afresh for a send. |
+| `MedbotPhone/Net/WifiAddress.swift` | The phone's interfaces: the wifi address, the cable's interface, a Tailscale address; the hotspot's client addresses. |
 | `MedbotPhone/App/StateLog.swift` | The state lines in a file the laptop can fetch. |
 | `MedbotPhone/App/` | The app, its state, the one screen. |
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |

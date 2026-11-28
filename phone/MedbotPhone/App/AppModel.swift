@@ -95,7 +95,11 @@ final class AppModel {
   private let defaults = UserDefaults.standard
 
   init() {
-    host = defaults.string(forKey: Key.host) ?? ""
+    // A link-local address (the cable's, 169.254.x.x) changes at every replug:
+    // one left in the box or in the list from before is dead. Not kept.
+    let savedHost = defaults.string(forKey: Key.host) ?? ""
+    let liveHosts = Wire.addresses(savedHost).filter { !Routes.isLinkLocal($0) }
+    host = liveHosts.count == Wire.addresses(savedHost).count ? savedHost : liveHosts.joined(separator: ", ")
     let savedPort = defaults.integer(forKey: Key.port)
     port = String(savedPort == 0 ? Int(Wire.defaultPort) : savedPort)
     let savedRate = defaults.integer(forKey: Key.rate)
@@ -107,7 +111,7 @@ final class AppModel {
     let savedHeight = defaults.integer(forKey: Key.phoneHeight)
     phoneHeightCm = Self.phoneHeightRange.contains(savedHeight) ? savedHeight : 40
     findsLaptop = defaults.bool(forKey: Key.findsLaptop)
-    recentHosts = defaults.stringArray(forKey: Key.recentHosts) ?? []
+    recentHosts = (defaults.stringArray(forKey: Key.recentHosts) ?? []).filter { !Routes.isLinkLocal($0) }
     sendsVideo = defaults.bool(forKey: Key.sendsVideo)
     let savedVideoPort = defaults.integer(forKey: Key.videoPort)
     videoPort = String(savedVideoPort == 0 ? Int(VideoStreamer.defaultPort) : savedVideoPort)
@@ -141,7 +145,7 @@ final class AppModel {
 
   /// inSavedPlace: load the saved map, so the pose is in the saved place's frame.
   @discardableResult
-  func start(inSavedPlace: Bool = false, found: (endpoint: NWEndpoint, name: String)? = nil) -> Bool {
+  func start(inSavedPlace: Bool = false, found: (endpoints: [NWEndpoint], name: String)? = nil) -> Bool {
     guard !isStreaming else { return true }
     guard canTrack else { return false }
     findingSince = nil
@@ -179,11 +183,13 @@ final class AppModel {
     defaults.set(sendsVideo, forKey: Key.sendsVideo)
     defaults.set(typed.joined(separator: ", "), forKey: Key.host)
     guessed = findsLaptop ? [] : Set(addresses).subtracting(typed)
-    tried = addresses + (found.map { [$0.name] } ?? [])
+    let foundNames = found?.endpoints.map(UDPLink.name(of:)) ?? []
+    tried = addresses + foundNames
+    guessed.formUnion(foundNames)  // one link for each interface medbot was seen on: the others close once one answers
     if !findsLaptop {
-      finder.start { [weak self] endpoint, name, scanPort in
-        self?.foundScanPorts[name] = scanPort
-        self?.foundLaptop(endpoint, name: name)
+      finder.start { [weak self] endpoints, name, words in
+        self?.foundWords[name] = words
+        self?.foundLaptop(endpoints, name: name)
       }
     }
     defaults.set(Int(number), forKey: Key.port)
@@ -219,7 +225,7 @@ final class AppModel {
     let endpoints: [NWEndpoint] =
       findsLaptop
       ? [.service(name: Wire.bonjourName, type: Wire.bonjourType, domain: "local.", interface: nil)]
-      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) } + (found.map { [$0.endpoint] } ?? [])
+      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) } + (found?.endpoints ?? [])
     streamer.start(
       to: endpoints, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
       rate: rate, corridor: corridor, savedPlace: place?.id)
@@ -229,7 +235,7 @@ final class AppModel {
     sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
-    log("interfaces \(interfaceList()) cable=\(cableAddresses().count)")
+    log("interfaces \(interfaceList()) cable=\(cableInterfaces().joined(separator: ",")) hotspot=\(cableAddresses().isEmpty ? "off" : "on") tailnet=\(phoneHasTailnet())")
     log("start target=\(findsLaptop ? "bonjour\(defaults.bool(forKey: Key.peerToPeerOnly) ? "-awdl-only" : "")" : "\(addresses.joined(separator: ",")):\(number)") rate=\(rate) savedPlace=\(place != nil)")
     target = findsLaptop ? "the laptop it found" : addresses.count > 3 ? "\(addresses.count) addresses" : addresses.joined(separator: " or ")
     usesPeerToPeer = findsLaptop
@@ -466,79 +472,146 @@ final class AppModel {
     guard let id = ids.first else { return }
     guard canSendScans, let session = snapshot.session else { return }
     if ids.contains(scan.id), scan.isOn { streamer.scan.setOn(false); scan = streamer.scan.status }
-    let links = snapshot.links
-    // A link to a Bonjour name goes by the address it resolved to.
-    let heard = links.filter { $0.isHeard(session: session) }.map { $0.remote ?? $0.address }
-    var hosts = heard + links.map { $0.remote ?? $0.address }.filter { !heard.contains($0) && Wire.addresses($0) == [$0] }
-    let saved = defaults.integer(forKey: Key.scanPort)
-    var port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
-    // A medbot found by its announcement says its own scan port: to it, on that port.
-    if let found = links.first(where: { $0.isHeard(session: session) && foundScanPorts[$0.address] != nil }),
-      let remote = found.remote, let announced = foundScanPorts[found.address]
-    {
-      hosts = [remote]
-      port = announced
-    }
     let started = ProcessInfo.processInfo.systemUptime
     scanSend = ScanSend(kind: .working, words: ids.count > 1 ? "Joining \(ids.count) scans…" : "Saving the scan on this phone…", scan: id)
+    scanVia = nil
     let written = writeScan()
     let disk = disk
     Task { [weak self] in
       await written.value
       let upload: ScanDisk.Upload
       do { upload = try await disk.upload(ids) } catch {
-        self?.scanSent(.unreadable(error.localizedDescription), started: started)
+        self?.scanSent(.unreadable(error.localizedDescription), tried: [], started: started)
         return
       }
       // medbot takes at most 300 MB (phonescan.MAX_BYTES).
       guard upload.bytes <= Self.maxUploadBytes else {
-        self?.scanSent(.unreadable(String(format: "%.0f MB is more than the %.0f MB medbot takes; send fewer scans together", Double(upload.bytes) / 1e6, Double(Self.maxUploadBytes) / 1e6)), started: started)
+        self?.scanSent(.unreadable(String(format: "%.0f MB is more than the %.0f MB medbot takes; send fewer scans together", Double(upload.bytes) / 1e6, Double(Self.maxUploadBytes) / 1e6)), tried: [], started: started)
         return
       }
-      self?.scanSend?.words = "Connecting to the laptop…"
-      self?.log("scan send points=\(upload.points) bytes=\(upload.bytes) addresses=\(hosts.count) heard=\(heard.count) port=\(port)")
-      let outcome = await ScanUpload.send(upload, session: session, to: hosts, port: port) { event in
+      guard let self else { return }
+      self.scanSend?.words = "Looking for the laptop on the cable and the wifi…"
+      let (routes, interfaces) = await self.scanRoutes(session: session)
+      self.log("scan send points=\(upload.points) bytes=\(upload.bytes) routes=\(routes.map(Self.logWords).joined(separator: ","))")
+      let outcome = await ScanUpload.send(upload, session: session, to: routes, interfaces: interfaces) { [weak self] event in
         Task { @MainActor in self?.scanProgress(event, started: started) }
       }
-      self?.scanSent(outcome, started: started)
+      self.scanSent(outcome, tried: routes, started: started)
     }
   }
+
+  /// "cable:169.254.1.2:47851%en2", for the log.
+  private static func logWords(_ route: Route) -> String {
+    "\(route.via):\(route.address):\(route.port)" + (route.interface.map { "%" + $0 } ?? "")
+  }
+
+  /// Every way to the laptop for a scan, best first, looked up now: a replug
+  /// gives the laptop a new address on the cable. medbot takes a scan only
+  /// from an address that sends it poses, so each route not heard yet gets a
+  /// pose link too, and the best one a moment to answer.
+  private func scanRoutes(session: UUID) async -> ([Route], [String: NWInterface]) {
+    let found = await Announced.look(within: 2)
+    log("scan send found " + (found.isEmpty ? "nothing" : found.map { "\($0.name)@\($0.interface.name)=\($0.address)" }.joined(separator: " ")))
+    let saved = defaults.integer(forKey: Key.scanPort)
+    let port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
+    var interfaces: [String: NWInterface] = [:]
+    var announced: [Route] = []
+    var poseEndpoints: [String: NWEndpoint] = [:]
+    for one in found {
+      interfaces[one.interface.name] = one.interface
+      let scanPort = one.words.scanPort ?? ScanWire.port(posePort: one.posePort)
+      announced.append(Route(address: one.address, port: scanPort, interface: one.interface.name))
+      poseEndpoints[one.address] = poseEndpoints[one.address] ?? one.endpoint
+    }
+    // The laptop's cable addresses it announced (medbot --announce says them
+    // again after a replug), when this phone has a cable.
+    if let cable = cableInterfaces().first {
+      // What the announcement says now; what Connect heard only when it is not seen now.
+      let said = found.isEmpty ? Array(foundWords.values) : found.map(\.words)
+      var cableRoutes: [Route] = []
+      defer { announced = cableRoutes + announced }
+      for words in said {
+        for address in words.cable {
+          cableRoutes.append(Route(address: address, port: words.scanPort ?? port, interface: cable))
+          if let pose = words.posePort.flatMap({ NWEndpoint.Port(rawValue: $0) }) {
+            poseEndpoints[address] = .hostPort(host: NWEndpoint.Host(address), port: pose)
+          }
+        }
+      }
+    }
+    let links = snapshot.links
+    let heard = links.filter { $0.isHeard(session: session) }
+    // A pose link that answers over the cable now: its address, on its interface.
+    for link in heard {
+      let address = link.remote ?? link.address
+      if Routes.isLinkLocal(address), let name = link.interface {
+        announced.append(Route(address: address, port: foundWords.values.first?.scanPort ?? port, interface: name))
+      }
+    }
+    let tailnets = found.compactMap(\.words.tailnet) + foundWords.values.compactMap(\.tailnet)
+    let known = heard.map { $0.remote ?? $0.address } + Wire.addresses(host) + recentHosts.filter(Wire.isTailnet) + tailnets
+    let routes = Routes.order(found: announced, known: known, port: foundWords.values.first?.scanPort ?? port, phoneHasTailnet: phoneHasTailnet())
+    let heardAddresses = Set(heard.map { $0.remote ?? $0.address })
+    let missing = routes.filter { !heardAddresses.contains($0.address) }
+    if !missing.isEmpty, let posePort = NWEndpoint.Port(rawValue: posePort) {
+      streamer.addLinks(missing.map { poseEndpoints[$0.address] ?? .hostPort(host: NWEndpoint.Host($0.address), port: posePort) })
+      scanSend?.words = "Opening the way to the laptop over \(missing.map(\.words).joined(separator: ", "))…"
+      let until = ProcessInfo.processInfo.systemUptime + Self.routeWait
+      while ProcessInfo.processInfo.systemUptime < until {
+        try? await Task.sleep(for: .milliseconds(200))
+        let now = Set(streamer.snapshot.links.filter { $0.isHeard(session: session) }.map { $0.remote ?? $0.address })
+        if let best = routes.first, now.contains(best.address) { break }
+      }
+    }
+    return (routes, interfaces)
+  }
+
+  /// Seconds a new pose link gets to be heard before the scan is sent.
+  static let routeWait: TimeInterval = 3
+  /// The route the scan went by, for the screen.
+  private(set) var scanVia: String?
 
   private func scanProgress(_ event: ScanUpload.Event, started: TimeInterval) {
     guard scanSend?.busy == true else { return }
     switch event {
-    case .connecting(let host):
-      scanSend?.words = "Connecting to \(host)…"
+    case .connecting(let route):
+      scanSend?.words = "Trying \(route)…"
+    case .using(let route):
+      scanVia = route
+      scanSend?.words = "Sending over \(route)…"
+      log("scan send via \(route)")
     case .sending(let sent, let total):
       let mb = { (bytes: Int) in String(format: "%.1f", Double(bytes) / 1_000_000) }
-      scanSend?.words = "Sending: \(sent * 100 / max(total, 1)) % (\(mb(sent)) of \(mb(total)) MB)"
+      scanSend?.words = "Sending over \(scanVia ?? "the network"): \(sent * 100 / max(total, 1)) % (\(mb(sent)) of \(mb(total)) MB)"
     case .received(let points):
       scanSend?.words = "The laptop has the scan (\(points.formatted()) points) and makes the map…"
       log("scan send received points=\(points) secs=\(String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started))")
     }
   }
 
-  private func scanSent(_ outcome: ScanUpload.Outcome, started: TimeInterval) {
+  private func scanSent(_ outcome: ScanUpload.Outcome, tried: [Route], started: TimeInterval) {
     let secs = String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started)
     let id = scanSend?.scan ?? scan.id
     let kept = " The scan is kept on this phone: send it again from Saved scans."
+    let via = scanVia.map { " Sent over \($0)." } ?? ""
     switch outcome {
     case .done(let map):
-      var words = "Map made: \(ScanWire.size(map)) (\(map.name)). The laptop's page shows it."
+      var words = "Map made: \(ScanWire.size(map)) (\(map.name)). The laptop's page shows it." + via
       if let note = map.note { words += " Note: \(note)" }
       scanSend = ScanSend(kind: .done, words: words, scan: id)
       log("scan send done map=\(map.name) size=\(ScanWire.size(map)) version=\(map.version) secs=\(secs)")
     case .failed(let why):
-      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why).", scan: id)
+      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why)." + via, scan: id)
       log("scan send failed secs=\(secs) why=\(why)")
     case .refused(let why):
-      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)." + kept, scan: id)
+      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)." + via + kept, scan: id)
       log("scan send refused secs=\(secs) why=\(why)")
     case .unreachable(let why):
+      // First line: what to do. Then what was tried.
       scanSend = ScanSend(
         kind: .problem,
-        words: "Not sent: \(why)." + kept
-          + " Is the laptop's address still right (it changes when the laptop changes networks)? Does medbot run with --phone-scan? Stop, type the address, Start, and send again.",
+        words: (scanVia == nil ? "Not sent. " + Routes.advice(tried: tried) : "Sending stopped. Press Send again.")
+          + "\nTried: \(why).\n" + kept.trimmingCharacters(in: .whitespaces),
         scan: id)
       log("scan send unreachable secs=\(secs) why=\(why)")
     case .unreadable(let why):
@@ -869,17 +942,21 @@ final class AppModel {
   private func rememberHeard(_ new: StreamSnapshot) {
     guard !usesPeerToPeer else { return }
     let heard = new.links.filter { $0.isHeard(session: new.session) }.map { $0.remote ?? $0.address }
-    guard let first = heard.first, Wire.addresses(first) == [first], recentHosts.first != first else { return }
+    // Not a link-local address: the cable's changes at every replug.
+    guard let first = heard.first, Wire.addresses(first) == [first], !Routes.isLinkLocal(first), recentHosts.first != first
+    else { return }
     recentHosts = Array(([first] + recentHosts.filter { $0 != first }).prefix(4))
     defaults.set(recentHosts, forKey: Key.recentHosts)
   }
 
   /// When Connect began looking for medbot's announcement, with nothing else to try.
   private(set) var findingSince: TimeInterval?
-  /// The scan port each announced medbot gave (its TXT "scan").
-  private var foundScanPorts: [String: UInt16] = [:]
+  /// What each announced medbot said (its TXT: the scan port, its Tailscale address).
+  private var foundWords: [String: Announced.Words] = [:]
   private var findingInSavedPlace = false
   static let findFor: TimeInterval = 15
+  /// Seconds after Start the cable's link may take to answer before another path wins.
+  static let cableGrace: TimeInterval = 3
 
   private func lookForLaptop(inSavedPlace: Bool) {
     notice = nil
@@ -887,11 +964,11 @@ final class AppModel {
     let began = ProcessInfo.processInfo.systemUptime
     findingSince = began
     log("looking for medbot's announcement")
-    finder.start { [weak self] endpoint, name, scanPort in
+    finder.start { [weak self] endpoints, name, words in
       guard let self, self.findingSince == began else { return }
-      self.foundScanPorts[name] = scanPort
-      self.log("found \(name) by its announcement")
-      self.start(inSavedPlace: self.findingInSavedPlace, found: (endpoint, name))
+      self.foundWords[name] = words
+      self.log("found \(name) by its announcement on \(endpoints.map(UDPLink.name(of:)).joined(separator: ", "))")
+      self.start(inSavedPlace: self.findingInSavedPlace, found: (endpoints, name))
     }
     Task { [weak self] in
       try? await Task.sleep(for: .seconds(Self.findFor))
@@ -903,13 +980,25 @@ final class AppModel {
   }
 
   /// medbot announced itself: send to it too, unless a laptop already answers.
-  private func foundLaptop(_ endpoint: NWEndpoint, name: String) {
-    guard isStreaming, !usesPeerToPeer, !tried.contains(name) else { return }
+  private func foundLaptop(_ endpoints: [NWEndpoint], name: String) {
+    guard isStreaming, !usesPeerToPeer else { return }
     if snapshot.links.contains(where: { $0.isHeard(session: snapshot.session) }) { return }
-    tried.append(name)
-    guessed.insert(name)
-    streamer.addLinks([endpoint])
-    log("found \(name) by its announcement")
+    let new = endpoints.filter { !tried.contains(UDPLink.name(of: $0)) }
+    guard !new.isEmpty else { return }
+    let names = new.map(UDPLink.name(of:))
+    tried += names
+    guessed.formUnion(names)
+    streamer.addLinks(new)
+    log("found \(name) by its announcement on \(names.joined(separator: ", "))")
+  }
+
+  /// A link over the USB cable: medbot found on the cable's interface, or a
+  /// link-local or hotspot address.
+  private static func onCable(_ link: UDPLink.Status) -> Bool {
+    if let interface = link.address.split(separator: " ").last, link.address.contains(" on ") {
+      return Routes.rank(interface: String(interface)) == 0
+    }
+    return Routes.via(link.remote ?? link.address) == .cable
   }
 
   /// One address answered: close the guessed ones that did not, and show the
@@ -918,11 +1007,15 @@ final class AppModel {
     guard !guessed.isEmpty, !usesPeerToPeer else { return }
     let heard = new.links.filter { $0.isHeard(session: new.session, now: now) }.map(\.address)
     guard let winner = heard.first else { return }
+    // The cable first: when it is tried too, give it a moment to answer.
+    let cableHeard = new.links.contains { $0.isHeard(session: new.session, now: now) && Self.onCable($0) }
+    let cableTried = new.links.contains { guessed.contains($0.address) && Self.onCable($0) && !$0.state.hasPrefix("failed") }
+    if !cableHeard, cableTried, now - sessionBegan < Self.cableGrace { return }
     let typed = Wire.addresses(host)
     streamer.keepLinks(Set(new.links.map(\.address)).subtracting(guessed).union(heard))
     guessed = []
     let address = new.links.first { $0.address == winner }?.remote ?? winner
-    if !heard.contains(where: typed.contains), Wire.addresses(address) == [address] {
+    if !heard.contains(where: typed.contains), Wire.addresses(address) == [address], !Routes.isLinkLocal(address) {
       host = address
       defaults.set(address, forKey: Key.host)
     }

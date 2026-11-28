@@ -31,7 +31,9 @@ and, when something is wrong, what to do.
 4. **Stop scan**, then **Send scan to laptop**. Stop scan saves the place
    again, so the saved place covers the whole scan. medbot, started with
    `--phone-scan`, makes the map and the page shows it with no restart:
-   section 4, "One button".
+   section 4, "One button". With the USB cable in and medbot started with
+   `--announce`, the scan goes over the cable by itself; when nothing takes
+   it, the app says "Plug in the cable and press Send again".
 
 **A scan is never lost.** It is written to the phone every 5 s and at every
 stop. Connect, Stop, a new origin and closing the app do not throw it away.
@@ -263,10 +265,37 @@ uv run medbot --map maps/old.yaml --phone-pose 47800 --phone-scan 47801   # --ma
 
 In the app: **Stop scan**, then **Send scan to laptop**. The app sends the
 same PLY file that Export writes to medbot's scan port: the pose port + 1
-(the launch argument `-scanPort` sets another). It tries the laptop
-addresses whose acks come first, then the others. Under the button it shows
-the progress, then "Map made: 14.5 × 12.2 m", or the laptop's reason for a
-refusal. The scan stays on the phone; send it again or export it.
+(the launch argument `-scanPort` sets another, and an announced medbot says
+its own). Under the button it shows the way it uses ("Sending over the
+cable (169.254.x.x)"), the progress, then "Map made: 14.5 × 12.2 m", or the
+laptop's reason for a refusal. The scan stays on the phone; send it again or
+export it.
+
+**Which way the scan goes.** At each press of Send the app looks for the
+laptop again (a replug gives the laptop a new address on the cable) and tries
+every way it finds, one after another, 3 s each to connect:
+
+1. **the cable**: the laptop's addresses on the USB cable that medbot
+   `--announce` says in its announcement (`cable=`, renewed within 2 s of a
+   replug), and medbot's announcement resolved on the phone's cable
+   interface;
+2. **the wifi**: the announcement resolved on the wifi, the address that
+   answers the poses, the address in the box;
+3. **Tailscale**: the laptop's Tailscale address (announced as `tail=`, or
+   typed or used before), only when the phone itself is in the tailnet.
+
+medbot takes a scan only from an address that sends it poses. So the app
+first opens a pose link on each way not heard yet and gives the best one up
+to 3 s to be heard. When no way takes the scan, the first line says what to
+do: "Not sent. Plug in the cable and press Send again." (or, when the cable
+was tried: check that medbot runs with `--phone-scan`, plug the cable in
+again). The lines under it say what each way answered.
+
+Why (2026-11-28, the first floor scan): on a guest wifi that passes UDP but
+drops TCP between its clients, the poses arrived and the scan did not: "no
+answer while connecting" on the wifi, and "Host is down" on a link-local
+address remembered from an earlier plug-in. The app had never tried the
+cable's current address. It no longer remembers link-local addresses.
 
 medbot then, off the request path:
 

@@ -1,12 +1,14 @@
 import Foundation
+import Synchronization
 
 // Laptop-side check of the app's saved scans. tests/test_phone_scandisk.py
 // compiles this file with Scan/ScanDisk.swift, Scan/PointCloud.swift,
-// Scan/Coverage.swift, Net/ScanUpload.swift, Wire/ScanWire.swift and
-// Wire/Wire.swift, and reads what it prints and writes. It is not part of the app.
+// Scan/Coverage.swift, Net/ScanUpload.swift, Net/Routes.swift, Wire/ScanWire.swift
+// and Wire/Wire.swift, and reads what it prints and writes. It is not part of the app.
 //
 //   scan-sample disk <folder>
-//   scan-sample send <folder> <points.f32> <session> <port> [<chunk points>]
+//   scan-sample send <folder> <points.f32> <session> <port> [<chunk points> [split | dead:<port> | only-dead:<port>]]
+//   scan-sample routes <folder>
 
 let args = CommandLine.arguments
 let folder = URL(fileURLWithPath: args[2])
@@ -101,9 +103,23 @@ case "send":
   }
   let upload = try await disk.upload(ids)
   let started = Date.now
-  let outcome = await ScanUpload.send(
-    upload, session: UUID(uuidString: args[4])!, to: ["127.0.0.1"], port: UInt16(args[5])!
-  ) { _ in }
+  // dead:<port>: a cable route first that nobody listens on; the wifi route then takes the scan.
+  let live = Route(address: "127.0.0.1", port: UInt16(args[5])!, via: .wifi)
+  var routes = [live]
+  if args.count > 7, args[7].hasPrefix("dead:") {
+    routes = [Route(address: "127.0.0.1", port: UInt16(args[7].dropFirst(5))!, via: .cable), live]
+  } else if args.count > 7, args[7].hasPrefix("only-dead:") {
+    routes = [Route(address: "127.0.0.1", port: UInt16(args[7].dropFirst(10))!, via: .wifi)]
+  }
+  let events = Mutex<[String]>([])
+  let outcome = await ScanUpload.send(upload, session: UUID(uuidString: args[4])!, to: routes) { event in
+    switch event {
+    case .connecting(let words): events.withLock { $0.append("trying " + words) }
+    case .using(let words): events.withLock { $0.append("using " + words) }
+    default: break
+    }
+  }
+  for line in events.withLock({ $0 }) { say(line) }
   let secs = String(format: "%.2f", Date.now.timeIntervalSince(started))
   switch outcome {
   case .done(let map): say("done \(map.name) \(ScanWire.size(map)) \(secs)")
@@ -112,6 +128,29 @@ case "send":
   case .unreachable(let why): say("unreachable \(why)")
   case .unreadable(let why): say("unreadable \(why)")
   }
+
+case "routes":
+  // The choosing of the scan's way to the laptop (Routes.swift).
+  let found = [
+    Route(address: "192.168.1.30", port: 47851, interface: "en0"),
+    Route(address: "169.254.20.30", port: 47851, interface: "en2"),
+  ]
+  let known = ["192.168.1.30", "169.254.9.9", "100.101.2.3", "laptop.local", "a, b"]
+  let show = { (routes: [Route]) in routes.map { "\($0.via):\($0.address):\($0.port)" + ($0.interface.map { "%" + $0 } ?? "") }.joined(separator: " ") }
+  say("order " + show(Routes.order(found: found, known: known, port: 47801, phoneHasTailnet: true)))
+  say("order-no-tailnet " + show(Routes.order(found: found, known: known, port: 47801, phoneHasTailnet: false)))
+  say("order-nothing-found " + show(Routes.order(found: [], known: ["169.254.9.9"], port: 47801, phoneHasTailnet: false)))
+  let interfaces = [("en0", "192.168.1.28"), ("en2", "169.254.3.4"), ("utun6", "100.100.3.4"), ("pdp_ip0", "100.70.1.2"),
+                    ("utun0", "192.0.0.6"), ("bridge100", "172.20.10.1"), ("anpi0", "169.254.1.2"), ("awdl0", "169.254.7.7"), ("en0", "169.254.5.5")]
+  say("cable " + interfaces.filter { Routes.isCable(interface: $0.0, address: $0.1) }.map(\.0).joined(separator: ","))
+  say("rank " + ["utun6", "en0", "awdl0", "en2", "anpi0"].sorted { Routes.rank(interface: $0) < Routes.rank(interface: $1) }.joined(separator: ","))
+  // The TXT of medbot --announce, as the app reads it (LaptopFinder.swift).
+  let words = Announced.Words(scan: "47851", pose: "47850", cable: "169.254.10.20,192.168.1.5,172.20.10.3,x", tail: "100.100.1.2")
+  say("words \(words.scanPort ?? 0) \(words.posePort ?? 0) \(words.cable.joined(separator: ",")) \(words.tailnet ?? "-") \(words.cableEndpoints.count)")
+  let none = Announced.Words(scan: "0", pose: nil, cable: nil, tail: "192.168.1.5")
+  say("words-none \(none.scanPort ?? 0) \(none.cable.count) \(none.tailnet ?? "-") \(none.cableEndpoints.count)")
+  say("advice-wifi " + Routes.advice(tried: [Route(address: "192.168.1.30", port: 1)]))
+  say("advice-cable " + Routes.advice(tried: [Route(address: "169.254.1.2", port: 1, interface: "en2")]))
 
 default:
   say("usage")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from test_phonescan import SESSION, Rig, idle
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "phone" / "MedbotPhone"
 SOURCES = [APP / "Scan" / "ScanDisk.swift", APP / "Scan" / "PointCloud.swift", APP / "Scan" / "Coverage.swift",
-           APP / "Net" / "ScanUpload.swift", APP / "Wire" / "ScanWire.swift", APP / "Wire" / "Wire.swift",
+           APP / "Net" / "ScanUpload.swift", APP / "Net" / "Routes.swift", APP / "Net" / "LaptopFinder.swift", APP / "Net" / "WifiAddress.swift", APP / "Wire" / "ScanWire.swift", APP / "Wire" / "Wire.swift",
            ROOT / "phone" / "Tests" / "ScanSample" / "main.swift"]  # fmt: skip
 
 pytestmark = pytest.mark.skipif(
@@ -102,7 +103,7 @@ def _send(sample, tmp_path, *more):
 
 def test_two_scans_of_one_place_make_one_map_and_scans_of_two_places_do_not(sample, tmp_path):
     points, said, snap = _send(sample, tmp_path, "100000", "split")
-    lines = said.splitlines()
+    lines = [line for line in said.splitlines() if not line.startswith(("trying ", "using "))]
     assert lines[0] == "refused: these scans are in different saved places, so in different frames"
     assert lines[1].startswith("done scan-"), said
     scans = list((tmp_path / "data" / "scans").glob("*.ply"))
@@ -113,13 +114,55 @@ def test_two_scans_of_one_place_make_one_map_and_scans_of_two_places_do_not(samp
     # The same map as the room sent in one scan: "done <name> W × H m <secs>".
     (tmp_path / "one").mkdir()
     _, one, _ = _send(sample, tmp_path / "one")
-    assert lines[1].split()[2:6] == one.split()[2:6]
+    assert lines[1].split()[2:6] == one.splitlines()[-1].split()[2:6]
 
 
 def test_a_saved_scan_goes_to_medbot_and_makes_a_map(sample, tmp_path):
     points, said, snap = _send(sample, tmp_path)
-    assert said.startswith("done scan-"), said
+    assert said.splitlines()[:2] == ["trying the wifi (127.0.0.1)", "using the wifi (127.0.0.1)"]
+    assert said.splitlines()[-1].startswith("done scan-"), said
     assert snap["last"]["t"] == "done"
     scans = list((tmp_path / "data" / "scans").glob("*.ply"))
     assert len(scans) == 1
     assert ps.check_ply(scans[0], scans[0].stat().st_size)["points"] == len(points)
+
+
+def test_the_scan_goes_by_the_cable_first_then_the_wifi_then_tailscale(sample, tmp_path):
+    # Routes.order: what medbot's announcement resolved to on each interface (the
+    # cable's first, with the announced scan port), then the addresses heard,
+    # typed or learned. A remembered link-local address is dead after a replug: left
+    # out. A Tailscale address only when the phone is in a tailnet.
+    out = dict(line.split(" ", 1) for line in subprocess.run([str(sample), "routes", str(tmp_path)], check=True, capture_output=True, text=True).stdout.splitlines() if " " in line)
+    assert out["order"] == "cable:169.254.20.30:47851%en2 wifi:192.168.1.30:47851%en0 wifi:laptop.local:47801 tailnet:100.101.2.3:47801"
+    assert out["order-no-tailnet"] == "cable:169.254.20.30:47851%en2 wifi:192.168.1.30:47851%en0 wifi:laptop.local:47801"
+    assert out["order-nothing-found"] == ""  # nothing: only a dead link-local address was known
+    # The interfaces the phone had on the night the send failed: en2 held a link-local
+    # address and was not seen as the cable ("cable=0"). Now it is; the wifi (en0),
+    # the tunnels, the mobile network and peer-to-peer wifi are not.
+    assert out["cable"] == "en2,bridge100,anpi0"
+    assert out["rank"] == "en2,anpi0,en0,utun6,awdl0"
+    assert out["advice-wifi"] == "Plug in the cable and press Send again."
+    # medbot --announce's TXT: only cable addresses count as the cable's; no pose port, no pose link.
+    assert out["words"] == "47851 47850 169.254.10.20,172.20.10.3 100.100.1.2 2"
+    assert out["words-none"] == "0 0 - 0"
+    assert out["advice-cable"].startswith("Check that medbot runs with --phone-scan")
+
+
+def _closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_a_route_that_does_not_answer_is_left_for_the_next(sample, tmp_path):
+    points, said, snap = _send(sample, tmp_path, "100000", f"dead:{_closed_port()}")
+    lines = said.splitlines()
+    assert lines[:3] == ["trying the cable (127.0.0.1)", "trying the wifi (127.0.0.1)", "using the wifi (127.0.0.1)"]
+    assert lines[-1].startswith("done scan-"), said
+    assert snap["last"]["t"] == "done"
+
+
+def test_when_no_route_answers_the_scan_is_unreachable_and_says_each_why(sample, tmp_path):
+    points, said, snap = _send(sample, tmp_path, "100000", f"only-dead:{_closed_port()}")
+    assert said.splitlines()[-1] == "unreachable the wifi (127.0.0.1): Connection refused"
+    assert list((tmp_path / "data" / "scans").glob("*.ply")) == []
