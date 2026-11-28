@@ -170,6 +170,7 @@ private struct GuidePanel: View {
     switch model.next {
     case .cannotTrack: "Cannot track here"
     case .typeAddress: "Type the address first"
+    case .finding: "Looking for the laptop…"
     case .start: model.savedPlace != nil ? "Connect (in the saved place)" : "Connect"
     case .lookingForPlace: "Finding the saved place…"
     case .savePlace: "Save this place"
@@ -186,6 +187,7 @@ private struct GuidePanel: View {
     switch model.next {
     case .cannotTrack: "xmark.octagon"
     case .typeAddress: "keyboard"
+    case .finding: "magnifyingglass"
     case .start: "antenna.radiowaves.left.and.right"
     case .lookingForPlace, .savingPlace: "hourglass"
     case .savePlace: "mappin.and.ellipse"

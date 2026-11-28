@@ -370,6 +370,19 @@ Before this, the app tied a plain address to the wifi interface. Then the
 hotspot address was sent out on the wifi and never arrived. Now a plain
 address may use any interface but the mobile network.
 
+**With no address at all: medbot `--announce`.** Started with
+`--phone-pose 47800 --announce`, medbot announces `_medbot-laptop._udp`
+(Bonjour, through `dns-sd` on macOS) with its pose port and `scan=<port>`.
+Connect looks for it on every link at once, beside the addresses it knows;
+with nothing else to try, Connect waits up to 15 s for it and starts as soon
+as it is found. This finds the laptop over the USB cable even with Personal
+Hotspot off: the cable then carries a link-local network (the phone
+`169.254.x.x` on `en2`, the Mac `169.254.y.y`), whose addresses nobody
+can type ahead. Seen on 2026-11-28: with the box empty and nothing
+remembered, the app found "medbot 47860" at once and medbot heard it from
+`169.254.134.234` at 30 a second. The name goes by IPv4 (medbot listens on
+IPv4), and a scan goes to the announced scan port.
+
 Connect adds the hotspot's client addresses (`172.20.10.2` to `.14`) by
 itself, only when this phone has a `172.20.10.x` interface, so nothing goes
 to those addresses over the wifi. The ones that do not answer are closed once
@@ -668,8 +681,11 @@ robot.
   0 m² at first: the area used ARKit's floor plane from a session not yet in
   the scan's frame; it now uses the scan's own points.
 - **Over the cable** (2026-11-28, 20:25): Connect with the old wifi address in
-  the box sent nothing to the cable's laptop (`172.20.10.2`). Connect now
-  tries the cable's addresses too.
+  the box sent nothing to the laptop on the cable. Personal Hotspot was not
+  serving it, so the cable had only its link-local network. At 21:01 the
+  app, given the Mac's link-local address, was heard by medbot from
+  `169.254.134.234` at 30 a second; at 21:06 it found medbot by
+  `--announce` with nothing typed.
 
 ## Known limits
 
@@ -732,6 +748,7 @@ robot.
 | `MedbotPhone/Video/H264Encoder.swift` | The hardware encoder (VideoToolbox). |
 | `MedbotPhone/Video/RTSPPublisher.swift` | ANNOUNCE, SETUP, RECORD to MediaMTX; reconnects. |
 | `MedbotPhone/Video/VideoStreamer.swift` | Pictures in, RTSP out. Knows nothing of ARKit. |
+| `MedbotPhone/Net/LaptopFinder.swift` | Looks for medbot's own announcement (`medbot --announce`). |
 | `MedbotPhone/Net/WifiAddress.swift` | The phone's own wifi address; the laptop's possible addresses over the cable. |
 | `MedbotPhone/App/StateLog.swift` | The state lines in a file the laptop can fetch. |
 | `MedbotPhone/App/` | The app, its state, the one screen. |

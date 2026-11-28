@@ -17,8 +17,10 @@ big button for the next one. A line at the top says what the app is doing
 and, when something is wrong, what to do.
 
 1. **Connect.** The app tries, at the same time, the address in the box, the
-   addresses that answered before, and the laptop's addresses over the cable
-   (the phone's Personal Hotspot, `172.20.10.2` to `.14`). The first that
+   addresses that answered before, the laptop's addresses over the cable
+   (the phone's Personal Hotspot, `172.20.10.2` to `.14`), and a medbot
+   that announces itself (`medbot ... --phone-pose 47800 --phone-scan 47801
+   --announce`, which also works over the bare USB cable). The first that
    answers wins. With a saved place it starts in it.
 2. **Place.** Wait until it has found the saved place, or press **Save this
    place** in the room where you start.

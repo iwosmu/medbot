@@ -133,15 +133,18 @@ final class AppModel {
   private func startByItself() -> Bool {
     let inPlace = defaults.bool(forKey: Key.usesSavedPlace) && savedPlace != nil
     if start(inSavedPlace: inPlace) { return true }
+    // Looking for medbot's announcement: it starts, in the saved place, once found.
+    if findingSince != nil { return false }
     // The saved place may be unreadable. A stream in a new frame is better than none.
     return inPlace && start(inSavedPlace: false)
   }
 
   /// inSavedPlace: load the saved map, so the pose is in the saved place's frame.
   @discardableResult
-  func start(inSavedPlace: Bool = false) -> Bool {
+  func start(inSavedPlace: Bool = false, found: (endpoint: NWEndpoint, name: String)? = nil) -> Bool {
     guard !isStreaming else { return true }
     guard canTrack else { return false }
+    findingSince = nil
     // One address, or several in order of preference: the phone moves on to
     // the next when the laptop does not answer on one (see PathChoice).
     // What is typed, the addresses that answered before, and the cable's: all
@@ -149,7 +152,12 @@ final class AppModel {
     let typed = Wire.addresses(host)
     let addresses = findsLaptop ? typed : Wire.candidates(typed: host, recent: recentHosts, cable: cableAddresses())
     let address = typed.first ?? addresses.first ?? ""
-    guard !address.isEmpty || (findsLaptop && !sendsVideo) else {
+    if address.isEmpty, found == nil, !findsLaptop {
+      // Nothing known to try: look for medbot's announcement first.
+      lookForLaptop(inSavedPlace: inSavedPlace)
+      return false
+    }
+    guard !address.isEmpty || (findsLaptop && !sendsVideo) || found != nil else {
       notice = findsLaptop ? "The camera picture needs the laptop's address." : "No laptop address to try. Plug the phone into the laptop with the cable and switch Personal Hotspot on, or type the laptop's address."
       return false
     }
@@ -171,9 +179,12 @@ final class AppModel {
     defaults.set(sendsVideo, forKey: Key.sendsVideo)
     defaults.set(typed.joined(separator: ", "), forKey: Key.host)
     guessed = findsLaptop ? [] : Set(addresses).subtracting(typed)
-    tried = addresses
+    tried = addresses + (found.map { [$0.name] } ?? [])
     if !findsLaptop {
-      finder.start { [weak self] endpoint, name in self?.foundLaptop(endpoint, name: name) }
+      finder.start { [weak self] endpoint, name, scanPort in
+        self?.foundScanPorts[name] = scanPort
+        self?.foundLaptop(endpoint, name: name)
+      }
     }
     defaults.set(Int(number), forKey: Key.port)
     posePort = number
@@ -208,7 +219,7 @@ final class AppModel {
     let endpoints: [NWEndpoint] =
       findsLaptop
       ? [.service(name: Wire.bonjourName, type: Wire.bonjourType, domain: "local.", interface: nil)]
-      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) }
+      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) } + (found.map { [$0.endpoint] } ?? [])
     streamer.start(
       to: endpoints, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
       rate: rate, corridor: corridor, savedPlace: place?.id)
@@ -449,9 +460,16 @@ final class AppModel {
     let links = snapshot.links
     // A link to a Bonjour name goes by the address it resolved to.
     let heard = links.filter { $0.isHeard(session: session) }.map { $0.remote ?? $0.address }
-    let hosts = heard + links.map { $0.remote ?? $0.address }.filter { !heard.contains($0) && Wire.addresses($0) == [$0] }
+    var hosts = heard + links.map { $0.remote ?? $0.address }.filter { !heard.contains($0) && Wire.addresses($0) == [$0] }
     let saved = defaults.integer(forKey: Key.scanPort)
-    let port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
+    var port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
+    // A medbot found by its announcement says its own scan port: to it, on that port.
+    if let found = links.first(where: { $0.isHeard(session: session) && foundScanPorts[$0.address] != nil }),
+      let remote = found.remote, let announced = foundScanPorts[found.address]
+    {
+      hosts = [remote]
+      port = announced
+    }
     let started = ProcessInfo.processInfo.systemUptime
     scanSend = ScanSend(kind: .working, words: "Saving the scan on this phone…", scan: id)
     let written = writeScan()
@@ -694,6 +712,7 @@ final class AppModel {
   enum Next: Equatable {
     case cannotTrack
     case typeAddress
+    case finding
     case start
     case lookingForPlace
     /// canSave: ARKit has seen enough to save.
@@ -707,7 +726,7 @@ final class AppModel {
 
     var step: Step {
       switch self {
-      case .cannotTrack, .typeAddress, .start: .connect
+      case .cannotTrack, .typeAddress, .finding, .start: .connect
       case .lookingForPlace, .savePlace, .savingPlace: .place
       case .startScan, .stopScan: .scan
       case .send, .sending, .scanMore: .send
@@ -717,9 +736,7 @@ final class AppModel {
 
   var next: Next {
     if !canTrack { return .cannotTrack }
-    guard isStreaming else {
-      return !findsLaptop && Wire.candidates(typed: host, recent: recentHosts, cable: cableAddresses()).isEmpty ? .typeAddress : .start
-    }
+    guard isStreaming else { return findingSince != nil ? .finding : .start }
     if scan.isOn { return .stopScan }
     if scanSend?.busy == true { return .sending }
     if scan.points > 0 {
@@ -736,7 +753,9 @@ final class AppModel {
   /// Does what the big button says.
   func doNext() {
     switch next {
-    case .start: start(inSavedPlace: savedPlace != nil)
+    case .start:
+      notice = nil
+      start(inSavedPlace: savedPlace != nil)
     case .savePlace(true): savePlace()
     case .startScan, .stopScan: toggleScan()
     case .send(true): sendScan()
@@ -752,9 +771,7 @@ final class AppModel {
     if !canTrack { return (.problem, "This phone has no ARKit world tracking. Use an iPhone with LiDAR (Pro).") }
     guard isStreaming else {
       if let notice { return (.problem, notice) }
-      if !findsLaptop && Wire.candidates(typed: host, recent: recentHosts, cable: cableAddresses()).isEmpty {
-        return (.working, "Plug the phone into the laptop and switch Personal Hotspot on, or type the laptop's address. Then press Connect.")
-      }
+      if findingSince != nil { return (.working, "Looking for the laptop on the cable and the network (medbot --announce)…") }
       return (.working, "Ready. Press Connect: it finds the laptop by itself (cable, wifi, addresses used before).")
     }
     if snapshot.interrupted { return (.problem, "The camera is interrupted. Close other camera apps and come back here.") }
@@ -841,6 +858,34 @@ final class AppModel {
     guard let first = heard.first, Wire.addresses(first) == [first], recentHosts.first != first else { return }
     recentHosts = Array(([first] + recentHosts.filter { $0 != first }).prefix(4))
     defaults.set(recentHosts, forKey: Key.recentHosts)
+  }
+
+  /// When Connect began looking for medbot's announcement, with nothing else to try.
+  private(set) var findingSince: TimeInterval?
+  /// The scan port each announced medbot gave (its TXT "scan").
+  private var foundScanPorts: [String: UInt16] = [:]
+  private var findingInSavedPlace = false
+  static let findFor: TimeInterval = 15
+
+  private func lookForLaptop(inSavedPlace: Bool) {
+    notice = nil
+    findingInSavedPlace = inSavedPlace
+    let began = ProcessInfo.processInfo.systemUptime
+    findingSince = began
+    log("looking for medbot's announcement")
+    finder.start { [weak self] endpoint, name, scanPort in
+      guard let self, self.findingSince == began else { return }
+      self.foundScanPorts[name] = scanPort
+      self.log("found \(name) by its announcement")
+      self.start(inSavedPlace: self.findingInSavedPlace, found: (endpoint, name))
+    }
+    Task { [weak self] in
+      try? await Task.sleep(for: .seconds(Self.findFor))
+      guard let self, self.findingSince == began else { return }
+      self.findingSince = nil
+      self.finder.stop()
+      self.notice = "Found no laptop by itself. Plug the phone into the laptop with the cable, check that medbot runs with --announce, or type the laptop's address. Then press Connect."
+    }
   }
 
   /// medbot announced itself: send to it too, unless a laptop already answers.
