@@ -133,12 +133,22 @@ when the robot is more than 0.3 m from the plan's start.
 | `POST /api/walk/plan` `{x, y}` | Plans from the robot's pose. Nothing moves. 409 with the reason when refused. |
 | `DELETE /api/walk/plan` | Forgets the plan. |
 | `POST /api/walk/stop` | Stops the walk under way. |
-| `WS /ws/walk` | The state 5 times a second. Takes `go`, `stop`, `ping`, and `search` (with `--allow-search`). |
+| `WS /ws/walk` | The state 5 times a second. Takes `go`, `stop`, `ping`, `search` (with `--allow-search`) and `lead` (with `--allow-lead`). |
 | `GET /api/search`, `POST /api/search/plan`, `POST /api/search/stop` | The real robot's search (`--allow-search`): its state, its viewpoints from where the robot stands (the confirm), its stop. |
+| `GET /api/lead`, `POST /api/lead/plan`, `POST /api/lead/do`, `POST /api/lead/stop` | The real robot's lead to safety (`--allow-lead`): its state, the nearest exit by path (the confirm), the operator's buttons, its stop. |
 
 The search walks in legs of at most 2 m, each a plan and a start of this
 walk with every rule above; it adds no way to move the robot. See
 [search.md](search.md), section 6. **No real search was run.**
+
+Lead to safety walks in the same way: legs of at most 3 m (`--lead-leg-m`),
+each a plan and a start of this walk, never faster than it (`--lead-mps`,
+at most 0.3 m/s). Between legs it turns on the spot to look back:
+`RealWalk.turn` and the follower's `Turner`, with every check of a walk,
+and two more (the body must not move 0.3 m, and the heading must change
+within 6 s). It adds rules and removes none. When the link is lost, the
+watchdog and the dead-man stop the robot as always, and the lead ends. See
+[lead.md](lead.md). **No real lead was run.**
 
 All of them sit behind the Host and Origin guard. The code is
 `src/medbot/nav/walk.py`; the panel's part is `static/panel/menu/walk.js`

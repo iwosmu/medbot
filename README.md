@@ -103,6 +103,15 @@ Cerber on 2026-11-26.
   at most 2 m, each a real walk with all its rules. Off by default. **No real mission was
   run**; the bench (`uv run python -m medbot.nav.bench_walk --case search search-empty`)
   is its proof. See [docs/search.md](docs/search.md).
+- **Lead to safety.** The panel's **Lead to safety** picks the nearest exit by path from
+  `<map>.places.json` (kinds exit and entry), shows it, and after **Confirm** walks the
+  simulated Cerber there in legs of at most 3 m at 0.3 m/s. After each leg it turns to
+  look back for a simulated person; when the person is not seen for 20 s the operator
+  chooses: go back to the person, go on, or end. It stops 1.5 m before the exit. The real
+  robot's lead is wired behind `--allow-lead` (needs `--allow-walk`; `--lead-leg-m`,
+  `--lead-mps`, `--lead-near-m`, `--lead-wait-s`, `--lead-camera`). Off by default.
+  **Never run on the robot**; the bench (`uv run python -m medbot.nav.bench_walk --case lead
+  lead-alone lead-stop`) is its proof. See [docs/lead.md](docs/lead.md).
 - **Explore and find a human (issue #30), simulation only.** `src/medbot/nav/explore.py`
   (no network) builds a growing 2D floor map, picks frontiers by unseen floor per second,
   keeps time to walk back to the start, and outputs a JSON report and `nav/draw.py` picture.
@@ -283,6 +292,10 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   person, and reports from a place with a good simulated signal. The find is
   an Injured person with a radius ring. Stop and Space end it
   ([docs/search.md](docs/search.md)).
+- **Lead to safety.** Needs an exit in `<map>.places.json`. Press **Lead to safety**,
+  check the exit and the path, pick the simulated person, then **Confirm**. The card
+  shows the state, the legs, the person seen or not, and one big button. Stop and
+  Space end it ([docs/lead.md](docs/lead.md)).
 - **What is kept.** Incidents and the mission log are files under
   `--data-dir` (default `~/medbot-data/missions`): they are there after a
   reload and after a restart of medbot. The twin starts again with medbot:
@@ -603,9 +616,11 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
 | `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`); `explore.py`, `explore_sim.py`, `explore_bench.py`: exploration and human search in simulation (issue #30). |
 | `scripts/explore-compare.py`, `scripts/explore-show.py` | Benchmark and animate simulated exploration (issue #30; laptop + simulated sensor, not Cerber). |
+| `src/medbot/lead/` | Lead to safety: the state machine (`machine.py`), the ways out (`exits.py`, until `medbot.places` replaces it), the real robot's lead (`real.py`, `--allow-lead`). |
 | `src/medbot/search/` | The search: viewpoints (`sweep.py`), where a person is (`locate.py`), where to report from (`ret.py`), the real robot's search (`real.py`, `--allow-search`). |
 | `src/medbot/detect/` | The offline person detector and its evaluation on `tests/fixtures/people/`. |
 | `docs/search.md` | The search: design, laptop vs Jetson, numbers, what is not checked. |
+| `docs/lead.md` | Lead to safety: the states, every number, every stop, what was seen where. |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |

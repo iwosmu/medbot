@@ -211,11 +211,12 @@ server → client
    "goal":{"x":3.2,"y":-1.5}|null,"path_id":7|null,"odometer_m":14.2,"scale":1,"walkable_rev":1,
    "battery":{"pct":93.1,"watts":75,"eta_min":96,"used_wh":8.7,"source":"sim"},
    "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"},
-   "search":{"phase":"walking|looking|facing|returning|done|stopped", …}|null}   // 10 times a second; "search": twin/search.py report()
+   "search":{"phase":"walking|looking|facing|returning|done|stopped", …}|null,   // 10 times a second; "search": twin/search.py report()
+   "lead":{"state":"idle|planned|walking|turning|looking|waiting|not_following|going_back|at_exit|ended", …}}   // twin/lead.py report() (docs/lead.md)
   {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
   {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|out_of_map|no_map","nearest":{"x":3.0,"y":-1.2}|null}
   {"t":"rejected","id":null,"reason":"no_map|unreachable","nearest":null,"what":"search"}   // only to the tab that asked
-  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map|search"}   // map: a new map came; search: the search stopped its own walk to turn to a person
+  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map|search|lead"}   // map: a new map came; search: the search stopped its own walk to turn to a person; lead: the lead stopped its walk back, the person is seen
 ```
 
 `map` in `hello` is the panel's map version (0: the map medbot started
@@ -228,6 +229,7 @@ again. The tabs stay connected over a new map.
 - `GET /api/twin/state` → the last `state` message plus `"path"` (the last `path` message or null).
 - `POST /api/twin/goto` `{x, y}` → the `path` or `rejected` message. `POST /api/twin/stop`. `POST /api/twin/teleport` `{x, y, yaw}`.
 - `POST /api/twin/search` → `{"t":"search", …the search report}` or `rejected`. Stop, a goto of the operator's and a teleport end a search. The search's log kinds: `search.started`, `search.found`, `search.returning`, `search.reported`, `search.returned`, `search.stopped`, each with `"source":"sim"`. docs/search.md has the rest.
+- `POST /api/twin/lead` `{"do": "plan" | "go" | "follows" | "back" | "on" | "end" | "cancel" | "clear", "id", "person"}` → `{"t":"lead", …the lead report}` or `{"t":"rejected","what":"lead","reason":"no_exit|unreachable|at_exit|busy|moving|gone|old|moved|none|not_now|no_map","detail":"…"}`. Lead to safety with the simulated Cerber (docs/lead.md). Stop, a goto of the operator's, a teleport and a search end a lead. Log kinds: `lead.planned`, `lead.refused`, `lead.started`, `lead.leg`, `lead.person_seen`, `lead.person_not_seen`, `lead.waiting`, `lead.going_back`, `lead.resumed`, `lead.arrived`, `lead.ended`, each with the pose and `"source":"sim"`.
 - `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look.
 
 Without `--map` the twin answers `no_map` and sends `state` with `mode: "idle"` at (0, 0).
