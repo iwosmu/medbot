@@ -202,6 +202,11 @@ def test_a_session_of_twin_commands_sends_the_robot_nothing(made, robot):
             tab.send_json({"t": "goto", "id": 4, "x": 1.0, "y": 2.0})
             assert until(tab, "path")["id"] == 4
             assert until(tab, "stopped", limit=2000)["reason"] == "arrived"
+            # Search this room: the simulated search walks, looks round, and is stopped. The robot hears none of it.
+            tab.send_json({"t": "search"})
+            assert until(tab, "path")["goal"] is not None
+            tab.send_json({"t": "stop"})
+            assert until(tab, "stopped")["reason"] == "operator"
             tab.send_json({"t": "not one of ours"})
             assert until(tab, "rejected")["reason"] == "invalid"
         # The same over REST, and the incidents.
@@ -214,7 +219,7 @@ def test_a_session_of_twin_commands_sends_the_robot_nothing(made, robot):
         assert client.delete(f"/api/incidents/{fire['id']}").status_code == 204
         assert client.get("/api/events/export").status_code == 200
         kinds = {e["kind"] for e in client.get("/api/events?limit=1000").json()["events"]}
-        assert {"twin.goto", "twin.arrived", "twin.stopped", "twin.rejected", "twin.teleport", "incident.created", "incident.updated", "incident.deleted"} <= kinds
+        assert {"twin.goto", "twin.arrived", "twin.stopped", "twin.rejected", "twin.teleport", "incident.created", "incident.updated", "incident.deleted", "search.started", "search.stopped"} <= kinds
 
         # Not one datagram, no socket to the robot was ever made, and nobody took the drive.
         assert robot.heard() == []
@@ -291,7 +296,7 @@ def test_every_changing_route_refuses_a_wrong_origin(made, robot):
     """Every route of the app that is not a GET, found in the app itself: a route added later is tried too."""
     routes = [(method, r.path) for r in made.routes if isinstance(r, APIRoute) for method in sorted(r.methods & CHANGING)]
     sockets = [r.path for r in made.routes if isinstance(r, APIWebSocketRoute)]
-    panel = {("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"),
+    panel = {("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"), ("POST", "/api/twin/search"),
              ("POST", "/api/incidents"), ("PATCH", "/api/incidents/{id}"), ("DELETE", "/api/incidents/{id}")}  # fmt: skip
     assert panel <= set(routes) and {"/ws/twin", "/ws/drive", "/ws/walk"} == set(sockets), (routes, sockets)
     # A body each of them would take from its own page.

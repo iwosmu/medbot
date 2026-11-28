@@ -286,6 +286,7 @@ function real() {
     placeRobotFromPhone: () => placed("place the robot from the phone", "/api/pose/robot/alignment/phone"),
     goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
     stop: () => tell({ t: "stop" }),
+    search: () => tell({ t: "search" }),
     teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
     setScale: (value) => tell({ t: "scale", value }),
     async createIncident({ type, x, y, name }) {
@@ -557,6 +558,8 @@ function mock() {
     setScale(value) {
       if ([1, 2, 4, 8].includes(value)) twin.scale = value;
     },
+    // The simulated search is the server twin's (src/medbot/twin/search.py): the mock has none.
+    search() { say("The mock has no search: start medbot with --map to search a room.", "warn"); },
     // The mock has a twin only: state.odom stays null, so nothing calls these.
     async placeRobot() { say("The mock has no real robot.", "warn"); return false; },
     async planWalk() { say("The mock has no real robot.", "warn"); },
@@ -599,6 +602,8 @@ export async function start() { return backend.start(); }
 // The twin. Answers come as events: `path`, `twin`, `rejected`, `stopped`.
 export function goto(x, y) { backend.goto(x, y); }
 export function stop() { backend.stop(); }
+// Search this room with the simulated Cerber (docs/search.md). Its progress comes in state.twin.search.
+export function search() { backend.search(); }
 export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
 export function setScale(v) { backend.setScale(v); }
 

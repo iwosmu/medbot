@@ -43,6 +43,7 @@ def test_the_types():
     assert [(t["type"], t["label"], t["plural"]) for t in types] == [
         ("fire", "Fire", "Fires"), ("casualty", "Injured person", "Injured people"), ("hazard", "Hazard", "Hazards"),
         ("blocked", "Blocked path", "Blocked paths"), ("access_point", "Access point", "Access points"), ("note", "Note", "Notes"),
+        ("sim_person", "Person (simulation)", "People (simulation)"),  # for the simulated search: docs/search.md
     ]  # fmt: skip
 
 

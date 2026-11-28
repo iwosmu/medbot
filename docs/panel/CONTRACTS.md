@@ -198,6 +198,7 @@ client → server
   {"t":"stop"}
   {"t":"teleport","x":0,"y":0,"yaw":0}      // put the robot somewhere allowed; snapped like a goal
   {"t":"scale","value":4}
+  {"t":"search"}                            // Search this room with the simulated Cerber (docs/search.md)
   {"t":"ping"}                              // once a second; the server ignores it (it keeps proxies from closing the socket)
 
 server → client
@@ -209,10 +210,12 @@ server → client
    "mode":"idle|walking|turning|blocked",
    "goal":{"x":3.2,"y":-1.5}|null,"path_id":7|null,"odometer_m":14.2,"scale":1,"walkable_rev":1,
    "battery":{"pct":93.1,"watts":75,"eta_min":96,"used_wh":8.7,"source":"sim"},
-   "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"}}          // 10 times a second
+   "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"},
+   "search":{"phase":"walking|looking|facing|returning|done|stopped", …}|null}   // 10 times a second; "search": twin/search.py report()
   {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
   {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|out_of_map|no_map","nearest":{"x":3.0,"y":-1.2}|null}
-  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map"}
+  {"t":"rejected","id":null,"reason":"no_map|unreachable","nearest":null,"what":"search"}   // only to the tab that asked
+  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link|map|search"}   // map: a new map came; search: the search stopped its own walk to turn to a person
 ```
 
 `map` in `hello` is the panel's map version (0: the map medbot started
@@ -224,6 +227,7 @@ again. The tabs stay connected over a new map.
 
 - `GET /api/twin/state` → the last `state` message plus `"path"` (the last `path` message or null).
 - `POST /api/twin/goto` `{x, y}` → the `path` or `rejected` message. `POST /api/twin/stop`. `POST /api/twin/teleport` `{x, y, yaw}`.
+- `POST /api/twin/search` → `{"t":"search", …the search report}` or `rejected`. Stop, a goto of the operator's and a teleport end a search. The search's log kinds: `search.started`, `search.found`, `search.returning`, `search.reported`, `search.returned`, `search.stopped`, each with `"source":"sim"`. docs/search.md has the rest.
 - `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look.
 
 Without `--map` the twin answers `no_map` and sends `state` with `mode: "idle"` at (0, 0).
@@ -237,12 +241,13 @@ Everything survives a restart.
 ```
 incident   {"id":"k3f9","type":"fire","name":"Fire 1","note":"","x":3.2,"y":-1.5,"z":0,
             "status":"open","outcome":"","created_at":"2026-11-28T15:02:11Z","updated_at":"…"}
-type       fire · casualty · hazard · blocked · access_point · note
+type       fire · casualty · hazard · blocked · access_point · note · sim_person
+radius     metres, only on an incident a search made: the find's error radius (the panel draws it as a ring)
 status     open · confirmed · resolved · false_alarm
 event      {"seq":41,"ts":"2026-11-28T15:02:11Z","kind":"incident.created","data":{…}}
 ```
 
-- `GET /api/incident-types` → `[{"type":"fire","label":"Fire","plural":"Fires"}, …]` (labels: Fire, Injured person, Hazard, Blocked path, Access point, Note).
+- `GET /api/incident-types` → `[{"type":"fire","label":"Fire","plural":"Fires"}, …]` (labels: Fire, Injured person, Hazard, Blocked path, Access point, Note, Person (simulation)). A `sim_person` is a made-up person for the simulated search to find; it is not a find.
 - `GET /api/incidents` → `{"incidents":[…]}`. `POST /api/incidents` `{type, x, y, name?, note?, z?}` → 201 and the incident; with no name it is the label and the next number ("Fire 2"). `PATCH /api/incidents/{id}` with any of `name, type, note, x, y, z, status, outcome`. `DELETE /api/incidents/{id}`.
 - Only one `access_point`: making a second one moves the first.
 - `GET /api/events?after=<seq>&limit=200` → `{"events":[…],"last":41}`. `GET /api/events/export` → the whole log as a JSON file to download.
