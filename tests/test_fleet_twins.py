@@ -9,6 +9,7 @@ from test_twin_api import until
 from test_twin_proof import assert_path_clear, house, write_map
 
 from medbot.fleet_events import FleetRecorder
+from medbot.fleet_sites import SimulatedLink
 from medbot.fleet_twins import SiteHub
 from medbot.twin.sim import Twin
 
@@ -101,6 +102,9 @@ def test_websocket_arrival_telemetry_and_revocation(tmp_path):
         with client.websocket_connect(SOCKET + "/ws/fleet/cerber-03/twin") as ws:
             assert ws.receive_json()["t"] == "hello"
             start = ws.receive_json()["pose"]
+            ws.send_json({"t": "search"})
+            assert until(ws, "rejected")[0]["reason"] == "invalid"
+            assert client.get(site + "/twin/state").json()["search"] is None
             ws.send_json({"t": "scale", "value": 8})
             ws.send_json({"t": "goto", "x": start["x"], "y": start["y"] + 0.9})
             assert until(ws, "path")[0]["length_m"] == 0.9
@@ -226,3 +230,36 @@ def test_revoked_or_replaced_grant_stops_before_next_motion_step():
         hub.tick()
         assert hub.twin.pose == before and hub.twin.path is None
         assert recorded[-1] == "simulated_stopped"
+
+
+def test_finishing_a_moving_drill_freezes_pose_and_refuses_new_commands(tmp_path):
+    save_site(tmp_path, "reference", house())
+    app = gateway(tmp_path, SimulatedLink())
+    base = "/api/fleet/cerber/twin"
+    with TestClient(app, base_url=BASE) as client:
+        app.state.test_medic.login(client)
+        app.state.test_medic.connect(client, "cerber")
+        with client.websocket_connect(SOCKET + "/ws/fleet/cerber/twin") as ws:
+            ws.receive_json()
+            ws.receive_json()
+            assert (
+                client.post(base + "/goto", json={"x": 4, "y": 3}).json()["t"] == "path"
+            )
+            app.state.fleet.drill_reports._finished.add(
+                app.state.fleet.missions["cerber"]
+            )
+            frame, _ = until(ws, "stopped", limit=12)
+            assert frame["reason"] == "exercise_finished"
+            stopped = client.get(base + "/state").json()
+            assert not stopped["path"] and stopped["v"] == 0
+            assert client.post(base + "/goto", json={"x": 4, "y": 1}).status_code == 409
+            for msg in (
+                {"t": "goto", "x": 4, "y": 3},
+                {"t": "teleport", "x": 4, "y": 1},
+                {"t": "scale", "value": 8},
+            ):
+                ws.send_json(msg)
+                frame, _ = until(ws, "rejected", limit=12)
+                assert frame["reason"] == "exercise_finished"
+            assert client.post(base + "/stop").json()["reason"] == "exercise_finished"
+            assert client.get(base + "/state").json()["pose"] == stopped["pose"]

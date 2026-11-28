@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import fleet_partners as partners
 from .drive import Driver, Moving, TooSoon
@@ -24,7 +24,8 @@ from .fleet_events import FleetRecorder
 from .fleet_handoffs import mount_handoffs
 from .fleet_media import mount_clips
 from .fleet_native import NativeTelemetry
-from .fleet_pose import POSE_PATH, mount_station_pose
+from .fleet_notes import mount_notes
+from .fleet_pose import GPS_PATH, POSE_PATH, mount_station_pose
 from .fleet_sites import SITES, SimulatedLink
 from .fleet_voice import mount_voice
 
@@ -51,6 +52,12 @@ class BriefInput(BaseModel):
 
 class Speech(BaseModel):
     text: str = Field(min_length=1, max_length=600)
+
+
+class PublicPin(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
 
 
 class Fleet:
@@ -244,11 +251,16 @@ class Fleet:
 
     def mount(self, app: FastAPI):
         self.auth.mount(
-            app, self.trusted, SITES.__contains__,
-            simulated=lambda robot_id: isinstance(self.drivers[robot_id].link, SimulatedLink),
+            app,
+            self.trusted,
+            SITES.__contains__,
+            simulated=lambda robot_id: isinstance(
+                self.drivers[robot_id].link, SimulatedLink
+            ),
         )
         mount_clips(app, self)
         mount_voice(app, self)
+        mount_notes(app, self)
         self.handoffs = mount_handoffs(app, self)
         self.station_pose = mount_station_pose(app, self)
 
@@ -265,7 +277,7 @@ class Fleet:
                     "/favicon.ico",
                 }
                 or path.startswith("/api/auth/")
-                or (request.method == "POST" and path == POSE_PATH)
+                or (request.method == "POST" and path in {POSE_PATH, GPS_PATH})
                 # A stop never waits for a sign-in: Host and Origin only, as without --fleet.
                 or is_stop(request.method, path)
                 # The hub's agent doors carry their own scoped token (docs/ARCHITECTURE.md); the /hub page does not.
@@ -273,6 +285,17 @@ class Fleet:
             )
             if not self.trusted(request.headers):
                 return JSONResponse({"detail": "wrong host or origin"}, status_code=403)
+            # The native hub is also used by trusted local machine clients. Its token
+            # carries its own scopes and robot allowlist and cannot open the medic UI.
+            if path in {"/api/v1", "/mcp"} or path.startswith(("/api/v1/", "/mcp/")):
+                hub = getattr(app.state, "hub", None)
+                kind, _, token = request.headers.get("authorization", "").partition(" ")
+                if (
+                    hub is not None
+                    and kind.lower() == "bearer"
+                    and hub.tokens.verify(token) is not None
+                ):
+                    public = True
             if not public and not self.auth.authenticated(request):
                 if request.method == "GET" and "text/html" in request.headers.get(
                     "accept", ""
@@ -345,6 +368,7 @@ class Fleet:
                 )
                 if robot_id == PRIMARY and self.native is not None
                 else {},
+                "location_context": self.station_pose.gps_context(site),
                 "station_pose": self.station_pose.current()
                 if robot_id == PRIMARY
                 else None,
@@ -416,16 +440,36 @@ class Fleet:
             try:
                 started = time.monotonic()
                 site = SITES[robot_id]
-                result = await partners.search_venue(
-                    site.location, public_pin=(site.latitude, site.longitude)
-                )
+                pin = self.station_pose.gps_context(site, for_lookup=True)
+                raw = await self.bounded_body(request, 1024)
+                try:
+                    query = json.loads(raw) if raw else {}
+                    if query != {}:
+                        coordinates = PublicPin.model_validate(query)
+                        pin = {
+                            **coordinates.model_dump(),
+                            "origin": "manual_pin",
+                            "observed_at": None,
+                            "fix_stale": False,
+                        }
+                except (TypeError, ValueError, RecursionError):
+                    raise HTTPException(
+                        422,
+                        "Supply numeric latitude and longitude, or use the assigned location.",
+                    ) from None
+                self.require_app(request)
+                result = await partners.research_location(pin)
                 self.require_app(request)
                 try:
                     await self.recorder.save_venue_research(
-                        self.missions[robot_id], robot_id, partners.venue_review_evidence(result)
+                        self.missions[robot_id],
+                        robot_id,
+                        partners.venue_review_evidence(result),
                     )
                 except (OSError, sqlite3.Error):
-                    raise HTTPException(503, "Could not save the venue lookup. Try again.") from None
+                    raise HTTPException(
+                        503, "Could not save the venue lookup. Try again."
+                    ) from None
                 self.research[robot_id] = result
                 self.emit(
                     robot_id,
@@ -447,16 +491,21 @@ class Fleet:
                 )
             except ValidationError:
                 raise HTTPException(
-                    422, "Invalid exercise observation or image"
+                    422, "Invalid mission observation or image"
                 ) from None
             if (body.observation or body.image_base64) and not body.drill_consent:
-                raise HTTPException(400, "Confirm sharing staged, nonclinical evidence")
+                raise HTTPException(
+                    400, "Confirm sharing this nonclinical evidence with Gemini"
+                )
             image = None
+            grant = None
             if body.image_base64:
+                self.require_robot(request, robot_id)
+                grant = self.auth.robot_grant(request, robot_id)
                 try:
                     image = base64.b64decode(body.image_base64, validate=True)
                 except (ValueError, binascii.Error) as exc:
-                    raise HTTPException(422, "Invalid staged JPEG") from exc
+                    raise HTTPException(422, "Invalid scene JPEG") from exc
             milestones = await self.recorder.milestones(self.missions[robot_id])
             observations = []
             for row in milestones:
@@ -479,10 +528,19 @@ class Fleet:
             if body.observation.strip():
                 observations.append(body.observation.strip())
             sources = (self.research.get(robot_id) or {}).get("sources", [])
+            self.require_app(request)
+            if grant and self.auth.robot_grant(request, robot_id) != grant:
+                raise HTTPException(403, "Robot verification expired")
             result = await partners.logistics_brief(
-                SITES[robot_id].location, observations, sources, image_jpeg=image
+                (self.research.get(robot_id) or {}).get("venue")
+                or SITES[robot_id].location,
+                observations,
+                sources,
+                image_jpeg=image,
             )
             self.require_app(request)
+            if grant and self.auth.robot_grant(request, robot_id) != grant:
+                raise HTTPException(403, "Robot verification expired")
             self.emit(robot_id, "handoff_ready")
             result["observations"] = {
                 f"O{i}": value
@@ -498,7 +556,7 @@ class Fleet:
         ):
             self.require_robot(request, robot_id)
             if not drill_consent:
-                raise HTTPException(400, "Drill consent required")
+                raise HTTPException(400, "Confirm sharing this voice turn with Gradium")
             grant = self.auth.robot_grant(request, robot_id)
             audio = await self.bounded_body(request, 576_000)
             if self.auth.robot_grant(request, robot_id) != grant:
@@ -515,7 +573,7 @@ class Fleet:
         ):
             self.require_robot(request, robot_id)
             if not drill_consent:
-                raise HTTPException(400, "Drill consent required")
+                raise HTTPException(400, "Confirm sharing this voice turn with Gradium")
             grant = self.auth.robot_grant(request, robot_id)
             audio = await partners.speak_drill(body.text)
             if self.auth.robot_grant(request, robot_id) != grant:

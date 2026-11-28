@@ -240,9 +240,12 @@ export GOOGLE_GENAI_USE_VERTEXAI=true GOOGLE_CLOUD_PROJECT=<project> GOOGLE_CLOU
 
 ### The model
 
-With `--provider gemini`, new assessments use `gemini-4-neon`. The report
-records the requested model. Use `--model NAME` to select a model for an
-individual run. From this directory, `uv run assess models --provider gemini`
+With `--provider gemini`, new assessments start with `gemini-4-neon`.
+If Google returns 404 (model unavailable) or 503 (service unavailable), the
+provider tries `gemini-4-hydrogen` once within the remaining request timeout.
+After a successful fallback, subsequent assessments using that provider instance
+use Hydrogen. Each report names the model that answered. Use `--model NAME`
+to pin the model for an individual run. From this directory, `uv run assess models --provider gemini`
 lists the models the current credential can access and their supported actions.
 Look for `models/gemini-4-neon` with `generateContent` before a live demo.
 
@@ -255,8 +258,7 @@ in that comparison. The full results appear under **Assess** below.
 ### Time and errors
 
 `--timeout S` gives up after about S seconds (default 60). The provider
-makes one attempt and does not retry. The timeout is for the HTTP request
-only: the search for Vertex AI credentials is not in it and took 9 s here
+shares this budget between the Neon request and any Hydrogen fallback. The timeout covers HTTP calls: the search for Vertex AI credentials is not in it and took 9 s here
 when there were none. The time per assessment is printed and is `elapsed_s` in the report; the
 tokens used are printed after it.
 

@@ -198,7 +198,7 @@ class RealSearch:
 
     # --- plan (the confirm), start, stop -----------------------------------------
 
-    async def make_plan(self) -> dict:
+    async def make_plan(self, *, verify=None) -> dict:
         try:
             off = self.why_off()
             if off:
@@ -223,6 +223,8 @@ class RealSearch:
         except Refused as e:
             self._log("search.refused", {"reason": str(e)})
             raise
+        if verify is not None:
+            verify()
         self._ids += 1
         self.plan = {"id": self._ids, "points": [[round(x, 2), round(y, 2)] for x, y in plan.points], "covered": round(plan.covered, 3),
                      "start": {"x": round(pose.x, 3), "y": round(pose.y, 3)}, "at": self.clock(), "leg_m": self.rules.leg_m}  # fmt: skip
@@ -325,6 +327,7 @@ class RealSearch:
                 self.state = "done"
                 self._log("search.returned", {"seconds": seconds, "found": self.found is not None, "legs": self.legs, "skipped": self.skipped})
             self.owner = None
+            self._verified = None
 
     async def _go(self, target: tuple[float, float], looking: bool) -> bool:
         """Legs to the target. True when there; False when not (the reason is in self.reason, or the search halted)."""
@@ -357,8 +360,8 @@ class RealSearch:
                     if getattr(self.walk.driver, "stops", 0) != self._stops:  # a stop while the leg was planned
                         self.halted = "a stop came between two legs"
                         return False
-                    if self._verified is not None and not self._verified():
-                        self.halted = "Robot verification expired"
+                    if self.halted or (self._verified is not None and not self._verified()):
+                        self.halted = self.halted or "Robot verification expired"
                         return False
                     if self._verified is None:
                         self.walk.start(self.walk.plan["id"], self.owner)
@@ -424,6 +427,8 @@ class RealSearch:
         self._seen_link(pose)
         front = self.walk._front  # the phone's depth reading that came with this pose
         boxes = await asyncio.to_thread(self.detector.detect, frame)
+        if self.halted or (self._verified is not None and not self._verified()):
+            return
         self.looks += 1
         h, w = frame.shape[:2]
         for box in boxes:
@@ -488,7 +493,8 @@ def add_routes(app, guard, search: RealSearch) -> None:
         """The viewpoints from where the robot stands. Nothing moves: the operator confirms with the plan's id."""
         guard(request)
         try:
-            await search.make_plan()
+            # The guard again once the plan is made: with --fleet a verification that ended meanwhile refuses it (403).
+            await search.make_plan(verify=lambda: guard(request))
         except Refused as e:
             raise HTTPException(409, str(e)) from None
         return {"search": search.snapshot()}

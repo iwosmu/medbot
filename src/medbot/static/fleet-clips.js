@@ -21,8 +21,8 @@
       if (!this.shadowRoot) {
         this.attachShadow({mode: "open"}).innerHTML = `
           <link rel="stylesheet" href="/static/fleet-clips.css">
-          <section aria-label="Drill video clips">
-            <h2>Drill clips</h2>
+          <section aria-label="Station video clips">
+            <h2>Station clips</h2>
             <label><input type="checkbox"> Participants consented to this video recording.</label>
             <div class="buttons">
               <button data-id="record">Record 10 seconds</button>
@@ -31,7 +31,7 @@
             </div>
             <p role="status"></p>
             <ul aria-label="Saved clips"></ul>
-            <video controls playsinline preload="none" aria-label="Saved drill clip" hidden></video>
+            <video controls playsinline preload="none" aria-label="Saved station clip" hidden></video>
           </section>`;
       }
       this.$ = selector => this.shadowRoot.querySelector(selector);
@@ -128,9 +128,9 @@
       const response = await fetch(this.base, {credentials: "same-origin", cache: "no-store",
         signal: AbortSignal.any([this.lifecycle.signal, AbortSignal.timeout(3000)])});
       if (!response.ok) {
-        throw new Error(response.status === 503 ? "Drill recording storage is unavailable."
+        throw new Error(response.status === 503 ? "Station recording storage is unavailable."
           : [401, 403].includes(response.status) ? "Verify access to this robot to use clips."
-          : "Unable to load drill clips.");
+          : "Unable to load station clips.");
       }
       const permit = response.headers.get("X-MedBot-Clip-Grant");
       if (!permit) throw new Error("Unable to confirm recording access.");
@@ -241,7 +241,7 @@
       this.upload = new AbortController();
       this.$("input").checked = false;
       this.draw();
-      this.message("Saving drill clip…");
+      this.message("Saving station clip…");
       const epoch = this.epoch;
       try {
         const params = new URLSearchParams({consent: "true", width: a.width, height: a.height,
@@ -260,7 +260,7 @@
         if (this.epoch !== epoch) return;
         if (fresh.permit !== a.permit) { this.lock("Verify this robot again to review clips."); return; }
         this.list(fresh.clips);
-        this.message("Drill clip saved.");
+        this.message("Station clip saved.");
       } catch (error) {
         if (this.epoch === epoch) this.lock(error.message || "Clip could not be saved.");
       } finally {

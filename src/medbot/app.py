@@ -29,7 +29,7 @@ from .events import Events
 from .fleet import PRIMARY, Fleet, is_stop
 from .fleet_drill_reports import mount_drill_reports
 from .fleet_scans import mount_scans
-from .fleet_sites import SITES
+from .fleet_sites import SITES, SimulatedLink
 from .fleet_twins import mount_site_twins
 from .mapfile import FLOOR, IN_THE_WAY, MAP_PICTURE_MAX_BYTES, NOT_SEEN, PNG_SIGNATURE, load_map, map_cells, read_png  # noqa: F401  the map file, read with no drive: others import it from here
 from .hub import mount_hub
@@ -54,6 +54,8 @@ STATIC = Path(__file__).parent / "static"
 # --fleet: what a request needs. A stop (fleet.STOPS) needs nothing more than on main, Host and Origin: it never waits for a sign-in.
 # What moves the robot (or its twin) needs the robot's verification; every other route a signed-in medic.
 MOVES_THE_ROBOT = ("/api/pose/", "/api/twin/", "/api/stand-sit", "/api/recovery/", "/api/search/", "/api/lead/")
+# --fleet (PR #43): these need Cerber 01's verification for every method, reads too: the mission log, the links, the call.
+FLEET_VERIFIED = ("/api/incidents", "/api/events", "/api/links", "/api/search", "/voice/", "/api/voice")  # a stop is exempt first
 # The largest request body medbot reads: a WebRTC offer is a few kB, the alignment under 200 bytes.
 MAX_BODY = 64 * 1024
 
@@ -69,10 +71,7 @@ class BodyLimit:
             return await self.app(scope, receive, send)
         parts = scope["path"].strip("/").split("/")
         if scope.get("method") == "POST" and parts[:2] == ["api", "fleet"]:  # the medic fleet (--fleet, PR #38)
-            if len(parts) == 7 and parts[3:5] == ["drill", "encounters"] and parts[6] == "report":
-                # The authenticated exercise route streams at most CAPTURE_BODY_LIMIT itself.
-                return await self.app(scope, receive, send)
-            if (len(parts) == 4 and parts[3] in {"clips", "brief"}) or (len(parts) == 5 and parts[3:] == ["voice", "transcribe"]):
+            if (len(parts) == 4 and parts[3] in {"clips", "brief", "notes"}) or (len(parts) == 5 and parts[3] == "voice" and parts[4] in {"transcribe", "workspace-transcribe"}):
                 return await self.app(scope, receive, send)
         declared = dict(scope.get("headers") or []).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > self.limit):
@@ -131,6 +130,11 @@ def create_app(
     teleop_guard: bool = False,
     phone_mount: PhoneMount | None = None,
 ) -> FastAPI:
+    simulation = isinstance(link, SimulatedLink)
+    if simulation:
+        # A preview may share a laptop with an active robot station.
+        spawn_video = False
+        walk_rules, search_rules = WalkRules(), SearchRules()
     driver = Driver(link, deadman_s=deadman_s, events=events)
     floor_map = load_map(map_file) if map_file else None
     cells_gz = gzip.compress(floor_map["cells"], 6) if floor_map else b""
@@ -150,8 +154,10 @@ def create_app(
         if not trusted(request.headers):
             raise HTTPException(403, "wrong host or origin")
         if fleet is not None and not is_stop(request.method, request.url.path):
-            # What can move the robot needs its verification; the rest a signed-in medic. A stop: neither.
-            if request.method not in ("GET", "HEAD") and request.url.path.startswith(MOVES_THE_ROBOT):
+            # What can move the robot needs its verification, and so do the mission log, the links and the call
+            # (FLEET_VERIFIED); the rest a signed-in medic. A stop: neither.
+            path = request.url.path
+            if path.startswith(FLEET_VERIFIED) or (request.method not in ("GET", "HEAD") and path.startswith(MOVES_THE_ROBOT)):
                 fleet.require_robot(request, PRIMARY)
             else:
                 fleet.require_app(request)
@@ -172,9 +178,9 @@ def create_app(
         driver.start()
         if spawn_video:
             video.start()
-        if phone:
+        if phone and not simulation:  # the fleet preview (SimulatedLink) shares the laptop with a station
             await phone.start()  # listens for the phone's pose; sends only the ack back to the phone
-        if robot:
+        if robot and not simulation:
             await robot.start()  # reads the robot's odometry lines (--robot-odom); sends nothing
         try:
             if fleet is not None:
@@ -283,7 +289,9 @@ def create_app(
     async def links_now(request: Request) -> JSONResponse:
         """Every link of the system, and whether it is up at this moment (links.py)."""
         guard(request)
-        return JSONResponse(await links.snapshot(), headers={"Cache-Control": "no-store"})
+        result = await links.snapshot()
+        guard(request)  # --fleet: a verification that ended while the links were read refuses the answer
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     # --- the floor map ----------------------------------------------------------
 
@@ -403,9 +411,13 @@ def create_app(
     @app.post("/api/recovery/probe")
     async def recovery_probe(request: Request) -> JSONResponse:
         guard(request)
+        grant = fleet.auth.robot_grant(request, PRIMARY) if fleet is not None else None
         try:
             body = await request.json()
-            sent = driver.probe(body["vx"], body["vy"], body["seconds"])
+            guard(request)  # --fleet: the verification may have ended while the body came
+            # --fleet: the Driver stops the probe when this verification ends before the probe does (drive.py).
+            verified = (lambda: fleet.auth.robot_grant(request, PRIMARY) == grant) if fleet is not None else None
+            sent = driver.probe(body["vx"], body["vy"], body["seconds"], verified=verified)
         except NotWaiting:
             raise HTTPException(409, "the robot did not ask") from None
         except (ValueError, KeyError, TypeError):
@@ -506,4 +518,5 @@ def create_app(
     mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     if fleet is not None:
         fleet.bind_native(phone=phone, odom=robot, store=app.state.incidents)
+        ctx.on_map.append(lambda: fleet.native.use_store(app.state.incidents))  # a scan's new map: the new mission log
     return app

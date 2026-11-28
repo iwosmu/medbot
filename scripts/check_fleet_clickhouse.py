@@ -6,10 +6,12 @@ import getpass
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -189,6 +191,11 @@ async def verify(settings, *, transport=None, startup_seconds=15):
                         "param_event": event,
                         "param_mission": mission,
                         "wait_end_of_query": 1,
+                        **(
+                            {"select_sequential_consistency": 1}
+                            if urlsplit(url).hostname.endswith(".clickhouse.cloud")
+                            else {}
+                        ),
                     },
                     content=(
                         f"SELECT toString(event_id) AS id FROM {TABLE} FINAL "
@@ -206,9 +213,168 @@ async def verify(settings, *, transport=None, startup_seconds=15):
     return event
 
 
+def spool_snapshot(db, through=2**63 - 1):
+    # Do not create, migrate or open any patient tables. Only queue counts and opaque identifiers are needed.
+    with closing(
+        sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)
+    ) as conn:
+        conn.execute("BEGIN")
+        before, last = conn.execute(
+            "SELECT count(*), coalesce(max(row_num),0) FROM events WHERE exported=0 AND row_num<=?",
+            (through,),
+        ).fetchone()
+        sample = conn.execute(
+            "SELECT event_id,mission_id FROM events WHERE exported=0 AND row_num<=? ORDER BY row_num LIMIT 1",
+            (through,),
+        ).fetchone()
+        if sample is None:
+            sample = conn.execute(
+                "SELECT event_id,mission_id FROM events WHERE exported=1 ORDER BY row_num DESC LIMIT 1"
+            ).fetchone()
+        return before, last, sample
+
+
+async def sync_missions(
+    settings, db, *, transport=None, max_batches=16, upload_seconds=95
+):
+    """Replay committed simulator telemetry only. Verify an original ID even on a retry after upload."""
+    import httpx
+
+    from medbot.fleet_events import TABLE, FleetRecorder, read_clickhouse_when_ready
+
+    if (
+        not settings["CLICKHOUSE_URL"]
+        or not settings["CLICKHOUSE_DATABASE"]
+        or not settings["CLICKHOUSE_USER"]
+        or not settings["CLICKHOUSE_PASSWORD"]
+    ):
+        raise ValueError(
+            "UNCONFIGURED — the private Cloud SQL settings are incomplete."
+        )
+    url = checked_url(settings["CLICKHOUSE_URL"])
+    if urlsplit(url).scheme != "https" or not urlsplit(url).hostname.endswith(
+        ".clickhouse.cloud"
+    ):
+        raise ValueError(
+            "UNCONFIGURED — mission sync requires the dedicated ClickHouse Cloud HTTPS endpoint."
+        )
+    if not db.is_file():
+        print("IDLE — the simulator has no saved telemetry queue.", flush=True)
+        return True
+    pending, high, sample = await asyncio.to_thread(spool_snapshot, db)
+    if sample is None:
+        print("IDLE — the simulator telemetry queue is empty.", flush=True)
+        return True
+
+    database, user, password = (
+        settings["CLICKHOUSE_" + k] for k in ("DATABASE", "USER", "PASSWORD")
+    )
+    recorder = FleetRecorder(
+        db,
+        clickhouse_url=url,
+        database=database,
+        user=user,
+        password=password,
+        create_table=False,
+    )
+    print(f"Simulator outbox: {pending} pending at start.", flush=True)
+    acked, issue, confirmed = 0, None, False
+    async with httpx.AsyncClient(
+        auth=(user, password),
+        transport=transport,
+        trust_env=False,
+        follow_redirects=False,
+        timeout=httpx.Timeout(40, connect=6, write=10, pool=5),
+    ) as client:
+        try:
+            async with asyncio.timeout(upload_seconds):
+                batches, retry = 0, False
+                while pending and batches < max_batches:
+                    try:
+                        sent = await recorder.export_batch(client, through=high)
+                    except (httpx.TimeoutException, httpx.HTTPStatusError) as error:
+                        temporary = isinstance(
+                            error, httpx.TimeoutException
+                        ) or error.response.status_code in (408, 429, 502, 503, 504)
+                        if retry or not temporary:
+                            raise
+                        retry = True
+                        await asyncio.sleep(1)
+                        continue
+                    if sent is None:
+                        await asyncio.sleep(0.3)
+                        continue
+                    if not sent:
+                        break
+                    acked += sent
+                    batches += 1
+                    retry = False
+        except (TimeoutError, httpx.HTTPError, sqlite3.Error, OSError) as error:
+            issue = type(error).__name__
+        try:
+            event, mission = sample
+            result = await read_clickhouse_when_ready(
+                client,
+                url,
+                params={
+                    "database": database,
+                    "param_event": event,
+                    "param_mission": mission,
+                    "wait_end_of_query": 1,
+                    "select_sequential_consistency": 1,
+                },
+                content=(
+                    f"SELECT toString(event_id) AS id FROM {TABLE} FINAL "
+                    "WHERE mission_id={mission:String} AND event_id={event:UUID} LIMIT 1 FORMAT JSON"
+                ).encode(),
+            )
+            confirmed = result.json()["data"] == [{"id": event}]
+        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError):
+            confirmed = False
+
+    remaining, _, _ = await asyncio.to_thread(spool_snapshot, db)
+    snapshot_left, _, _ = await asyncio.to_thread(spool_snapshot, db, high)
+    print(
+        f"Batch acknowledgements this run: {acked} events. Remaining local backlog: {remaining}.",
+        flush=True,
+    )
+    print(
+        "Cloud SELECT verified an original event ID."
+        if confirmed
+        else "Cloud SELECT did not verify the original event ID.",
+        flush=True,
+    )
+    if issue or not confirmed:
+        print(
+            "FAILED — "
+            + (issue or "read-back was unsuccessful")
+            + ". Rerun to resume or repeat read-back.",
+            flush=True,
+        )
+        return False
+    if snapshot_left:
+        print(
+            f"PARTIAL — {snapshot_left} original events remain; rerun to continue.",
+            flush=True,
+        )
+        return False
+    print(
+        "SYNCED — the starting backlog is acknowledged."
+        if pending
+        else "IDLE — the queue was already synced.",
+        flush=True,
+    )
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--sync",
+        action="store_true",
+        help="Replay existing simulator telemetry to the configured Cloud service and verify an original event.",
+    )
     modes.add_argument(
         "--cloud",
         action="store_true",
@@ -219,7 +385,28 @@ def main():
         action="store_true",
         help="Start this project's local Docker Compose service and verify it.",
     )
+    modes.add_argument(
+        "--admin-key",
+        type=Path,
+        metavar="FILE",
+        help="Set up MedBot on an existing service using a ClickHouse Cloud key export.",
+    )
+    parser.add_argument(
+        "--service", help="Existing ClickHouse Cloud service ID or exact name."
+    )
+    parser.add_argument(
+        "--organization", help="ClickHouse Cloud organization ID or exact name."
+    )
+    parser.add_argument(
+        "--sql-admin",
+        metavar="USER",
+        help="Use this service SQL administrator for setup; its password is prompted and never saved.",
+    )
     args = parser.parse_args()
+    if (args.service or args.organization or args.sql_admin) and not args.admin_key:
+        parser.error(
+            "--service, --organization and --sql-admin are used with --admin-key"
+        )
     sys.path.insert(0, str(ROOT / "src"))
     try:
         import httpx
@@ -240,7 +427,23 @@ def main():
         ) from None
     settings = read_settings(PRIVATE)
     try:
-        if args.cloud:
+        if args.sync:
+            root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
+            synced = asyncio.run(
+                sync_missions(settings, root / "medbot/preview.sqlite3")
+            )
+            raise SystemExit(0 if synced else 1)
+        if args.admin_key:
+            from provision_clickhouse import configure
+
+            settings = configure(
+                args.admin_key.expanduser(),
+                PRIVATE,
+                service=args.service,
+                organization=args.organization,
+                sql_admin=args.sql_admin,
+            )
+        elif args.cloud:
             settings.update(
                 CLICKHOUSE_URL=checked_url(
                     input("ClickHouse Cloud HTTPS URL from Connect → HTTPS: ").strip()
@@ -255,14 +458,16 @@ def main():
             raise ValueError(
                 "ClickHouse is not configured. Use --cloud for a Cloud service or --local for Docker Compose."
             )
-        event = asyncio.run(verify(settings, startup_seconds=60 if args.local else 15))
-        if args.cloud or args.local:
+        event = asyncio.run(
+            verify(settings, startup_seconds=60 if args.local or args.admin_key else 15)
+        )
+        if args.cloud or args.local or args.admin_key:
             save_settings(PRIVATE, settings)
     except httpx.HTTPStatusError as exc:
         raise SystemExit(
-            f"ClickHouse readback failed (HTTP {exc.response.status_code}). Check SELECT privileges."
+            f"ClickHouse setup request to {exc.request.url.host} returned HTTP {exc.response.status_code}. Check endpoint reachability and access."
         ) from None
-    except (httpx.HTTPError, OSError, UnicodeError, KeyError, TypeError):
+    except (httpx.HTTPError, sqlite3.Error, OSError, UnicodeError, KeyError, TypeError):
         raise SystemExit(
             "Connection, configuration or readback failed. Check the ClickHouse HTTP interface."
         ) from None

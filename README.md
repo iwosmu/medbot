@@ -193,7 +193,9 @@ is seen with a person at the pad.
   Without `--fleet` nothing of this is on, and the drive page is at `/` as before. All of it
   is tested with stand-ins only: no SMS was sent. **No `--fleet` with the real robot yet:** a
   review found three stop paths that `--fleet` can refuse or drop (issue #3; the fix is in work).
-  See [docs/FLEET_SETUP.md](docs/FLEET_SETUP.md).
+  PR #43 adds, still only with `--fleet`: a mission notebook, venue research with source links and
+  retrieval times, Gemini mission notes, handoffs and a final review, and mission events in SQLite with
+  an optional ClickHouse export. See [docs/FLEET_SETUP.md](docs/FLEET_SETUP.md).
 
 The protocol notes are in `src/medbot/lite3.py`.
 

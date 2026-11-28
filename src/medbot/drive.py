@@ -97,6 +97,7 @@ class Driver:
         self.applied: tuple[float, float, float] | None = None  # the sticks now in force
         self.link_ok: bool | None = None  # did the last write leave this host
         self._last_cmd = 0.0
+        self._probe_grant = None
         self._posture_at: float | None = None
         self._task: asyncio.Task | None = None
         self.on_deadman = None
@@ -190,7 +191,7 @@ class Driver:
         if self._task is not None:
             self._task.cancel()
         self._cancel_auto("medbot shuts down")
-        if self.moving or self._robot_walks_by_itself():
+        if self.moving or self._probe_grant or self._robot_walks_by_itself():
             self.stop()
         self._tell_cancelled()
         self.link.close()
@@ -270,9 +271,11 @@ class Driver:
         person drives again, and the robot no longer waits for the phone's interview."""
         self._must_wait((WAIT, HOLD))
         self.link_ok = self.link.resume()
+        if self.link_ok:
+            self._probe_grant = None
         return self.link_ok
 
-    def probe(self, vx, vy, seconds) -> bool:
+    def probe(self, vx, vy, seconds, *, verified=None) -> bool:
         """The other answer: look for connection this way (sticks) for this long."""
         sticks = (_stick(vx), _stick(vy))
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not PROBE_S[0] <= seconds <= PROBE_S[1]:
@@ -283,11 +286,14 @@ class Driver:
         full = self.link.full_stick
         vx, vy = (max(-PROBE_MPS / top, min(PROBE_MPS / top, stick)) if top > PROBE_MPS else stick for stick, top in zip(sticks, (full.vx, full.vy)))
         self.link_ok = self.link.probe(vx, vy, 0.0, seconds)
+        if self.link_ok and verified is not None:
+            self._probe_grant = (time.monotonic() + seconds, verified)
         return self.link_ok
 
     def stop(self) -> bool:
         """Always sent, moving or not, by anyone."""
         self.stops += 1
+        self._probe_grant = None
         self._cancel_auto("stop")
         self.applied = None
         self.link_ok = self.link.stop()
@@ -328,6 +334,12 @@ class Driver:
             await asyncio.sleep(self.tick_s)
             try:
                 now = time.monotonic()
+                if self._probe_grant:
+                    end, verified = self._probe_grant
+                    if now >= end:
+                        self._probe_grant = None
+                    elif not verified():
+                        self.stop()
                 if self.moving and now - self._last_cmd > self.deadman_s:
                     self._cancel_auto("the dead-man: no command in time")
                     self.stop()

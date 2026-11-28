@@ -768,3 +768,6 @@ button { cursor: pointer; }
   #menu .head__away { top: var(--space-3); }
   #menu .menu__scroll { flex: none; overflow: visible; }
 }
+
+/* The site-scoped scan simulator supports map targets only. */
+.fleet-scan-only .readings.search { display: none; }

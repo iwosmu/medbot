@@ -116,25 +116,44 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     if moved:
         log.warning("%s", moved)
     # Each map has its own mission: the tags of one place never show on the map of another.
-    store = Store(ctx.data_dir / mission_name(ctx.floor_map["name"] if ctx.floor_map else None))
+    def map_store() -> Store:
+        return Store(ctx.data_dir / mission_name(ctx.floor_map["name"] if ctx.floor_map else None))
+
+    store = map_store()
     probe = Probe()
     app.state.incidents, app.state.wifi, app.state.data_folder = store, probe, hold  # for tests, as app.state.panel is
 
+    def available() -> Store:
+        if store is None:
+            raise HTTPException(503, "This map's incident log is unavailable")
+        return store
+
+    def new_map() -> None:
+        nonlocal store
+        app.state.incidents = store = None
+        app.state.incidents = store = map_store()
+
+    ctx.on_map.append(new_map)
+
     def emit(kind: str, data: dict) -> None:
         """ctx.emit: the store's append_event for the twin. A log that cannot be written must not stop the twin's ticker."""
+        if store is None:
+            return
         try:
             store.append_event(kind, data)
         except (OSError, TypeError, ValueError) as e:
             log.error("the mission log did not take %r: %s", kind, e)
 
     ctx.emit = emit
-    ctx.access_point = store.access_point
-    ctx.blocked = store.blocked
-    ctx.sim_people = store.sim_people
+    ctx.access_point = lambda: store.access_point() if store else None
+    ctx.blocked = lambda: store.blocked() if store else []
+    ctx.sim_people = lambda: store.sim_people() if store else []
 
     def report_find(find: dict) -> dict | None:
         """A search's find as an Injured person incident, with its error radius, and "source" (the simulated search's is "sim").
         None when the log cannot be written."""
+        if store is None:
+            return None
         try:
             source = find.get("source")
             return store.create("casualty", float(find["x"]), float(find["y"]), note=str(find.get("note", ""))[:MAX_TEXT], radius=find.get("radius"),
@@ -147,7 +166,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
 
     async def begin() -> None:
         hold.take()  # again when the same app is started a second time (a test does that)
-        emit("mission.started", {"map": ctx.floor_map["name"] if ctx.floor_map else None, "incidents": len(store.list_incidents())})
+        emit("mission.started", {"map": ctx.floor_map["name"] if ctx.floor_map else None, "incidents": len(available().list_incidents())})
         probe.start()
 
     async def end() -> None:
@@ -167,6 +186,14 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
             log.error("cannot write %s: %s", store.path, e)
             raise HTTPException(500, f"the mission log cannot be written: {e.strerror or type(e).__name__}") from None
 
+    async def fields(request, allowed):
+        version = ctx.map_version
+        values = checked(await body_of(request), allowed)
+        ctx.guard(request)
+        if version != ctx.map_version:
+            raise HTTPException(409, "The map changed while receiving this incident")
+        return values
+
     @app.get("/api/incident-types")
     async def incident_types(request: Request) -> list[dict]:
         ctx.guard(request)
@@ -175,25 +202,25 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     @app.get("/api/incidents")
     async def incident_list(request: Request) -> dict:
         ctx.guard(request)
-        return {"incidents": store.list_incidents()}
+        return {"incidents": available().list_incidents()}
 
     @app.post("/api/incidents")
     async def incident_create(request: Request) -> JSONResponse:
         """Make an incident. A second access point moves the first: the answer is then that one."""
         ctx.guard(request)
-        new = checked(await body_of(request), NEW)
+        new = await fields(request, NEW)
         for key in ("type", "x", "y"):
             if key not in new:
                 raise wrong(f"'{key}' is missing")
-        return JSONResponse(written(lambda: store.create(**new)), status_code=201)
+        return JSONResponse(written(lambda: available().create(**new)), status_code=201)
 
     @app.patch("/api/incidents/{id}")
     async def incident_update(request: Request, id: str) -> dict:
         ctx.guard(request)
-        patch = checked(await body_of(request), CHANGE)
+        patch = await fields(request, CHANGE)
         if patch.get("name") == "":
             raise wrong("'name' cannot be empty")
-        incident = written(lambda: store.update(id, patch))
+        incident = written(lambda: available().update(id, patch))
         if incident is None:
             raise HTTPException(404, "no such incident")
         return incident
@@ -201,7 +228,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     @app.delete("/api/incidents/{id}")
     async def incident_delete(request: Request, id: str) -> Response:
         ctx.guard(request)
-        if not written(lambda: store.delete(id)):
+        if not written(lambda: available().delete(id)):
             raise HTTPException(404, "no such incident")
         return Response(status_code=204)
 
@@ -209,16 +236,16 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def event_list(request: Request) -> dict:
         """The oldest 'limit' events after 'after', oldest first. 'last' is the last seq of the whole log."""
         ctx.guard(request)
-        events, last = store.events_after(whole(request, "after", 0, 0), whole(request, "limit", 200, 1, MAX_LIMIT))
+        events, last = available().events_after(whole(request, "after", 0, 0), whole(request, "limit", 200, 1, MAX_LIMIT))
         return {"events": events, "last": last}
 
     @app.get("/api/events/export")
     async def event_export(request: Request) -> Response:
         """The whole log as a file to download, with the incidents as they are now."""
         ctx.guard(request)
-        events, last = store.events_after(0)
+        events, last = available().events_after(0)
         now = utc_now()
-        body = {"schema": "medbot.mission/1", "exported_at": now, "last": last, "about": ABOUT, "incidents": store.list_incidents(), "events": [marked(e) for e in events]}
+        body = {"schema": "medbot.mission/1", "exported_at": now, "last": last, "about": ABOUT, "incidents": available().list_incidents(), "events": [marked(e) for e in events]}
         name = f"medbot-mission-{now.replace('-', '').replace(':', '')}.json"
         return Response(
             json.dumps(body, ensure_ascii=False, indent=1),

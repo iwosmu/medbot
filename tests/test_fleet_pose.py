@@ -1,9 +1,9 @@
 """The sidecar may write fresh local measurements, never read or command a robot."""
 
-from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 import json
 import secrets
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -156,3 +156,44 @@ async def test_unconfigured_station_is_disabled(station_env, monkeypatch):
         assert (
             await client.post(POSE_PATH, headers=headers, json=sample(mission))
         ).status_code == 503
+
+
+async def test_station_gps_is_authenticated_mission_scoped_and_expires(station_env):
+    from medbot.fleet_pose import GPS_FRESH_SECONDS, GPS_PATH
+    from medbot.fleet_sites import SITES
+
+    make, mission, headers = station_env
+    app, _, station = make()
+    fix = {
+        "mission_id": mission,
+        "measured_at": datetime.now(UTC).isoformat(),
+        "latitude": 52.524123,
+        "longitude": 13.374321,
+        "accuracy_m": 8.5,
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+    ) as client:
+        assert (await client.post(GPS_PATH, json=fix)).status_code == 401
+        assert (
+            await client.post(GPS_PATH, headers=headers, json={**fix, "longitude": 181})
+        ).status_code == 422
+        assert (
+            await client.post(
+                GPS_PATH, headers=headers, json={**fix, "mission_id": "previous"}
+            )
+        ).status_code == 409
+        assert (
+            await client.post(GPS_PATH, headers=headers, json=fix)
+        ).status_code == 202
+        assert (
+            await client.post(GPS_PATH, headers=headers, json=fix)
+        ).status_code == 409
+    primary = SITES["cerber"]
+    assert station.gps_context(primary)["origin"] == "station_gps"
+    assert station.gps_context(primary)["latitude"] == 52.524
+    assert station.gps_context(primary, for_lookup=True)["latitude"] == fix["latitude"]
+    assert station.gps_context(SITES["cerber-02"])["origin"] == "assigned_pin"
+    station._gps["time"] -= timedelta(seconds=GPS_FRESH_SECONDS + 1)
+    assert station.gps_context(primary)["origin"] == "assigned_pin"
+    assert station.gps_context(primary)["fix_stale"]

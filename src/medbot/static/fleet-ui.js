@@ -1,12 +1,14 @@
+import { describeLocation, describeMatch, mountVenueLocation } from "./fleet-venue.js";
 import {
   startRecording,
   ambiguousCommand,
   proposeVoiceAction,
   confirmVoiceAction,
-  patientIntro,
 } from "./fleet-voice.js";
 import { on } from "./panel/state.js";
-import { mountPatientDrill } from "./fleet-drill.js";
+import { mountMissionReview } from "./fleet-review.js";
+import { mountFleetCamera } from "./fleet-camera.js";
+import { mountMissionNotebook } from "./fleet-notebook.js";
 
 const $ = (id) => document.getElementById(id);
 const sites = new Map();
@@ -30,7 +32,6 @@ let recorder,
   player,
   soundUrl,
   finishPlayback,
-  encounterSpeechVersion,
   interpretation = 0,
   proposal;
 let draftId = null,
@@ -76,18 +77,21 @@ const post = (path, data, signal) =>
           body: JSON.stringify(data),
         }),
   });
-const drill = mountPatientDrill({ read, post, openAccess() {
-  selectTab("control");
-  (pending ? $("otp") : $("challenge")).focus();
-} });
-on("exercise-person", (personId) => {
-  if (!granted || !site?.map_control) return;
-  selectTab("encounter");
-  drill.selectPerson(personId);
+const camera = mountFleetCamera(() => notebook.selectionChanged());
+const notebook = mountMissionNotebook({
+  read, post, encode: (blob) => base64File(blob),
+  selectedImage() {
+    const still = camera.selectedFrame();
+    if (still) return still;
+    const upload = $("frame").files[0];
+    return upload && { blob: upload, source: "upload", label: "Uploaded scene photo" };
+  },
 });
-on("simulation-goal-rejected", ({robotId, reason}) => drill.rejected(robotId, reason));
+const venue = mountVenueLocation(loadVenue);
+const review = mountMissionReview({ read, post, notebook });
+
 function selectTab(id) {
-  drill.setVisible(id === "encounter");
+  review.setVisible(id === "events");
   for (const b of $("tabs").querySelectorAll("button")) {
     const selected = b.getAttribute("aria-controls") === id;
     b.setAttribute("aria-selected", String(selected));
@@ -97,8 +101,10 @@ function selectTab(id) {
   if (moving) halt();
   if (id !== "voice") clearProposal();
   if (id === "events" && site) void loadTrials();
-  if (id === "venue" && site) void loadVenue(false);
-  if (id === "brief" && site) void refresh();
+  if (id === "brief" && site) {
+    void refresh();
+    void notebook.refresh();
+  }
   if (id !== "voice" && (recorder || player || voiceBusy)) clearVoice(true);
 }
 for (const tab of $("tabs").querySelectorAll("button")) {
@@ -131,11 +137,14 @@ function paintAccess() {
   $("disconnect").hidden = !granted && !pending;
   $("disconnect").disabled = busy;
   $("granted").hidden = !granted;
-  $("console-link").hidden = Boolean(site?.simulated);
+  $("console-link").hidden = !site || site.simulated;
+  $("call-link").hidden = !(site?.robot_id === "cerber" && granted && !switching && !site.simulated);
   $("sim-connect").hidden = !site?.simulated || site?.map_control || socketReady;
   $("map-stop").hidden = !site?.map_control;
   $("scene").setWalking(granted && !switching && site?.map_control ? site.robot_id : null);
-  drill.setSite(granted && !switching && site?.map_control ? site.robot_id : null);
+  notebook.setSite(granted && !switching ? site?.robot_id : null, site?.robot_id === "cerber" && !site.simulated);
+  review.setSite(granted && !switching ? site?.robot_id : null);
+  camera.setSite(granted && !switching ? site : null);
   $("sim-connect").disabled = Boolean(socket) || busy;
   $("sim-panel").hidden = !(site?.simulated && socketReady && granted);
   $("voice-inputs").disabled = busy;
@@ -143,7 +152,7 @@ function paintAccess() {
   $("control-intro").textContent = granted
     ? site?.simulated
       ? "Click a reachable destination on the floor model to walk the simulated robot."
-      : "Open the native console for the physical robot’s camera and drive controls."
+      : "Open the station panel to hear the person and hold Talk to speak. Use the drive console for movement."
     : "Verify this robot to use its controls.";
   setBusyNav();
   updateVoice();
@@ -172,11 +181,35 @@ function renderSites() {
 function renderSources(data) {
   research = data || null;
   $("sources").replaceChildren();
+  const context = data?.location_context;
+  const scope = $("research-context");
+  scope.textContent = data ? context ? describeLocation(context) : "This saved lookup has no recorded coordinate source." : "No lookup saved for this mission yet.";
+  const match = describeMatch(context);
+  if (match) {
+    scope.append(element("span", " · " + match + " "));
+    if (context.source_url?.startsWith("https://")) {
+      const link = element("a", "Place reference");
+      Object.assign(link, {href:context.source_url,target:"_blank",rel:"noopener noreferrer"});
+      scope.append(link);
+    }
+  }
+  const summary = $("research-summary");
+  summary.replaceChildren();
+  if (data?.summary?.text) {
+    summary.append(element("p", data.summary.text));
+    const ids = new Set((data.sources || []).map(source => source.id));
+    for (const id of data.summary.source_ids || []) {
+      if (!ids.has(id)) continue;
+      const link = element("a", id);
+      link.href = "#venue-source-" + encodeURIComponent(id);
+      summary.append(link, " ");
+    }
+  }
   const retrieved = Date.parse(data?.retrieved_at);
   const details = [];
   if (data?.calendar_date) details.push("Berlin calendar date " + data.calendar_date);
   if (Number.isFinite(retrieved)) {
-    details.push("Retrieved " + new Date(retrieved).toLocaleString(undefined, {
+    details.push("Tavily retrieved sources at " + new Date(retrieved).toLocaleString(undefined, {
       timeZone: "Europe/Berlin", timeZoneName: "short",
     }));
   }
@@ -188,10 +221,14 @@ function renderSources(data) {
   const schedule = data?.schedule;
   section.hidden = !schedule;
   if (schedule) {
-    section.append(element("h3", "Organizer schedule for " + schedule.date));
+    const heading = element("h3", "Organizer schedule for " + schedule.date);
+    if (schedule.source_id) heading.id = "venue-source-" + encodeURIComponent(schedule.source_id);
+    section.append(heading);
     section.append(element("p", schedule.scope));
     if (schedule.status === "matched") {
       for (const excerpt of schedule.excerpts) section.append(element("p", excerpt));
+      if (schedule.verification_method === "publisher_direct_after_tavily")
+        section.append(element("small", "Tavily found venue sources. The date was verified directly on the organizer’s website."));
       section.append(element("small", "Scheduled by the organizer. On-site conditions need confirmation."));
     } else {
       section.append(element("p", schedule.status === "no_match"
@@ -218,6 +255,7 @@ function renderSources(data) {
     link.rel = "noopener noreferrer";
     link.target = "_blank";
     const li = element("li", "");
+    if (s.id) li.id = "venue-source-" + encodeURIComponent(s.id);
     li.append(
       link,
       element("small", [s.id, s.kind, url.hostname, s.published_at && "Page published " + s.published_at].filter(Boolean).join(" · ")),
@@ -384,11 +422,9 @@ function updateVoice() {
   $("capture").disabled = !enabled || (voiceBusy && !recorder);
   $("speak").disabled = !granted || !enabled || voiceBusy || !$("readback").value.trim();
   $("preview-intent").disabled = !enabled || voiceBusy || !$("readback").value.trim();
-  $("patient-prompt").disabled = !enabled || voiceBusy;
-  $("patient-prompt").hidden = $("role").value !== "Patient actor";
   $("role-help").textContent = roleHints[$("role").value];
   if (proposal)
-    $("apply-intent").disabled = voiceBusy || !confirmVoiceAction(proposal, drillContext());
+    $("apply-intent").disabled = voiceBusy || !confirmVoiceAction(proposal, voiceContext());
 }
 function revokeUI() {
   granted = pending = false;
@@ -424,7 +460,14 @@ async function selectSite(next, initialAuth) {
     $("planning-link").href = "/panel?site=" + encodeURIComponent(site.robot_id);
     $("site-title").textContent = site.location;
     $("mission-id").textContent = site.mission_id || "";
-    $("scene-type").textContent = site.city + " · Demo coordinates";
+    $("scene-type").textContent = [site.city, site.location_source || "Venue coordinates", site.public_address].filter(Boolean).join(" · ");
+    const visitor = $("venue-visitor");
+    visitor.hidden = !site.visitor_url?.startsWith("https://");
+    if (visitor.hidden) visitor.removeAttribute("href");
+    else {
+      visitor.href = site.visitor_url;
+      visitor.textContent = "Assigned venue visitor guide · " + site.location;
+    }
     $("sim-position").textContent = "";
     $("robot-name").textContent = site.name;
     $("robot-kind").textContent = site.simulated ? "Simulation" : "Physical robot";
@@ -447,7 +490,7 @@ async function selectSite(next, initialAuth) {
     $("brief-result").replaceChildren();
     $("event-list").replaceChildren();
     $("build-brief").disabled = false;
-    $("lookup").disabled = false;
+    venue.setSite(site);
     renderSources(null);
     notice("research-status");
     notice("brief-status");
@@ -493,10 +536,11 @@ async function refresh() {
     showStation(site.simulated ? null : data.station_pose);
     showTracking(site.simulated ? null : data.native_tracking);
     $("mission-id").textContent = data.mission_id || site.mission_id || "";
+    venue.setContext(data.location_context);
     if (
       data.research &&
       research?.retrieved_at !== data.research.retrieved_at &&
-      !$("lookup").disabled
+      !venue.busy
     )
       renderSources(data.research);
     if (approvalAtRequest === approvalVersion && !approvalBusy)
@@ -685,39 +729,21 @@ document.addEventListener("visibilitychange", () => {
     clearVoice();
   }
 });
-const freshVenue = (data) => {
-  const age = Date.now() - Date.parse(data?.retrieved_at);
-  return age >= 0 && age < 15 * 60 * 1000;
-};
-async function loadVenue(force) {
-  if (!site || switching || $("lookup").disabled || (!force && freshVenue(research))) return;
+async function loadVenue(coordinates) {
+  if (!site || switching) return;
   const token = epoch;
-  $("lookup").disabled = true;
-  notice("research-status", "Checking official maps, organizer calendars and recent notices…");
+  notice("research-status", "Looking up the selected public location and its published references…");
   try {
-    // Another tab may have completed a lookup while this page was closed.
-    if (!force && !research) {
-      const overview = await read(endpoint(site.robot_id, "overview"), {signal:controller.signal});
-      if (!valid(token)) return;
-      if (freshVenue(overview.research)) {
-        renderSources(overview.research);
-        notice("research-status");
-        return;
-      }
-    }
-    const result = await post(endpoint(site.robot_id, "research"), undefined, controller.signal);
+    const result = await post(endpoint(site.robot_id, "research"), coordinates, controller.signal);
     if (!valid(token)) return;
     renderSources(result);
-    notice("research-status", result.sources.length
-      ? result.sources.length + " public references returned."
-      : "No matching public references were found.");
-  } catch (e) {
-    if (valid(token)) notice("research-status", e.message, true);
-  } finally {
-    if (valid(token)) $("lookup").disabled = false;
+    const count = result.sources?.length || 0;
+    notice("research-status", count
+      ? count + " public references saved for this mission." : "Lookup saved. No matching public references were found.");
+  } catch (error) {
+    if (valid(token)) notice("research-status", error.message, true);
   }
 }
-$("lookup").onclick = () => void loadVenue(true);
 const base64File = (file) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -793,13 +819,14 @@ $("brief-form").onsubmit = async (e) => {
   $("brief-result").replaceChildren();
   notice("brief-status", "Preparing a logistics handoff…");
   try {
-    const file = $("frame").files[0];
+    const selected = camera.selectedFrame();
+    const file = selected?.blob || $("frame").files[0];
     if (file && (file.type !== "image/jpeg" || file.size > 1000000))
       throw new Error("Choose a JPEG up to 1 MB.");
     const data = { drill_consent: true };
     if ($("observation").value.trim()) data.observation = $("observation").value.trim();
     if (file) data.image_base64 = await base64File(file);
-    if (!valid(token)) return;
+    if (!valid(token) || !$("brief-consent").checked || (selected && selected !== camera.selectedFrame())) return;
     const result = await post(endpoint(id, "brief"), data, controller.signal);
     if (!valid(token)) return;
     $("brief-result").append(element("h3", "Draft handoff"));
@@ -855,15 +882,11 @@ $("approve-brief").onclick = async () => {
   }
 };
 const roleHints = {
-  Volunteer:
-    "Try “move the robot to the right”, “approach the nearest person” or “ask if they need help”. Verify a simulated robot first.",
-  "Patient actor": "Listen to the exercise audio prompt, then reply “yes” or “repeat”.",
-  Medic:
-    "Try “show me mission activity”, “switch to Cerber two” or “how are you feeling?”. Verify a simulated robot for movement and patient questions.",
+  Volunteer: "Verify a simulated robot, then try “move the robot to the right”.",
+  Medic: "Try “show mission activity”, “switch to Cerber two” or “open the handoff brief”.",
 };
 const voiceExamples = {
   Volunteer: "Move the robot to the right",
-  "Patient actor": "I can hear you.",
   Medic: "Open the handoff brief",
 };
 function clearProposal() {
@@ -871,7 +894,7 @@ function clearProposal() {
   proposal = null;
   $("candidate").hidden = true;
 }
-function drillContext() {
+function voiceContext() {
   const connection = site?.map_control
     ? $("scene").walk?.connection
     : socketReady && socket?.readyState === WebSocket.OPEN && socket;
@@ -891,11 +914,11 @@ function drillContext() {
 }
 async function previewIntent(navigate = false) {
   clearProposal();
-  const context = drillContext();
+  const context = voiceContext();
   if (!site || !context.consented || switching || !context.words.trim()) return;
   const version = interpretation;
   let proposed = proposeVoiceAction(context);
-  if (!proposed && context.role !== "Patient actor" && !ambiguousCommand(context.words)) {
+  if (!proposed && !ambiguousCommand(context.words)) {
     notice("voice-status", "Gemini is interpreting your request…");
     try {
       const answer = await post(
@@ -916,7 +939,7 @@ async function previewIntent(navigate = false) {
     }
   }
   if (version !== interpretation || !valid(context.epoch)) return;
-  if (!proposed || !confirmVoiceAction(proposed, drillContext())) {
+  if (!proposed || !confirmVoiceAction(proposed, voiceContext())) {
     notice("voice-status", "Please give one available request. " + roleHints[context.role]);
     return;
   }
@@ -930,11 +953,11 @@ async function previewIntent(navigate = false) {
 $("preview-intent").onclick = () => void previewIntent();
 on("online", updateVoice);
 async function applyIntent() {
-  const item = confirmVoiceAction(proposal, drillContext());
+  const item = confirmVoiceAction(proposal, voiceContext());
   clearProposal();
   if (!item) return;
   if (item.type === "tab" || item.type === "review") {
-    const tab = item.tab || "encounter";
+    const tab = item.tab || "events";
     selectTab(tab);
     $("tab-" + tab).focus();
     if (item.type === "review") $("after-action")?.scrollIntoView({ block: "center" });
@@ -950,74 +973,10 @@ async function applyIntent() {
   }
   if (item.type === "search") {
     selectTab("venue");
-    $("lookup").click();
-    return;
-  }
-  if (item.type === "reply") {
-    void playSpeech(item.reply);
-    return;
-  }
-  if (["question", "approach", "interview"].includes(item.type)) {
-    const fresh = () =>
-      valid(item.epoch) &&
-      granted &&
-      site?.simulated &&
-      $("voice-consent").checked &&
-      (!item.connection || $("scene").walk?.connection === item.connection);
-    try {
-      const roster = await read(endpoint(item.id, "encounters"), { signal: controller.signal });
-      if (!fresh()) return;
-      const people = (roster.people || [])
-        .filter((p) => Number.isFinite(p.distance_m))
-        .sort((a, b) => a.distance_m - b.distance_m);
-      const selected = $("drill-person")?.value;
-      const person =
-        item.type === "question"
-          ? people.find((p) => p.nearby && p.id === selected) || people.find((p) => p.nearby)
-          : people[0];
-      if (!person) {
-        notice("voice-status", "No staged person is within reach for this request.", true);
-        return;
-      }
-      if (item.type === "approach") {
-        const sent = $("scene").walk?.goto(person.approach.x, person.approach.y);
-        notice(
-          "voice-status",
-          sent
-            ? "Walking to " + person.name + " in the simulation."
-            : "Map simulation disconnected.",
-          !sent,
-        );
-        return;
-      }
-      if (item.type === "interview") {
-        selectTab("encounter");
-        drill.selectPerson(person.id);
-        if ($("drill-person").value === person.id && !$("drill-start").disabled) {
-          $("drill-start").click();
-        }
-        return;
-      }
-      const { turn, person: updated } = await post(
-        endpoint(item.id, "encounters/" + encodeURIComponent(person.id) + "/ask"),
-        { topic: item.topic },
-        controller.signal,
-      );
-      if (!fresh()) return;
-      selectTab("encounter");
-      document.dispatchEvent(
-        new CustomEvent("medbot:encounter-turn", {
-          detail: { robotId: item.id, person: updated, turn },
-        }),
-      );
-      document.dispatchEvent(
-        new CustomEvent("medbot:speak-encounter", {
-          detail: { robotId: item.id, turn, consented: true },
-        }),
-      );
-    } catch (error) {
-      if (valid(item.epoch)) notice("voice-status", error.message, true);
-    }
+    if ($("lookup").disabled) {
+      $("venue-consent").focus();
+      notice("research-status", "Review the coordinates and allow the public lookup before searching.");
+    } else $("lookup").click();
     return;
   }
   const [vx, vy] = item.vector;
@@ -1041,9 +1000,6 @@ async function applyIntent() {
 }
 $("apply-intent").onclick = () => {
   if (!voiceBusy) void applyIntent();
-};
-$("patient-prompt").onclick = () => {
-  if ($("role").value === "Patient actor") void playSpeech(patientIntro);
 };
 $("role").onchange = () => {
   clearVoice();
@@ -1086,12 +1042,12 @@ $("capture").onclick = async () => {
     recorder = take;
     updateVoice();
     $("capture").textContent = "Stop and transcribe";
-    notice("voice-status", "Recording this exercise turn. Stops after 12 seconds.");
+    notice("voice-status", "Recording your command. Stops after 12 seconds.");
     const pcm = await take.finished;
     if (!voiceValid(v, t)) return;
     recorder = null;
     updateVoice();
-    notice("voice-status", "Transcribing your exercise turn…");
+    notice("voice-status", "Transcribing your command…");
     const transcribe =
       $("role").value === "Medic" ? "voice/workspace-transcribe" : "voice/transcribe";
     const result = await read(endpoint(id, transcribe) + "?drill_consent=true", {
@@ -1146,7 +1102,7 @@ async function playLine(robotId, text, current) {
   try {
     await line.play();
     await finished;
-    if (failed) throw new Error("The browser could not play the exercise audio.");
+    if (failed) throw new Error("The browser could not play the read-back.");
     return current();
   } finally {
     if (player === line) stopPlayback();
@@ -1160,7 +1116,7 @@ async function playSpeech(text) {
   stopPlayback();
   voiceBusy = true;
   updateVoice();
-  notice("voice-status", "Generating the exercise read-back…");
+  notice("voice-status", "Generating the command read-back…");
   try {
     if (await playLine(site.robot_id, text, () => granted && voiceValid(v, t)))
       notice("voice-status", "Read-back complete.");
@@ -1175,69 +1131,13 @@ async function playSpeech(text) {
 }
 $("speak").onclick = () => void playSpeech($("readback").value.trim());
 
-document.addEventListener("medbot:cancel-encounter-speech", () => {
-  if (encounterSpeechVersion !== voiceVersion) return;
-  voiceVersion++;
-  stopPlayback();
-  voiceBusy = false;
-  updateVoice();
-});
-
-document.addEventListener("medbot:speak-encounter", async ({ detail }) => {
-  const { robotId, turn, consented, done } = detail || {};
-  if (
-    !consented ||
-    !turn ||
-    site?.robot_id !== robotId ||
-    !site.simulated ||
-    !granted ||
-    switching
-  ) {
-    done?.(false);
-    return;
-  }
-  if (recorder) {
-    done?.(false);
-    return;
-  }
-  const t = epoch,
-    v = ++voiceVersion;
-  encounterSpeechVersion = v;
-  const current = () => valid(t) && granted && v === voiceVersion && site?.robot_id === robotId;
-  stopPlayback();
-  voiceBusy = true;
-  updateVoice();
-  let complete = false;
-  try {
-    for (const line of [turn.question, turn.answer]) {
-      if (!line || !current() || !(await playLine(robotId, line, current))) return;
-    }
-    complete = true;
-  } catch (error) {
-    if (current())
-      notice(
-        "global-status",
-        "Gradium audio unavailable. The exercise dialogue is visible in Patient drill. " +
-          error.message,
-        true,
-      );
-  } finally {
-    if (v === voiceVersion) {
-      encounterSpeechVersion = null;
-      voiceBusy = false;
-      updateVoice();
-    }
-    done?.(complete);
-  }
-});
-
 const quickVoice = $("quick-voice");
 function openMicrophone() {
   if (!site || switching || authBusy) return;
   selectTab("voice");
   if (!$("voice-consent").checked) {
     $("voice-consent").focus();
-    notice("voice-status", "Confirm sharing exercise audio to start recording.");
+    notice("voice-status", "Confirm sharing command audio to start recording.");
   } else if (!$("capture").disabled) {
     $("capture").click();
   } else {

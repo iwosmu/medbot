@@ -49,7 +49,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-from PIL import Image, ImageDraw
 
 from .files import MB, checked
 from .mapfile import load_map
@@ -238,6 +237,8 @@ def find_space(map_file: str | Path) -> Space | None:
 
 
 def _read_mask(path: Path, shape: tuple[int, int]) -> np.ndarray:
+    from PIL import Image
+
     with Image.open(path) as im:
         mask = np.asarray(im.convert("L")) > 127
     if mask.shape != shape:
@@ -247,6 +248,8 @@ def _read_mask(path: Path, shape: tuple[int, int]) -> np.ndarray:
 
 def _png(grey: np.ndarray) -> bytes:
     out = io.BytesIO()
+    from PIL import Image
+
     Image.fromarray(grey.astype(np.uint8), "L").save(out, "PNG", optimize=True)
     return out.getvalue()
 
@@ -259,6 +262,8 @@ def _inside_model(model_file: Path, shape: tuple[int, int], resolution: float, o
         return ((p[0] - origin[0]) / resolution, h - (p[1] - origin[1]) / resolution)
 
     model = json.loads(model_file.read_text(encoding="utf-8"))
+    from PIL import Image, ImageDraw
+
     floor, walls = Image.new("1", (w, h), 0), Image.new("1", (w, h), 0)
     df, dw = ImageDraw.Draw(floor), ImageDraw.Draw(walls)
     for shape_ in model.get("floor", []):

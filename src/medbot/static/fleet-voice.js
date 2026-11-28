@@ -1,4 +1,4 @@
-// Capture one short exercise turn. Only the application server contacts Gradium.
+// Capture one short operator command. Only the application server contacts Gradium.
 const rate = 24000;
 const maxSeconds = 12;
 
@@ -92,14 +92,8 @@ const tabNames = {
   control: "Robot control",
   venue: "Venue research",
   brief: "Handoff brief",
-  voice: "Voice drill",
+  voice: "Voice commands",
   events: "Activity",
-  encounter: "Patient drill",
-};
-const questionNames = {
-  check_in: "How are you feeling right now?",
-  help: "Would you like me to ask the medic to send someone over?",
-  message: "What would you like me to tell the medic?",
 };
 const wordsOf = (value) =>
   value
@@ -109,9 +103,6 @@ const wordsOf = (value) =>
     .replace(/[.,!?;:]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-
-export const patientIntro =
-  "Hello, this is a training audio check. Can you hear me? Say yes or repeat.";
 
 // One turn proposes one action. Compound and explicitly negated requests need clarification.
 export function ambiguousCommand(text) {
@@ -129,7 +120,6 @@ function simpleIntent(context) {
     .replace(/^hey (?:cerber|medbot) /, "")
     .replace(/^(?:(?:please|can you|could you|would you) )+/, "")
     .replace(/ please$/, "");
-  if (context.role === "Patient actor") return "audio-check";
   if (ambiguousCommand(words)) return null;
   const motion =
     /^(?:(?:move|go|drive|step|walk|head|take) (?:the |this |my )?(?:robot |cerber |simulator )?)?(?:(?:a (?:little |small )?step|a little|slightly|one step) )?(?:(?:to |towards? )?(?:the |your )?)?(right|left|forward|forwards|straight ahead|ahead|back|backward|backwards|stop)$/.exec(
@@ -148,34 +138,6 @@ function simpleIntent(context) {
   }
   if (/^(?:stop|halt|pause)(?: (?:the |this )?(?:robot|cerber|walk|simulator))?$/.test(words))
     return "motion:stop";
-  if (
-    /^(?:(?:go )?(?:talk|speak) to (?:the |a )?(?:nearest |closest )?(?:patient|person|actor)|start (?:a |an |the )?(?:patient )?(?:interview|conversation))$/.test(words)
-  )
-    return "interview";
-  if (
-    /^(?:go|move|walk|drive|approach)(?: (?:over )?to)? (?:the |a )?(?:nearest |closest |next )?(?:patient|person|actor)$/.test(
-      words,
-    )
-  )
-    return "approach";
-  if (
-    /^(?:how (?:are you|do you|are they|do they) feel(?:ing)?|are you (?:okay|ok)|ask .*(?:feel(?:ing)?|are okay|is okay|are ok)|check (?:in|on the patient))(?: (?:today|right now))?$/.test(
-      words,
-    )
-  )
-    return "question:check_in";
-  if (
-    /^(?:do you (?:want|need) (?:help|someone)|would you like (?:some )?help|ask .* (?:need|needs|want|wants|would like) (?:help|someone)(?: to come)?)$/.test(
-      words,
-    )
-  )
-    return "question:help";
-  if (
-    /^(?:what (?:should i|would you like me to) tell the medic|ask .* (?:what|if) .* (?:tell|message for) .*medic)$/.test(
-      words,
-    )
-  )
-    return "question:message";
   if (context.role !== "Medic") return null;
   if (
     /^(?:search|research|look up|find) (?:this |the |current )?(?:venue|event|public notices|entrances|maps?)$/.test(
@@ -206,10 +168,7 @@ function simpleIntent(context) {
     "handoff brief": "brief",
     "medic handoff": "brief",
     "handoff report": "brief",
-    "patient drill": "encounter",
-    encounters: "encounter",
-    patients: "encounter",
-    "voice drill": "voice",
+    "voice commands": "voice",
     voice: "voice",
   };
   if (Object.hasOwn(tabs, words)) return "tab:" + tabs[words];
@@ -234,15 +193,7 @@ function buildProposal(context, intent) {
   if (!consented || !id || !context.words.trim() || !intent) return null;
   let action;
   const [family, value] = intent.split(":");
-  if (role === "Patient actor" && granted && intent === "audio-check") {
-    const words = wordsOf(context.words);
-    const reply = /^(?:yes(?: i can(?: hear you)?)?|i can hear you)$/.test(words)
-      ? "Thank you. Your training audio check is complete."
-      : /^(?:please )?repeat(?: that)?$/.test(words)
-        ? patientIntro
-        : "For this training audio check, say yes if you hear me. Say repeat to hear the prompt again.";
-    action = { type: "reply", reply, label: "Read back “" + reply + "”" };
-  } else if (role === "Medic" && family === "tab" && Object.hasOwn(tabNames, value)) {
+  if (role === "Medic" && family === "tab" && Object.hasOwn(tabNames, value)) {
     action = { type: "tab", tab: value, label: "Open " + tabNames[value] + "." };
   } else if (role === "Medic" && family === "site") {
     const target = context.sites?.find((s) => s.robot_id === value);
@@ -261,41 +212,28 @@ function buildProposal(context, intent) {
         review: "Open the after-action review.",
       }[intent],
     };
-  } else if (granted && simulated && ["Volunteer", "Medic"].includes(role)) {
-    if (family === "motion" && directions.has(value) && driveReady) {
-      action = {
-        type: "motion",
-        vector: directions.get(value),
-        connection: context.connection,
-        mapControl: !!context.mapControl,
-        label:
-          value === "stop"
-            ? "Stop this simulator."
-            : context.mapControl
-              ? "Request a 25 cm step " + value + " on this simulator’s map."
-              : "Move this simulator " + value + " for 200 milliseconds at quarter speed.",
-      };
-    } else if (["approach", "interview"].includes(intent) && context.mapControl && driveReady) {
-      action = {
-        type: intent,
-        connection: context.connection,
-        mapControl: true,
-        label: intent === "approach" ? "Walk to the nearest staged person's approach point."
-          : "Approach the nearest staged person and start their practice interview.",
-      };
-    } else if (family === "question" && Object.hasOwn(questionNames, value) && context.mapControl) {
-      action = {
-        type: "question",
-        topic: value,
-        label: "Ask the nearest person “" + questionNames[value] + "”",
-      };
-    }
+  } else if (
+    granted && simulated && ["Volunteer", "Medic"].includes(role) &&
+    family === "motion" && directions.has(value) && driveReady
+  ) {
+    action = {
+      type: "motion",
+      vector: directions.get(value),
+      connection: context.connection,
+      mapControl: !!context.mapControl,
+      label:
+        value === "stop"
+          ? "Stop this simulator."
+          : context.mapControl
+            ? "Request a 25 cm step " + value + " on this simulator’s map."
+            : "Move this simulator " + value + " for 200 milliseconds at quarter speed.",
+    };
   }
   return action ? { ...action, id, role, epoch, words: context.words, intent } : null;
 }
 
 export function proposeVoiceAction(context, interpreted) {
-  if (context.role !== "Patient actor" && ambiguousCommand(context.words)) return null;
+  if (ambiguousCommand(context.words)) return null;
   return buildProposal(context, interpreted || simpleIntent(context));
 }
 
@@ -303,7 +241,7 @@ export function confirmVoiceAction(proposal, current) {
   if (!proposal || ["id", "role", "epoch", "words"].some((key) => proposal[key] !== current[key]))
     return null;
   if (
-    ["motion", "approach", "interview"].includes(proposal.type) &&
+    proposal.type === "motion" &&
     (proposal.connection !== current.connection || proposal.mapControl !== !!current.mapControl)
   )
     return null;

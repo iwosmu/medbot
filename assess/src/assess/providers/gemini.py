@@ -33,6 +33,7 @@ from collections.abc import Mapping
 from .base import LabelledImage, ProviderError
 
 DEFAULT_MODEL = "gemini-4-neon"
+FALLBACK_MODEL = "gemini-4-hydrogen"
 DEFAULT_TIMEOUT_S = 60.0
 # The model thinks before it answers and those tokens count too, so the limit is generous.
 MAX_OUTPUT_TOKENS = 16384
@@ -168,15 +169,16 @@ class GeminiProvider:
     provider = "gemini"
     licence = None  # a hosted service, not a licensed model
 
-    def __init__(self, model: str = DEFAULT_MODEL, *, timeout_s: float = DEFAULT_TIMEOUT_S, max_tokens: int = MAX_OUTPUT_TOKENS):
-        self.model = model
+    def __init__(self, model: str | None = None, *, timeout_s: float = DEFAULT_TIMEOUT_S, max_tokens: int = MAX_OUTPUT_TOKENS):
+        self.model = model if model is not None else DEFAULT_MODEL
+        self._allow_fallback = model is None
         self.timeout_s = timeout_s
         self.max_tokens = max_tokens
         self.last_stats: dict = {}
         self._client, self._vertex, self._key = _client(timeout_s)
 
     def answer(self, *, system: str, prompt: str, images: list[LabelledImage], schema: dict) -> str:
-        from google.genai import types
+        from google.genai import errors, types
 
         # Each picture comes right after its label, so the model can tell which id it is looking at.
         parts = []
@@ -186,20 +188,31 @@ class GeminiProvider:
         parts.append(types.Part.from_text(text=prompt))
         self.last_stats = {}
         started = time.perf_counter()
+        model = self.model
         try:
-            response = self._client.models.generate_content(
-                model=self.model,
-                contents=parts,
-                # No temperature: Gemini 3.6+ and 4 ignore it, and Google says a later release will refuse it.
-                config=types.GenerateContentConfig(
-                    system_instruction=system,
-                    response_mime_type="application/json",
-                    response_json_schema=schema,
-                    max_output_tokens=self.max_tokens,
-                ),
+            # Gemini 4 ignores temperature. Keep the same schema and labelled images across attempts.
+            config = types.GenerateContentConfig(
+                system_instruction=system,
+                response_mime_type="application/json",
+                response_json_schema=schema,
+                max_output_tokens=self.max_tokens,
             )
+            try:
+                response = self._client.models.generate_content(model=model, contents=parts, config=config)
+            except errors.APIError as error:
+                remaining_ms = int((self.timeout_s - (time.perf_counter() - started)) * 1000)
+                unavailable = (error.code, error.status) in {
+                    (404, "NOT_FOUND"), (404, None), (503, "UNAVAILABLE"), (503, None),
+                }
+                if not (self._allow_fallback and model == DEFAULT_MODEL and unavailable and remaining_ms > 0):
+                    raise
+                model = FALLBACK_MODEL
+                config = config.model_copy(update={"http_options": types.HttpOptions(
+                    timeout=remaining_ms, retry_options=types.HttpRetryOptions(attempts=1),
+                )})
+                response = self._client.models.generate_content(model=model, contents=parts, config=config)
         except Exception as e:  # the API, the network, the credentials, or an argument this SDK version does not take
-            why = _explain(e, model=self.model, timeout_s=self.timeout_s, vertex=self._vertex)
+            why = _explain(e, model=model, timeout_s=self.timeout_s, vertex=self._vertex)
             # `from None`: the SDK's own error can carry request details, and nothing of that should be printed later.
             raise ProviderError(_scrub(f"{why} (after {time.perf_counter() - started:.1f} s)", self._key)) from None
         request_s = round(time.perf_counter() - started, 2)
@@ -211,7 +224,10 @@ class GeminiProvider:
             "thought_tokens": getattr(usage, "thoughts_token_count", None),
             "model_version": getattr(response, "model_version", None),
         }
-        return self._text(response)
+        answer = self._text(response)
+        # assess() reads provider.model after answer() when it writes the report.
+        self.model = model
+        return answer
 
     def _text(self, response) -> str:
         """The answer's text, or a ProviderError that says why there is none. No answer is never turned into findings."""

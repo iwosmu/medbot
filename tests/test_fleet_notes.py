@@ -1,0 +1,266 @@
+"""Mission note recording, provider failures, retries and finished mission boundaries."""
+
+import asyncio
+import base64
+import io
+import json
+import sqlite3
+from threading import Event, Thread
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from test_fleet_integration import BASE, TestLink
+from test_fleet_twins import gateway
+
+from medbot import fleet_notes as notes
+from medbot import fleet_partners as partners
+
+PATH = "/api/fleet/cerber/notes"
+SECOND = "/api/fleet/cerber-02/notes"
+CONSENT = {"consent": True}
+
+
+def authorize(client, robot="cerber"):
+    account = client.app.state.test_medic
+    account.login(client)
+    account.connect(client, robot)
+
+
+def report(observations, sources=(), image=None):
+    ids = [f"O{i}" for i in range(1, len(observations) + 1)] + [
+        source["id"] for source in sources
+    ]
+    if image:
+        ids.append("F1")
+    return {
+        "model": "test-model",
+        "summary": f"Operational draft [{ids[0]}].",
+        "unknowns": ["On-site confirmation pending."],
+        "source_ids": ids,
+    }
+
+
+def test_notes_need_robot_consent_and_strict_source(tmp_path, monkeypatch):
+    async def forbidden(*args, **kwargs):
+        pytest.fail("a rejected request must not reach Gemini")
+
+    monkeypatch.setattr(partners, "logistics_brief", forbidden)
+    with TestClient(gateway(tmp_path, TestLink()), base_url=BASE) as c:
+        assert c.get(PATH).status_code == 401
+        authorize(c, "cerber-02")
+        assert c.get(PATH).status_code == 403
+        assert c.post(PATH, json=CONSENT).status_code == 403
+        assert c.get(SECOND).json()["notes"] == []
+        for data in [
+            {"consent": False},
+            {"consent": "true"},
+            {**CONSENT, "transcript": "untested"},
+            {**CONSENT, "source": "upload"},
+            {**CONSENT, "image_base64": "***", "source": "upload"},
+            {**CONSENT, "objective": " "},
+            {
+                **CONSENT,
+                "image_base64": base64.b64encode(
+                    b"\xff\xd8\xffinvalid\xff\xd9"
+                ).decode(),
+                "source": "upload",
+            },
+        ]:
+            assert c.post(SECOND, json=data).status_code in (400, 422)
+        assert not c.get(SECOND).json()["notes"]
+
+
+def test_note_uses_saved_research_place_when_it_differs_from_assignment(
+    tmp_path, monkeypatch
+):
+    async def brief(venue, observations, sources, *, image_jpeg):
+        assert venue == "Futurium"
+        return report(observations, sources, image_jpeg)
+
+    monkeypatch.setattr(partners, "logistics_brief", brief)
+    app = gateway(tmp_path, TestLink())
+    with TestClient(app, base_url=BASE) as client:
+        authorize(client)
+        fleet = app.state.fleet
+        with sqlite3.connect(fleet.recorder.db) as db:
+            db.execute(
+                "INSERT INTO mission_venue_research VALUES(?,?,?)",
+                (
+                    fleet.missions["cerber"],
+                    "cerber",
+                    json.dumps({"R0": {"venue": "Futurium"}}),
+                ),
+            )
+        result = client.post(
+            PATH, json={**CONSENT, "objective": "Confirm the public meeting point"}
+        )
+        assert result.json()["status"] == "saved"
+
+
+def test_operator_and_periodic_notes_scope_deduplicate_and_freeze(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    async def brief(venue, obs, sources, *, image_jpeg):
+        calls.append(obs)
+        return report(obs, sources, image_jpeg)
+
+    async def review(evidence):
+        return {
+            "model": "test-model",
+            "observations": ["[N1] operator note"],
+            "source_ids": ["N1"],
+        }
+
+    monkeypatch.setattr(partners, "logistics_brief", brief)
+    monkeypatch.setattr(partners, "mission_review", review)
+    app = gateway(tmp_path, TestLink())
+    with TestClient(app, base_url=BASE) as c:
+        authorize(c)
+        body = {
+            **CONSENT,
+            "objective": "Check the public meeting point",
+            "conversation_outcome": "Visitor asked for a call back",
+        }
+        r = c.post(PATH, json=body).json()
+        assert r["status"] == "saved" and r["note"]["status"] == "ready"
+        assert "Visitor asked" in " ".join(r["note"]["evidence"].values())
+        assert c.post(PATH, json=body).json()["note"]["id"] == r["note"]["id"]
+        assert len(calls) == 1
+        assert (
+            c.post(PATH, json={**CONSENT, "periodic": True}).json()["status"] == "saved"
+        )
+        assert (
+            c.post(PATH, json={**CONSENT, "periodic": True}).json()["reason"]
+            == "Periodic cooldown"
+        )
+        monkeypatch.setattr(notes, "PERIOD_SECONDS", 0)
+        assert (
+            c.post(PATH, json={**CONSENT, "periodic": True}).json()["reason"]
+            == "Unchanged evidence"
+        )
+        assert len(calls) == 2
+        app.state.test_medic.connect(c, "cerber-02")
+        assert c.get(SECOND).json()["total"] == 0
+        assert (
+            c.post(
+                SECOND, json={**CONSENT, "retry_note_id": r["note"]["id"]}
+            ).status_code
+            == 404
+        )
+        completed = c.post(
+            "/api/fleet/cerber/drill/finish", json={"drill_consent": True}
+        ).json()
+        frozen = completed["evidence"]
+        assert (
+            frozen["N0"]["total"] == 2
+            and frozen["N0"]["objective"] == body["objective"]
+        )
+        assert (
+            frozen["N1"]["operator_reported_conversation_outcome"]
+            == body["conversation_outcome"]
+        )
+        assert c.post(PATH, json=body).status_code == 409
+        assert c.get(PATH).json()["finished"] is True
+        assert (
+            c.post(
+                "/api/fleet/cerber/drill/finish", json={"drill_consent": True}
+            ).json()["evidence"]
+            == frozen
+        )
+        with sqlite3.connect(app.state.fleet.recorder.db) as db:
+            events = [
+                row[0]
+                for row in db.execute(
+                    "SELECT body FROM events WHERE json_extract(body,'$.kind')='mission_note_saved'"
+                )
+            ]
+            assert len(events) == 2
+            assert all(
+                body["conversation_outcome"] not in e and body["objective"] not in e
+                for e in events
+            )
+
+
+def test_provider_outage_saves_text_and_only_frame_reference_then_retries(
+    tmp_path, monkeypatch
+):
+    buf = io.BytesIO()
+    image = Image.new("RGB", (8, 8), "green")
+    exif = Image.Exif()
+    exif[270] = "metadata to discard"
+    image.save(buf, format="JPEG", exif=exif)
+    encoded = base64.b64encode(buf.getvalue()).decode()
+
+    async def down(*a, image_jpeg):
+        assert b"metadata to discard" not in image_jpeg
+        raise partners.PartnerError(502, "provider unreachable")
+
+    monkeypatch.setattr(partners, "logistics_brief", down)
+    app = gateway(tmp_path, TestLink())
+    with TestClient(app, base_url=BASE) as c:
+        authorize(c)
+        r = c.post(
+            PATH,
+            json={
+                **CONSENT,
+                "conversation_outcome": "Operator requested a follow-up call",
+                "source": "local_recording",
+                "image_base64": encoded,
+            },
+        ).json()
+        assert r["status"] == "pending" and r["note"]["summary"] is None
+        assert r["note"]["frame_source"] == "local_recording"
+        retry = {**CONSENT, "retry_note_id": r["note"]["id"]}
+        assert c.post(PATH, json=retry).status_code == 409
+        with sqlite3.connect(app.state.fleet.recorder.db) as db:
+            stored = db.execute("SELECT inputs FROM mission_notes").fetchone()[0]
+            assert encoded not in stored and "metadata to discard" not in stored
+            assert json.loads(stored)["frame_hash"]
+
+        async def up(_, observations, sources, *, image_jpeg):
+            return report(observations, sources, image_jpeg)
+
+        monkeypatch.setattr(partners, "logistics_brief", up)
+        r = c.post(
+            PATH, json={**retry, "source": "local_recording", "image_base64": encoded}
+        ).json()
+        assert r["status"] == "saved" and "F1" in r["note"]["source_ids"]
+        assert c.post(PATH, json=retry).json()["note"]["id"] == r["note"]["id"]
+        assert c.get(PATH).json()["total"] == 1
+
+
+def test_revocation_during_provider_request_leaves_only_local_input(
+    tmp_path, monkeypatch
+):
+    entered = Event()
+    resume = Event()
+
+    async def revoked(_, observations, sources, *, image_jpeg):
+        entered.set()
+        assert await asyncio.to_thread(resume.wait, 5)
+        return report(observations)
+
+    monkeypatch.setattr(partners, "logistics_brief", revoked)
+    app = gateway(tmp_path, TestLink())
+    with TestClient(app, base_url=BASE) as c:
+        authorize(c)
+        responses = []
+        worker = Thread(
+            target=lambda: responses.append(
+                c.post(PATH, json={**CONSENT, "objective": "Test revocation"})
+            )
+        )
+        worker.start()
+        try:
+            assert entered.wait(5)
+            assert c.post("/api/auth/robots/cerber/disconnect").is_success
+        finally:
+            resume.set()
+            worker.join(5)
+        assert responses[0].status_code == 403
+        app.state.test_medic.connect(c, "cerber")
+        item = c.get(PATH).json()["notes"][0]
+        assert item["status"] == "pending" and item["summary"] is None
