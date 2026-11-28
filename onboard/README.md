@@ -35,17 +35,48 @@ above is all it does.
   place, and someone may have moved the robot with the vendor's pad meanwhile.
 - The link is lost while walking: the stop, as above. Then 2 s more of
   silence (`--pause-ms`). If medbot comes back in that time, driving goes on.
-- Still silent: it walks back the way the robot came, the record backwards
-  with every sign flipped. It stops **as soon as the link is back**: medbot
-  heard 3 times within 1 s. If the link never returns, it stops when the
-  record is used up. So 10 s of record is the most it ever walks back.
-- It walks by itself (back, or looking for connection) at 0.3 m/s at most,
-  whatever medbot asks: medbot's own cap for a look. A part driven faster is
-  walked back slower and for longer, over the same distance: at the 0.6 m/s
-  limit, 10 s of record takes 20 s. The 0.6 m/s limit stays for medbot's own
+- Still silent: it walks back the way the robot came, along the record's
+  path, newest part first. **Slowly**: at most 0.15 m/s of ground
+  (`--back-mps`) and 0.5 rad/s of turn (`--back-yaw`). It keeps the path's
+  shape, not its speeds, so the walk back takes longer than the walk out.
+- **In legs, with a listen**: it walks about 1 m (`--leg-m`), stands 5 s
+  (`--listen-s`) and listens for the link, then walks the next leg, until the
+  record is used up. Then it waits, as below.
+- It stops **as soon as the link is back**, in a leg or in a listen: medbot
+  heard 3 times within 1 s (the datagrams count across a leg and its listen).
+  Then it waits for the person's answer. 10 s of record is the most it ever
+  walks back.
+- **Never farther than the robot came.** On Cerber (2026-11-28, a staged cut
+  over Tailscale) the old walk back went 3.34 m after 2.47 m forward. Two
+  causes, two fixes:
+  - Backwards the robot covers more ground than forwards for the same
+    command: 1.14 times as much in that walk back, 1.20 in teleop, both at
+    0.3 m/s. The watchdog divides every backward command by `--back-gain`
+    1.25, above both, so it errs short. One dog, one floor, one day, one
+    speed: the gain at 0.15 m/s is not measured.
+  - The record held what medbot asked, also when the robot did not walk it:
+    the 0.5 s of silence before each of the watchdog's own stops, and full
+    speed at once after each start from standing. Now the record holds what
+    the robot can have walked: its speed follows the command with a lag of
+    0.3 s (`--ramp-ms`, seen 0.25-0.3 s in the odometry), and a velocity
+    counts only 0.25 s after it arrived (`--fresh-ms`). Backwards it counts
+    with the gain. Replayed through this model, the commands of the run on
+    Cerber give a record of 2.41 m (the old one: 3.00 m; the robot walked
+    2.47 m), so the walk back would be 2.20-2.31 m.
+  - What odometry on the robot would add (not built): the leg odometry is ROS
+    on the Jetson, the watchdog runs on the motion computer. A small node on
+    the Jetson could send the pose over UDP to the watchdog. The record could
+    then hold poses, and the walk back could steer to them and stop at the
+    record's start whatever the gain, the floor or a push does. It would also
+    measure the gain on every run. Without it the walk back is open loop: it
+    errs short, and on a curve it can end up to a few tens of cm to the side.
+- "Look for connection" walks at 0.3 m/s at most, whatever medbot asks:
+  medbot's own cap for a look. The 0.6 m/s limit stays for medbot's own
   commands.
-- medbot pings every 50 ms while the watchdog is silent or walks the robot back
-  (every 200 ms otherwise), so the watchdog sees a returning link within about
+- The old walk back (0.3 m/s, one go, the record as asked) is still there:
+  `--back-mps 0.3 --back-yaw 1 --back-gain 1 --leg-m 0 --ramp-ms 0 --fresh-ms 100000`.
+- medbot pings every 50 ms while the watchdog is silent, walks the robot back
+  or listens (every 200 ms otherwise), so the watchdog sees a returning link within about
   0.1 s: a hiccup of up to about 2 s while walking does not start a walk back.
 - Then it waits for the person's answer and drops all driving until it
   comes. A key that is still held cannot send the robot back out.
@@ -58,11 +89,14 @@ above is all it does.
   the watchdog looks. A stand/sit ends the look too and is not passed on.
   None of this reaches a robot that is outside the coverage: there the look
   ends by time, or when the link is found.
-- Every ack tells medbot which of these the watchdog is doing.
+- Every ack tells medbot which of these the watchdog is doing, and in a walk
+  back which leg. The page says "walking back, leg 2" or "listening for the
+  link after leg 1"; the events carry `"leg"`.
 
 The watchdog cannot tell a dead spot from a dead laptop. With `--walk-back`
-a crashed laptop also makes the robot walk back: its last 10 s of record,
-for up to 20 s.
+a crashed laptop also makes the robot walk back: its last 10 s of record.
+Driven at 0.3 m/s that is about 3 m: 20 s of walking in 3 legs, with 2
+listens of 5 s.
 
 ## Try it on the laptop
 
