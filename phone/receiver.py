@@ -178,6 +178,15 @@ def parse(datagram: bytes) -> Pose | Hello:
     raise Foreign(f'"t" is {kind!r}')
 
 
+def make_ack(session: str, seq: int, heard: int, wall: float) -> bytes:
+    """Laptop to phone: "I hear you". Sent once a second while poses arrive, to
+    the address and port the pose datagrams came from."""
+    return json.dumps(
+        {"v": VERSION, "t": "ack", "session": session, "seq": seq, "heard": heard, "wall": wall},
+        separators=(",", ":"),
+    ).encode()
+
+
 @dataclass
 class Stats:
     """Counts since the last report() plus what must outlive a report."""
@@ -287,6 +296,7 @@ def main(argv: list[str] | None = None) -> int:
         "Must be outside the repo or in phone/captures/ (ignored by git).",
     )
     parser.add_argument("--seconds", type=float, default=0, help="stop after this long (0 = until Ctrl-C)")
+    parser.add_argument("--no-ack", action="store_true", help='do not answer the phone with "ack" datagrams')
     args = parser.parse_args(argv)
 
     if args.save and inside_git(args.save):
@@ -307,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     seen_sessions = 0
     seen_hello = None
     senders: set[str] = set()
+    pose_from = None  # where the newest pose came from: the ack goes back there
     began = last_report = time.monotonic()
     try:
         while True:
@@ -322,7 +333,10 @@ def main(argv: list[str] | None = None) -> int:
                     text = datagram.decode("utf-8", errors="replace").replace("\n", " ")
                     save.write(f"{time.time():.6f}\t{text}\n")
                 try:
-                    stats.add(parse(datagram))
+                    message = parse(datagram)
+                    stats.add(message)
+                    if isinstance(message, Pose):
+                        pose_from = sender
                 except WireError as error:
                     stats.reject(error)
                 if stats.sessions != seen_sessions:
@@ -334,6 +348,11 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"hello: {h.device}, app {h.app}, {h.rate:g}/s, mount {h.mount}", flush=True)
             now = time.monotonic()
             if now - last_report >= 1.0:
+                if stats.poses and pose_from and not args.no_ack:
+                    try:
+                        sock.sendto(make_ack(stats.last.session, stats.last.seq, stats.poses, time.time()), pose_from)
+                    except OSError as error:  # the phone is gone; the next line shows it anyway
+                        print(f"ack not sent: {error}", flush=True)
                 print(stats.report(now - last_report, time.time()), flush=True)
                 last_report = now
                 if save:

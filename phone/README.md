@@ -83,10 +83,9 @@ account the app stops opening after 7 days: build and install again.
 was streaming when it last closed, it streams again as soon as it is opened:
 same address, ports and switches, and the saved place if one was in use.
 Only the Stop button ends that. The top of the status panel says in large
-letters `Sending to <address>: N/s` (green) or `NOT sending: <why>` (red).
-"Sending" means the phone's network took the datagrams. UDP cannot tell
-whether the laptop got them: look at the laptop for that. The row **This
-phone** shows the phone's own wifi address.
+letters `The laptop hears me: N/s` (green) or what is wrong (red, orange).
+Whether the laptop hears the phone is known from the laptop's `ack` (see
+the wire format). The row **This phone** shows the phone's own wifi address.
 
 The screen shows: the tracking state in plain words, the poses really sent
 per second, how long ago the last send error was, the network state, and the
@@ -271,6 +270,31 @@ A receiver that does not know the key ignores it, so the format stays v1.
   window's pixels usable. The LiDAR reaches about 5 m, so an empty corridor
   gives `null` too. **`null` is "no reading", not "the way is clear".**
 - Glass, mirrors and very dark surfaces can give no return. Smoke was not tried.
+
+### The laptop's answer, still v1: `ack`
+
+Laptop to phone, UDP, sent to the address and port the pose datagrams came
+from, once a second while poses arrive:
+
+```
+{"v":1,"t":"ack","session":"<the session id last heard>","seq":<the newest seq heard>,"heard":<poses heard in the last second, int>,"wall":<laptop unix seconds>}
+```
+
+Unknown keys are ignored. UDP alone cannot tell the phone whether anything
+arrives; this can. The phone sends the poses from one socket and reads the
+acks on it. The large line on the phone's screen then says one of:
+
+- **The laptop hears me: N/s** (green): an ack for this session came in the
+  last 3 s. N is the laptop's `heard`.
+- **Sending, but the laptop does NOT hear me** (red): acks came before and
+  stopped for 3 s.
+- **Sending ..., but no answer from the laptop (old medbot, or the network
+  blocks it)** (orange): no ack ever came. The phone keeps sending: a
+  receiver that sends no acks still gets every pose.
+- **NOT sending: why** (red).
+
+`receiver.py` sends acks (`--no-ack` turns that off). medbot's own reader
+is `src/medbot/phonepose.py`, not in this directory.
 
 ### What the app does inside those rules
 

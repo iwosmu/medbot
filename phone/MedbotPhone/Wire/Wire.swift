@@ -80,6 +80,38 @@ nonisolated struct HelloMessage: Sendable {
   }
 }
 
+/// Laptop to phone, once a second while poses arrive: "I hear you".
+/// Sent to the address and port the pose datagrams came from.
+nonisolated struct AckMessage: Sendable, Equatable {
+  /// The session id the laptop heard last.
+  var session: UUID
+  /// The newest seq it heard.
+  var seq: Int
+  /// Poses it heard in the last second.
+  var heard: Int
+  /// The laptop's unix time, seconds.
+  var wall: Double
+
+  /// nil for anything that is not a v1 ack. Unknown keys are ignored.
+  init?(datagram: Data) {
+    guard let object = try? JSONSerialization.jsonObject(with: datagram) as? [String: Any],
+      // NSNumber also holds true and false; they are not numbers on the wire.
+      let numbers = Optional(object.compactMapValues { value -> Double? in
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number.doubleValue
+      }),
+      numbers["v"] == Double(Wire.version), object["t"] as? String == "ack",
+      let session = (object["session"] as? String).flatMap(UUID.init(uuidString:)),
+      let seq = numbers["seq"], let heard = numbers["heard"], let wall = numbers["wall"],
+      seq >= 0, seq == seq.rounded(), seq < 1e15, heard >= 0, heard == heard.rounded(), heard < 1e9, wall.isFinite
+    else { return nil }
+    self.session = session
+    self.seq = Int(seq)
+    self.heard = Int(heard)
+    self.wall = wall
+  }
+}
+
 /// A JSON string literal, quotes included.
 nonisolated func jsonString(_ value: String) -> String {
   var out = "\""

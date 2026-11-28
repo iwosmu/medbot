@@ -164,7 +164,8 @@ private struct StatusPanel: View {
       VStack(alignment: .leading, spacing: 7) {
         Text(model.headline.words)
           .font(.title3.bold())
-          .foregroundStyle(model.headline.isSending ? .green : .red)
+          .foregroundStyle(
+            model.headline.hearing == .heard ? Color.green : model.headline.hearing == .noAnswer ? .orange : .red)
           .fixedSize(horizontal: false, vertical: true)
           .accessibilityAddTraits(.isHeader)
         Row("Tracking", tracking)

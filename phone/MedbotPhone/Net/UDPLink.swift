@@ -2,7 +2,8 @@ import Foundation
 import Network
 import Synchronization
 
-/// Sends datagrams to one address over wifi. Every method returns at once:
+/// Sends datagrams to one address over wifi, and reads the laptop's acks on
+/// the same socket. Every method returns at once:
 /// the AR session calls send() for each frame and must never wait for the
 /// network. When the network is not ready or is behind, datagrams are dropped
 /// and counted, not queued.
@@ -15,6 +16,10 @@ nonisolated final class UDPLink: Sendable {
     var lastError: String?
     /// ProcessInfo.systemUptime at the last error.
     var lastErrorAt: TimeInterval?
+    /// The laptop's last "I hear you", and ProcessInfo.systemUptime when it came.
+    var ack: AckMessage?
+    var ackAt: TimeInterval?
+    var acks = 0
   }
 
   private struct State {
@@ -95,12 +100,14 @@ nonisolated final class UDPLink: Sendable {
   }
 
   private func changed(to new: NWConnection.State, generation: Int) {
+    var receiving: NWConnection?
     let retry = state.withLock { state in
       guard !state.closed, state.generation == generation else { return false }
       switch new {
       case .ready:
         state.status.ready = true
         state.status.state = "ready"
+        receiving = state.connection
         return false
       case .waiting(let error):
         state.status.ready = false
@@ -124,11 +131,30 @@ nonisolated final class UDPLink: Sendable {
         return false
       }
     }
+    if let receiving { receive(on: receiving, generation: generation) }
     guard retry else { return }
     // Start again with a new connection. This also covers the usual case:
     // the receiver on the laptop is not running yet.
     queue.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in
       self?.reopen(after: generation)
+    }
+  }
+
+  /// The laptop answers to the port the poses came from: this socket.
+  private func receive(on connection: NWConnection, generation: Int) {
+    connection.receiveMessage { [weak self] data, _, _, error in
+      guard let self else { return }
+      let goesOn = self.state.withLock { state in
+        guard !state.closed, state.generation == generation else { return false }
+        if let data, let ack = AckMessage(datagram: data) {
+          state.status.ack = ack
+          state.status.ackAt = ProcessInfo.processInfo.systemUptime
+          state.status.acks += 1
+        }
+        return true
+      }
+      // An error here ends this connection's reading; changed(to:) handles the connection itself.
+      if goesOn, error == nil { self.receive(on: connection, generation: generation) }
     }
   }
 

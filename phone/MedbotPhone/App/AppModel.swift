@@ -30,6 +30,8 @@ final class AppModel {
   private(set) var target = ""
   /// The app went to the background while it streamed: start again when it is back.
   private var startsAgainWhenActive = false
+  /// ProcessInfo.systemUptime when the session id last changed, as far as the screen saw it.
+  private var sessionBegan: TimeInterval = 0
   /// The saved place on this phone's disk, if there is one.
   private(set) var savedPlace = PlaceStore.info
   private(set) var isSavingPlace = false
@@ -143,6 +145,7 @@ final class AppModel {
       inSavedPlace: place != nil)
     session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
     isStreaming = true
+    sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
     log("start target=\(address):\(number) rate=\(rate) savedPlace=\(place != nil)")
@@ -293,26 +296,47 @@ final class AppModel {
     }
   }
 
+  enum Hearing {
+    /// The laptop's acks come, for this session.
+    case heard
+    /// The phone sends; no ack ever came. An old medbot sends none.
+    case noAnswer
+    /// Acks came before and stopped.
+    case notHeard
+    case notSending
+  }
+
+  /// No ack for this long means the laptop does not hear the phone.
+  static let ackTimeout: TimeInterval = 3
+
   /// The one line a person must be able to read from two steps away.
-  var headline: (isSending: Bool, words: String) {
-    guard isStreaming else { return (false, "NOT sending: \(notice ?? "stopped. Press Start.")") }
-    if snapshot.interrupted { return (false, "NOT sending: the camera is interrupted") }
-    guard let link = snapshot.link else { return (false, "NOT sending: starting") }
-    if phoneAddress == nil { return (false, "NOT sending: this phone is on no wifi") }
+  var headline: (hearing: Hearing, words: String) {
+    guard isStreaming else { return (.notSending, "NOT sending: \(notice ?? "stopped. Press Start.")") }
+    if snapshot.interrupted { return (.notSending, "NOT sending: the camera is interrupted") }
+    guard let link = snapshot.link else { return (.notSending, "NOT sending: starting") }
+    if phoneAddress == nil { return (.notSending, "NOT sending: this phone is on no wifi") }
     if !link.ready {
-      return (false, "NOT sending: no way to \(target) (\(link.state)). Wifi on? Local Network allowed?")
+      return (.notSending, "NOT sending: no way to \(target) (\(link.state)). Wifi on? Local Network allowed?")
     }
     if sentPerSecond < 1 {
       if let error = link.lastError, let seconds = secondsSinceSendError, seconds < 5 {
-        return (false, "NOT sending: \(error)" + (error.contains("refused") ? " (nothing listens on the laptop's port)" : ""))
+        return (.notSending, "NOT sending: \(error)" + (error.contains("refused") ? " (nothing listens on the laptop's port)" : ""))
       }
-      return (false, "NOT sending: no camera frames yet")
+      return (.notSending, "NOT sending: no camera frames yet")
     }
-    return (true, "Sending to \(target): \(Int(sentPerSecond.rounded()))/s")
+    let now = ProcessInfo.processInfo.systemUptime
+    if let ack = link.ack, let at = link.ackAt, now - at <= Self.ackTimeout, ack.session == snapshot.session {
+      return (.heard, "The laptop hears me: \(ack.heard)/s")
+    }
+    // A new session's first acks need a moment.
+    if now - sessionBegan <= Self.ackTimeout { return (.noAnswer, "Sending to \(target): waiting for the laptop's answer") }
+    if link.acks > 0 { return (.notHeard, "Sending, but the laptop does NOT hear me") }
+    return (.noAnswer, "Sending \(Int(sentPerSecond.rounded()))/s to \(target), but no answer from the laptop (old medbot, or the network blocks it)")
   }
 
   private func refresh(everySecond: Bool) {
     let new = streamer.snapshot
+    if new.session != snapshot.session { sessionBegan = ProcessInfo.processInfo.systemUptime }
     snapshot = new
     scan = streamer.scan.status
     video = streamer.video.status
@@ -343,7 +367,7 @@ final class AppModel {
     log(
       "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
-        + " link=\(link?.state ?? "-") lastError=\(link?.lastError ?? "none")"
+        + " link=\(link?.state ?? "-") hearing=\(headline.hearing) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
         + " interrupted=\(new.interrupted)"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")

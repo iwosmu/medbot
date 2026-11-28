@@ -108,3 +108,12 @@ for packet in packetizer.packets(nal: Data([0x65] + Array(10...18)), timestamp: 
 }
 print("framed \(hex(RTPPacketizer.interleaved(Data([1, 2, 3]), channel: 0)))")
 print("sdp \(RTPPacketizer.sdp(sps: Data([0x67, 0x42, 0xC0, 0x1F, 0xAA]), pps: Data([0x68, 0xCE])).split(separator: "\r\n")[7])")
+
+// AckMessage: every further argument is one datagram from the laptop.
+for text in CommandLine.arguments.dropFirst(2) {
+  if let ack = AckMessage(datagram: Data(text.utf8)) {
+    print("ack \(ack.session.uuidString) \(ack.seq) \(ack.heard) \(ack.wall)")
+  } else {
+    print("ack nil")
+  }
+}

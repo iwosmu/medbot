@@ -179,6 +179,13 @@ def test_front_is_optional_and_may_be_null():
     assert "front - " in stats.report(1.0)
 
 
+def test_ack_has_the_agreed_keys_and_is_not_a_pose():
+    ack = rx.make_ack(SESSION.lower(), 412, 30, 1795875000.5)
+    assert json.loads(ack) == {"v": 1, "t": "ack", "session": SESSION.lower(), "seq": 412, "heard": 30, "wall": 1795875000.5}
+    with pytest.raises(rx.Foreign):  # a receiver that gets one drops it quietly
+        rx.parse(ack)
+
+
 def test_float32_quaternion_passes_the_unit_check():
     # 0.7071068 is sqrt(1/2) as a 32-bit float prints it.
     assert rx.parse(raw(pose(q=[0.0, 0.7071068, 0.0, 0.7071068]))).q[1] == 0.7071068
@@ -269,9 +276,15 @@ def test_the_script_receives_and_saves_over_udp(tmp_path):
             for seq in (0, 1, 2, 4):
                 sender.sendto(raw(pose(seq=seq, p=[0, 0, -0.5 * seq])), ("127.0.0.1", port))
             sender.sendto(b"junk", ("127.0.0.1", port))
+            # The answer comes to the socket the poses left from.
+            sender.settimeout(3)
+            ack = json.loads(sender.recvfrom(2048)[0])
         out, _ = process.communicate(timeout=10)
     finally:
         process.kill()
+    assert {k: ack[k] for k in ("v", "t", "session", "seq", "heard")} == {
+        "v": 1, "t": "ack", "session": SESSION.lower(), "seq": 4, "heard": 4}
+    assert abs(ack["wall"] - __import__("time").time()) < 10
     assert "hello: iPhone17,2, app 0.1.0, 30/s, mount landscape_right" in out
     assert "lost 1 (20.0%)" in out and "from start 2.000 m" in out and "INVALID 1" in out
     assert "total: 4 poses, 1 lost (20.00%), 1 session(s)" in out
@@ -294,9 +307,22 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
         check=True,
     )
     scan = tmp_path / "scan.ply"
-    lines = subprocess.run([str(binary), str(scan)], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 26
-    lines, window, cloud, rtp = lines[:10], lines[10:18], lines[18:20], lines[20:]
+    acks = [
+        rx.make_ack(SESSION.lower(), 412, 30, 1795875000.5).decode(),
+        '{"v":1,"t":"ack","session":"%s","seq":0,"heard":0,"wall":1,"later":[1]}' % SESSION,  # unknown key
+        '{"v":2,"t":"ack","session":"%s","seq":1,"heard":1,"wall":1}' % SESSION,              # another version
+        '{"v":1,"t":"pose","session":"%s","seq":1,"heard":1,"wall":1}' % SESSION,             # another type
+        '{"v":1,"t":"ack","session":"nope","seq":1,"heard":1,"wall":1}',
+        '{"v":1,"t":"ack","session":"%s","seq":true,"heard":1,"wall":1}' % SESSION,
+        '{"v":1,"t":"ack","session":"%s","seq":1.5,"heard":1,"wall":1}' % SESSION,
+        '{"v":1,"t":"ack","session":"%s","seq":1,"wall":1}' % SESSION,
+        "junk",
+    ]
+    lines = subprocess.run([str(binary), str(scan), *acks], check=True, capture_output=True, text=True).stdout.splitlines()
+    assert len(lines) == 26 + len(acks)
+    lines, window, cloud, rtp, heard = lines[:10], lines[10:18], lines[18:20], lines[20:26], lines[26:]
+    # The app's reading of the laptop's ack.
+    assert heard == [f"ack {SESSION} 412 30 1795875000.5", f"ack {SESSION} 0 0 1.0"] + ["ack nil"] * 7
     poses = [rx.parse(line.encode()) for line in lines[:7]]
     assert [p.seq for p in poses] == list(range(7))
     assert {p.track for p in poses[:6]} == rx.TRACK_STATES
