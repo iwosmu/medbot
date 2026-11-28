@@ -255,6 +255,8 @@ def check(raw: dict, evidence: list[Evidence], transcript: Transcript | None) ->
         if isinstance(s, dict) and s.get("image") in known
     ]
     findings = Findings.model_validate(out)
+    if findings.conscious.value == "no" and findings.responds.value == "yes":
+        notes.append("conscious is 'no' but responds is 'yes': these two disagree, look at the pictures and the transcript")
     findings.summary = summarise(findings)
     return findings, notes
 

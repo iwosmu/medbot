@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from .base import LabelledImage, ProviderError
 
-DEFAULT_MODEL = "lmstudio-community/gemma-4-12B-it-MLX-4bit"
+# Chosen from scripts/compare-models.py on six cases (see the README). Gemma 4 12B is the other one tried.
+DEFAULT_MODEL = "lmstudio-community/Qwen3.5-9B-MLX-4bit"
 
 # Read from each model's Hugging Face card. A model not listed here is reported with no licence.
 LICENCES = {

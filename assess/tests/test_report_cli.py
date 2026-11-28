@@ -5,7 +5,7 @@ import pytest
 from assess import cli, report
 from assess.find import Box
 from assess.schema import Transcript
-from conftest import CannedProvider, make_video
+from conftest import CannedProvider
 from test_assess import answer
 
 

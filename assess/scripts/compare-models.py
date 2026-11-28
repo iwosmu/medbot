@@ -30,7 +30,7 @@ from assess.schema import FINDING_NAMES
 from assess.transcript import from_data
 
 HERE = Path(__file__).resolve().parents[1]
-DEFAULT = ["mlx:lmstudio-community/gemma-4-12B-it-MLX-4bit", "mlx:lmstudio-community/Qwen3.5-9B-MLX-4bit"]
+DEFAULT = ["mlx:lmstudio-community/Qwen3.5-9B-MLX-4bit", "mlx:lmstudio-community/gemma-4-12B-it-MLX-4bit"]
 
 
 def main() -> int:

@@ -121,7 +121,7 @@ def test_what_the_model_saw_is_kept_per_picture_and_unknown_pictures_are_dropped
 def test_a_transcript_quote_must_be_in_the_transcript(evidence):
     transcript = Transcript(qa=[{"question": "Can you hear me?", "answer": "Yes, I can hear you."}])
     good = {"value": "yes", "confidence": "high", "images": [], "transcript_quote": "yes, I can hear you", "reason": "Answers the question."}
-    findings, notes = check(answer(responds=good), evidence, transcript)
+    findings, notes = check(answer(responds=good, conscious={"value": "yes", "confidence": "medium", "images": ["img1"], "transcript_quote": None, "reason": "Eyes open."}), evidence, transcript)
     assert findings.responds.value == "yes" and findings.responds.transcript_quote and notes == []
 
     made_up = {**good, "transcript_quote": "My arm is bleeding"}
@@ -133,7 +133,7 @@ def test_a_transcript_quote_must_be_in_the_transcript(evidence):
 def test_a_quote_may_join_sentences_of_the_transcript_but_not_add_one(evidence):
     transcript = Transcript(qa=[{"question": "Can you hear me?", "answer": "Yes, I can hear you."}, {"question": "Are you hurt?", "answer": "My left leg hurts."}])
     joined = {"value": "yes", "confidence": "high", "images": [], "transcript_quote": "A: Yes, I can hear you. A: My left leg hurts.", "reason": "x"}
-    findings, notes = check(answer(responds=joined), evidence, transcript)
+    findings, notes = check(answer(responds=joined, conscious={"value": "yes", "confidence": "medium", "images": ["img1"], "transcript_quote": None, "reason": "Eyes open."}), evidence, transcript)
     assert findings.responds.value == "yes" and notes == []
     padded = {**joined, "transcript_quote": "Yes, I can hear you. I feel fine."}
     findings, _ = check(answer(responds=padded), evidence, transcript)
@@ -145,6 +145,14 @@ def test_an_unanswered_question_can_be_quoted_as_the_source(evidence):
     silent = {"value": "no", "confidence": "medium", "images": [], "transcript_quote": "Can you hear me?", "reason": "No answer to the question."}
     findings, notes = check(answer(responds=silent), evidence, transcript)
     assert findings.responds.value == "no" and notes == []
+
+
+def test_findings_that_disagree_are_flagged_not_changed(evidence):
+    transcript = Transcript(qa=[{"question": "Can you hear me?", "answer": "Yes."}])
+    talks = {"value": "yes", "confidence": "high", "images": [], "transcript_quote": "Yes.", "reason": "Answers."}
+    findings, notes = check(answer(responds=talks), evidence, transcript)  # the canned answer has conscious: no
+    assert findings.conscious.value == "no" and findings.responds.value == "yes"
+    assert any("disagree" in n for n in notes)
 
 
 def test_a_quote_with_no_transcript_is_removed(evidence):

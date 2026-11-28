@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw
 
 from .assess import Evidence, assess
 from .evidence import Detected, main_person, select, sharpness
-from .find import PersonDetector
+from .find import Box, PersonDetector
 from .frames import ReadStats, is_live, read_frames
 from .providers.base import Provider, ProviderError
 from .schema import DISCLAIMER, SCHEMA_VERSION, Assessment, BoxModel, ImageRef, Transcript
@@ -171,8 +171,6 @@ def load_evidence(out: Path, report: dict) -> list[Evidence]:
         with Image.open(out / ref["file"]) as im:
             image = im.convert("RGB")
         box = ref.get("person")
-        from .find import Box
-
         evidence.append(
             Evidence(
                 id=ref["id"],

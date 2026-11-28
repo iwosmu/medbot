@@ -23,6 +23,7 @@ from .find import DEFAULT_MODEL, DEFAULT_THRESHOLD, PersonDetector
 from .frames import is_live
 from .providers.base import ProviderError
 from .report import KEEP, add_assessment, find, public_source, read
+from .report import write as write_report
 from .schema import FINDING_NAMES
 from .transcript import load as load_transcript
 
@@ -99,13 +100,10 @@ def _run_assess(args, out: Path, report: dict) -> int:
     transcript = load_transcript(args.transcript) if args.transcript else None
     try:
         provider = providers.get(args.provider, args.model)
-    except ProviderError as e:
-        report["assessment_note"] = f"not assessed: {e}"
+    except ProviderError as e:  # the model cannot load: keep the transcript, say why there is no assessment
         add_assessment(out, report, None, transcript)
         report["assessment_note"] = f"not assessed: {e}"
-        from .report import write
-
-        write(out, report)
+        write_report(out, report)
         print(f"not assessed: {e}", file=sys.stderr)
         return EXIT_NOT_ASSESSED
     result = add_assessment(out, report, provider, transcript)
