@@ -193,10 +193,12 @@ class Store:
         with self._lock:
             return sorted((dict(i) for i in self._incidents.values()), key=lambda i: str(i.get("created_at", "")))
 
-    def create(self, type: str, x: float, y: float, z: float | None = None, name: str = "", note: str = "", radius: float | None = None) -> dict:
+    def create(self, type: str, x: float, y: float, z: float | None = None, name: str = "", note: str = "", radius: float | None = None,
+               source: str | None = None) -> dict:  # fmt: skip
         """Make an incident and return it. With no name it is the label and the next number.
 
         `radius`: metres; a place found by a search is only this sure (search/locate.py). Not a field the page sends.
+        `source`: "sim" on a find of the simulated search (twin/search.py): the panel marks it simulated. Not a field the page sends.
 
         A second access point is not made: the first one moves there (and
         takes the name or note, when given), and that one is returned.
@@ -210,7 +212,7 @@ class Store:
             incident = {
                 "id": self._new_id(), "type": type, "name": name or self._next_name(type), "note": note,
                 "x": x, "y": y, "z": 0.0 if z is None else z, "status": "open", "outcome": "", "created_at": ts, "updated_at": ts,
-            } | ({} if radius is None else {"radius": round(float(radius), 2)})  # fmt: skip
+            } | ({} if radius is None else {"radius": round(float(radius), 2)}) | ({} if source is None else {"source": str(source)})  # fmt: skip
             self._write("incident.created", incident | self._area(x, y), ts)
             return dict(self._incidents[incident["id"]])
 

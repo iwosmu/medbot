@@ -38,8 +38,11 @@ function mark(source = "sim") {
 export function createHeader() {
   const lamp = h("i", { class: "lamp" });
   const line = h("span");
-  // The way back to the drive page: Cerber's camera and the keys. The panel itself never drives.
-  const away = h("a", { class: "link head__away", href: "/", text: "Drive page", title: "Cerber's camera and the keys" });
+  // The way back to the drive page and the capability hub. The panel itself never drives.
+  const away = h("span", { class: "head__away head__links" },
+    h("a", { class: "link", href: "/", text: "Drive", title: "Cerber's camera and teleop keys" }),
+    " · ",
+    h("a", { class: "link", href: "/hub", text: "Hub", title: "Capability hub & plugins" }));
   const head = h("header", { class: "head" },
     h("h1", { text: "Cerber" }),
     away,

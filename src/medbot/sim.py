@@ -9,23 +9,29 @@ walking runs in milliseconds.
 
 This shows the watchdog's logic. It does not show how the real Lite3 walks:
 the knobs on `Floor` are guesses until they are measured on the robot.
+
+By default the floor is an open plane and the coverage is whatever the
+caller says (medbot.floor.coverage: an edge some metres ahead). With a
+`SpaceWorld` it is the one space every simulation shares (issue #32,
+medbot.space): the robot starts at the space's start, its body cannot
+enter a wall of the closed map, and the link is there where the twin's
+signal model says the access point is heard.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import math
 import random
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from .lite3 import AUTO_MODE, HEARTBEAT, RELAY_PING, command, simple
+from .onboard import load_watchdog
 
-ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("medbot_watchdog", ROOT / "onboard" / "medbot_watchdog.py")
-wd = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(wd)
+wd = load_watchdog()
+
+if TYPE_CHECKING:
+    from .space import Space
 
 STEP_S = 0.02
 LAPTOP, CONTROLLER = ("laptop", 1), ("controller", 43893)
@@ -44,11 +50,13 @@ class Floor:
     yaw_drift: float = 0.0  # rad/s it turns by itself while it moves
     noise: float = 0.0  # spread of each speed, as a part of it
     seed: int = 0
+    world: SpaceWorld | None = None  # None: an open plane. Else the space's walls stop the robot (SpaceWorld.floor)
 
     def __post_init__(self) -> None:
         self._rng = random.Random(self.seed)
         self._asked = (0.0, 0.0, 0.0)
         self._real = (0.0, 0.0, 0.0)
+        self.bumped = False  # the last step was stopped by a wall of the world
 
     def command(self, vx: float, vy: float, yaw: float) -> None:
         """m/s and rad/s in the robot's own frame, yaw positive to the left."""
@@ -69,9 +77,114 @@ class Floor:
             vx, vy, yaw = (v * (1 + self._rng.gauss(0, self.noise)) for v in (vx, vy, yaw))
         yaw += self.yaw_drift
         mid = self.heading + yaw * dt / 2  # the same forwards and backwards: an ideal robot retraces exactly
-        self.x += (vx * math.cos(mid) - vy * math.sin(mid)) * dt
-        self.y += (vx * math.sin(mid) + vy * math.cos(mid)) * dt
+        dx = (vx * math.cos(mid) - vy * math.sin(mid)) * dt
+        dy = (vx * math.sin(mid) + vy * math.cos(mid)) * dt
+        if self.world is None:
+            self.x += dx
+            self.y += dy
+        else:
+            self._walk(dx, dy)
         self.heading += yaw * dt
+
+    def _walk(self, dx: float, dy: float) -> None:
+        """Move in pieces of half a cell at most, so no wall is stepped over. A piece into a wall is not made:
+        the robot stops right there, as a robot that bumps into it. That is a guess: whether the real Lite3
+        stops, slides along, pushes or falls at a wall is not known. It may still turn on the spot."""
+        n = max(1, math.ceil(math.hypot(dx, dy) / (self.world.grid.res / 2)))
+        self.bumped = False
+        for _ in range(n):
+            x, y = self.x + dx / n, self.y + dy / n
+            if not self.world.allows(self.x, self.y, x, y):
+                self.bumped = True
+                return
+            self.x, self.y = x, y
+
+
+class SpaceWorld:
+    """A space (medbot.space, issue #32) as the walk back's world: the same one the twin walks in.
+
+    * Where the robot is: it starts at the space's start (exactly there, yaw too). Its body is a
+      circle of `radius` metres, the twin's robot by default, and the walls are the closed map
+      (`Space.closed()`): every cell not floor. A step that would bring the body closer to a wall
+      than `radius`, and closer than it is now, is not made (`Floor._walk`). So it can still walk
+      away from a wall it starts close to.
+    * The link: the twin's signal model (medbot.twin.signal, not a copy): dBm from the space's
+      access point (the start when it has none), with the walls on the straight line counted on
+      the closed map as the twin counts them (runs of 10 cm or more, at most 3 of them). The link
+      is lost where the rounded dBm is `lost_dbm` or lower: the twin's SIGNAL_STOP_DBM (-88), where
+      it stops with "link". Nothing is smoothed and there is no re-arming: at each place the link
+      is there or it is not. A model, not a measurement; the dBm of the real wifi are not known.
+    """
+
+    def __init__(self, space: Space, radius: float | None = None, lost_dbm: float | None = None):
+        import numpy as np
+
+        from .twin import params, signal
+        from .twin.grid import FLOOR, Grid
+
+        closed = space.closed()
+        h, w = closed.walls.shape
+        self.space = space
+        self.walls = closed.walls  # (height, width) bool, row 0 the top row
+        self.grid = Grid(np.where(closed.walls, signal.IN_THE_WAY, FLOOR).astype(np.uint8), w, h, closed.resolution, *closed.origin)
+        self.radius = params.ROBOT_RADIUS_M if radius is None else float(radius)
+        self.lost_dbm = params.SIGNAL_STOP_DBM if lost_dbm is None else float(lost_dbm)
+        self.start = space.start
+        self.access_point = space.access_point if space.access_point is not None else (space.start.x, space.start.y)
+        self._gap = self.grid.gap(self.radius)
+        self._measure = signal.measure
+        self._walls = lambda a, b: signal.walls_between(self.grid, a, b)
+
+    def floor(self, **knobs) -> Floor:
+        """A Floor at the space's start, in these walls. `knobs`: Floor's lag_s, back_gain, yaw_drift, noise, seed."""
+        return Floor(x=self.start.x, y=self.start.y, heading=math.radians(self.start.yaw_deg), world=self, **knobs)
+
+    def clearance(self, x: float, y: float) -> float:
+        """Metres from the cell of (x, y) to the nearest wall, exact up to the radius. 0 off the map."""
+        c, r = self.grid.cell(x, y)
+        return float(self._gap[r, c]) if self.grid.inside(c, r) else 0.0
+
+    def allows(self, x0: float, y0: float, x1: float, y1: float) -> bool:
+        """May the robot step from (x0, y0) to (x1, y1)? Not into a wall's reach, unless it is no closer than now."""
+        there = self.clearance(x1, y1)
+        return there >= self.radius - 1e-9 or there >= self.clearance(x0, y0)
+
+    def signal(self, x: float, y: float) -> tuple[float, int]:
+        """(dBm not rounded, walls on the line) at (x, y), as the twin measures them."""
+        return self._measure(self._walls, self.access_point, (x, y))
+
+    def covered(self, x: float, y: float) -> bool:
+        """Is the link there at (x, y)?"""
+        return round(self.signal(x, y)[0]) > self.lost_dbm
+
+    def weakest(self, every_m: float = 0.25) -> tuple[float, float, float]:
+        """(dBm, x, y): the weakest signal where the robot's body fits, in the area of the start, looked at every `every_m`."""
+        import numpy as np
+
+        mask = self.grid.mask(self.radius)
+        rows, cols = np.nonzero(mask.ok[1:-1, 1:-1])
+        if not len(rows):
+            return (self.signal(self.start.x, self.start.y)[0], self.start.x, self.start.y)
+        xs = self.grid.origin_x + (cols + 0.5) * self.grid.res
+        ys = self.grid.origin_y + (self.grid.height - rows - 0.5) * self.grid.res
+        near = int(np.argmin(np.hypot(xs - self.start.x, ys - self.start.y)))
+        mine = mask.area[rows + 1, cols + 1] == mask.area[rows[near] + 1, cols[near] + 1]
+        k = max(1, round(every_m / self.grid.res))
+        mine &= (rows % k == 0) & (cols % k == 0)
+        return min((self.signal(float(x), float(y))[0], float(x), float(y)) for x, y in zip(xs[mine], ys[mine]))
+
+    def walls_png(self) -> bytes:
+        """The closed map's walls as a PNG, row 0 the top row: walls grey and opaque, floor clear."""
+        import io
+
+        import numpy as np
+        from PIL import Image
+
+        rgba = np.zeros((*self.walls.shape, 4), dtype=np.uint8)
+        rgba[self.walls] = (128, 128, 124, 255)
+        out = io.BytesIO()
+        Image.fromarray(rgba, "RGBA").save(out, "PNG", optimize=True)
+        return out.getvalue()
 
 
 class SimRun:

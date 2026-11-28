@@ -1,4 +1,4 @@
-// The layers: what the scene draws. Seven switches; each is `api.setLayer`.
+// The layers: what the scene draws. One switch each; each is `api.setLayer`.
 
 import { state, on } from "../state.js";
 import * as api from "../api.js";
@@ -6,7 +6,7 @@ import { h } from "./dom.js";
 import { scannedWords } from "../planfloor.js";
 
 // In this order, with these words. A layer `state` has and this list does not is shown under its own name.
-const NAMES = { cloud: "Point cloud", ceiling: "Ceiling", walkable: "Walkable area", planFloor: "From the plan, not scanned", areas: "Rooms", path: "Path", labels: "Labels", color: "Colour", places: "Places" };
+const NAMES = { cloud: "Point cloud", ceiling: "Ceiling", walkable: "Walkable area", planFloor: "From the plan, not scanned", areas: "Rooms", explore: "Exploration map", hiddenPeople: "Hidden people", path: "Path", labels: "Labels", color: "Colour", places: "Places" };
 
 export function createLayers() {
   const grid = h("div", { class: "switches" });

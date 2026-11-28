@@ -51,6 +51,12 @@ function watch(view) {
   setInterval(tick, 250);
 }
 
+// The same answers, for another part of the page: view(answer, old, since) up to four times a second.
+// It joins the one poller above and asks for nothing more. The call card reads the camera's "source" here.
+export function watchLinks(view) {
+  if (!MOCK) watch(view);
+}
+
 const NO_ANSWER = "medbot does not answer: is it still running on this laptop?";
 
 // The panel's one line under its header: the first problem, or how many links are up. A press shows the card.

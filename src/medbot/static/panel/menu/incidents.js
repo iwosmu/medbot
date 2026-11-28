@@ -66,7 +66,7 @@ export function createIncidents() {
       row.type = incident.type;
       row.sign.replaceChildren(icon(incident.type));
     }
-    put(row.name, incident.name + inWords(incident.x, incident.y));
+    put(row.name, incident.name + (incident.source === "sim" ? " (simulated)" : "") + inWords(incident.x, incident.y)); // a find of the simulated search
     put(row.status, statusWord(incident.status));
     row.li.dataset.status = incident.status;
     const open = incident.id === state.selected;
