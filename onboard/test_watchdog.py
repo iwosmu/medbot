@@ -289,6 +289,22 @@ class WalkBackTest(Rig):
         self.assertIn(len(back), (28, 30))  # twice the 14 or 15 steps of a walk back at the speed driven
         self.assertEqual(self.dog.state, wd.WAIT)
 
+    def test_a_slow_tick_does_not_stretch_the_walk_back(self):
+        # Seen end to end on a laptop: with ticks 20-30 ms apart each step of the walk back lasted
+        # 0.118 s, not 0.1 s, and the robot turned -100 deg back after +87 deg out.
+        self.walk(1.0, yaw=0.3)
+        self.silence(0.6)  # lost: the stop
+        steps = len(self.dog.record)
+        sent, send = [], self.sock.sendto
+        self.sock.sendto = lambda frame, to: (sent.append((self.clock.t, frame)), send(frame, to))
+        for _ in range(300):  # a busy computer: the watchdog ticks every 30 ms
+            self.clock.t += 0.03
+            self.dog.tick()
+        yaws = [(t, wd.VELOCITY.unpack(f)[3]) for t, f in sent if len(f) == wd.VELOCITY.size and wd.VELOCITY.unpack(f)[0] == wd.YAW]
+        turned = sum(w * (t1 - t0) for (t0, w), (t1, _) in zip(yaws, yaws[1:]))
+        self.assertAlmostEqual(turned, -0.3 * wd.RECORD_STEP_S * steps, delta=0.3 * wd.RECORD_STEP_S)  # within one step
+        self.assertEqual(self.dog.state, wd.WAIT)
+
     def test_a_hiccup_in_the_pause_goes_on_driving(self):
         self.lose_the_link()
         self.out()

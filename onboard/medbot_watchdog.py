@@ -85,6 +85,15 @@ def drive_frames(beat, vx, vy, yaw):
             VELOCITY.pack(VX, 8, 1, vx), VELOCITY.pack(VY, 8, 1, vy), VELOCITY.pack(YAW, 8, 1, yaw)]
 
 
+def on_grid(last, now):
+    """The time of this step: one RECORD_STEP_S after the last one, so a late tick does not
+    stretch every step that follows (the select loop ticks every 20 ms or later). A first step,
+    or one after a gap, starts the grid again from now."""
+    if last is None or now - last >= 2 * RECORD_STEP_S:
+        return now
+    return last + RECORD_STEP_S
+
+
 def own_pace(vx, vy, yaw):
     """How many steps of RECORD_STEP_S one step at (vx, vy, yaw) needs so that no step is over
     OWN_MPS: the same distance and the same turn, slower and longer."""
@@ -166,7 +175,7 @@ class Watchdog:
         """A velocity of the watchdog's own."""
         self.beat += 1
         self.axes = {VX: vx, VY: vy, YAW: yaw}
-        self.stepped_at = self.clock()
+        self.stepped_at = on_grid(self.stepped_at, self.clock())
         return self._send(drive_frames(self.beat, vx, vy, yaw))
 
     def _link_is_back(self, now):
@@ -336,7 +345,7 @@ class Watchdog:
             return
         self.stood_at = None
         if self.sampled_at is None or now - self.sampled_at >= RECORD_STEP_S - 1e-6:
-            self.sampled_at = now
+            self.sampled_at = on_grid(self.sampled_at, now)
             self.record.append((self.axes[VX], self.axes[VY], self.axes[YAW]))
 
     def serve(self, should_run=lambda: True):
