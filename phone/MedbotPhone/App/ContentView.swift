@@ -323,7 +323,7 @@ private struct ScanTips: View {
     "Glass and mirrors fool the depth sensor: walk past them, do not scan into them.",
     "Lights on. Aim at walls with things on them, not at blank walls.",
     "Watch the map on the right: fill the grey gaps before you leave a room.",
-    "One scan holds a floor of about 1000 m² (6 M points); the app warns before it is full.",
+    "One scan holds a floor of about 800 m² (6 M points); the app warns before it is full.",
   ]
 
   var body: some View {
