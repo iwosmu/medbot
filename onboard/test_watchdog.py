@@ -278,6 +278,17 @@ class WalkBackTest(Rig):
         self.silence(3.0)
         self.assertEqual(self.out(), [], "one walk back for one link loss")
 
+    def test_a_fast_walk_is_walked_back_at_own_speed_the_same_distance(self):
+        self.walk(1.0, vx=0.6, yaw=0.4)  # a live client may drive at 0.6 m/s
+        self.assertEqual(triples(self.out())[-1], (0.6, 0.0, 0.4))
+        self.silence(0.6)  # lost
+        self.silence(8.0)
+        back = [t for t in triples(self.out()) if t != (0.0, 0.0, 0.0)]
+        self.assertTrue(all(abs(vx) <= wd.OWN_MPS and abs(vy) <= wd.OWN_MPS for vx, vy, _ in back))
+        self.assertEqual(set(back), {(-0.3, 0.0, -0.2)})
+        self.assertIn(len(back), (28, 30))  # twice the 14 or 15 steps of a walk back at the speed driven
+        self.assertEqual(self.dog.state, wd.WAIT)
+
     def test_a_hiccup_in_the_pause_goes_on_driving(self):
         self.lose_the_link()
         self.out()
@@ -385,9 +396,14 @@ class ProbeTest(Rig):
     def test_clamped(self):
         self.wait_for_an_answer()
         self.step(probe(vx=5.0, seconds=60.0))
-        self.assertEqual(triples(self.out())[0], (0.6, 0.0, 0.0))
+        self.assertEqual(triples(self.out())[0], (wd.OWN_MPS, 0.0, 0.0))  # not the 0.6 a live client may send
         self.silence(11.0)
         self.assertNotEqual(self.dog.state, wd.PROBE)
+
+    def test_a_fast_look_keeps_its_direction(self):
+        self.wait_for_an_answer()
+        self.step(probe(vx=0.6, vy=0.3, yaw=0.4, seconds=1.0))
+        self.assertEqual(triples(self.out())[0], (0.3, 0.15, 0.2))
 
     def test_broken_or_out_of_place_is_dropped(self):
         self.step(probe(vx=0.2))  # in DRIVE

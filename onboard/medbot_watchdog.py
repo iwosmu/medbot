@@ -49,6 +49,10 @@ ZERO_REPEATS = 3
 RECORD_STEP_S = 0.1
 # The client counts as heard, for starting a new record, when its last datagram is this recent.
 HEARD_S = 1.0
+# The fastest the watchdog walks the robot by itself (walk back, look for connection), in m/s,
+# forward and sideways, whatever the client asked: medbot's own cap for a look (PROBE_MPS).
+# A live client's commands keep the --max-vx/--max-vy limits.
+OWN_MPS = 0.3
 
 # What the watchdog is doing. medbot reads it from every ack.
 #   DRIVE  passes medbot's commands on
@@ -79,6 +83,13 @@ def drive_frames(beat, vx, vy, yaw):
     """One velocity as medbot sends it: heartbeat, auto mode, the three axes. yaw in its wire sign."""
     return [SIMPLE.pack(HEARTBEAT, beat & 0xFFFFFFFF, 0), SIMPLE.pack(AUTO_MODE, 0, 0),
             VELOCITY.pack(VX, 8, 1, vx), VELOCITY.pack(VY, 8, 1, vy), VELOCITY.pack(YAW, 8, 1, yaw)]
+
+
+def own_pace(vx, vy, yaw):
+    """How many steps of RECORD_STEP_S one step at (vx, vy, yaw) needs so that no step is over
+    OWN_MPS: the same distance and the same turn, slower and longer."""
+    fastest = max(abs(vx), abs(vy))
+    return max(1, int(math.ceil(fastest / OWN_MPS - 1e-9)))
 
 
 def host_port(text):
@@ -120,6 +131,7 @@ class Watchdog:
         self.probe = None  # looking for connection: the (vx, vy, yaw) to walk with
         self.probe_until = None
         self.probe_lost = False  # the link went silent during this look
+        self.backlog = collections.deque()  # the walk back's next steps, each one at OWN_MPS or slower
         self.client = None
         self.heard_at = None  # last datagram from the client: holds its place as the one client
         self.velocity_at = None  # last velocity passed on: the silence timeout counts from this, so pings cannot hold a walk
@@ -259,6 +271,9 @@ class Watchdog:
         speeds = tuple(max(-self.limits[c], min(self.limits[c], v)) for c, v in ((VX, vx), (VY, vy), (YAW, yaw)))
         if not any(speeds):
             return False
+        fastest = max(abs(speeds[0]), abs(speeds[1]))
+        if fastest > OWN_MPS:  # the whole velocity scaled down, so the look keeps its direction and curve
+            speeds = tuple(v * OWN_MPS / fastest for v in speeds)
         seconds = min(seconds, self.probe_max_s)
         log("looking for connection for %.1f s at" % seconds, speeds)
         self.state = PROBE
@@ -290,18 +305,22 @@ class Watchdog:
         self.lost_at = now
         self.stepped_at = None
         self.arrivals.clear()
+        self.backlog.clear()
 
     def _walk_back(self, now):
         if now - self.lost_at < self.pause_s:
             return  # a short loss heals by itself
         if self.stepped_at is not None and now - self.stepped_at < RECORD_STEP_S - 1e-6:
             return
-        if not self.record:
-            self.stop("walked back all of the record, still no link")
-            self.state = WAIT
-            return
-        vx, vy, yaw = self.record.pop()  # the newest first, each sign flipped
-        self._drive(-vx, -vy, -yaw)
+        if not self.backlog:
+            if not self.record:
+                self.stop("walked back all of the record, still no link")
+                self.state = WAIT
+                return
+            vx, vy, yaw = self.record.pop()  # the newest first, each sign flipped
+            n = own_pace(vx, vy, yaw)  # a step faster than OWN_MPS is walked as n slower ones
+            self.backlog.extend([(-vx / n, -vy / n, -yaw / n)] * n)
+        self._drive(*self.backlog.popleft())
 
     def _sample(self, now):
         """Add what the robot does now to the record. Standing still is not recorded."""
