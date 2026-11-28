@@ -1,0 +1,262 @@
+"""The "medbot phone pose v1" parser in phone/receiver.py."""
+
+import importlib.util
+import json
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("phone_receiver", ROOT / "phone" / "receiver.py")
+rx = importlib.util.module_from_spec(spec)
+sys.modules["phone_receiver"] = rx  # dataclasses looks the module up by name
+spec.loader.exec_module(rx)
+
+SESSION = "3F2504E0-4F89-41D3-9A0C-0305E82C3301"
+
+
+def pose(**changes) -> dict:
+    message = {
+        "v": 1,
+        "t": "pose",
+        "seq": 0,
+        "session": SESSION,
+        "ts": 1234.5,
+        "wall": 1795875000.25,
+        "p": [0.1, -0.2, 0.3],
+        "q": [0.0, 0.0, 0.0, 1.0],
+        "track": "normal",
+        "map": "none",
+    }
+    message.update(changes)
+    return {k: v for k, v in message.items() if v is not ...}
+
+
+def hello(**changes) -> dict:
+    message = {
+        "v": 1,
+        "t": "hello",
+        "session": SESSION,
+        "device": "iPhone17,2",
+        "app": "0.1.0",
+        "rate": 30,
+        "mount": "landscape_right",
+    }
+    message.update(changes)
+    return message
+
+
+def raw(message) -> bytes:
+    return json.dumps(message).encode()
+
+
+def test_pose_is_parsed():
+    got = rx.parse(raw(pose(seq=7)))
+    assert got == rx.Pose(
+        seq=7,
+        session=SESSION.lower(),
+        ts=1234.5,
+        wall=1795875000.25,
+        p=(0.1, -0.2, 0.3),
+        q=(0.0, 0.0, 0.0, 1.0),
+        track="normal",
+        map="none",
+    )
+
+
+def test_hello_is_parsed():
+    assert rx.parse(raw(hello())) == rx.Hello(SESSION.lower(), "iPhone17,2", "0.1.0", 30.0, "landscape_right")
+
+
+def test_unknown_keys_are_ignored():
+    assert rx.parse(raw(pose(depth=[1, 2], note="later"))).seq == 0
+    assert rx.parse(raw(hello(battery=0.8))).mount == "landscape_right"
+
+
+def test_a_trailing_newline_is_fine():
+    assert rx.parse(raw(pose()) + b"\n").seq == 0
+
+
+@pytest.mark.parametrize("track", sorted(rx.TRACK_STATES))
+def test_every_tracking_state_is_accepted(track):
+    assert rx.parse(raw(pose(track=track))).track == track
+
+
+def test_relocalized_map_is_accepted():
+    assert rx.parse(raw(pose(map="relocalized"))).map == "relocalized"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [pose(v=2), pose(v="1"), pose(v=True), pose(v=...), pose(t="depth"), pose(t=...), hello(v=0)],
+)
+def test_another_version_or_type_is_dropped_as_foreign(message):
+    with pytest.raises(rx.Foreign):
+        rx.parse(raw(message))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        pose(seq=...),
+        pose(seq=-1),
+        pose(seq=1.5),
+        pose(seq=True),
+        pose(seq="3"),
+        pose(session=...),
+        pose(session="not-a-uuid"),
+        pose(session=""),
+        pose(ts="now"),
+        pose(ts=None),
+        pose(wall=...),
+        pose(wall=False),
+        pose(p=[1, 2]),
+        pose(p=[1, 2, 3, 4]),
+        pose(p=[1, "2", 3]),
+        pose(p=[1, True, 3]),
+        pose(p="1,2,3"),
+        pose(q=[0, 0, 1]),
+        pose(q=[0, 0, 0, 0]),
+        pose(q=[0.5, 0.5, 0.5, 0.6]),
+        pose(q=...),
+        pose(track="limited"),
+        pose(track="Normal"),
+        pose(track=...),
+        pose(map="yes"),
+        pose(map=...),
+        hello(mount="upside_down"),
+        hello(rate=0),
+        hello(rate="30"),
+        hello(device=""),
+        hello(app=...),
+    ],
+)
+def test_a_broken_v1_message_is_refused(message):
+    if isinstance(message, dict):
+        message = {k: v for k, v in message.items() if v is not ...}
+    with pytest.raises(rx.WireError) as caught:
+        rx.parse(raw(message))
+    assert not isinstance(caught.value, rx.Foreign)
+
+
+@pytest.mark.parametrize(
+    "datagram",
+    [
+        b"",
+        b"hello",
+        b"\xff\xfe",
+        b"[1, 2]",
+        b'"pose"',
+        b'{"v":1,"t":"pose"',
+        raw(pose()).replace(b"1234.5", b"NaN"),
+        raw(pose()).replace(b"0.1", b"Infinity"),
+        raw(pose()).replace(b"1234.5", b"1e999"),
+    ],
+)
+def test_bytes_that_are_not_a_message_are_refused(datagram):
+    with pytest.raises(rx.WireError):
+        rx.parse(datagram)
+
+
+def test_float32_quaternion_passes_the_unit_check():
+    # 0.7071068 is sqrt(1/2) as a 32-bit float prints it.
+    assert rx.parse(raw(pose(q=[0.0, 0.7071068, 0.0, 0.7071068]))).q[1] == 0.7071068
+
+
+def test_losses_are_counted_from_seq():
+    stats = rx.Stats()
+    for seq in (0, 1, 2, 5, 6, 9):
+        stats.add(rx.parse(raw(pose(seq=seq))))
+    assert (stats.poses, stats.lost, stats.late) == (6, 4, 0)
+    line = stats.report(1.0)
+    assert "lost 4 (40.0%)" in line and "6.0/s" in line
+    assert (stats.poses, stats.lost) == (0, 0)
+    assert (stats.total_poses, stats.total_lost) == (6, 4)
+
+
+def test_a_late_or_repeated_datagram_is_not_a_new_pose():
+    stats = rx.Stats()
+    for seq in (0, 1, 3, 2, 3, 4):
+        stats.add(rx.parse(raw(pose(seq=seq, p=[seq, 0, 0]))))
+    assert (stats.poses, stats.lost, stats.late) == (4, 1, 2)
+    assert stats.last.seq == 4
+
+
+def test_a_new_session_is_a_new_origin_and_not_a_loss():
+    other = "9B2C4F1A-0000-4000-8000-000000000001"
+    stats = rx.Stats()
+    stats.add(rx.parse(raw(pose(seq=500, p=[3, 0, 4]))))
+    stats.add(rx.parse(raw(pose(seq=501, p=[3, 0, 5]))))
+    assert stats.distance_from_start() == pytest.approx(1.0)
+    stats.add(rx.parse(raw(pose(seq=0, session=other, p=[0, 0, 0]))))
+    stats.add(rx.parse(raw(pose(seq=1, session=other, p=[0, 0, -2]))))
+    assert (stats.sessions, stats.lost, stats.late) == (2, 0, 0)
+    assert stats.distance_from_start() == pytest.approx(2.0)
+
+
+def test_a_stream_that_starts_mid_session_loses_nothing():
+    stats = rx.Stats()
+    stats.add(rx.parse(raw(pose(seq=900))))
+    stats.add(rx.parse(raw(pose(seq=901))))
+    assert stats.lost == 0
+
+
+def test_rejects_are_counted_apart():
+    stats = rx.Stats()
+    for datagram in (b"junk", raw(pose(v=2)), raw(pose(track="lost"))):
+        try:
+            stats.add(rx.parse(datagram))
+        except rx.WireError as error:
+            stats.reject(error)
+    assert (stats.invalid, stats.foreign) == (2, 1)
+    line = stats.report(1.0)
+    assert "INVALID 2" in line and "other v/t dropped 1" in line and line.startswith("no pose yet")
+
+
+def test_tracking_states_and_hello_show_in_the_report():
+    stats = rx.Stats()
+    stats.add(rx.parse(raw(hello())))
+    stats.add(rx.parse(raw(pose(seq=0, track="limited:initializing"))))
+    stats.add(rx.parse(raw(pose(seq=1))))
+    assert stats.hello.mount == "landscape_right"
+    assert "limited:initializing=1,normal=1" in stats.report(1.0)
+    assert stats.report(1.0) == "NO POSE in this interval"
+
+
+def test_save_inside_the_repo_is_refused(tmp_path):
+    assert rx.inside_git(ROOT / "run.jsonl")
+    assert rx.inside_git(ROOT / "phone" / "run.jsonl")
+    assert not rx.inside_git(ROOT / "phone" / "captures" / "run.jsonl")
+    assert not rx.inside_git(tmp_path / "run.jsonl")
+
+
+def test_the_script_receives_and_saves_over_udp(tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    saved = tmp_path / "run.jsonl"
+    process = subprocess.Popen(
+        [sys.executable, str(ROOT / "phone" / "receiver.py"), "--bind", "127.0.0.1",
+         "--port", str(port), "--seconds", "1.5", "--save", str(saved)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert "listening" in process.stdout.readline()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            sender.sendto(raw(hello()), ("127.0.0.1", port))
+            for seq in (0, 1, 2, 4):
+                sender.sendto(raw(pose(seq=seq, p=[0, 0, -0.5 * seq])), ("127.0.0.1", port))
+            sender.sendto(b"junk", ("127.0.0.1", port))
+        out, _ = process.communicate(timeout=10)
+    finally:
+        process.kill()
+    assert "hello: iPhone17,2, app 0.1.0, 30/s, mount landscape_right" in out
+    assert "lost 1 (20.0%)" in out and "from start 2.000 m" in out and "INVALID 1" in out
+    assert "total: 4 poses, 1 lost (20.00%), 1 session(s)" in out
+    lines = saved.read_text().splitlines()
+    assert len(lines) == 6
+    assert json.loads(lines[1].split("\t", 1)[1])["seq"] == 0

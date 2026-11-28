@@ -1,0 +1,14 @@
+# Build products and Xcode's own files
+build/
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+*.xcresult/
+.swiftpm/
+
+# Signing: team id and bundle id live here, never in git (see Config/Local.example.xcconfig)
+Config/Local.xcconfig
+
+# Raw datagrams saved by receiver.py
+captures/
+__pycache__/
