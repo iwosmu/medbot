@@ -176,6 +176,23 @@ In the mine every model misses most survivors: the largest finds about
 half, the smallest about a quarter. These detectors, as they come, are not
 enough for a dark, cluttered place.
 
+Where they fail is the survivor's size in the picture
+(`scripts/sweep-spotter.py`; all 885 pictures, confidence 0.35, picture size
+640, a loose box counted, IoU 0.3):
+
+| Model | Small: under 1 % of the picture (101) | Medium: 1 to 5 % (117) | Large: over 5 % (142) |
+|---|---|---|---|
+| `yolo26n.pt` | 0 % | 3 % | 58 % |
+| `yolo26s.pt` | 3 % | 18 % | 72 % |
+| `yolo26m.pt` | 6 % | 29 % | 75 % |
+| `yolo26l.pt` | 6 % | 31 % | 84 % |
+| `yolo26x.pt` | 10 % | 42 % | 90 % |
+
+Close to the person the larger models work; from far away none does. A
+larger picture size (960, 1280) or a lower confidence moves these by a few
+points, not more. So the robot has to come close, or the detector has to be
+trained for such pictures.
+
 **A detector trained for the mine.** `scripts/train-spotter.py` trains
 `yolo26m.pt` a little further on PST900's training recordings with a third of
 E-FPDS's training pictures mixed in (20 epochs, 8 minutes on an RTX 4090).
@@ -188,6 +205,12 @@ saw (288 pictures, 125 survivors) and on E-FPDS's test set, at confidence
 | `yolo26m.pt` as it comes | 22.4 % | 30.4 % | 88.7 % | 99.2 % |
 | `yolo26x.pt` as it comes | 33.6 % | 35.2 % | not run | not run |
 | `yolo26m.pt` trained | 68.8 % | 73.6 % | 96.9 % | 96.1 % |
+
+By size, on those unseen recordings (35 small, 61 medium, 29 large): the
+detector as it comes finds 9 %, 16 % and 76 %; trained, 63 %, 67 % and
+100 %. The trained one is best at picture size 640: at 960, the size it was
+trained at, it boxes 52.8 % of the survivors, at 1280 32.0 %. Why is not
+known.
 
 No box in the 163 mine pictures with nobody, before or after. What this does
 not show: the unseen recordings are from the same mine and rooms as the
@@ -257,6 +280,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
 | `scripts/eval-spotter.py` | Measures person detectors on the E-FPDS and PST900 pictures (issue #5). |
+| `scripts/sweep-spotter.py` | PST900 in more detail: by picture size and by the survivor's size. |
 | `scripts/train-spotter.py` | Trains a detector further on PST900 and E-FPDS, on a machine with a strong GPU. |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
 | `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
