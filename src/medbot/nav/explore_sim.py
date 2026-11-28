@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 
@@ -82,6 +83,7 @@ def run(
     replan_m: float = 1.0,  # ask the mission again after this much walking: the map has grown
     scan_every_m: float = 0.3,
     limit_s: float = 7200.0,
+    on_look: Callable[[Pose2D, float], None] | None = None,  # called after every look, e.g. to draw a frame
 ) -> Run:
     """Walk a mission to its end in the simulated world. Time is counted, not waited for."""
     pose, t = start, 0.0
@@ -91,6 +93,8 @@ def run(
         for x, y in world.people:
             if world.sees(pose, x, y, detect_range):
                 mission.person_seen(x, y, 1.0, t)
+        if on_look:
+            on_look(pose, t)
 
     look()
     while t < limit_s:
