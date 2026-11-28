@@ -226,7 +226,7 @@ def create_app(
         if spawn_video:
             video.start()
         if phone:
-            await phone.start()  # listens for the phone's pose; sends nothing
+            await phone.start()  # listens for the phone's pose; sends only the ack back to the phone
         try:
             yield
         finally:

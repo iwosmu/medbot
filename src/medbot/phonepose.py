@@ -12,7 +12,8 @@ second. This module has these parts:
                  pose with "map":"relocalized" goes on the map with no click.
   PhonePose      the listener, the newest pose and its counts, and the routes.
 
-It only listens. Nothing is sent to the phone, and nothing here reaches the robot.
+It sends one thing back: an "ack" to the phone, once a second, so the app can show
+whether the laptop hears it (PhonePose.send_acks). Nothing here reaches the robot.
 
 Frames. ARKit's world: right-handed, y up, metres; the camera looks along its
 own -z. Seen from above, the floor frame is (x, -z): right-handed with up out
@@ -44,6 +45,11 @@ TRACK_STATES = frozenset(
 )
 MAP_STATES = frozenset({"none", "relocalized"})
 MOUNTS = frozenset({"landscape_left", "landscape_right", "portrait"})
+ACK_EVERY_S = 1.0  # at most one ack a second to each sender
+# Acks go on this long after a sender's last valid pose. On some wifi the path from the phone to the
+# laptop works again only once the laptop speaks to the phone first (seen 2026-11-28 after a roam).
+ACK_KEEP_S = 600.0
+ACK_PEERS = 4  # at most this many senders get acks
 QUAT_NORM_TOLERANCE = 1e-3  # q comes from 32-bit floats: its length is 1 only to about 1e-6
 # A pose is about 300 bytes. Anything far larger is not ours, and is refused before it is parsed.
 MAX_DATAGRAM = 4096
@@ -482,25 +488,98 @@ def listen(spec: str) -> socket.socket:
     return sock
 
 
-class PhonePose:
-    """The UDP listener around a Tracker. start() and close() belong to the app's lifespan."""
+@dataclass
+class Peer:
+    """A sender whose pose datagrams passed the decoder: it gets acks."""
 
-    def __init__(self, sock: socket.socket, clock: Callable[[], float] = time.monotonic) -> None:
-        self.sock, self.clock = sock, clock
+    session: str  # the session of its newest pose, as the phone spelled it
+    seq: int  # the newest seq heard in that session
+    last_pose: float  # when its newest valid pose came, on the laptop's monotonic clock
+    last_ack: float = -math.inf
+    heard: deque = field(default_factory=deque)  # arrival times in the last second
+
+
+class PhonePose:
+    """The UDP listener around a Tracker, and the acks. start() and close() belong to the app's lifespan.
+
+    The ack, laptop to phone, additive to "medbot phone pose v1":
+        {"v":1,"t":"ack","session":"<as the phone sent it>","seq":<newest seq>,"heard":<poses in the last second>,"wall":<laptop unix s>}
+    It goes from the listener's own socket to the address and port the poses came from. Only a
+    sender of a valid pose gets one: an address that sent only rubbish gets nothing, so this
+    is no reflector. At most one a second to each sender, at most ACK_PEERS senders, and for
+    ACK_KEEP_S after a sender's last valid pose, with "heard" 0 once its poses stop.
+    """
+
+    def __init__(self, sock: socket.socket, clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time) -> None:
+        self.sock, self.clock, self.wall = sock, clock, wall
         self.address = "%s:%d" % sock.getsockname()[:2]
         self.tracker = Tracker()
+        self.peers: dict[tuple[str, int], Peer] = {}
+        self.acks_sent = self.ack_errors = 0
         self._transport: asyncio.DatagramTransport | None = None
+        self._ticker: asyncio.Task | None = None
 
     async def start(self) -> None:
         outer = self
 
         class Listener(asyncio.DatagramProtocol):
             def datagram_received(self, data: bytes, addr) -> None:
-                outer.tracker.feed(data, outer.clock(), addr[0])
+                outer.received(data, addr)
+
+            def error_received(self, exc: Exception) -> None:
+                outer.ack_errors += 1  # an ack the network refused (e.g. the phone's port is closed)
 
         self._transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(Listener, sock=self.sock)
+        self._ticker = asyncio.create_task(self._tick())
+
+    async def _tick(self) -> None:
+        """Acks also when no pose comes: a path that drops the phone's datagrams may heal when the laptop speaks."""
+        while True:
+            await asyncio.sleep(0.2)
+            self.send_acks(self.clock())
+
+    def received(self, data: bytes, addr: tuple[str, int]) -> None:
+        now = self.clock()
+        pose = self.tracker.feed(data, now, addr[0])
+        if pose is None:
+            return  # rubbish, a hello or a foreign message: never a reason to send
+        peer = self.peers.get(addr)
+        if peer is None:
+            if len(self.peers) >= ACK_PEERS:
+                del self.peers[min(self.peers, key=lambda a: self.peers[a].last_pose)]  # the one heard from longest ago
+            peer = self.peers[addr] = Peer(pose.said_session, pose.seq, now)
+        if pose.said_session != peer.session:
+            peer.session, peer.seq = pose.said_session, pose.seq
+        peer.seq, peer.last_pose = max(peer.seq, pose.seq), now
+        peer.heard.append(now)
+        self.send_acks(now)
+
+    def send_acks(self, now: float) -> None:
+        """One ack to each sender that is due: heard from in the last ACK_KEEP_S, no ack for ACK_EVERY_S."""
+        for addr, peer in list(self.peers.items()):
+            if now - peer.last_pose > ACK_KEEP_S:
+                del self.peers[addr]
+                continue
+            if now - peer.last_ack < ACK_EVERY_S:
+                continue
+            while peer.heard and peer.heard[0] <= now - 1.0:
+                peer.heard.popleft()
+            ack = {"v": VERSION, "t": "ack", "session": peer.session, "seq": peer.seq, "heard": len(peer.heard), "wall": round(self.wall(), 3)}
+            data = json.dumps(ack, separators=(",", ":")).encode()
+            peer.last_ack = now
+            try:
+                if self._transport is not None:
+                    self._transport.sendto(data, addr)
+                else:
+                    self.sock.sendto(data, addr)
+                self.acks_sent += 1
+            except OSError:
+                self.ack_errors += 1
 
     def close(self) -> None:
+        if self._ticker:
+            self._ticker.cancel()
+            self._ticker = None
         if self._transport:
             self._transport.close()
             self._transport = None
@@ -508,7 +587,8 @@ class PhonePose:
             self.sock.close()
 
     def snapshot(self) -> dict:
-        return {"listening": self.address} | self.tracker.snapshot(self.clock())
+        acks = {"to": sorted("%s:%d" % a for a in self.peers), "sent": self.acks_sent, "errors": self.ack_errors}
+        return {"listening": self.address, "acks": acks} | self.tracker.snapshot(self.clock())
 
 
 def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None, map_file: Path | None = None) -> None:

@@ -396,6 +396,110 @@ def test_no_auto_place_from_a_scan_outside_a_saved_place_or_from_another_place()
     assert plain.snapshot(100.0)["not_placed_why"] == pp.WHY_NO_MAP_PLACE and plain.snapshot(100.0)["place"] is None
 
 
+# --- the ack: medbot answers the phone ----------------------------------------------------
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def acking():
+    """A PhonePose on a real socket, with a clock the test moves, and three phones that can send to it."""
+    phone = pp.PhonePose(pp.listen("127.0.0.1:0"), clock=Clock(), wall=lambda: 1795875000.0)
+    phones = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(6)]
+    for s in phones:
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(0.3)
+    yield phone, phones
+    phone.close()
+    for s in phones:
+        s.close()
+
+
+def from_phone(phone, sender, message):
+    phone.received(raw(message) if isinstance(message, dict) else message, sender.getsockname())
+
+
+def acks_to(sender) -> list[dict]:
+    got = []
+    while True:
+        try:
+            got.append(json.loads(sender.recv(65535)))
+        except (TimeoutError, BlockingIOError):
+            return got
+
+
+def test_a_valid_pose_gets_an_ack_once_a_second(acking):
+    phone, (a, *_) = acking
+    from_phone(phone, a, pose(seq=4))
+    (ack,) = acks_to(a)
+    assert ack == {"v": 1, "t": "ack", "session": SESSION, "seq": 4, "heard": 1, "wall": 1795875000.0}  # the session as the phone spelled it
+    for seq in range(5, 20):  # within the same second: no second ack
+        phone.clock.now += 0.03
+        from_phone(phone, a, pose(seq=seq))
+    a.settimeout(0.1)
+    assert acks_to(a) == []
+    phone.clock.now = 1001.0
+    from_phone(phone, a, pose(seq=20))
+    (ack,) = acks_to(a)
+    assert ack["seq"] == 20 and ack["heard"] == 16 and phone.snapshot()["acks"]["sent"] == 2
+
+
+def test_rubbish_and_hellos_get_nothing(acking):
+    phone, (a, b, *_) = acking
+    for junk in (b"junk", b'{"v":1,"t":"pose"}', raw(pose(v=2)), raw(hello()), raw(pose(q=[0, 0, 0, 0]))):
+        from_phone(phone, a, junk)
+    phone.clock.now += 5
+    phone.send_acks(phone.clock())
+    a.settimeout(0.1)
+    assert acks_to(a) == [] and phone.peers == {}  # never an answer to an address that sent no valid pose: no reflector
+
+
+def test_acks_go_on_for_ten_minutes_after_the_poses_stop(acking):
+    phone, (a, *_) = acking
+    from_phone(phone, a, pose(seq=7))
+    assert len(acks_to(a)) == 1
+    phone.clock.now += 0.5
+    phone.send_acks(phone.clock())
+    a.settimeout(0.1)
+    assert acks_to(a) == []  # not yet: one a second
+    phone.clock.now += 0.6
+    phone.send_acks(phone.clock())
+    (ack,) = acks_to(a)
+    assert (ack["seq"], ack["heard"]) == (7, 0)  # nothing heard in the last second, and still told so
+    phone.clock.now = 1000.0 + pp.ACK_KEEP_S - 1
+    phone.send_acks(phone.clock())
+    assert len(acks_to(a)) == 1
+    phone.clock.now = 1000.0 + pp.ACK_KEEP_S + 1
+    phone.send_acks(phone.clock())
+    assert acks_to(a) == [] and phone.peers == {}
+
+
+def test_at_most_four_senders_and_a_new_session_restarts_seq(acking):
+    phone, phones = acking
+    for i, s in enumerate(phones[:5]):
+        phone.clock.now += 0.01
+        from_phone(phone, s, pose(seq=100 + i))
+    assert len(phone.peers) == pp.ACK_PEERS and phones[0].getsockname() not in phone.peers  # the one heard from longest ago left
+    phone.clock.now += 2
+    from_phone(phone, phones[4], pose(seq=0, session=OTHER))
+    ack = acks_to(phones[4])[-1]
+    assert (ack["session"], ack["seq"]) == (OTHER, 0)
+
+
+def test_fake_phone_hears_the_acks_or_fails_without_them(tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:  # a port where nobody answers: an old medbot
+        silent.bind(("127.0.0.1", 0))
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "fake-phone.py"), "--to", "127.0.0.1:%d" % silent.getsockname()[1],
+                            "--path", "1,1 4,1", "--seconds", "10", "--need-ack", "1"], capture_output=True, text=True, timeout=30)  # fmt: skip
+    assert r.returncode == 3 and "--need-ack: no ack from medbot for 1 s" in r.stdout
+
+
 # --- scripts/fake-phone.py: the bench sender speaks the real format ---------------------
 
 

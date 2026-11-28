@@ -3,7 +3,7 @@
 
 It speaks the real wire format, "medbot phone pose v1": one UDP datagram for
 each pose, 30 a second, and a hello once a second. medbot cannot tell it from
-the app. As the real phone does, it knows nothing of the map: each session
+the app. It reads medbot's acks and says whether they come back. As the real phone does, it knows nothing of the map: each session
 starts at its own origin, looking along its own -z. The operator sets "The
 phone is here" on the page.
 
@@ -257,6 +257,7 @@ def main() -> int:
     p.add_argument("--place-id", metavar="UUID", help='send "place" with the poses and write it into the scan: the key medbot asks the app for (not in the app yet)')
     p.add_argument("--write-scan", type=Path, metavar="FILE.ply", help="write the scan the app would export in the place's frame, and stop")
     p.add_argument("--saved-place", choices=("yes", "no"), default="yes", help="with --write-scan: what the scan's header says (default yes)")
+    p.add_argument("--need-ack", type=float, metavar="SECONDS", help="fail (exit 3) when medbot's ack does not come for this long: for the tests")
     a = p.parse_args()
     place = Place(a.place_frame)
 
@@ -292,6 +293,27 @@ def main() -> int:
             print(f"note: {off / 10:.1f} m of the {path.length:.1f} m path is not on seen floor of {a.map.name}", flush=True)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setblocking(False)  # medbot's acks come back to this socket; read them without waiting
+    acks = {"last": None, "heard": None, "count": 0, "said": None}
+
+    def read_acks(t: float) -> None:
+        while True:
+            try:
+                data = sock.recv(65535)
+            except (BlockingIOError, InterruptedError):
+                break
+            except OSError:
+                break  # e.g. "connection refused" from an earlier datagram: nobody listens
+            try:
+                ack = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(ack, dict) and ack.get("v") == 1 and ack.get("t") == "ack":
+                acks.update(last=t, heard=ack.get("heard"), count=acks["count"] + 1)
+        heard = acks["last"] is not None and t - acks["last"] <= 3.0
+        if heard != acks["said"] and (heard or t > 3.0):  # give medbot 3 s before saying it does not answer
+            acks["said"] = heard
+            print(f"{t:6.1f} s  " + ("medbot hears the phone (acks come back)" if heard else "no answer from the laptop (old medbot, or the network blocks it)"), flush=True)
 
     def send(message: dict) -> None:
         try:
@@ -375,6 +397,10 @@ def main() -> int:
                     message["place"] = a.place_id
                 send(message)
             seq += 1  # a pose that did not go out still uses up its seq
+            read_acks(t)
+            if a.need_ack is not None and t - (acks["last"] if acks["last"] is not None else 0.0) > a.need_ack:
+                print(f"{t:6.1f} s  --need-ack: no ack from medbot for {a.need_ack:g} s", flush=True)
+                return 3
             if t >= next_hello:
                 next_hello = t + 1.0
                 if not silent:
@@ -383,6 +409,7 @@ def main() -> int:
                 line = f"{t:6.1f} s  truth: {where} x {x:+.2f} y {y:+.2f} heading {math.degrees(heading) % 360:5.1f} deg  front {front}"
                 if expected:
                     line += f"  marker should be at map x {expected[0]:+.2f} y {expected[1]:+.2f} heading {math.degrees(expected[2]) % 360:5.1f} deg"
+                line += f"  ack heard {acks['heard']}/s" if acks["said"] else "  no ack" if acks["said"] is False else ""
                 print(line, flush=True)
             tick += 1
             if not any(at <= t < at + n for at, n in a.stand):

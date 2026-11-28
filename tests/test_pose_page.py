@@ -73,9 +73,13 @@ def test_a_pose_sent_over_udp_reaches_the_route(phone):
                 if s["seq"] == 3:
                     break
                 time.sleep(0.01)
+            # The only thing that comes back is the ack: one, for the first pose, within the second.
+            sender.settimeout(2)
+            ack = json.loads(sender.recv(65535))
+            assert (ack["t"], ack["session"], ack["seq"]) == ("ack", SESSION, 0)
             sender.setblocking(False)
             with pytest.raises(BlockingIOError):
-                sender.recv(1)  # it only listens
+                sender.recv(65535)
         assert s["state"] == "ok" and s["age"] == 0 and s["track"] == "normal" and s["front"] == 2.5
         assert (s["lost"], s["refused"], s["device"], s["sender"], s["session"]) == (1, 1, "iPhone17,2", "127.0.0.1", SESSION.lower())
         assert s["floor"] == pytest.approx({"x": 0, "y": 1.5, "heading": math.pi / 2})
@@ -190,3 +194,19 @@ def test_the_page_names_who_placed_the_phone():
     for why in (pp.WHY_NOT_FOUND, pp.WHY_NO_SAVED_PLACE, pp.WHY_OTHER_PLACE, pp.WHY_BAD_FRAME):  # every reason has its sentence
         assert why + ":" in js
     assert '<button id="pose-auto" class="small quiet" hidden' in (ROOT / "src" / "medbot" / "static" / "index.html").read_text()
+
+
+def test_fake_phone_hears_medbots_acks(phone):
+    """The real listener in medbot's lifespan answers fake-phone.py; --need-ack fails the run if it does not."""
+    port = phone.sock.getsockname()[1]
+    phone.clock = time.monotonic  # the real clock, for the listener's own ticker
+    with TestClient(app(phone), base_url=BASE):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "fake-phone.py"), "--to", f"127.0.0.1:{port}", "--path", "1,1 4,1",
+                            "--seconds", "2.5", "--need-ack", "1.5"], capture_output=True, text=True, timeout=30)  # fmt: skip
+        assert r.returncode == 0, r.stdout
+        assert "medbot hears the phone (acks come back)" in r.stdout
+        s = phone.snapshot()
+        assert s["acks"]["sent"] >= 2 and len(s["acks"]["to"]) == 1
+        # The poses have stopped. The listener's own timer still answers once a second, so a broken path can heal.
+        time.sleep(1.5)
+        assert phone.snapshot()["acks"]["sent"] > s["acks"]["sent"]

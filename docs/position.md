@@ -108,8 +108,24 @@ from our app the dot comes back by itself.
 
 - **The listener** (`src/medbot/phonepose.py`). `--phone-pose [HOST:]PORT`
   binds one UDP port. Without a host it listens on every interface, because
-  the phone is another machine. It only listens: it sends nothing. A port
-  that is taken stops medbot at the start.
+  the phone is another machine. The only thing it sends is the ack (below).
+  A port that is taken stops medbot at the start.
+- **The ack: medbot answers the phone.** The phone cannot see whether its
+  datagrams arrive: a wifi can drop them while the app shows "Sending
+  30/s". So medbot sends `{"v":1,"t":"ack","session":…,"seq":…,"heard":…,"wall":…}`
+  back, from the listening socket to the address and port the poses came
+  from. `session` is spelled as the phone sent it, `seq` is the newest seq
+  heard, `heard` the poses in the last second, `wall` the laptop's clock.
+  Only a sender of a valid pose gets acks, never an address that sent only
+  rubbish, so medbot is no reflector. At most one a second to each sender,
+  at most 4 senders. The acks go on for 10 minutes after the last valid
+  pose, with `heard` 0: on one wifi the path from the phone came back only
+  once the laptop spoke to the phone first (seen once, 2026-11-28). The app
+  reads "no ack for 3 s" as "the laptop does not hear me"; an old medbot
+  sends none, and the app keeps sending. `/api/pose` has `acks`: to whom,
+  how many sent, how many the network refused. `fake-phone.py` prints
+  whether acks come back, and `--need-ack SECONDS` makes it fail (exit 3)
+  without them.
 - **The decoder.** `parse()` takes one datagram. It accepts and refuses the
   same datagrams as the app's reference parser, `phone/receiver.py`. A
   datagram with another `v` or `t` is dropped. A broken one is counted.
@@ -183,6 +199,7 @@ another, in the map's metres.
 | `--place` | Send as the app does in a saved place: `"map":"relocalized"`, the pose in the place's frame. `--path` is then in the room's metres. |
 | `--find-place SECONDS` | With `--place`: the first seconds of each session the place is not found yet (`"map":"none"`, `limited:relocalizing`). |
 | `--place-frame TURN,X,Y` | Where the place's frame lies in the room. Give the same to `--write-scan` and `--place`. |
+| `--need-ack SECONDS` | Fail (exit 3) when medbot's ack does not come for this long. For the tests. |
 | `--place-id UUID` | Write `place <uuid>` into the scan and send `"place"` with the poses: the key medbot asks the app for. |
 
 The whole chain with no phone and no scan, no click:
