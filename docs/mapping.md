@@ -984,6 +984,13 @@ draws the map as scanned. `GET /api/map/space` gives the space, or
 the scanned one, stops medbot at the start, as a bad map does. A map with
 no space file works as before.
 
+**The walk back after a lost link** (#11, #14): `uv run scripts/fake-robot.py
+--floor --space spaces/space-v1` (`medbot.sim.SpaceWorld`). The robot starts
+at `start`, its body (the twin's, 0.40 m) stops at the closed map's walls, and
+the link is the twin's signal model from `access_point`: lost at -88 dBm or
+lower, as the twin stops. Never reached in space-v1 (about -77 dBm at worst):
+`--lost-dbm` sets another. How the real robot meets a wall is a guess.
+
 `spaces/` is not in git: a space shows a real place. Share it as a release
 asset, as the scan is.
 

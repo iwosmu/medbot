@@ -209,6 +209,12 @@ runs in the first terminal with a simulated robot behind it. `--strip 1`
 makes the dead zone a strip 1 m wide, so "look for connection" can find the
 link on its far side.
 
+`--space spaces/space-v1` walks it in the space every simulation shares
+(docs/mapping.md section 8): the robot starts at the space's start, stops at
+the walls of its closed map, and the link is the twin's signal model from its
+access point, lost at -88 dBm as the twin's. In space-v1 that is never reached
+(the weakest place is about -77 dBm), so add `--lost-dbm -50` to see a walk back.
+
 Seen on 2026-11-28 in headless Chrome, with `--edge 0.5`: W held across the
 edge, the robot stopped 7 cm past it, walked back 15 cm and stood inside; the
 question appeared; W, still held, did nothing; "Stay in teleop" gave the pad

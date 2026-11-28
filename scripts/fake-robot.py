@@ -19,6 +19,13 @@ watch what the robot does, on http://127.0.0.1:8001.
     uv run scripts/fake-robot.py --floor                                                          # terminal 1
     uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
 
+With --space the floor is the space every simulation shares (issue #32,
+docs/mapping.md section 8): the robot starts at its start, stops at the
+walls of its closed map, and the link is the twin's signal model from its
+access point, lost at -88 dBm or lower as the twin's (--lost-dbm).
+
+    uv run scripts/fake-robot.py --floor --space spaces/space-v1 --lost-dbm -70
+
 With --reports-to or --phone-to it is also a robot with a pose (off by
 default; docs/autonomy.md). It turns the velocity commands into movement the
 way the real one does as far as we know: only in auto mode, only while
@@ -396,16 +403,37 @@ def main() -> None:
     f.add_argument("--edge", type=float, default=2.0, metavar="M", help="the link ends this far ahead of the start")
     f.add_argument("--strip", type=float, default=0.0, metavar="M", help="only a strip this wide is dead, coverage again behind it")
     f.add_argument("--pause-ms", type=int, default=2000, help="silence after the stop before the walk back")
+    f.add_argument("--space", metavar="PATH", help="the floor is this space (its folder, its .space.json or a map's YAML): walls, start, access point")
+    f.add_argument("--lost-dbm", type=float, metavar="DBM", help="with --space: the link is lost at this signal or lower (default: the twin's, -88)")
     a = p.parse_args()
+    if (a.space or a.lost_dbm is not None) and not a.floor:
+        p.error("--space and --lost-dbm are for --floor")
 
     if not a.no_camera:
         threading.Thread(target=camera, daemon=True).start()
     if a.floor:
         from medbot.floor import run_floor
 
+        world = None
+        if a.space:
+            from medbot.sim import SpaceWorld
+            from medbot.space import load_space
+
+            try:
+                world = SpaceWorld(load_space(a.space), lost_dbm=a.lost_dbm)
+            except ValueError as e:
+                raise SystemExit(str(e)) from None
+            s, (ax, ay) = world.start, world.access_point
+            dbm, wx, wy = world.weakest()
+            print(f"the floor is space {world.space.name}: start {s.x:.2f}, {s.y:.2f}, {s.yaw_deg:.0f} deg; access point {ax:.2f}, {ay:.2f}; "
+                  f"the link is lost at {world.lost_dbm:.0f} dBm or lower", flush=True)  # fmt: skip
+            print(f"the weakest signal the robot can walk to: {dbm:.0f} dBm at {wx:.2f}, {wy:.2f}"
+                  + ("" if round(dbm) <= world.lost_dbm else " -- the link is never lost in this space; try --lost-dbm"), flush=True)  # fmt: skip
+        elif a.lost_dbm is not None:
+            p.error("--lost-dbm needs --space")
         t0 = time.monotonic()
         print("fake Cerber on a floor: start medbot with --relay 127.0.0.1:43990", flush=True)
-        run_floor(("127.0.0.1", 43990), a.edge, a.strip, pause_s=a.pause_ms / 1000,
+        run_floor(("127.0.0.1", 43990), a.edge, a.strip, pause_s=a.pause_ms / 1000, space=world,
                   on_frame=None if a.quiet else lambda d: print(f"{time.monotonic() - t0:8.3f}  {decode(d)}", flush=True))  # fmt: skip
         return
     if a.reports_to or a.phone_to:
