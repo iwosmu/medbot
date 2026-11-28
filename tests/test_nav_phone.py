@@ -1,17 +1,23 @@
-"""Phone pose v1: the decoder, the mount (6-DoF pose -> x, y, yaw on the floor), the listener."""
+"""The phone in nav: the mount (6-DoF pose -> the robot's x, y, yaw on the floor), and the stand-in's writer.
+
+The parser and the listener are medbot's one pair, src/medbot/phonepose.py; tests/test_nav_placed.py
+walks on what it places.
+"""
 
 import asyncio
-import json
 import math
+from pathlib import Path
 
 import pytest
 
+from medbot import phonepose
 from medbot.nav import phone
 from medbot.nav.phone import PhoneMount
 from medbot.nav.pose import MapAnchor, Pose2D
 from nav_rig import fake
 
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def about_y(angle):  # a turn to the left about ARKit's up axis
@@ -38,21 +44,21 @@ def msg(**changes) -> bytes:
     return json.dumps({k: v for k, v in m.items() if v is not ...}).encode()
 
 
-def test_decode_v1_and_ignore_unknown_keys():
-    m = phone.decode(msg(extra={"a": 1}, front=0.8), at=5.0)
-    assert (m.seq, m.session, m.ts, m.p, m.q, m.track, m.map, m.at, m.front) == (3, "s1", 1.5, (1.0, 2.0, 3.0), IDENTITY, "normal", "none", 5.0, 0.8)
-    assert phone.decode(msg()).front is None and phone.decode(msg(front=None)).front is None
-    assert phone.decode(msg(front=-1)).front is None and phone.decode(msg(front="near")).front is None
-    assert phone.decode(phone.encode(7, "abc", 2.0, (1, 2, 3), IDENTITY, front=None)).seq == 7
+def test_the_stand_ins_writer_speaks_what_medbots_one_parser_reads():
+    m = phonepose.parse(phone.encode(7, "3F2504E0-4F89-41D3-9A0C-0305E82C3301", 2.0, (1, 2, 3), IDENTITY, "normal", "relocalized", front=0.8, place="9B2C4F1A-0000-4000-8000-000000000001"))
+    assert (m.seq, m.p, m.q, m.track, m.map, m.front, m.place) == (7, (1.0, 2.0, 3.0), IDENTITY, "normal", "relocalized", 0.8, "9b2c4f1a-0000-4000-8000-000000000001")
+    assert phonepose.parse(phone.encode(0, "3F2504E0-4F89-41D3-9A0C-0305E82C3301", 0.0, (0, 0, 0), IDENTITY)).front is None
 
 
-def test_decode_drops_what_is_not_a_v1_pose():
-    for bad in (msg(v=2), msg(v="1"), msg(v=True), msg(t="other"), msg(p=[1, 2]), msg(p=[1, 2, "3"]), msg(q=[0, 0, 0]), msg(q=[0, 0, 0, 2]),
-                msg(q=[0, 0, 0, float("nan")]), msg(seq="3"), msg(seq=1.5), msg(session=""), msg(session=...), msg(track=...), msg(ts=None),
-                b"", b"[1,2]", b"\xff\xfe", b"/uuid/arkitposition"):  # fmt: skip
-        assert phone.decode(bad) is None
-    hello = phone.decode(json.dumps({"v": 1, "t": "hello", "session": "s", "device": "iPhone17,2", "app": "0.1", "rate": 30, "mount": "landscape_left"}).encode())
-    assert isinstance(hello, dict) and hello["mount"] == "landscape_left"
+def test_nav_has_no_phone_parser_and_no_phone_socket_of_its_own():
+    """One parser and one listener for the phone: phonepose. nav must not grow a second one back."""
+    assert not hasattr(phone, "decode") and not hasattr(phone, "PhoneListener")
+    nav = ROOT / "src" / "medbot" / "nav"
+    for source in nav.glob("*.py"):
+        text = source.read_text()
+        if source.name != "reports.py":  # the robot's own reports have their listener there
+            assert "create_datagram_endpoint" not in text and "socket.socket(" not in text.replace("socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s", ""), source.name
+        assert "json.loads(data" not in text, source.name
 
 
 def test_mount_turns_a_camera_pose_into_the_robots_floor_pose():
@@ -90,52 +96,26 @@ def test_mount_offset_gives_the_robots_centre_not_the_cameras():
     assert ok and (pose.x, pose.y, pose.yaw) == pytest.approx((robot.x, robot.y, robot.yaw))
 
 
-async def test_listener_orders_by_seq_and_a_new_session_is_a_new_frame():
-    listener = phone.PhoneListener()
-    port = await listener.start("127.0.0.1", 0)
-    loop = asyncio.get_running_loop()
-    tx, _ = await loop.create_datagram_endpoint(asyncio.DatagramProtocol, remote_addr=("127.0.0.1", port))
-
-    async def send(**kw):
-        tx.sendto(msg(**kw))
-        await asyncio.sleep(0.02)
-
-    assert listener.latest() is None
-    await send(seq=5, p=[0, 0, -1])
-    await send(seq=4, p=[0, 0, -9])  # late: dropped
-    await send(seq=5, p=[0, 0, -9])  # repeated: dropped
-    s = listener.latest()
-    assert s.ok and s.frame == "phone:s1" and (s.pose.x, s.pose.y) == pytest.approx((0, 1)) and listener.dropped == 2
-    await send(seq=6, track="limited:excessive_motion", front=0.7)
-    s = listener.latest()
-    assert not s.ok and s.quality == "limited:excessive_motion" and s.front_m == 0.7
-    await send(seq=0, session="s2")  # the session restarted: seq starts again, and it is another frame
-    s = listener.latest()
-    assert s.ok and s.frame == "phone:s2" and listener.sessions == 2
-    assert MapAnchor.at(Pose2D(0, 0, 0), s).frame != "phone:s1"
-    tx.sendto(b"not json")
-    await asyncio.sleep(0.02)
-    assert listener.dropped == 3 and listener.latest().frame == "phone:s2"
-    tx.close()
-    listener.close()
-
-
 async def test_stand_in_phone_frames_give_back_the_robots_true_movement():
     """The stand-in builds p and q its own way; the mount must undo it. With no drift, anchored poses equal the truth."""
     mount = PhoneMount(forward_m=0.15, left_m=-0.03)
-    listener = phone.PhoneListener(mount, only_from="127.0.0.1")
-    port = await listener.start("127.0.0.1", 0)
+    listener = phonepose.PhonePose(phonepose.listen("127.0.0.1:0"))
+    await listener.start()
+    source = phone.PlacedPhone(listener, mount)
     start = Pose2D(2.0, 3.0, math.radians(200))
     robot = fake.StandIn(start=(start.x, start.y, start.yaw), phone_mount=(0.15, -0.03, 0.0), phone_tilt=math.radians(15), require_auto=False, response_s=0.0)
-    runner = fake.Runner(robot, phone_to=("127.0.0.1", port), phone_hz=60.0)
+    runner = fake.Runner(robot, phone_to=("127.0.0.1", listener.sock.getsockname()[1]), phone_hz=60.0)
     runner.start()
     await asyncio.sleep(0.15)
-    anchor = MapAnchor.at(start, listener.latest())
+    camera = start.then(Pose2D(0.15, -0.03, 0.0))  # "The phone is here", at the camera's place
+    listener.tracker.set_alignment(camera.x, camera.y, camera.yaw, None, listener.clock())
+    assert source.latest().pose.distance(start) < 0.01
+    anchor = source.anchor()
     for code, value in ((320, 0.3), (325, 0.1), (321, -0.4)):  # forward, left, and turning left (the wire flips yaw)
         robot.command(fake.struct.pack("<iiid", code, 8, 1, value), fake.time.monotonic())
     await asyncio.sleep(0.45)
     truth = robot.true
-    believed = anchor.to_map(listener.latest().pose)
+    believed = anchor.to_map(source.latest().pose)
     runner.stop()
     assert truth.distance(start) > 0.08
     assert believed.distance(truth) < 0.03 and abs(believed.yaw - truth.yaw) < 0.05

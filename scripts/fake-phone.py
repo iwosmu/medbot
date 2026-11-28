@@ -164,20 +164,25 @@ class Place:
         return fx, z - EYE, -fy
 
 
-def room_points(seed: int = 7, per_m2: float = 5000.0, noise: float = 0.003) -> list[tuple[float, float, float]]:
-    """The room's surfaces as a phone scan sees them: points on the floor, the walls and the cupboard."""
+def room_points(seed: int = 7, step: float = 0.02, noise: float = 0.003) -> list[tuple[float, float, float]]:
+    """The room's surfaces as a phone scan sees them: points on the floor, the walls and the cupboard.
+
+    One point near each 2 cm square of a surface, as the app keeps one point in each 2 cm cube,
+    with a few millimetres of noise. So every 5 cm cell of seen floor has its points: no holes.
+    """
     rng = random.Random(seed)
     X, Y, H = ROOM
     cx0, cx1, cy0, cy1, ch = ROOM_CUPBOARD
     points = []
 
     def rect(origin, e1, e2, keep=lambda p: True):
-        area = math.hypot(*e1) * math.hypot(*e2)
-        for _ in range(int(per_m2 * area)):
-            a, b = rng.random(), rng.random()
-            p = tuple(o + a * u + b * v + rng.gauss(0, noise) for o, u, v in zip(origin, e1, e2))
-            if keep(p):
-                points.append(p)
+        n1, n2 = max(1, round(math.hypot(*e1) / step)), max(1, round(math.hypot(*e2) / step))
+        for i in range(n1):
+            for j in range(n2):
+                a, b = (i + 0.5 + rng.uniform(-0.3, 0.3)) / n1, (j + 0.5 + rng.uniform(-0.3, 0.3)) / n2
+                p = tuple(o + a * u + b * v + rng.gauss(0, noise) for o, u, v in zip(origin, e1, e2))
+                if keep(p):
+                    points.append(p)
 
     rect((0, 0, 0), (X, 0, 0), (0, Y, 0), keep=lambda p: not (cx0 < p[0] < cx1 and cy0 < p[1] < cy1))  # no floor under the cupboard
     rect((ROOM_DOOR[0], -0.5, 0), (ROOM_DOOR[1] - ROOM_DOOR[0], 0, 0), (0, 0.5, 0))  # a little floor past the door

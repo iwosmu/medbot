@@ -30,7 +30,7 @@ What listens on which address:
 | Program | Address | Who can reach it | Why |
 |---|---|---|---|
 | medbot web server and drive WebSocket | `127.0.0.1:8000` (`--port`) | this laptop only | No login. Every route that can move the robot checks Host and Origin, so another web page in this browser cannot drive it. |
-| medbot `--phone-pose` | UDP `0.0.0.0:<port>` unless `HOST:PORT` is given | anyone on the wifi | The phone is another device on the wifi; it must reach the laptop. Since `fb45acf` it sends one small ack a second back to at most 4 senders whose poses decode. A spoofed pose buys at most one ack a second to the spoofed address for 10 minutes: a low-rate reflector, not an amplifier. **A pose never reaches the driver**: it moves the marker on the map, nothing else. |
+| medbot `--phone-pose` | UDP `0.0.0.0:<port>` unless `HOST:PORT` is given | anyone on the wifi | The phone is another device on the wifi; it must reach the laptop. Since `fb45acf` it sends one small ack a second back to at most 4 senders whose poses decode. A spoofed pose buys at most one ack a second to the spoofed address for 10 minutes: a low-rate reflector, not an amplifier. **A pose never reaches the driver**: it moves the marker on the map, nothing else. The walk by itself (bench only, not wired into the app) does steer on the placed pose: once it is wired, a spoofed pose could steer a walk. |
 | MediaMTX (started by medbot) | RTSP `127.0.0.1:8554`, WebRTC `127.0.0.1:8889`, API `127.0.0.1:9997`; WebRTC media UDP `:8189` | loopback; the media port on every interface | Its users are allowed from `127.0.0.1` and `::1` only. The media port needs a session's ICE credentials. |
 | Watchdog, on the robot | UDP `0.0.0.0:43990` | anyone on the wifi | medbot on the laptop sends to it. |
 | Report relay, on the robot | UDP `127.0.0.1:43897` in; subscribe on `0.0.0.0:43899` | anyone on the wifi can subscribe | The reports are not secret from the wifi. Since this pass, a subscribed laptop keeps them until it stops asking. |
@@ -71,7 +71,7 @@ semgrep cannot parse it as YAML.
 | Model weights fetched by branch (bandit B615) | Each known model is fetched by commit; another needs `NAME@COMMIT` | `555cb36` |
 | No dependency cooldown (semgrep) | `exclude-newer = "7 days"` in both projects. Needs a uv that reads a relative `exclude-newer` (used: 0.11.30) | `67b4fc3` |
 | `get-mediamtx.sh` installed a binary it did not check | A pinned SHA-256 for each platform, checked before install | `bf1142f` |
-| A pose datagram from anyone on the wifi raised out of the listener (60 kB nested array, 5000-digit number) or froze the marker (a huge `seq`) | Refused and counted, in `phonepose.py` and in `medbot.nav.phone` | `934ba00`, `7804446` |
+| A pose datagram from anyone on the wifi raised out of the listener (60 kB nested array, 5000-digit number) or froze the marker (a huge `seq`) | Refused and counted, in `phonepose.py` (since the walk reads the placed pose, `medbot.nav.phone` has no decoder of its own) | `934ba00`, `7804446` |
 | The watchdog counted pings as life: when medbot's stop was lost, medbot's pings kept the robot walking | The timeout counts from the last velocity | `d9a848e` |
 | The watchdog passed stand/sit on while the robot walked | Dropped while walking, as medbot does | `7d9c2b7` |
 | An autopilot callback that raised kept `stop()` from sending, and ended the dead-man's task for good | Logged; the stop goes out; the dead-man keeps running | `2b7f2f1` |
@@ -110,7 +110,7 @@ What listens on which address:
 | Program | Address | Who can reach it | Why |
 |---|---|---|---|
 | medbot web server and drive WebSocket | `127.0.0.1:8000` (`--port`) | this laptop only | No login. Every route that can move the robot checks Host and Origin, so another web page in this browser cannot drive it. |
-| medbot `--phone-pose` | UDP `0.0.0.0:<port>` unless `HOST:PORT` is given | anyone on the wifi | The phone is another device on the wifi; it must reach the laptop. Since `fb45acf` it sends one small ack a second back to at most 4 senders whose poses decode. A spoofed pose buys at most one ack a second to the spoofed address for 10 minutes: a low-rate reflector, not an amplifier. **A pose never reaches the driver**: it moves the marker on the map, nothing else. |
+| medbot `--phone-pose` | UDP `0.0.0.0:<port>` unless `HOST:PORT` is given | anyone on the wifi | The phone is another device on the wifi; it must reach the laptop. Since `fb45acf` it sends one small ack a second back to at most 4 senders whose poses decode. A spoofed pose buys at most one ack a second to the spoofed address for 10 minutes: a low-rate reflector, not an amplifier. **A pose never reaches the driver**: it moves the marker on the map, nothing else. The walk by itself (bench only, not wired into the app) does steer on the placed pose: once it is wired, a spoofed pose could steer a walk. |
 | MediaMTX (started by medbot) | RTSP `127.0.0.1:8554`, WebRTC `127.0.0.1:8889`, API `127.0.0.1:9997`; WebRTC media UDP `:8189` | loopback; the media port on every interface | Its users are allowed from `127.0.0.1` and `::1` only. The media port needs a session's ICE credentials. |
 | Watchdog, on the robot | UDP `0.0.0.0:43990` | anyone on the wifi | medbot on the laptop sends to it. |
 | Report relay, on the robot | UDP `127.0.0.1:43897` in; subscribe on `0.0.0.0:43899` | anyone on the wifi can subscribe | The reports are not secret from the wifi. Since this pass, a subscribed laptop keeps them until it stops asking. |
@@ -151,7 +151,7 @@ semgrep cannot parse it as YAML.
 | Model weights fetched by branch (bandit B615) | Each known model is fetched by commit; another needs `NAME@COMMIT` | `555cb36` |
 | No dependency cooldown (semgrep) | `exclude-newer = "7 days"` in both projects. Needs a uv that reads a relative `exclude-newer` (used: 0.11.30) | `67b4fc3` |
 | `get-mediamtx.sh` installed a binary it did not check | A pinned SHA-256 for each platform, checked before install | `bf1142f` |
-| A pose datagram from anyone on the wifi raised out of the listener (60 kB nested array, 5000-digit number) or froze the marker (a huge `seq`) | Refused and counted, in `phonepose.py` and in `medbot.nav.phone` | `934ba00`, `7804446` |
+| A pose datagram from anyone on the wifi raised out of the listener (60 kB nested array, 5000-digit number) or froze the marker (a huge `seq`) | Refused and counted, in `phonepose.py` (since the walk reads the placed pose, `medbot.nav.phone` has no decoder of its own) | `934ba00`, `7804446` |
 | The watchdog counted pings as life: when medbot's stop was lost, medbot's pings kept the robot walking | The timeout counts from the last velocity | `d9a848e` |
 | The watchdog passed stand/sit on while the robot walked | Dropped while walking, as medbot does | `7d9c2b7` |
 | An autopilot callback that raised kept `stop()` from sending, and ended the dead-man's task for good | Logged; the stop goes out; the dead-man keeps running | `2b7f2f1` |
