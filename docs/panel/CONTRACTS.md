@@ -248,7 +248,7 @@ event      {"seq":41,"ts":"2026-11-28T15:02:11Z","kind":"incident.created","data
 - `GET /api/events?after=<seq>&limit=200` → `{"events":[…],"last":41}`. `GET /api/events/export` → the whole log as a JSON file to download.
 - Event kinds from here: `incident.created`, `incident.updated` (with the changed fields), `incident.deleted`, `mission.started` (at each server start).
 - `GET /api/wifi` → `{"wifi": {"rssi":-52,"noise":-90,"ssid_known":true,"on_robot_net":false,"age_s":3.1,"source":"measured"} | null}`. A thread asks macOS every 10 s (`system_profiler SPAirPortDataType -json` takes about 4.5 s); `null` on other systems, when wifi is off, or before the first answer. Never the network's name or password in the answer or the log.
-- `GET /api/links` → `{"at": <unix s>, "links": [{"id","name","end","state","word","number","detail","todo","since_s"}, …], "first": {"id","name","state","todo"} | null}`. `state` is `up`, `stale`, `down`, `off` or `unknown`; `first` is the first link that is down (else stale) and has a `todo`. `Cache-Control: no-store`. Read only; the README's "Connections" section says what each link means (src/medbot/links.py).
+- `GET /api/links` → `{"at": <unix s>, "links": [{"id","name","end","state","word","number","detail","todo","since_s"}, …], "first": {"id","name","state","todo"} | null}`. `state` is `up`, `stale`, `down`, `off` or `unknown`; `first` is the first link that is down (else stale) and has a `todo`. The camera's link also has `"source"`: `"robot"`, `"stand-in"` (a camera address on the loopback, e.g. scripts/fake-robot.py's test picture) or `"none"` (`--no-video`). `Cache-Control: no-store`. Read only; the README's "Connections" section says what each link means (src/medbot/links.py).
 
 ## 6. The page (T4, T5, T6, T7)
 
@@ -335,6 +335,14 @@ walk ends when this page closes or goes quiet for 3 s (docs/autonomy.md,
 
 `main.js` puts the card on the stage. It shows Cerber's camera, and with
 "Talk with the person" it opens the voice link to the phone on the robot.
+On the simulated twin (not `isReal()`, and `/api/links`'s camera says
+`"source": "stand-in"` or `"none"`) the picture's place shows the
+**Simulated view** instead: the scene drawn from the twin's pose by the
+scene's own renderer (`scene.setEye`), labelled so on the picture, at most
+12 times a second; the camera is not watched then. The source comes from the
+Connections poller the menu runs anyway (`watchLinks`), so the view asks
+for nothing. With the robot's camera (`"source": "robot"`) the card is as
+before.
 The card talks to this server only, under `/voice/`. The server passes each
 WebRTC request on to medbot's MediaMTX (`src/medbot/voice/__init__.py`):
 
