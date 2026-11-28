@@ -11,6 +11,8 @@ Tracking issue: [#10](https://github.com/iwosmu/medbot/issues/10) (pinned).
 The GitHub issues hold the details; this file holds the whole picture.
 Keep it current: when an issue closes or a decision is made, update it here.
 
+The [partner integration guide](SIDE_CHALLENGES.md) defines station control, medic login and a fresh verification for each remote robot connection, plus the voice, research, mission data and security work. The design is documented; implementation and validation are tracked separately.
+
 ## 1. The demo we are building toward
 
 ### The scenario (added 2026-11-28)
@@ -212,7 +214,7 @@ Do not reflash it: that wipes the software of the robot's owner on it.
 - Do two clients on the robot's wifi reach each other (the phone and the laptop)? (#7)
 - Is a speaker or a microphone connected to the robot's sound card? (#6)
 - Does medbot's hold-to-walk, which switches auto/manual mode on every key press, upset the robot? (#9)
-- 2FA or open emergency mode? Both, as of 2026-11-28: a passer-by drives with a limited control, an operator takes over with 2FA (section 1). Still ask the rescuers in #4. (#3, #8)
+- 2FA or open emergency mode? Both, as of 2026-11-28: a passer-by drives with a limited control, an operator takes over with 2FA (section 1). Still ask the rescuers in #4, with the paired volunteer station and the two remote verification gates of [the partner guide](SIDE_CHALLENGES.md). (#3, #8)
 - The operator sits somewhere else. medbot listens on 127.0.0.1 only today. How does the operator reach the robot and the database? (#3, #12)
 - What is the control on the wall: a phone, a tablet, a pad? What may a passer-by do with it, and what not? (#8)
 - Does a replay backwards really bring the Lite3 back the way it came? (#11)
