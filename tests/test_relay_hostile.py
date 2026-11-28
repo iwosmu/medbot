@@ -7,6 +7,21 @@ import time
 from test_nav_relay import drain, make, mr, pump, udp
 
 
+def test_a_stranger_cannot_take_the_reports_from_a_subscribed_laptop():
+    old, laptop, stranger, controller = udp(), udp(), udp(), udp()
+    relay, listen = make(old, subscribe_timeout=0.5)
+    sub = relay.sub.getsockname()
+    laptop.sendto(mr.SUBSCRIBE, sub)
+    pump(relay)
+    stranger.sendto(mr.SUBSCRIBE, sub)  # before the fix the last one to ask won
+    pump(relay)
+    controller.sendto(b"report", listen)
+    pump(relay)
+    assert drain(laptop) == [b"report"] and drain(stranger) == []
+    assert relay.refused_subscribers == 1
+    relay.close()
+
+
 class Flood:
     """A subscribe socket that always has another datagram: a flood that never ends."""
 
