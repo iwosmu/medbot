@@ -325,6 +325,7 @@ def test_the_place_frame_becomes_an_alignment():
         (place_meta([[1, 0, 0, 0], [0, 1, 0, 0]]), "up"),  # the map's up is ARKit z
         (place_meta([[1, 0, 0]]), "matrix"),
         (place_meta([[1, 0, 0, "x"], [0, 0, -1, 0]]), "not a number"),
+        (place_meta([[1, 0, 0, 10**400], [0, 0, -1, 0]]), "too large to be a float"),  # raised OverflowError before
         (place_meta(frame="scaniverse"), "frame"),
         ({"medbot_place": "yes"}, "mapping"),
     ],

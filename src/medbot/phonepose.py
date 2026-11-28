@@ -300,9 +300,20 @@ def place_frame(meta: dict) -> PlaceFrame | None:
     m = raw.get("matrix")
     if not (isinstance(m, list) and len(m) >= 2 and all(isinstance(r, list) and len(r) == 4 for r in m[:2])):
         return bad("no 4 x 4 matrix")
-    rows = m[:2]
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for r in rows for v in r):
-        return bad("the matrix has a value that is not a number")
+    rows = []
+    for r in m[:2]:
+        row = []
+        for v in r:
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                return bad("the matrix has a value that is not a number")
+            try:
+                v = float(v)  # an integer of hundreds of digits does not fit in a float
+            except OverflowError:
+                return bad("the matrix has a number too large to be a float")
+            if not math.isfinite(v):
+                return bad("the matrix has a value that is not a number")
+            row.append(v)
+        rows.append(row)
     # map x, y = rows @ [ARKit x, y, z, 1]. ARKit's y (up) must not move the point on the map, and the
     # floor point is (x, -z): so map = B @ (x, -z) + t, and B must be a turn (no scale, no mirror).
     (a, b, c, tx), (d, e, f, ty) = rows
