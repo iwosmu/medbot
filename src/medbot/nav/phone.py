@@ -58,11 +58,18 @@ def _numbers(v, n: int) -> tuple | None:
     return None
 
 
+# A pose is about 300 bytes; anything far larger is not ours. A seq above this would make every later pose "late".
+MAX_DATAGRAM = 4096
+MAX_SEQ = 2**53
+
+
 def decode(data: bytes, at: float | None = None) -> PhonePose | dict | None:
     """A pose, a "hello" (as its dict), or None for anything else."""
+    if len(data) > MAX_DATAGRAM:
+        return None
     try:
         m = json.loads(data.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     if not isinstance(m, dict) or m.get("v") != 1 or isinstance(m.get("v"), bool):
         return None
@@ -72,7 +79,7 @@ def decode(data: bytes, at: float | None = None) -> PhonePose | dict | None:
         return None
     p, q = _numbers(m.get("p"), 3), _numbers(m.get("q"), 4)
     seq, session, ts = m.get("seq"), m.get("session"), m.get("ts")
-    if p is None or q is None or not isinstance(seq, int) or isinstance(seq, bool) or not isinstance(session, str) or not session:
+    if p is None or q is None or not isinstance(seq, int) or isinstance(seq, bool) or not 0 <= seq <= MAX_SEQ or not isinstance(session, str) or not session:
         return None
     if not isinstance(ts, (int, float)) or isinstance(ts, bool) or not isinstance(m.get("track"), str):
         return None
