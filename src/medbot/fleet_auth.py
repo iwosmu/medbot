@@ -171,7 +171,9 @@ class FleetAuth:
         provider: VonageVerify | None,
         *,
         clock: Callable[[], float] = time.monotonic,
+        cookie_name: str = COOKIE,
     ):
+        self.cookie_name = cookie_name
         self.username = username
         self._password_hash = password_hash
         self._phone = phone.removeprefix("+")
@@ -207,7 +209,7 @@ class FleetAuth:
         window.append(now)
 
     def _session(self, conn: HTTPConnection) -> Session | None:
-        token = conn.cookies.get(COOKIE, "")
+        token = conn.cookies.get(self.cookie_name, "")
         session = self._sessions.get(token)
         if session and session.expires_at <= self._clock():
             del self._sessions[token]
@@ -253,7 +255,7 @@ class FleetAuth:
     def _save_session(
         self, request: Request, response: Response, session: Session
     ) -> None:
-        old = request.cookies.get(COOKIE, "")
+        old = request.cookies.get(self.cookie_name, "")
         self._sessions.pop(old, None)
         token = secrets.token_urlsafe(32)
         self._sessions[token] = session
@@ -263,7 +265,7 @@ class FleetAuth:
             "::1",
         )
         response.set_cookie(
-            COOKIE,
+            self.cookie_name,
             token,
             httponly=True,
             secure=not local_http,
@@ -430,8 +432,8 @@ class FleetAuth:
 
         @router.post("/logout")
         async def logout(request: Request, response: Response):
-            self._sessions.pop(request.cookies.get(COOKIE, ""), None)
-            response.delete_cookie(COOKIE, httponly=True, samesite="strict")
+            self._sessions.pop(request.cookies.get(self.cookie_name, ""), None)
+            response.delete_cookie(self.cookie_name, httponly=True, samesite="strict")
             return {"status": "logged_out"}
 
         app.include_router(router)

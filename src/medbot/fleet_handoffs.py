@@ -15,7 +15,6 @@ from time import monotonic, time_ns
 
 from fastapi import FastAPI, HTTPException, Request
 
-from .fleet_auth import COOKIE
 from .fleet_partners import _public_link
 
 DRAFT_TTL = 300
@@ -81,9 +80,8 @@ class FleetHandoffs:
         # FleetRecorder creates this owner-only file during application startup.
         self._db_uri = fleet.recorder.db.absolute().as_uri() + "?mode=rw"
 
-    @staticmethod
-    def _owner(request: Request) -> bytes:
-        return sha256(request.cookies[COOKIE].encode()).digest()
+    def _owner(self, request: Request) -> bytes:
+        return sha256(request.cookies[self.fleet.auth.cookie_name].encode()).digest()
 
     def draft(
         self, request: Request, robot_id: str, generated: dict, sources: list[dict]

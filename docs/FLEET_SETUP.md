@@ -2,6 +2,12 @@
 
 This revision runs one local gateway process, one pre-enrolled medic account and three robot identities. Cerber 01 uses the existing Lite3 camera and drive adapter. Cerber 02 and 03 run in memory and send no hardware commands. Each has its own stop timer, driver ownership, mission ID, telemetry and authorization checks. The three interactive 3D scenes use approximate demo pins for Tempelhofer Feld, Lustgarten and Park am Gleisdreieck. Their geometry is illustrative. A physical robot’s actual position requires a station measurement.
 
+## Try the app on a Mac
+
+Double-click [Open MedBot Preview.command](../Open%20MedBot%20Preview.command) in Finder. It opens the fleet in your browser and prints the local URL in Terminal. It tries **http://127.0.0.1:8766/** first and picks a free port if needed. Sign in as `medic` with the temporary password printed in Terminal. Terminal displays a fresh six-digit code for each login or robot-control request. Choose Cerber 02 to try driving, then switch to Cerber 03 to see its separate access check.
+
+The local preview runs three simulated robots, keeps mission data in a temporary directory, and uses a terminal inbox for the two verification steps. Cloud services are offline. Keep the Terminal window open while using the demo. Press Control-C there to stop it.
+
 ## 1. Enroll a medic
 
 From the checkout containing this guide, run the following commands.
