@@ -13,6 +13,7 @@
 // time scale are the twin's, so they are off then: the panel never drives.
 
 import { state, on, isReal } from "../state.js";
+import { inWords } from "../areas.js";
 import * as api from "../api.js";
 import { h, put, typing } from "./dom.js";
 import { num, place, MODES } from "./words.js";
@@ -118,7 +119,7 @@ export function createReadings() {
       const w = state.walk, p = w.pose;
       put(mode, p ? "Placed by the phone" : "No position");
       mode.dataset.mode = p ? "odom-live" : "odom-wait";
-      put(where, p ? "at " + place(p.x, p.y) + " m · heading " + Math.round((((p.heading * 180) / Math.PI) % 360 + 360) % 360) + "°" : " ");
+      put(where, p ? "at " + place(p.x, p.y) + " m" + inWords(p.x, p.y) + " · heading " + Math.round((((p.heading * 180) / Math.PI) % 360 + 360) % 360) + "°" : " ");
       put(why, p ? "From the phone on the robot. No odometry to check it against (--robot-odom)." : "The phone: " + (w.pose_why || "no pose") + ".");
       placing.hidden = true;
       return;
@@ -161,7 +162,7 @@ export function createReadings() {
     if (isReal()) return; // the state block is the real robot's
     put(mode, MODES[t.mode] || t.mode);
     mode.dataset.mode = t.mode;
-    put(where, "at " + place(t.pose.x, t.pose.y) + " m · walked " + num(t.odometer_m) + " m");
+    put(where, "at " + place(t.pose.x, t.pose.y) + " m" + inWords(t.pose.x, t.pose.y) + " · walked " + num(t.odometer_m) + " m");
   }
 
   function showWifi() {

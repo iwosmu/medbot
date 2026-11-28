@@ -89,6 +89,10 @@ function changedIn(d) {
 // the events in their order: it remembers each incident's name, for the
 // events that carry only an id (the mock's "incident.deleted"). `labelOf`
 // gives a type's label ("casualty" is "Injured person"), when the caller has it.
+// Events whose sentence says no place: the area they carry would read as if it were about something else.
+// No " · in …" for these: a removed thing is nowhere now; the simulated search's "area" is its scope ("room" or "building").
+const NO_AREA = new Set(["place.removed", "incident.deleted"]);
+
 export function createTeller(labelOf = plain) {
   const names = new Map();
 
@@ -184,7 +188,8 @@ export function createTeller(labelOf = plain) {
   return function tell(event) {
     const d = isObject(event.data) ? event.data : {};
     if (event.kind === "incident.created" && d.id != null) names.set(d.id, d.name);
-    const text = sentence(event.kind, event.data);
+    // A point in a named room (src/medbot/areas.py adds "area" to an event with x, y): "Injured person 1 placed · in Kitchen".
+    const text = sentence(event.kind, event.data) + (typeof d.area === "string" && d.area && !NO_AREA.has(event.kind) && !String(event.kind).startsWith("search.") ? " · in " + d.area : "");
     // After the sentence: "Renamed to …" and what follows use the new name.
     if (event.kind === "incident.updated" && d.id != null) {
       const renamed = changedIn(d).name || (isObject(d.changed) && d.name);

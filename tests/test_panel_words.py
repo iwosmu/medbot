@@ -302,3 +302,16 @@ def test_the_log_says_what_the_lead_did_and_whose_it_was():
     assert lines[0]["text"].startswith("Simulated lead planned: Main entrance, 14.4 m by path, 5 legs") and lines[0]["sim"]
     assert lines[1]["warn"] and not lines[2]["warn"] and not lines[2]["sim"]
     assert lines[3]["text"] == "Real Cerber turns on the spot to look back"
+
+
+def test_a_line_with_a_point_in_a_room_says_the_room():
+    """src/medbot/areas.py adds "area" (the room's name) to the events of a point: the line ends with it."""
+    lines = tell([
+        {"kind": "incident.created", "data": {"id": "t1", "type": "casualty", "name": "Injured person 1", "x": 1, "y": 2, "area": "Kitchen"}},
+        {"kind": "place.added", "data": {"id": "p1", "kind": "aed", "label": "AED", "name": "AED 1", "x": 1, "y": 2, "area": "Hall"}},
+        {"kind": "place.removed", "data": {"id": "p1", "kind": "aed", "label": "AED", "name": "AED 1", "x": 1, "y": 2, "area": "Hall"}},
+        {"kind": "twin.goto", "data": {"x": 3.2, "y": -1.5, "source": "sim"}},
+    ])  # fmt: skip
+    assert [line["text"] for line in lines] == [
+        "Injured person 1 placed · in Kitchen", "Place added: AED 1 (AED) · in Hall", "Place removed: AED 1", "Simulated Cerber sent to 3.2, −1.5",
+    ]  # fmt: skip

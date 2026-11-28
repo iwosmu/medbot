@@ -106,6 +106,17 @@ is seen with a person at the pad.
   the panel open** until the review fixes are merged (issue #44): the panel's nearest-place
   searches held medbot's event loop up to 0.4 s with one panel tab and 1.45 s with three,
   measured on the laptop, so a STOP can wait that long.
+- **Animated ways out and a fire drill (simulation).** The paths to the nearest AED, Stop the
+  bleed kit and exit draw themselves and flow at walking pace (1.2 m/s, assumed). The menu's
+  "Fire drill (simulation)" card plays a made-up fire: smoke, detectors, sprinkler heads, the
+  alarm, and the exit path planned round thick smoke. Made-up layouts, not a fire plan; it sends
+  nothing. See [docs/drill.md](docs/drill.md). Seen in headless Chrome on a copy of a real floor.
+- **Rooms, and the floor from the plan.** A map beside a space shows the floor known
+  only from the building plan as a pale hatched layer, with "Scanned: N m² of about
+  M m²". `<map stem>.areas.json` names the rooms: the panel's Rooms layer draws them,
+  and a person tag, the robot, each place and the mission log say which room a point
+  is in. Information only. See [docs/places.md](docs/places.md). Seen in the laptop
+  browser on a scratch copy; not on Cerber.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
@@ -850,6 +861,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/lead/` | Lead to safety: the state machine (`machine.py`), the ways out (`exits.py`, through `medbot.places`), the real robot's lead (`real.py`, `--allow-lead`). |
 | `src/medbot/search/` | The search: viewpoints (`sweep.py`), where a person is (`locate.py`), where to report from (`ret.py`), the real robot's search (`real.py`, `--allow-search`). |
 | `src/medbot/detect/` | The offline person detector and its evaluation on `tests/fixtures/people/`. |
+| `docs/drill.md` | The animated ways out and the fire drill (simulation): behaviour, assumed numbers, cost. |
 | `docs/search.md` | The search: design, laptop vs Jetson, numbers, what is not checked. |
 | `docs/lead.md` | Lead to safety: the states, every number, every stop, what was seen where. |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
