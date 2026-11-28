@@ -4,7 +4,11 @@
 when medbot goes silent while the robot walks (issue #2). Standard library
 only, Python 3.6 or newer.
 
-Status: **built and tested on the laptop, not yet installed on the robot.**
+Status: **runs on Cerber when started by hand; not installed (it does not start at boot).**
+Seen on the real robot (2026-11-28, on the motion computer, a person at the pad): after a staged
+cut the robot stood still about 0.4 s later; in a range walk it stopped the robot within 0.5 s on
+each of 9 real link breaks (issue #2, PR #23). The rest of this file is tests or simulation only
+unless a line says otherwise.
 
 ```
 laptop: medbot ──UDP 43990──► robot computer: watchdog ──UDP 43893──► motion controller
