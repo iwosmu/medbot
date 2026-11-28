@@ -3,10 +3,12 @@
 // themselves, from `state` and its events (docs/panel/CONTRACTS.md §6).
 //
 // It is a simulation and a viewer: a click walks the twin, never Cerber.
-// With the real robot's odometry (state.odom) a click walks nothing: it places
-// the real robot on the map while "The robot is here" is under way.
+// With the real robot (state.odom, or real walks allowed) a click places the
+// real robot while "The robot is here" is under way, and else, with
+// --allow-walk, plans a real walk there: a path and its length, and nothing
+// moves until "Walk here" (menu/walk.js). Without --allow-walk it walks nothing.
 
-import { state, on, emit } from "./state.js";
+import { state, on, emit, isReal } from "./state.js";
 import * as api from "./api.js";
 import { createMenu } from "./menu/index.js";
 import { pressClosedNameBox } from "./menu/tags.js";
@@ -31,7 +33,14 @@ on("floor-click", ({ x, y }) => {
     api.placeRobot(p.at.x, p.at.y, Math.atan2(y - p.at.y, x - p.at.x));
     return;
   }
-  if (state.odom) return emit("say", { text: "The panel shows the real robot and does not walk it. Use the Drive page to walk it.", kind: "info" });
+  if (isReal()) {
+    const w = state.walk;
+    if (w && w.allowed) {
+      if (w.state === "walking") return emit("say", { text: "A walk is under way: Stop it first.", kind: "info" });
+      return api.planWalk(x, y);
+    }
+    return emit("say", { text: "Real walks are off: start medbot with --allow-walk. The panel does not walk the real robot now; the Drive page does.", kind: "info" });
+  }
   asked = { x, y, at: performance.now() };
   api.goto(x, y);
 });

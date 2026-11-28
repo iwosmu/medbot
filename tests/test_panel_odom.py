@@ -80,3 +80,30 @@ def test_the_panel_reaches_the_robot_only_through_medbots_placing_routes():
     opens the drive socket or the posture and stop routes."""
     api = (ROOT / "src" / "medbot" / "static" / "panel" / "api.js").read_text()
     assert '"/api/pose/robot/alignment"' in api and '"/api/pose/robot/alignment/phone"' in api
+
+
+WALK = {"allowed": True, "why_off": None, "state": "idle", "plan": None, "progress": None, "check": None, "result": None,
+        "rules": {"max_plan_m": 5.0, "vx": 0.3}}  # fmt: skip
+
+
+def test_walk_words_from_off_to_arrived():
+    planned = WALK | {"state": "planned", "plan": {"id": 1, "goal": {"x": 3.0, "y": 2.0}, "length_m": 2.24}}
+    walking = WALK | {"state": "walking", "plan": planned["plan"], "progress": {"along_m": 1.12, "length_m": 2.24, "seconds": 4.2},
+                      "check": {"gap_m": 0.03}}  # fmt: skip
+    arrived = WALK | {"state": "ended", "result": {"outcome": "arrived", "reason": "0.12 m from the goal, as believed", "walked_m": 2.1, "to_goal_m": 0.12}}
+    stopped = WALK | {"state": "ended", "result": {"outcome": "cancelled", "reason": "Stop in the panel", "walked_m": 0.45, "to_goal_m": 0.64}}
+    off = WALK | {"allowed": False, "why_off": "real walks are off: start medbot with --allow-walk"}
+    w = run([["walkWords", None, None], ["walkWords", off, None], ["walkWords", WALK, None], ["walkWords", planned, None], ["walkWords", walking, None],
+             ["walkWords", arrived, None], ["walkWords", stopped, None]])  # fmt: skip
+    assert w[0] is None
+    assert (w[1]["title"], w[1]["line"], w[1]["kind"], w[1]["go"]) == ("Real walks are off", "Start medbot with --allow-walk.", "off", False)
+    assert w[2]["line"] == "Click the floor where the robot should go: up to 5.0 m, 0.3 m/s. Nothing moves before Walk here." and not w[2]["go"]
+    assert (w[3]["title"], w[3]["line"], w[3]["kind"], w[3]["go"]) == ("Plan: 2.2 m", "To 3.0, 2.0. Nothing moves before Walk here.", "plan", True)
+    assert w[4]["title"] == "Walking: 1.1 of 2.2 m" and w[4]["progress"] == pytest.approx(0.5) and "0.03 m apart" in w[4]["line"] and not w[4]["go"]
+    assert (w[5]["title"], w[5]["line"], w[5]["kind"]) == ("Arrived", "0.12 m from the goal, as believed. Walked 2.10 m.", "done")
+    assert (w[6]["title"], w[6]["line"], w[6]["kind"]) == ("Stopped", "Stop in the panel. 0.64 m from the goal, as the phone says. Walked 0.45 m.", "warn")
+
+
+def test_a_refused_click_is_said_and_offers_no_walk():
+    (w,) = run([["walkWords", WALK, "goal blocked: the goal is not seen by the scan"]])
+    assert (w["line"], w["kind"], w["go"]) == ("Not possible: goal blocked: the goal is not seen by the scan.", "warn", False)

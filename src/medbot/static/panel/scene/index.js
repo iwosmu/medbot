@@ -19,7 +19,7 @@
 
 import { Color, DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from "three";
 import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
-import { state, on, emit } from "../state.js";
+import { state, on, emit, isReal } from "../state.js";
 import { createCloud } from "./cloud.js";
 import { createMesh } from "./mesh.js";
 import { createModel, CUT_M } from "./model.js";
@@ -320,13 +320,33 @@ export function createScene(container) {
       walkableRev = t.walkable_rev;
       loadWalkable();
     }
-    if (state.odom) return; // the model is the real robot's
+    if (isReal()) return; // the model is the real robot's
     aimAt(t.pose);
     if (same && (t.v !== lastV || t.w !== lastW)) requestRender(); // it starts or stops on the spot: the model's gait changes
     lastV = t.v;
     lastW = t.w;
     // A twin that stands still sends the same pose 10 times a second: no picture is drawn for those.
   }
+
+  // Real walks without the odometry: the model stands where the phone on the robot says.
+  // The walk's plan is the path drawn: once for each plan, not for each message.
+  let walkPathKey = "";
+  function onWalk(w) {
+    const plan = w && (w.state === "planned" || w.state === "walking") ? w.plan : null;
+    const key = plan ? plan.id + ":" + w.state : "";
+    if (key !== walkPathKey) {
+      walkPathKey = key;
+      realPath = plan ? { points: plan.path, goal: plan.goal, length_m: plan.length_m } : null;
+      showPath();
+    }
+    if (state.odom || !w || !w.allowed) return;
+    if (!real) { real = true; shown = from = to = null; }
+    const look = w.pose ? "live" : "none";
+    if (look !== realLook) { realLook = look; requestRender(); }
+    if (!w.pose) { shown = from = to = null; return; }
+    aimAt({ x: w.pose.x, y: w.pose.y, yaw: w.pose.heading });
+  }
+  let realPath = null;
 
   function onOdom(o) {
     if (!o) return;
@@ -391,9 +411,10 @@ export function createScene(container) {
 
   // Each frame. True while the robot still moves.
   function moveRobot(now, dt) {
-    const t = state.twin, odom = state.odom, ghost = ghostPose();
+    const t = state.twin, odom = state.odom, ghost = ghostPose(), realNow = isReal();
+    const realPose = odom ? odom.pose : state.walk ? state.walk.pose : null;
     // No pose yet (the twin has not spoken, the real robot is not on the map): no robot, not one at the map's origin.
-    const there = !!ghost || (odom ? !!(odom.pose && shown) : !!(t && shown));
+    const there = !!ghost || (realNow ? !!(realPose && shown) : !!(t && shown));
     if (robot) robot.object.visible = there;
     if (!there) {
       marks.setRobot(null);
@@ -407,7 +428,7 @@ export function createScene(container) {
       else gliding = true;
     }
     // The real robot's speed is not told: the model walks while its pose moves (robot/index.js, CREEP).
-    const fresh = !odom && now - lastTwin < STALE_MS;
+    const fresh = !realNow && now - lastTwin < STALE_MS;
     const walking = !ghost && (gliding || (fresh && (t.v !== 0 || t.w !== 0)));
     if (walking) lastWalk = now;
     const pose = ghost || shown;
@@ -507,7 +528,8 @@ export function createScene(container) {
       return;
     }
     // With the real robot a click walks nothing: no hand.
-    canvas.style.cursor = e.buttons ? "grabbing" : !state.odom && at && floor.walkableAt(at.x, at.y) === 2 ? "pointer" : "default";
+    const walks = isReal() ? !!(state.walk && state.walk.allowed) : true; // a click plans a real walk, or walks the twin
+    canvas.style.cursor = e.buttons ? "grabbing" : walks && at && floor.walkableAt(at.x, at.y) === 2 ? "pointer" : "default";
   };
   // The wheel over a pin or its name is the camera's too: the pins lie over the canvas, and on a map
   // with many tags the zoom would stop wherever the pointer met one.
@@ -523,7 +545,8 @@ export function createScene(container) {
   labelLayer.addEventListener("wheel", onPinWheel, { passive: false });
 
   // --- what the scene listens to -------------------------------------------------------------
-  const showPath = () => { marks.setPath(state.path, state.layers.path); requestRender(); };
+  // With the real robot the path is the real walk's plan; the twin's is not shown.
+  const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
   const off = [
     on("map", loadMap),
     on("map", loadMesh),
@@ -531,6 +554,7 @@ export function createScene(container) {
     on("cloud", loadCloud),
     on("twin", onTwin),
     on("odom", onOdom),
+    on("walk", onWalk),
     on("placing", () => { hover = null; canvas.style.cursor = state.placing ? "crosshair" : "default"; requestRender(); }),
     on("online", requestRender),
     on("path", showPath),

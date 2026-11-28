@@ -248,6 +248,13 @@ button { cursor: pointer; }
 .stop:disabled kbd { border-color: var(--line); color: var(--text-3); }
 .seg__one:disabled { color: var(--text-3); cursor: not-allowed; }
 .seg[aria-disabled="true"] .seg__one[aria-checked="true"] { box-shadow: none; color: var(--text-3); }
+/* A real walk (menu/walk.js): set apart from the simulation's readings, and named "real robot". */
+.walk { padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.mark--walk { background: var(--text); color: #FFFFFF; }
+.walk .mode { margin-top: 4px; }
+.walk__line { line-height: 1.45; }
+.walk__line.is-warn { color: var(--bad-strong); }
+.walk__bar { margin-top: var(--space-2); }
 .controls__why { flex-basis: 100%; color: var(--text-2); font-size: 12px; line-height: 1.45; }
 
 .seg { display: flex; height: 44px; padding: 3px; border-radius: var(--radius); background: var(--surface-2); }

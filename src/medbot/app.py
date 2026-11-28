@@ -26,6 +26,8 @@ from .files import MB, checked, read_text
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
+from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
+from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes
 from .video import SESSION_ID, Video
 
@@ -258,6 +260,7 @@ def create_app(
     data_dir: Path | None = None,
     phone: PhonePose | None = None,
     robot: RobotOdom | None = None,
+    walk_rules: WalkRules | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -296,6 +299,7 @@ def create_app(
                 phone.close()
             if robot:
                 robot.close()
+            await walk.close()  # a real walk ends with its stop before the Driver closes
             await driver.close()  # a stop goes out if the robot was moving
             await video.close()
             for end in ctx.shutdown:  # after the robot's stop: the panel's code never delays it
@@ -365,6 +369,18 @@ def create_app(
 
     add_pose_routes(app, guard, phone, map_file, robot)  # the phone's position on the map: /api/pose; by itself on a map from our app
     add_robot_routes(app, guard, robot, phone)  # the robot's own odometry on the map: "The robot is here", "From the phone"
+    # A real walk to a clicked point (nav/walk.py): off unless walk_rules.allowed (--allow-walk).
+    walk_floor, walk_floor_why = None, None
+    if map_file is not None and (walk_rules or WalkRules()).allowed:
+        try:
+            from .nav.floor import FloorMap
+
+            walk_floor = FloorMap.load(map_file)
+        except ValueError as e:
+            walk_floor_why = f"the map cannot be planned on: {e}"
+    walk = RealWalk(driver, walk_floor, phone, robot, walk_rules or WalkRules(), emit=lambda kind, data: ctx.emit(kind, data),
+                    mount=robot.mount if robot else PhoneMount(), floor_why=walk_floor_why)  # fmt: skip
+    add_walk_routes(app, guard, trusted, walk)
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:

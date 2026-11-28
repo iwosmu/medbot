@@ -1,0 +1,501 @@
+"""A real walk to a point the operator clicks in the panel (/panel), behind --allow-walk.
+
+Two steps, never one:
+  plan   POST /api/walk/plan {"x", "y"}: the path from where the robot is now to that point,
+         its length, or why not. Nothing moves.
+  walk   over /ws/walk, {"t": "go", "id": the plan's id}: the robot walks that plan. The page
+         that sent "go" must stay connected: a closed socket, or one that says nothing for 3 s,
+         ends the walk.
+Stop: {"t": "stop"} on /ws/walk, POST /api/walk/stop, POST /api/stop (the drive page's), any
+teleop command, the dead-man. GET /api/walk and the socket's messages say the walk's state.
+
+The rules, on top of the follower's own (nav/follower.py: the dead-man through drive.Driver,
+teleop wins, a dead goal never resumes, a stale or jumping pose stops it, something ahead
+slows and stops it):
+  * Off by default: without --allow-walk every route refuses and says how to switch it on.
+  * The position is the phone's, placed on the map (nav.phone.PlacedPhone, docs/autonomy.md).
+    No plan and no start when the phone is not placed, its pose is stale or its tracking is
+    not normal.
+  * The goal must be seen floor with room for the robot (the planner's "goal blocked"); the
+    path at most --walk-max-m long (default 5 m). A plan older than 60 s, or one the robot
+    has walked 0.3 m away from, must be made again.
+  * The path keeps 0.46 m (the planner's) plus 25 % of the distance walked from anything that is
+    not seen floor: both positions read 10 to 25 % short on the robot (2026-11-28), so the robot
+    ends up farther than the map says.
+  * The phone's depth reading ("front") must be there: no plan and no start without it, and a
+    walk stops when it is missing for 1 s. A missing reading is never read as "nothing ahead".
+  * 0.3 m/s forward at most, 0.3 rad/s turning, nothing sideways.
+  * The odometry (--robot-odom) is a check, not a second position, and nothing fuses the two.
+    When it is placed at the start, the walk stops when the two are more than --walk-gap-m
+    apart (default 0.5 m), when one of them says the robot walked less than half of what the
+    other says over the last metre, or when the odometry stops being fresh and placed.
+  * Every plan, refusal, start and end goes to the mission log with "source": "real".
+
+Nothing here was tried on the robot. The bench (python -m medbot.nav.bench_walk) walks the
+stand-in robot through these routes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+
+import numpy as np
+
+from ..drive import Driver
+from .floor import FloorMap
+from .follower import Follower, Limits, Outcome
+from .phone import PhoneMount, PlacedPhone
+from .planner import GridPlanner
+from .pose import Pose2D
+
+MAX_ABS = 1e6
+STEP_M = 0.02  # a source's walked length grows in steps this long: standing still and swaying adds nothing
+
+
+@dataclass(frozen=True)
+class WalkRules:
+    allowed: bool = False  # --allow-walk
+    max_plan_m: float = 5.0  # --walk-max-m
+    gap_m: float = 0.5  # --walk-gap-m: the phone and the odometry this far apart stop the walk
+    ratio: float = 0.5  # one source walked less than this part of the other's distance over the window: stop
+    window_m: float = 1.0
+    plan_age_s: float = 60.0
+    plan_moved_m: float = 0.3
+    owner_quiet_s: float = 3.0
+    margin_per_m: float = 0.25  # more room from what is not floor: this part of the distance walked to each point of the path
+    front_missing_s: float = 1.0  # no depth reading ("front") from the phone for this long: stop
+    limits: Limits = field(default_factory=lambda: Limits(vx=0.3, vy=0.0, yaw=0.3))
+
+
+class Refused(Exception):
+    """A plan or a start that is not allowed now. The text is for the operator."""
+
+
+class CrossCheck:
+    """The phone against the odometry during one walk. It only says when to stop; it never makes a position."""
+
+    def __init__(self, rules: WalkRules) -> None:
+        self.rules = rules
+        self.phone_m = self.odom_m = 0.0  # what each one says the robot walked since the start
+        self.gap_m = 0.0
+        self._from: tuple[tuple[float, float], tuple[float, float]] | None = None
+        self._seen: deque[tuple[float, float]] = deque()  # (phone_m, odom_m) at each check
+
+    def add(self, phone: tuple[float, float], odom: tuple[float, float]) -> str | None:
+        """Both robot positions on the map, now. Returns why the walk must stop, or None."""
+        r = self.rules
+        self.gap_m = math.dist(phone, odom)
+        if self.gap_m > r.gap_m:
+            return f"the phone and the odometry disagree by {self.gap_m:.2f} m (limit {r.gap_m:.2f} m)"
+        if self._from is None:
+            self._from = (phone, odom)
+        else:
+            p0, o0 = self._from
+            dp, do = math.dist(phone, p0), math.dist(odom, o0)
+            if dp >= STEP_M:
+                self.phone_m += dp
+                p0 = phone
+            if do >= STEP_M:
+                self.odom_m += do
+                o0 = odom
+            self._from = (p0, o0)
+        self._seen.append((self.phone_m, self.odom_m))
+        # The window: back to the newest check from which one of the two has walked at least window_m.
+        while len(self._seen) > 1 and max(self.phone_m - self._seen[1][0], self.odom_m - self._seen[1][1]) >= r.window_m:
+            self._seen.popleft()
+        hp, ho = self._seen[0]
+        wp, wo = self.phone_m - hp, self.odom_m - ho
+        big = max(wp, wo)
+        if big >= r.window_m and min(wp, wo) < r.ratio * big:
+            return f"over the last {big:.1f} m the phone says the robot walked {wp:.2f} m and the odometry {wo:.2f} m"
+        return None
+
+
+def tight_spot(floor: FloorMap, path: list[tuple[float, float]], base_m: float, per_m: float) -> tuple[float, float, float] | None:
+    """The first point of the path with less room than base_m + per_m x the distance walked to it.
+
+    Room: the distance from the point to the nearest cell that is not seen floor (in the way, not
+    seen, or off the map). Returns (distance along the path, room there, room needed), or None.
+    Both positions read short on the robot (docs/autonomy.md): the robot can end up to about a
+    quarter of the walk past where the map says, so the room grows with the distance walked.
+    """
+    res, (h, w) = floor.resolution, floor.shape
+    along, prev = 0.0, path[0]
+    for x, y in path[1:]:
+        along += math.dist(prev, (x, y))
+        prev = (x, y)
+        need = base_m + per_m * along
+        reach = int(math.ceil(need / res)) + 1
+        row, col = floor.cell(x, y)
+        rows, cols = np.arange(row - reach, row + reach + 1), np.arange(col - reach, col + reach + 1)
+        inside_r, inside_c = (rows >= 0) & (rows < h), (cols >= 0) & (cols < w)
+        blocked = np.ones((rows.size, cols.size), dtype=bool)  # off the map counts as a wall
+        sub = ~floor.floor[np.clip(rows, 0, h - 1)][:, np.clip(cols, 0, w - 1)]
+        blocked[np.ix_(inside_r, inside_c)] = sub[np.ix_(inside_r, inside_c)]
+        if not blocked.any():
+            continue
+        cx = floor.origin[0] + (cols + 0.5) * res
+        cy = floor.origin[1] + (h - 1 - rows + 0.5) * res
+        d = np.hypot(cx[None, :] - x, cy[:, None] - y)
+        room = float(d[blocked].min())  # centre to centre, as the planner measures
+        if room < need:
+            return along, max(room, 0.0), need
+    return None
+
+
+def _xy(body) -> tuple[float, float]:
+    try:
+        x, y = body["x"], body["y"]
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (x, y)):
+            raise ValueError
+        x, y = float(x), float(y)
+        if not all(math.isfinite(v) and abs(v) < MAX_ABS for v in (x, y)):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise HTTPException(422, "give x and y as numbers") from None
+    return x, y
+
+
+def _pose(p: Pose2D | None) -> dict | None:
+    return None if p is None else {"x": round(p.x, 3), "y": round(p.y, 3), "heading": round(p.yaw, 4)}
+
+
+class RealWalk:
+    """The one real walk medbot may have at a time: its plan, its follower, its checks."""
+
+    def __init__(self, driver: Driver, floor: FloorMap | None, phone=None, odom=None, rules: WalkRules = WalkRules(), *,
+                 emit=lambda kind, data: None, mount: PhoneMount = PhoneMount(), planner: GridPlanner | None = None,
+                 floor_why: str | None = None, clock=time.monotonic) -> None:  # fmt: skip
+        self.driver, self.floor, self.odom, self.rules, self.emit, self.clock = driver, floor, odom, rules, emit, clock
+        self.source = PlacedPhone(phone, mount) if phone is not None else None
+        self.planner = planner or GridPlanner()
+        self.floor_why = floor_why
+        self.state = "idle"  # idle | planned | walking | ended
+        self.plan: dict | None = None
+        self.result: dict | None = None
+        self.follower: Follower | None = None
+        self.task: asyncio.Task | None = None
+        self.owner: object | None = None
+        self.owner_heard = 0.0
+        self.cross: CrossCheck | None = None
+        self._ids = 0
+        self._front: float | None = None  # the phone's last depth reading, from pose_now()
+        self._front_at = 0.0  # when the walk last had one
+
+    # --- what may happen now ------------------------------------------------------
+
+    def why_off(self) -> str | None:
+        if not self.rules.allowed:
+            return "real walks are off: start medbot with --allow-walk"
+        if self.floor is None:
+            return self.floor_why or "no map: start medbot with --map"
+        if self.source is None:
+            return "no phone: start medbot with --phone-pose (a real walk follows the phone placed on the map)"
+        return None
+
+    def pose_now(self) -> Pose2D:
+        """The robot's place on the map from the phone, or Refused with why not."""
+        sample = self.source.latest()
+        if sample is None:
+            raise Refused(self.source.why_not or "no pose from the phone")
+        age = self.clock() - sample.at
+        if age > self.source.max_age_s:
+            raise Refused(f"the phone's pose is {age:.1f} s old")
+        if not sample.ok:
+            raise Refused(f"the phone's tracking is {sample.quality}: wait until it is normal")
+        self._front = sample.front_m
+        return sample.pose
+
+    def _depth(self) -> None:
+        if self._front is None:
+            raise Refused("the phone gives no depth reading (\"front\"): without it nothing ahead of the robot is seen")
+
+    def odom_now(self) -> tuple[float, float] | None:
+        """The odometry's place on the map when it is placed and fresh, else None."""
+        o = self.odom
+        if o is None or o.state(o.clock()) != "fresh":
+            return None
+        pose = o.map_pose()
+        return None if pose is None else (pose[0], pose[1])
+
+    def _gap(self, pose: Pose2D) -> None:
+        odom = self.odom_now()
+        if odom is not None:
+            gap = math.dist((pose.x, pose.y), odom)
+            if gap > self.rules.gap_m:
+                raise Refused(f"the phone and the odometry disagree by {gap:.2f} m (limit {self.rules.gap_m:.2f} m): place the odometry again, or check the phone")
+
+    def _log(self, kind: str, data: dict) -> None:
+        try:
+            self.emit(kind, {**data, "source": "real"})
+        except Exception:  # a log that cannot be written must not stop a stop
+            pass
+
+    # --- plan, start, stop --------------------------------------------------------
+
+    async def make_plan(self, x: float, y: float) -> dict:
+        try:
+            off = self.why_off()
+            if off:
+                raise Refused(off)
+            if self.state == "walking":
+                raise Refused("a walk is under way: stop it first")
+            # A new click replaces the old plan, also when the new one is refused:
+            # "Walk here" must never walk to a goal the operator clicked before.
+            self.forget_plan()
+            pose = self.pose_now()
+            self._depth()
+            self._gap(pose)
+            plan = await asyncio.to_thread(self.planner.plan, self.floor, (pose.x, pose.y), (x, y))
+            if not plan.ok:
+                raise Refused(plan.reason + (f": {plan.detail}" if plan.detail else ""))
+            if plan.length_m > self.rules.max_plan_m:
+                raise Refused(f"the path is {plan.length_m:.1f} m, longer than the {self.rules.max_plan_m:.1f} m a walk may be (--walk-max-m)")
+            tight = tight_spot(self.floor, plan.path, self.planner.inflate_m, self.rules.margin_per_m)
+            if tight:
+                at, room, need = tight
+                raise Refused(f"the path passes {room:.2f} m from what is not floor, {at:.1f} m into the walk; it needs {need:.2f} m there "
+                              f"({self.planner.inflate_m:.2f} m and {self.rules.margin_per_m:.0%} of the distance walked, as the positions read short): "
+                              "choose a goal nearer, or farther from the walls")  # fmt: skip
+        except Refused as e:
+            self._log("walk.refused", {"x": round(x, 3), "y": round(y, 3), "reason": str(e)})
+            raise
+        self._ids += 1
+        self.plan = {"id": self._ids, "goal": {"x": round(x, 3), "y": round(y, 3)}, "start": _pose(pose), "length_m": round(plan.length_m, 2),
+                     "path": [[round(px, 3), round(py, 3)] for px, py in plan.path], "at": self.clock()}  # fmt: skip
+        self.state, self.result = "planned", None
+        self._log("walk.planned", {"id": self._ids, "x": round(x, 3), "y": round(y, 3), "length_m": round(plan.length_m, 2)})
+        return self.plan
+
+    def forget_plan(self) -> None:
+        if self.state == "planned":
+            self.plan, self.state = None, "idle"
+
+    def start(self, plan_id, owner: object) -> None:
+        try:
+            off = self.why_off()
+            if off:
+                raise Refused(off)
+            if self.state == "walking":
+                raise Refused("a walk is under way")
+            p = self.plan
+            if p is None or p["id"] != plan_id or self.state != "planned":
+                raise Refused("that plan is gone: click the goal again")
+            age = self.clock() - p["at"]
+            if age > self.rules.plan_age_s:
+                raise Refused(f"the plan is {age:.0f} s old: click the goal again")
+            if self.driver.moving:
+                raise Refused("the robot is moving under the Drive page: let go of the keys first")
+            if self.driver.auto:
+                raise Refused("another walk drives the robot")
+            pose = self.pose_now()
+            moved = math.dist((pose.x, pose.y), (p["start"]["x"], p["start"]["y"]))
+            if moved > self.rules.plan_moved_m:
+                raise Refused(f"the robot is {moved:.2f} m from where the plan starts: click the goal again")
+            self._depth()
+            self._gap(pose)
+            anchor = self.source.anchor()
+            if anchor is None:
+                raise Refused(self.source.why_not or "the phone is not placed on the map")
+        except Refused as e:
+            self._log("walk.refused", {"id": plan_id, "reason": str(e)})
+            raise
+        self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
+        self.follower = Follower(self.driver, self.source, anchor, [tuple(q) for q in p["path"]], limits=self.rules.limits, max_age_s=self.source.max_age_s)
+        self.owner, self.owner_heard = owner, self.clock()
+        self._front_at = self.clock()
+        self.state, self.result = "walking", None
+        self._log("walk.started", {"id": p["id"], "length_m": p["length_m"], "checked_by_odometry": self.cross is not None})
+        self.task = asyncio.create_task(self._run(p))
+
+    def stop(self, why: str, outcome: Outcome = Outcome.CANCELLED) -> bool:
+        """End the walk now: the stop goes out at once, the follower ends with this reason. False when none runs."""
+        if self.state != "walking" or self.follower is None:
+            self.forget_plan()
+            return False
+        self.follower.halt(why, outcome)
+        self.driver.stop()  # at once, not at the follower's next tick
+        return True
+
+    def heard(self, who: object) -> None:
+        if who is self.owner:
+            self.owner_heard = self.clock()
+
+    def left(self, who: object) -> None:
+        if who is self.owner and self.state == "walking":
+            self.stop("the page that started the walk closed")
+
+    async def close(self) -> None:
+        self.stop("medbot shuts down")
+        if self.task is not None:
+            try:
+                await asyncio.wait_for(self.task, 2.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass
+
+    # --- while it walks -----------------------------------------------------------
+
+    def check(self) -> tuple[str, Outcome] | None:
+        """The checks the follower cannot make. A reason to stop, or None."""
+        now = self.clock()
+        if now - self.owner_heard > self.rules.owner_quiet_s:
+            return f"the page that started the walk said nothing for {self.rules.owner_quiet_s:.0f} s", Outcome.CANCELLED
+        sample = self.source.latest()
+        if sample is not None and sample.ok and sample.front_m is not None and now - sample.at <= self.source.max_age_s:
+            self._front_at = now
+        elif now - self._front_at > self.rules.front_missing_s:
+            return f"no depth reading (\"front\") from the phone for {self.rules.front_missing_s:.0f} s: nothing ahead of the robot is seen", Outcome.BLOCKED
+        if self.cross is not None:
+            odom = self.odom_now()
+            if odom is None:
+                o = self.odom
+                why = o.why_not(o.clock()) if o is not None else None
+                return f"the odometry stopped ({why or 'not placed'}): the check against the phone cannot run", Outcome.LOST_POSE
+            if sample is not None and sample.ok:
+                why = self.cross.add((sample.pose.x, sample.pose.y), odom)
+                if why:
+                    return why, Outcome.LOST_POSE
+        return None
+
+    async def _run(self, plan: dict) -> None:
+        follower = self.follower
+        walk = asyncio.create_task(follower.run())
+        try:
+            while not walk.done():
+                why = self.check()
+                if why:
+                    self.stop(*why)
+                await asyncio.wait({walk}, timeout=0.1)
+            result = walk.result()
+        except asyncio.CancelledError:
+            walk.cancel()
+            raise
+        except Exception as e:  # the follower's own failure: the stop goes out
+            self.driver.stop()
+            result = None
+            reason = f"the walk failed: {type(e).__name__}: {e}"
+        if result is not None:
+            outcome, reason = result.outcome.value, result.reason
+            seconds, walked = round(result.seconds, 1), round(result.believed_m, 2)
+        else:
+            outcome, seconds, walked = Outcome.CANCELLED.value, None, None
+        self.result = {"id": plan["id"], "outcome": outcome, "reason": reason, "seconds": seconds, "walked_m": walked,
+                       "to_goal_m": None if follower.pose is None else round(math.hypot(follower.pose.x - plan["goal"]["x"], follower.pose.y - plan["goal"]["y"]), 2)}  # fmt: skip
+        self.state, self.owner = "ended", None
+        self._log("walk.ended", {k: v for k, v in self.result.items()})
+
+    # --- for the page -----------------------------------------------------------
+
+    def snapshot(self) -> dict:
+        off = self.why_off()
+        pose, why = None, None
+        if self.source is not None:
+            try:
+                pose = self.pose_now()
+            except Refused as e:
+                why = str(e)
+        plan = None
+        if self.plan is not None:
+            plan = {k: v for k, v in self.plan.items() if k != "at"} | {"age_s": round(self.clock() - self.plan["at"], 1)}
+        progress = None
+        f = self.follower
+        if self.state == "walking" and f is not None:
+            total = f._s[-1]
+            progress = {"along_m": round(min(f._progress, total), 2), "length_m": round(total, 2), "pose": _pose(f.pose),
+                        "speed": [round(v, 2) for v in f.sent], "seconds": round(self.clock() - f._t0, 1)}  # fmt: skip
+        cross = None
+        if self.cross is not None and self.state == "walking":
+            cross = {"gap_m": round(self.cross.gap_m, 2), "phone_m": round(self.cross.phone_m, 2), "odom_m": round(self.cross.odom_m, 2)}
+        r = self.rules
+        return {
+            "allowed": off is None,
+            "why_off": off,
+            "phone": self.source is not None,  # a phone to walk on (--phone-pose)
+            "rules": {"max_plan_m": r.max_plan_m, "gap_m": r.gap_m, "vx": r.limits.vx, "yaw": r.limits.yaw},
+            "state": self.state,
+            "plan": plan,
+            "progress": progress,
+            "check": cross,
+            "result": self.result,
+            "pose": _pose(pose),
+            "pose_why": why,
+        }
+
+
+def add_routes(app: FastAPI, guard, trusted, walk: RealWalk) -> None:
+    """GET /api/walk, POST /api/walk/plan, DELETE /api/walk/plan, POST /api/walk/stop, WS /ws/walk."""
+    app.state.walk = walk
+
+    @app.get("/api/walk")
+    async def walk_state(request: Request) -> dict:
+        guard(request)
+        return {"walk": walk.snapshot()}
+
+    @app.post("/api/walk/plan")
+    async def walk_plan(request: Request) -> dict:
+        """Where the robot would walk, and how far. Nothing moves."""
+        guard(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        x, y = _xy(body if isinstance(body, dict) else {})
+        try:
+            await walk.make_plan(x, y)
+        except Refused as e:
+            raise HTTPException(409, str(e)) from None
+        return {"walk": walk.snapshot()}
+
+    @app.delete("/api/walk/plan")
+    async def walk_forget(request: Request) -> dict:
+        guard(request)
+        walk.forget_plan()
+        return {"walk": walk.snapshot()}
+
+    @app.post("/api/walk/stop")
+    async def walk_stop(request: Request) -> dict:
+        guard(request)
+        stopped = walk.stop("the stop route")
+        if not stopped:
+            walk.driver.stop()  # a stop is always sent, as /api/stop does
+        return {"stopped": stopped, "walk": walk.snapshot()}
+
+    @app.websocket("/ws/walk")
+    async def walk_socket(ws: WebSocket) -> None:
+        await ws.accept()
+        if not trusted(ws.headers):
+            await ws.close(code=4403)
+            return
+
+        async def tell() -> None:
+            while True:
+                await ws.send_json({"t": "walk", **walk.snapshot()})
+                await asyncio.sleep(0.2)
+
+        teller = asyncio.create_task(tell())
+        try:
+            while True:
+                raw = await ws.receive_json()
+                walk.heard(ws)
+                kind = raw.get("t") if isinstance(raw, dict) else None
+                if kind == "go":
+                    try:
+                        walk.start(raw.get("id"), ws)
+                    except Refused as e:
+                        await ws.send_json({"t": "refused", "reason": str(e)})
+                elif kind == "stop":
+                    if not walk.stop("Stop in the panel"):
+                        walk.driver.stop()
+                elif kind != "ping":
+                    await ws.send_json({"t": "refused", "reason": "invalid"})
+        except (WebSocketDisconnect, ValueError, RuntimeError):
+            pass
+        finally:
+            teller.cancel()
+            walk.left(ws)

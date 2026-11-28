@@ -20,7 +20,7 @@ export function odomNow(robot, now) {
   return { state, age, look };
 }
 
-import { num } from "./menu/words.js";
+import { num, place } from "./menu/words.js";
 
 const sentence = (text) => (text ? text.charAt(0).toUpperCase() + text.slice(1) + "." : "");
 const degrees = (rad) => Math.round((((rad * 180) / Math.PI) % 360 + 360) % 360);
@@ -47,4 +47,39 @@ export function odomWords(robot, now) {
   if (!robot.standing) return { mode: "Lying down", where, why: "Its odometry starts when it stands up. Place it on the map after that.", kind: "wait", place: false };
   if (!p) return { mode: "Not placed", where, why: [sentence(robot.dropped_why), "Standing, but not on the map yet. Show where it is."].filter(Boolean).join(" "), kind: "ask", place: true };
   return { mode: "Standing", where, why: by, kind: "live", place: true };
+}
+
+// What the menu says about a real walk (/api/walk's "walk", medbot --allow-walk, nav/walk.py).
+// note: why the last plan or start was refused, or null.
+//   title     one line, large: "Plan: 2.2 m", "Walking: 1.1 of 2.2 m", "Arrived"
+//   line      what to know or do
+//   kind      "off" | "idle" | "plan" | "live" | "done" | "warn"
+//   go        true when "Walk here" and "Cancel" are offered
+//   progress  0 to 1 while it walks, else null
+const ENDED = { arrived: "Arrived", cancelled: "Stopped", blocked: "Stopped: blocked", "lost pose": "Stopped: position lost" };
+export function walkWords(walk, note) {
+  if (!walk) return null;
+  const refused = note ? "Not possible: " + note + "." : "";
+  if (!walk.allowed) return { title: "Real walks are off", line: sentence(String(walk.why_off || "").replace(/^real walks are off:\s*/i, "")), kind: "off", go: false, progress: null };
+  const r = walk.rules || {};
+  if (walk.state === "walking" && walk.progress) {
+    const p = walk.progress, c = walk.check;
+    return {
+      title: "Walking: " + num(p.along_m) + " of " + num(p.length_m) + " m",
+      line: [Math.round(p.seconds) + " s", c ? "phone and odometry " + num(c.gap_m, 2) + " m apart" : "no odometry to check the phone against"].join(" · "),
+      kind: "live", go: false, progress: p.length_m > 0 ? Math.min(1, p.along_m / p.length_m) : 0,
+    };
+  }
+  if (walk.state === "planned" && walk.plan) {
+    const g = walk.plan.goal;
+    return { title: "Plan: " + num(walk.plan.length_m) + " m", line: refused || "To " + place(g.x, g.y) + ". Nothing moves before Walk here.", kind: refused ? "warn" : "plan", go: true, progress: null };
+  }
+  const idle = "Click the floor where the robot should go: up to " + num(r.max_plan_m) + " m, " + num(r.vx) + " m/s. Nothing moves before Walk here.";
+  if (walk.state === "ended" && walk.result) {
+    const x = walk.result;
+    const far = typeof x.to_goal_m === "number" && !/from the goal/.test(x.reason || "") ? " " + num(x.to_goal_m, 2) + " m from the goal, as the phone says." : "";
+    const far2 = far + (typeof x.walked_m === "number" ? " Walked " + num(x.walked_m, 2) + " m." : "");
+    return { title: ENDED[x.outcome] || sentence(x.outcome).slice(0, -1), line: refused || sentence(x.reason) + far2, kind: refused || x.outcome !== "arrived" ? "warn" : "done", go: false, progress: null };
+  }
+  return { title: "Walk", line: refused || idle, kind: refused ? "warn" : "idle", go: false, progress: null };
 }
