@@ -62,7 +62,7 @@ def describe(data: bytes) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")
+    p.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")  # nosec B104 - listen-only recorder; the robot sends from the wifi
     p.add_argument("--port", type=int, default=43897, help="UDP port (default: 43897, the vendor's)")
     p.add_argument("--seconds", type=float, default=0.0, help="stop after this long (default: until Ctrl-C)")
     p.add_argument("--out-dir", default="nav-local/captures", help="where the capture file goes")

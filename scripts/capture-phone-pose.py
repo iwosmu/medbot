@@ -90,7 +90,7 @@ def read(data: bytes):
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--port", type=int, default=47800, help="UDP port the phone sends to (default: 47800)")
-    p.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")
+    p.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")  # nosec B104 - listen-only recorder; the phone sends from the wifi
     p.add_argument("--seconds", type=float, default=0.0, help="stop after this long (default: until Ctrl-C)")
     p.add_argument("--out-dir", default="nav-local/captures", help="where the capture file goes")
     a = p.parse_args()
