@@ -150,13 +150,14 @@ final class AppModel {
       ? .service(name: Wire.bonjourName, type: Wire.bonjourType, domain: "local.", interface: nil)
       : .hostPort(host: NWEndpoint.Host(address), port: endpointPort)
     streamer.start(
-      to: endpoint, peerToPeer: findsLaptop, rate: rate, window: window, inSavedPlace: place != nil)
+      to: endpoint, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
+      rate: rate, window: window, inSavedPlace: place != nil)
     session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
     isStreaming = true
     sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
-    log("start target=\(findsLaptop ? "bonjour" : "\(address):\(number)") rate=\(rate) savedPlace=\(place != nil)")
+    log("start target=\(findsLaptop ? "bonjour\(defaults.bool(forKey: Key.peerToPeerOnly) ? "-awdl-only" : "")" : "\(address):\(number)") rate=\(rate) savedPlace=\(place != nil)")
     target = findsLaptop ? "the laptop it found" : address
     usesPeerToPeer = findsLaptop
     // Remembered so the app can start by itself next time (see opened()).
@@ -403,6 +404,8 @@ final class AppModel {
     static let port = "laptopPort"
     static let rate = "rate"
     static let findsLaptop = "findsLaptop"
+    /// No switch on the screen: a launch argument for measuring (see the README).
+    static let peerToPeerOnly = "peerToPeerOnly"
     static let streamsWhenOpened = "streamsWhenOpened"
     static let usesSavedPlace = "usesSavedPlace"
     static let sendsVideo = "sendsVideo"

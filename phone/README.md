@@ -211,6 +211,51 @@ directory's to change.
 There is no password on `phone`: anyone on the wifi can publish a picture
 there. Only the laptop can watch.
 
+### Find the laptop by itself: Bonjour and `mac-bridge`
+
+A second way to reach the laptop, next to the typed address. The laptop
+advertises a Bonjour service; the phone finds it. No address is typed.
+
+On the laptop (the terminal must be allowed Local Network in System Settings):
+
+```bash
+cd phone/mac-bridge
+swift build -c release
+.build/release/mac-bridge            # forwards to 127.0.0.1:47800 (medbot or receiver.py)
+```
+
+In the app, switch on **Find the laptop by itself (no wifi needed)**, then
+Start. `mac-bridge` advertises `_medbot-pose._udp` (name `medbot`), passes
+every datagram on unchanged to UDP 127.0.0.1:47800, and passes the acks back
+to the phone. medbot needs no change. It prints, once a second, the
+interface and the datagrams each way. The camera picture still goes to the
+typed address over the wifi.
+
+Both ends allow Apple's peer-to-peer wifi (AWDL, what AirDrop uses;
+`includePeerToPeer`). The system chooses the path. **It takes peer-to-peer
+only when nothing better reaches the laptop.**
+
+Seen on the real phone, 2026-11-28:
+
+- Found over the **USB cable's network** (Mac `en10`, phone `en2`): 31
+  poses a second, none lost, acks back, 80 to 89 ms on the clock comparison.
+- After a relaunch, found over the **building's wifi** (`en0`): 30 to 32 a
+  second, none lost.
+- **Peer-to-peer alone did not connect.** With the connection held to the
+  phone's `awdl0` interface (launch argument `-peerToPeerOnly YES`, made
+  for this measurement), the phone saw the laptop's service on `awdl0` at
+  once, and the connection then stayed "connecting" for 55 s and for 30 s
+  in two tries (once with the service pinned to the interface, once with the
+  interface required). No datagram arrived. The Mac's `awdl0` was active and
+  the service was advertised on it. Why it does not complete is not known.
+  So AWDL's rate, loss and delay are **not measured**, and "no wifi needed"
+  is **not shown to work**. Both tries were with the phone on the cable and
+  on the building's wifi; a try with no shared network at all is still open.
+
+The app needs `NSBonjourServices` with `_medbot-pose._udp` and
+`NSLocalNetworkUsageDescription` in its Info.plist (Apple's TN3179); both
+are set (`Config/Info.plist`, `project.yml`).
+
 ### What the app does when something goes wrong
 
 - **Tracking limited or lost:** the pose still goes out, with `track` saying so.
@@ -377,6 +422,19 @@ building's wifi (phone and laptop both clients), 2026-11-28. Not on the robot.
 | medbot | `medbot --phone-pose 47800` (from `main`) reads the same stream: state ok, 29 a second |
 | First seconds | the first 58 poses were not sent ("Network is down", 2 s): the Local Network question was on the screen |
 
+Seen later the same day:
+
+- **The wifi stopped passing the phone's traffic**, twice. The phone sent 30
+  poses a second and none arrived; its TCP to the laptop ended in "Host is
+  down"; the laptop's ARP for the phone stayed incomplete. The first time it
+  came back when the laptop pinged the phone. This is the building's wifi,
+  not the app; the robot's own wifi is not tried.
+- **`ack`:** against `receiver.py` the app showed "The laptop hears me",
+  one ack a second, `heard` 30 to 32. Against a medbot with no acks it
+  showed "no answer from the laptop" and kept sending.
+- **Starting by itself:** launched from the laptop with no button pressed,
+  it streamed; back from the background it started again by itself.
+
 Not seen yet: the pose over a measured distance, Save this place and Load
 saved place, a scan exported from the app, the delay of the camera picture
 from lens to browser, a long run (heat, battery), anything on the robot.
@@ -433,6 +491,7 @@ from lens to browser, a long run (heat, battery), anything on the robot.
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
 | `Tests/VideoSample/` | Runs the video path on the Mac against a MediaMTX. |
 | `mediamtx-phone.yml` | A MediaMTX config that takes the phone's picture. |
+| `mac-bridge/` | The laptop's end of the Bonjour link: a Swift command-line tool. |
 | `receiver.py` | The laptop side: check, count, print, save. |
 
 ## Design, not built: audio both ways for the voice interview (issue #6)

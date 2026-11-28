@@ -28,6 +28,7 @@ nonisolated final class UDPLink: Sendable {
 
   private struct State {
     var connection: NWConnection?
+    var browser: NWBrowser?
     var generation = 0
     var pending = 0
     var closed = false
@@ -52,12 +53,17 @@ nonisolated final class UDPLink: Sendable {
   /// does), found by its Bonjour name. Needs no shared access point.
   /// false: a typed address on the wifi both are on.
   private let peerToPeer: Bool
+  /// For measuring: use the peer-to-peer interface (awdl0) and no other, even
+  /// when the cable or a shared wifi would also reach the laptop. Without
+  /// this the system picks peer-to-peer only when nothing better exists.
+  private let peerToPeerOnly: Bool
   private let queue = DispatchQueue(label: "medbot.phone.udp", qos: .userInitiated)
   private let state = Mutex(State())
 
-  init(endpoint: NWEndpoint, peerToPeer: Bool) {
+  init(endpoint: NWEndpoint, peerToPeer: Bool, peerToPeerOnly: Bool = false) {
     self.endpoint = endpoint
     self.peerToPeer = peerToPeer
+    self.peerToPeerOnly = peerToPeer && peerToPeerOnly
     open()
   }
 
@@ -94,18 +100,83 @@ nonisolated final class UDPLink: Sendable {
   }
 
   func close() {
-    let connection = state.withLock { state in
+    let (connection, browser) = state.withLock { state in
       state.closed = true
       state.status.ready = false
       state.status.state = "closed"
-      defer { state.connection = nil }
-      return state.connection
+      defer {
+        state.connection = nil
+        state.browser = nil
+      }
+      return (state.connection, state.browser)
     }
     connection?.cancel()
+    browser?.cancel()
+  }
+
+  /// peerToPeerOnly: find the laptop's service on the awdl interface first,
+  /// then connect to it there.
+  private func browse() {
+    guard case .service(let name, let type, let domain, _) = endpoint else { return }
+    let parameters = NWParameters.udp
+    parameters.includePeerToPeer = true
+    let browser = NWBrowser(for: .bonjour(type: type, domain: domain), using: parameters)
+    let generation: Int? = state.withLock { state in
+      guard !state.closed else { return nil }
+      state.generation += 1
+      state.browser = browser
+      state.connection = nil
+      state.openedAt = ProcessInfo.processInfo.systemUptime
+      state.status.ready = false
+      state.status.state = "looking for the laptop on peer-to-peer wifi"
+      return state.generation
+    }
+    guard let generation else { return }
+    browser.browseResultsChangedHandler = { [weak self] results, _ in
+      for result in results {
+        guard case .service(let found, _, _, _) = result.endpoint, found == name,
+          let awdl = result.interfaces.first(where: { $0.name.hasPrefix("awdl") })
+        else { continue }
+        self?.found(.service(name: name, type: type, domain: domain, interface: nil), on: awdl, generation: generation)
+        return
+      }
+    }
+    browser.stateUpdateHandler = { [weak self] new in
+      if case .failed(let error) = new { self?.browserFailed(Self.words(error), generation: generation) }
+    }
+    browser.start(queue: queue)
+  }
+
+  private func found(_ service: NWEndpoint, on interface: NWInterface, generation: Int) {
+    let browser: NWBrowser? = state.withLock { state in
+      guard !state.closed, state.generation == generation, state.connection == nil else { return nil }
+      defer { state.browser = nil }
+      return state.browser
+    }
+    guard let browser else { return }
+    browser.cancel()
+    connect(to: service, on: interface)
+  }
+
+  private func browserFailed(_ words: String, generation: Int) {
+    let again = state.withLock { state in
+      guard !state.closed, state.generation == generation else { return false }
+      state.status.state = "cannot look for the laptop: (words)"
+      state.status.lastError = words
+      state.status.lastErrorAt = ProcessInfo.processInfo.systemUptime
+      state.browser = nil
+      return true
+    }
+    if again { queue.asyncAfter(deadline: .now() + .seconds(3)) { [weak self] in self?.open() } }
   }
 
   private func open() {
+    if peerToPeerOnly { browse() } else { connect(to: endpoint) }
+  }
+
+  private func connect(to endpoint: NWEndpoint, on interface: NWInterface? = nil) {
     let parameters = NWParameters.udp
+    parameters.requiredInterface = interface
     if peerToPeer {
       parameters.includePeerToPeer = true
       parameters.prohibitedInterfaceTypes = [.cellular]
