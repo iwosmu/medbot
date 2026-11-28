@@ -16,6 +16,10 @@
 // the gate says, and against 17.7 ms too, and both are printed. The time
 // the scene itself spends in a frame is printed beside them.
 //
+// With ?real=1 nothing is made: the page asks the server for its own map and
+// cloud, as the panel does, and measures those. There the time to the first
+// picture is also counted from the moment the page was opened.
+//
 // This page writes to `state` in the place of api.js. Nothing else does.
 
 import { state, emit } from "../state.js";
@@ -25,7 +29,7 @@ import { generateCloud } from "./gen.js";
 const query = new URLSearchParams(location.search);
 const SECONDS = +(query.get("seconds") || 10);
 const SIZES = query.get("points") ? [+query.get("points")] : [1_200_000, 2_000_000];
-const HOLD = query.has("hold");
+const HOLD = query.has("hold"), REAL = query.has("real");
 const out = document.getElementById("out");
 const lines = [];
 const say = (text) => { lines.push(text); out.textContent = lines.join("\n"); console.log(text); };
@@ -52,30 +56,47 @@ const share = (list, under) => (100 * list.filter((v) => v < under).length) / li
 const sorted = (list) => list.slice().sort((a, b) => a - b);
 const at = (list, q) => sorted(list)[Math.min(list.length - 1, Math.floor(q * list.length))];
 
+// A cloud made here, of `count` points; or, with no count, the server's own map and cloud.
 async function measure(count) {
   say("");
-  let began = performance.now();
-  const made = generateCloud(count);
-  say((count / 1e6).toFixed(1) + " M points  made in " + Math.round(performance.now() - began) + " ms (not counted): "
-    + made.facts.ranges.coarse + " coarse, " + made.facts.ranges.medium + " medium, " + made.facts.ranges.below_ceiling + " under the ceiling");
-  const address = (bytes) => URL.createObjectURL(new Blob([bytes]));
+  let began = performance.now(), map, facts;
+  if (count) {
+    const made = generateCloud(count);
+    say((count / 1e6).toFixed(1) + " M points  made in " + Math.round(performance.now() - began) + " ms (not counted): "
+      + made.facts.ranges.coarse + " coarse, " + made.facts.ranges.medium + " medium, " + made.facts.ranges.below_ceiling + " under the ceiling");
+    const address = (bytes) => URL.createObjectURL(new Blob([bytes]));
+    map = { ...made.map, cells: address(made.cells), walkable: address(made.walkable) };
+    facts = { ...made.facts, points: address(made.points) };
+  } else {
+    // As api.js loads them.
+    map = (await (await fetch("/api/map")).json()).map;
+    facts = (await (await fetch("/api/map/cloud")).json()).cloud;
+    if (!map || !facts) return say("The server has no map with a cloud: start medbot with --map, beside a .cloud.json."), null;
+    map = { ...map, walkable: "/api/twin/walkable" };
+    say("the server's cloud  " + facts.count + " points: " + facts.ranges.coarse + " coarse, " + facts.ranges.medium + " medium, " + facts.ranges.below_ceiling + " under the ceiling"
+      + "; map " + map.name + ", " + map.width + " × " + map.height + " cells");
+  }
 
-  // The map first, and a rest, so the cloud's time is the cloud's alone.
-  state.map = { ...made.map, cells: address(made.cells), walkable: address(made.walkable) };
+  // The map first. For a made cloud a rest too, so the cloud's time is the cloud's alone.
+  state.map = map;
   emit("map", state.map);
   state.cloud = null;
   emit("cloud", null);
-  await new Promise((done) => setTimeout(done, 400));
-  await frame();
+  if (count) {
+    await new Promise((done) => setTimeout(done, 400));
+    await frame();
+  }
 
   began = performance.now();
-  state.cloud = { ...made.facts, points: address(made.points) };
+  state.cloud = facts;
   emit("cloud", state.cloud);
   while (!probe.stats().points) await frame();
   settle();
-  const first = performance.now() - began;
-  say("  first picture      " + Math.round(first) + " ms" + (first < 3000 ? "" : "   OVER 3 s"));
-  const result = { points: count, firstPictureMs: Math.round(first), ranges: made.facts.ranges };
+  const first = performance.now() - began, sinceOpen = performance.now();
+  say("  first picture      " + Math.round(first) + " ms" + (first < 3000 ? "" : "   OVER 3 s")
+    + (count ? "" : "; " + Math.round(sinceOpen) + " ms after the page was opened" + (sinceOpen < 3000 ? "" : "   OVER 3 s")));
+  const result = { points: facts.count, firstPictureMs: Math.round(first), ranges: facts.ranges };
+  if (!count) result.firstPictureSinceOpenMs = Math.round(sinceOpen);
   if (HOLD) return result;
 
   // At rest: all the points under the ceiling (or all, with the ceiling on). One picture, timed to the end.
@@ -121,7 +142,7 @@ async function measure(count) {
 }
 
 const results = [];
-for (const count of SIZES) results.push(await measure(count));
+for (const count of REAL ? [0] : SIZES) results.push(await measure(count));
 say("");
 say(HOLD ? "The cloud stays. Drag to turn, scroll to zoom." : "Done.");
 // For a script that drives this page.

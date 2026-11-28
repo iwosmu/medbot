@@ -65,27 +65,32 @@ export function createRig(dom, { onChange, onRest }) {
   const wheel = () => { glide = null; touched = true; };
   dom.addEventListener("wheel", wheel, { passive: true });
 
-  // How far away the camera must be, looking from this angle at this point, to have the whole box in the picture.
-  function distanceFor(v, aspect) {
-    const { azimuth: az, polar } = v;
-    const sp = Math.sin(polar), cp = Math.cos(polar), sa = Math.sin(az), ca = Math.cos(az);
+  // The view from these angles that has the whole box in the picture, as close and as centred as it can be.
+  // Each of the picture's four sides gives the camera a plane it must stay behind, for every corner of the
+  // box; the camera goes where the left and right planes meet, or the top and bottom ones, whichever is
+  // farther back. Then the point looked at is where the camera's line of sight meets the floor.
+  function fitted({ azimuth, polar }) {
+    const sp = Math.sin(polar), cp = Math.cos(polar), sa = Math.sin(azimuth), ca = Math.cos(azimuth);
     const fwd = new Vector3(-sp * sa, -cp, -sp * ca), right = new Vector3(ca, 0, -sa), up = new Vector3().crossVectors(right, fwd);
-    // A margin around the map: the buttons, the pins' names, and air.
-    const tanV = Math.tan((FOV * Math.PI) / 360) * 0.86, tanH = Math.tan((FOV * Math.PI) / 360) * aspect * 0.9;
-    let need = controls.minDistance;
+    // Air around the map, for the buttons and the pins' names.
+    const half = Math.tan((FOV * Math.PI) / 360), tanH = half * camera.aspect * 0.92, tanV = half * 0.88;
+    let left = Infinity, rightmost = Infinity, low = Infinity, high = Infinity;
     const p = new Vector3();
     for (const x of [box.x0, box.x1]) for (const y of [box.y0, box.y1]) for (const z of [0, box.top]) {
-      p.set(x - v.x, z, -(y - v.y));
-      const depth = p.dot(fwd);
-      need = Math.max(need, Math.abs(p.dot(right)) / tanH - depth, Math.abs(p.dot(up)) / tanV - depth);
+      p.set(x, z, -y);
+      const across = p.dot(right), above = p.dot(up), deep = p.dot(fwd);
+      left = Math.min(left, deep + across / tanH);
+      rightmost = Math.min(rightmost, deep - across / tanH);
+      low = Math.min(low, deep + above / tanV);
+      high = Math.min(high, deep - above / tanV);
     }
-    return need;
+    const eye = new Vector3()
+      .addScaledVector(right, ((left - rightmost) * tanH) / 2)
+      .addScaledVector(up, ((low - high) * tanV) / 2)
+      .addScaledVector(fwd, Math.min((left + rightmost) / 2, (low + high) / 2));
+    const distance = eye.y / cp; // down the line of sight to the floor
+    return { azimuth, polar, distance, x: eye.x + fwd.x * distance, y: -(eye.z + fwd.z * distance) };
   }
-
-  const fitted = (angles) => {
-    const v = { ...angles, x: (box.x0 + box.x1) / 2, y: (box.y0 + box.y1) / 2 };
-    return { ...v, distance: distanceFor(v, camera.aspect) };
-  };
 
   function glideTo(to) {
     touched = true;
@@ -104,6 +109,9 @@ export function createRig(dom, { onChange, onRest }) {
       box = next;
       const size = Math.hypot(box.x1 - box.x0, box.y1 - box.y0);
       controls.maxDistance = Math.max(20, 4 * size);
+      // The point looked at stays near the map: a pan or a zoom away from the pointer cannot lose it.
+      controls.cursor.set((box.x0 + box.x1) / 2, 0, -(box.y0 + box.y1) / 2);
+      controls.maxTargetRadius = 0.6 * size + 1;
       camera.far = 2 * controls.maxDistance + size;
       camera.updateProjectionMatrix();
       if (!touched) { place(fitted(THREE_QUARTER)); controls.update(); changed(); }

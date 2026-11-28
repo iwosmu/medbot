@@ -14,7 +14,7 @@ const BYTES = 9;           // x, y, z as uint16, then red, green, blue as uint8
 const COVER = 1.7;         // a point is drawn this much wider than the points are apart, so a surface is closed
 const MEDIUM_M = 0.06;     // how far apart the points of [0, medium) are
 const MIN_PX = 1.25;       // CSS pixels: far away a point never gets thinner than this
-const MAX_PX = 7;          // and close by never larger: a point is a dot, not a tile
+const MAX_PX = 12;         // and close by never larger: a wall stays closed from about 2.5 m, and nearer it is dots, not tiles
 const LIFT = 0.14;         // the scan's colours go this far towards white, so they sit well on the bright stage
 // Under this height the points are not drawn when there is a floor picture:
 // the plane shows the floor, clean, with the walkable tint. A scan's floor
@@ -81,8 +81,8 @@ export function createCloud() {
       uSize: { value: 0.05 }, uScale: { value: 1000 }, uMinPx: { value: MIN_PX }, uMaxPx: { value: MAX_PX },
       uCut: { value: -1e9 }, uTop: { value: 2.2 }, uScan: { value: 1 },
       // Without the scan's colours: one soft grey, darker with height, so the tops of the walls draw the plan.
-      uLow: { value: mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text-3", "#A1A1A6"), 0.45) },
-      uHigh: { value: rgbOf("--text-2", "#6E6E73") },
+      uLow: { value: mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text-3", "#A1A1A6"), 0.3) },
+      uHigh: { value: mix(rgbOf("--text-3", "#A1A1A6"), rgbOf("--text-2", "#6E6E73"), 0.55) },
     },
   });
   const object = new Points(new BufferGeometry(), material);

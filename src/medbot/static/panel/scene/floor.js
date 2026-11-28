@@ -63,14 +63,15 @@ export function createFloor(maxAnisotropy = 1) {
     }
     const made = new InstancedMesh(
       new BoxGeometry(1, 1, 1).translate(0, 0.5, 0), // stands on the floor
-      new MeshLambertMaterial({ color: 0xffffff }),
+      new MeshLambertMaterial({ color: 0xffffff }), // a soft grey, set below: under the scene's light the tops come out lighter than the sides
       Math.max(1, runs.length),
     );
     made.count = runs.length;
-    made.material.color.setRGB(...mix(rgbOf("--surface-2", "#F5F5F7"), rgbOf("--text-3", "#A1A1A6"), 0.22), SRGBColorSpace);
+    made.material.color.setRGB(...mix(rgbOf("--surface-2", "#F5F5F7"), rgbOf("--text-3", "#A1A1A6"), 0.75), SRGBColorSpace);
     const at = new Matrix4();
     runs.forEach(([c0, c1, r], i) => {
-      at.makeScale((c1 - c0) * res, BLOCK_M, res);
+      // A hair larger than its cells: two blocks side by side leave no crack for the floor to show through.
+      at.makeScale((c1 - c0) * res + 0.002, BLOCK_M, res + 0.002);
       at.setPosition(ox + ((c0 + c1) / 2) * res, 0, -(oy + (H - r - 0.5) * res));
       made.setMatrixAt(i, at);
     });
