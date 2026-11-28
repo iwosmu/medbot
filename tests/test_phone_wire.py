@@ -319,18 +319,19 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
         "junk",
     ]
     lines = subprocess.run([str(binary), str(scan), *acks], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 32 + len(acks)
-    lines, corridor, cloud, rtp, tailnet, addresses, path, placed, heard = (
-        lines[:10], lines[10:19], lines[19:21], lines[21:27], lines[27], lines[28], lines[29], lines[30:32], lines[32:])
+    assert len(lines) == 33 + len(acks)
+    lines, corridor, cloud, rtp, tailnet, addresses, reopen, camera, placed, heard = (
+        lines[:10], lines[10:19], lines[19:21], lines[21:27], lines[27], lines[28], lines[29], lines[30], lines[31:33], lines[33:])
     # "place" goes out only with "map":"relocalized"; the parser reads it (any spelling of the uuid).
     found, looking = (rx.parse(line.encode()) for line in placed)
     assert found.map == "relocalized" and found.place == "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
     assert '"place"' not in placed[1] and looking.place is None
     # The typed list of laptop addresses: in order, each once.
     assert addresses == "addresses 100.101.2.3|192.168.1.10|laptop.local"
-    # When the phone leaves one address for the next (see PathChoice in Wire.swift).
-    assert path == "path " + ",".join([
-        "stay", "move1", "move0", "stay", "move1", "move2", "stay", "stay", "reopen", "stay", "stay"])
+    # A link reopens only when acks came and stopped; a failing one waits longer each time (LinkRules in Wire.swift).
+    assert reopen == "reopen 0010 retry 1,2,4,5,5"
+    # The camera picture stays on a heard address, else goes to the first heard one.
+    assert camera == "camera 0,1,1,0,1,nil"
     # Which targets the app sends through the Tailscale tunnel, not pinned to the wifi:
     # 7 tailnet addresses and names, then 10 that are not.
     assert tailnet == "tailnet " + "1" * 7 + "0" * 10

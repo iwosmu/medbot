@@ -338,23 +338,19 @@ final class AppModel {
     case notSending
   }
 
-  /// No ack for this long means the laptop does not hear the phone.
-  static let ackTimeout: TimeInterval = 3
-
   /// The one line a person must be able to read from two steps away.
   var headline: (hearing: Hearing, words: String) {
     guard isStreaming else { return (.notSending, "NOT sending: \(notice ?? "stopped. Press Start.")") }
     if snapshot.interrupted { return (.notSending, "NOT sending: the camera is interrupted") }
+    let links = snapshot.links
     guard let link = snapshot.link else { return (.notSending, "NOT sending: starting") }
     if usesPeerToPeer {
       if !link.ready {
         return (.notSending, "NOT sending: looking for the laptop. Is mac-bridge running on it? Wi-Fi on, on both? Local Network allowed?")
       }
-    } else {
+    } else if !links.contains(where: \.ready) {
       if phoneAddress == nil { return (.notSending, "NOT sending: this phone is on no wifi") }
-      if !link.ready {
-        return (.notSending, "NOT sending: no way to \(target) (\(link.state)). Wifi on? Local Network allowed?")
-      }
+      return (.notSending, "NOT sending: no way to \(target) (\(link.state)). Wifi on? Local Network allowed?")
     }
     if sentPerSecond < 1 {
       if let error = link.lastError, let seconds = secondsSinceSendError, seconds < 5 {
@@ -362,25 +358,36 @@ final class AppModel {
       }
       return (.notSending, "NOT sending: no camera frames yet")
     }
-    let now = ProcessInfo.processInfo.systemUptime
-    if let ack = link.ack, let at = link.ackAt, now - at <= Self.ackTimeout, ack.session == snapshot.session {
-      return (.heard, "The laptop hears me: \(ack.heard)/s")
+    // One path heard is enough: every pose goes to every address.
+    if link.isHeard(session: snapshot.session), let ack = link.ack {
+      let via = links.count > 1 ? " via \(Self.describe(link.address))" : ""
+      return (.heard, "The laptop hears me: \(ack.heard)/s\(via)")
     }
     // A new session's first acks need a moment.
-    if now - sessionBegan <= Self.ackTimeout { return (.noAnswer, "Sending to \(path): waiting for the laptop's answer") }
-    if link.acks > 0 {
-      if link.addressCount > 1 { return (.notHeard, "The laptop does NOT hear me. Trying \(path)") }
-      return (.notHeard, "Sending, but the laptop does NOT hear me")
-    }
-    return (.noAnswer, "Sending \(Int(sentPerSecond.rounded()))/s to \(path), but no answer from the laptop (old medbot, or the network blocks it)")
+    let now = ProcessInfo.processInfo.systemUptime
+    if now - sessionBegan <= LinkRules.silence { return (.noAnswer, "Sending to \(target): waiting for the laptop's answer") }
+    if links.contains(where: { $0.acks > 0 }) { return (.notHeard, "Sending, but the laptop does NOT hear me") }
+    return (.noAnswer, "Sending \(Int(sentPerSecond.rounded()))/s to \(target), but no answer from the laptop (old medbot, or the network blocks it)")
   }
 
-  /// The laptop address in use, e.g. "100.101.2.3 (Tailscale), 1 of 2".
-  var path: String {
-    guard let link = snapshot.link, let address = link.address else { return target }
-    if usesPeerToPeer { return "the laptop it found" }
-    return address + (Wire.isTailnet(address) ? " (Tailscale)" : "")
-      + (link.addressCount > 1 ? ", \(link.addressIndex + 1) of \(link.addressCount)" : "")
+  /// "100.101.2.3 (Tailscale)", or the address as typed.
+  static func describe(_ address: String) -> String {
+    address + (Wire.isTailnet(address) ? " (Tailscale)" : "")
+  }
+
+  /// One line per laptop address, for the screen.
+  var paths: [String] {
+    guard isStreaming else { return [] }
+    if usesPeerToPeer, let link = snapshot.link {
+      return ["The laptop it found: " + (link.ready ? "ready (\(link.interface ?? "?"))" : link.state)]
+    }
+    return snapshot.links.map { link in
+      let name = Self.describe(link.address)
+      if link.isHeard(session: snapshot.session), let ack = link.ack { return "\(name): heard \(ack.heard)/s" }
+      if !link.ready { return "\(name): not ready (\(link.state))" }
+      if link.acks > 0 { return "\(name): NOT heard (its answers stopped)" }
+      return "\(name): no answer"
+    }
   }
 
   private func refresh(everySecond: Bool) {
@@ -397,37 +404,46 @@ final class AppModel {
         videoPerSecond = Double(video.publisher.picturesSent - first.sent) / (now - first.at)
       }
     }
-    if let link = new.link {
-      history.append((now, link.sent))
+    if !new.links.isEmpty {
+      // A pose counts as sent when at least one copy went out.
+      let sent = new.links.map(\.sent).max() ?? 0
+      history.append((now, sent))
       history.removeAll { now - $0.at > 1.3 }
       if let first = history.first, now - first.at > 0.5 {
-        sentPerSecond = Double(link.sent - first.sent) / (now - first.at)
+        sentPerSecond = Double(sent - first.sent) / (now - first.at)
       }
-      secondsSinceSendError = link.lastErrorAt.map { Int(now - $0) }
+      secondsSinceSendError = new.links.compactMap(\.lastErrorAt).max().map { Int(now - $0) }
     }
     if let failure = new.failure {
       stop(because: failure)
       return
     }
-    // The camera picture follows the laptop address that answers.
-    if video.isOn, !usesPeerToPeer, let port = videoPortNumber, let address = new.link?.address,
-      address != videoHost, headline.hearing == .heard
-    {
-      streamer.video.start(host: address, port: port)
-      videoHost = address
-      videoHistory = []
-      log("camera follows to \(address)")
+    // The camera picture goes to one address: the one it is on while that is
+    // heard, else the first address that is heard (LinkRules.cameraAddress).
+    if video.isOn, !usesPeerToPeer, let port = videoPortNumber, !new.links.isEmpty {
+      let current = new.links.firstIndex { $0.address == videoHost }
+      let heardAt = new.links.map { $0.isHeard(session: new.session, now: now) ? $0.ackAt : nil }
+      if let pick = LinkRules.cameraAddress(current: current, heardAt: heardAt, now: now), pick != current {
+        let address = new.links[pick].address
+        streamer.video.start(host: address, port: port)
+        videoHost = address
+        videoHistory = []
+        log("camera goes to \(address)")
+      }
     }
     guard everySecond else { return }
     phoneAddress = wifiAddress()
     streamer.sendHello()
-    let link = new.link
+    let links = new.links.map { link in
+      "\(link.address):\(link.ready ? "ready" : "notready")/\(link.interface ?? "-")/heard=\(link.isHeard(session: new.session, now: now) ? (link.ack?.heard ?? 0) : -1)"
+        + "/acks=\(link.acks)/sent=\(link.sent)/dropped=\(link.dropped)/reopens=\(link.reopens)/err=\(link.lastError ?? "none")"
+    }
     log(
-      "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
-        + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null")\(new.frontIsObstacle ? "" : "clear") floor=\(new.floorY.map { String(format: "%.2f", $0) } ?? "setting") dropped=\(link?.dropped ?? 0)"
-        + " link=\(link?.state ?? "-") addr=\(link?.address ?? "-")#\((link?.addressIndex ?? 0) + 1)/\(link?.addressCount ?? 0) moves=\(link?.moves ?? 0) if=\(link?.interface ?? "-") hearing=\(headline.hearing) reopens=\(link?.reopens ?? 0) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
+      "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) place=\(new.place?.uuidString ?? "-") mapping=\(new.mapping) frames=\(new.frames)"
+        + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null")\(new.frontIsObstacle ? "" : "clear") floor=\(new.floorY.map { String(format: "%.2f", $0) } ?? "setting")"
+        + " hearing=\(headline.hearing) links=[\(links.joined(separator: " "))]"
         + " interrupted=\(new.interrupted)"
-        + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
+        + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s to \(videoHost ?? "-") enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
   }
 

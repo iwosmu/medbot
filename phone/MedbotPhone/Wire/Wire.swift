@@ -46,41 +46,42 @@ nonisolated enum Wire {
   }
 }
 
-/// When the phone stops trying one laptop address and goes on to the next.
-/// Example: the Tailscale address first, the plain wifi address second. On
-/// the robot's own wifi there is no internet, so Tailscale is dead there and
-/// the plain address must take over with nobody typing.
-///
-/// "Heard" means an ack from the laptop (see AckMessage). One address only:
-/// the old rule, open a new connection to it when its acks stopped.
-nonisolated enum PathChoice {
-  /// Acks came and stopped this long ago: the path is dead.
+/// The rules for the links to the laptop. The phone sends every pose to
+/// every laptop address at once, one UDP link each, so a path that dies
+/// costs no gap while another one lives. (A Tailscale path that switched from
+/// direct to its relay was seen to drop 5 s of poses, 2026-11-28.)
+/// "Heard" means an ack from the laptop for this session (AckMessage).
+nonisolated enum LinkRules {
+  /// Acks came and stopped this long ago: that path is not heard.
   static let silence: TimeInterval = 3
-  /// The least time on one path before the phone leaves it: a new path gets
-  /// this long for its first ack.
-  static let dwell: TimeInterval = 5
+  /// The least time between two new connections on one link.
+  static let reopenEvery: TimeInterval = 5
 
-  enum Step: Equatable, Sendable {
-    case stay
-    /// One address: a new connection to the same address.
-    case reopen
-    /// The index of the next address to try.
-    case move(to: Int)
+  /// A link whose acks stopped opens a new connection, which looks the
+  /// laptop up again. No ack ever: an old receiver that sends none, or a
+  /// dead address; keep sending, open nothing.
+  static func reopens(now: TimeInterval, openedAt: TimeInterval, lastAck: TimeInterval?) -> Bool {
+    guard let lastAck else { return false }
+    return now - lastAck > silence && now - openedAt > reopenEvery
   }
 
-  /// count: the number of addresses. openedAt: when the connection to the
-  /// current one opened. lastAck: when the last ack came, on any path, nil
-  /// if none ever came. Times in seconds on one clock.
-  static func step(count: Int, current: Int, now: TimeInterval, openedAt: TimeInterval, lastAck: TimeInterval?) -> Step {
-    guard count > 0, now - openedAt > dwell else { return .stay }
-    if count == 1 {
-      // No ack ever: an old receiver that sends none. Keep sending.
-      guard let lastAck, now - lastAck > silence else { return .stay }
-      return .reopen
-    }
-    // An ack from an earlier path is older than openedAt, so it counts as silence here.
-    if let lastAck, now - lastAck <= silence, lastAck >= openedAt { return .stay }
-    return .move(to: (current + 1) % count)
+  /// The wait before a new connection after failures in a row: 1 s, 2 s,
+  /// 4 s, then 5 s.
+  static func retryDelay(afterFailures failures: Int) -> TimeInterval {
+    min(reopenEvery, pow(2, Double(max(0, failures - 1))))
+  }
+
+  /// Which address the camera picture goes to. heardAt: per address, when
+  /// its last ack for this session came (nil: none). The picture stays where
+  /// it is while that address is heard, else goes to the first address that
+  /// is heard; with none heard it stays (or starts on the first).
+  static func cameraAddress(current: Int?, heardAt: [TimeInterval?], now: TimeInterval) -> Int? {
+    guard !heardAt.isEmpty else { return nil }
+    func heard(_ index: Int) -> Bool { heardAt[index].map { now - $0 <= silence } ?? false }
+    if let current, heardAt.indices.contains(current), heard(current) { return current }
+    if let first = heardAt.indices.first(where: heard) { return first }
+    if let current, heardAt.indices.contains(current) { return current }
+    return 0
   }
 }
 

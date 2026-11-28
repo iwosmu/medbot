@@ -297,6 +297,36 @@ Not measured over the relay: `wall` against the laptop's clock (medbot's
 reader does not show it, and `receiver.py` could not listen on the same
 port). The round trip above is an upper bound for the network part.
 
+### Several laptop addresses: every pose to each
+
+The laptop address field takes a list, commas between, for example the
+laptop's Tailscale address and its plain wifi address (later also its address
+on the robot's wifi). As a launch argument:
+`-laptopHost "100.x.y.z, 192.168.x.y"`.
+
+- The app opens one UDP link per address and sends **every pose to every
+  address**: the same datagram, the same `seq`. medbot keeps the first copy
+  of a `seq` and counts a repeat as `late`. Each sender address gets its
+  own ack, so the app knows for each path whether it is heard.
+- Why not one address at a time, with a switch when the acks stop: a
+  Tailscale path that changed from direct to the relay was seen to drop 5 s
+  of poses (2026-11-28, 166 poses), and a switch on lost acks adds 3 s more.
+  The walker stops on a pose older than 0.5 s. With two paths at once, one
+  path that dies costs no gap while the other lives. Two copies at 30 a
+  second are a few kB a second.
+- The screen shows one line per address: heard N/s, NOT heard (its answers
+  stopped), no answer, or not ready. The large line says "The laptop hears
+  me" when at least one path is heard.
+- The camera picture (RTSP over TCP) goes to one address only: it stays on an
+  address while that one is heard, and moves to the first heard address when
+  its own has been silent for 3 s (`LinkRules.cameraAddress`). It starts on
+  the first address in the list.
+- A dead address costs next to nothing: its sends never wait, a link with no
+  answer is never reopened, a link whose answers stopped is reopened at most
+  every 5 s, and a link that fails waits 1, 2, 4, then 5 s before the next try.
+- The wifi pin (no mobile data) applies to each plain address; a Tailscale
+  address has none (see "Over Tailscale").
+
 ### What the app does when something goes wrong
 
 - **Tracking limited or lost:** the pose still goes out, with `track` saying so.

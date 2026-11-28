@@ -37,7 +37,7 @@ private struct ControlPanel: View {
         Text("Medbot Phone").font(.headline)
 
         HStack(spacing: 8) {
-          TextField("Laptop address (several: most wanted first, commas between)", text: $model.host)
+          TextField("Laptop address (several: commas between; each gets every pose)", text: $model.host)
             .keyboardType(.numbersAndPunctuation)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -181,7 +181,7 @@ private struct StatusPanel: View {
         Row("Nearest thing ahead", front)
         Row("Sent", sent)
         Row("Last send error", sendError)
-        Row("Network", network)
+        Row(model.snapshot.links.count > 1 ? "Laptop addresses (each gets every pose)" : "Network", network)
         Row("This phone", model.phoneAddress ?? "No wifi address")
         if let session = model.snapshot.session {
           Row("Session", String(session.uuidString.prefix(8)))
@@ -266,10 +266,11 @@ private struct StatusPanel: View {
   }
 
   private var network: String {
-    guard model.isStreaming, let link = model.snapshot.link else { return "Not connected" }
-    if link.ready { return "Ready: \(model.path) (\(link.interface ?? "?")\(link.interface == "awdl0" ? ", peer-to-peer" : ""))" }
-    return "\(link.state). Check the wifi, and Local Network in Settings > Privacy & Security."
+    guard model.isStreaming, !model.snapshot.links.isEmpty else { return "Not connected" }
+    // One line per laptop address: every pose goes to each of them.
+    return model.paths.joined(separator: "\n")
   }
+
 }
 
 private struct Row: View {

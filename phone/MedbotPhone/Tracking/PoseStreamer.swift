@@ -26,7 +26,13 @@ nonisolated struct StreamSnapshot: Sendable {
   var mapping = MappingQuality.nothing
   var failure: String?
   var interrupted = false
-  var link: UDPLink.Status?
+  /// One per laptop address, in the order typed. Every pose goes to all.
+  var links: [UDPLink.Status] = []
+  /// The link to show when one is enough: the first one heard for this
+  /// session, else the first.
+  var link: UDPLink.Status? {
+    links.first { $0.isHeard(session: session) } ?? links.first
+  }
 }
 
 /// ARKit's frames in, datagrams out. It is the ARSession's delegate and runs
@@ -40,7 +46,8 @@ nonisolated struct StreamSnapshot: Sendable {
 /// the AR session at all.
 nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   private struct State {
-    var link: UDPLink?
+    /// One per laptop address. Empty: not streaming.
+    var links: [UDPLink] = []
     var session = UUID()
     var seq = 0
     /// Frames with a timestamp up to this belong to the old origin.
@@ -86,7 +93,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   var snapshot: StreamSnapshot {
     state.withLock { state in
       var copy = state.snapshot
-      copy.link = state.link?.status
+      copy.links = state.links.map(\.status)
       return copy
     }
   }
@@ -97,24 +104,26 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     to endpoints: [NWEndpoint], peerToPeer: Bool, peerToPeerOnly: Bool, rate: Int, corridor: FrontCorridor, savedPlace: UUID?
   ) {
     let old = state.withLock { state in
-      defer { state.link = UDPLink(endpoints: endpoints, peerToPeer: peerToPeer, peerToPeerOnly: peerToPeerOnly) }
+      defer {
+        state.links = endpoints.map { UDPLink(endpoint: $0, peerToPeer: peerToPeer, peerToPeerOnly: peerToPeerOnly) }
+      }
       state.rate = rate
       state.corridor = corridor
       state.snapshot = StreamSnapshot()
       newSession(&state, place: savedPlace == nil ? .none : .looking, id: savedPlace)
-      return state.link
+      return state.links
     }
-    old?.close()
+    old.forEach { $0.close() }
   }
 
   func stop() {
     let old = state.withLock { state in
-      defer { state.link = nil }
+      defer { state.links = [] }
       state.snapshot.track = nil
       state.snapshot.session = nil
-      return state.link
+      return state.links
     }
-    old?.close()
+    old.forEach { $0.close() }
   }
 
   /// A new origin: new session id, seq from 0. Call just before
@@ -142,7 +151,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   /// place's frame. Not when the origin changed while the map was written.
   func placeSaved(in session: UUID, id: UUID) {
     state.withLock { state in
-      guard state.link != nil, state.session == session else { return }
+      guard !state.links.isEmpty, state.session == session else { return }
       state.place = .found
       state.placeID = id
       state.snapshot.place = id
@@ -153,13 +162,13 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
 
   /// Once a second, from anywhere.
   func sendHello() {
-    let out: (UDPLink, Data)? = state.withLock { state in
-      guard let link = state.link else { return nil }
+    let out: ([UDPLink], Data)? = state.withLock { state in
+      guard !state.links.isEmpty else { return nil }
       let hello = HelloMessage(
         session: state.session, device: device, app: app, rate: state.rate, mount: Self.mount)
-      return (link, hello.encoded())
+      return (state.links, hello.encoded())
     }
-    if let (link, data) = out { link.send(data, counted: false) }
+    if let (links, data) = out { links.forEach { $0.send(data, counted: false) } }
   }
 
   private func newSession(_ state: inout State, place: Place, id: UUID?) {
@@ -204,7 +213,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
 
     // 1. Is a pose due for this frame? ARKit gives 60 frames a second.
     let now: (session: UUID, corridor: FrontCorridor, floorY: Float?, track: TrackState, map: MapState, isDue: Bool, isLooking: Bool)? = state.withLock { state in
-      guard state.link != nil, ts > state.notBefore else { return nil }
+      guard !state.links.isEmpty, ts > state.notBefore else { return nil }
       var track = seen
       if state.place == .looking {
         if seen == .normal {
@@ -245,8 +254,8 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     let front = reading?.front
 
     // 3. Number it and send it, unless the origin changed meanwhile.
-    let out: (UDPLink, Data)? = state.withLock { state in
-      guard let link = state.link, state.session == due.session else { return nil }
+    let out: ([UDPLink], Data)? = state.withLock { state in
+      guard !state.links.isEmpty, state.session == due.session else { return nil }
       state.snapshot.front = front
       state.snapshot.frontIsObstacle = reading?.obstacle != nil
       let message = PoseMessage(
@@ -260,9 +269,11 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       // seq counts every pose that should arrive. One the link then drops
       // shows as a loss at the receiver, which is what it is.
       state.seq += 1
-      return (link, data)
+      return (state.links, data)
     }
-    if let (link, data) = out { link.send(data) }
+    // The same datagram, same seq, to every address. The receiver keeps the
+    // first copy of a seq. Each send returns at once (UDPLink).
+    if let (links, data) = out { links.forEach { $0.send(data) } }
   }
 
   func session(_ session: ARSession, didFailWithError error: any Error) {
@@ -311,7 +322,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     // old origin still holds: start a new one.
     let startAgain = state.withLock { state in
       state.snapshot.interrupted = false
-      guard state.link != nil, state.place == .none else { return false }
+      guard !state.links.isEmpty, state.place == .none else { return false }
       newSession(&state, place: .none, id: nil)
       return true
     }

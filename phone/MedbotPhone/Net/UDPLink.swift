@@ -24,12 +24,14 @@ nonisolated final class UDPLink: Sendable {
     var acks = 0
     /// Times a new connection was opened because the laptop went silent.
     var reopens = 0
-    /// The laptop address in use now, as typed (or the Bonjour name), its
-    /// place in the list, the list's length, and how often the phone moved on.
-    var address: String?
-    var addressIndex = 0
-    var addressCount = 1
-    var moves = 0
+    /// The laptop address this link sends to, as typed (or the Bonjour name).
+    var address = ""
+
+    /// An ack for this session came within LinkRules.silence.
+    func isHeard(session: UUID?, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+      guard let ack, let ackAt, ack.session == session else { return false }
+      return now - ackAt <= LinkRules.silence
+    }
   }
 
   private struct State {
@@ -40,25 +42,22 @@ nonisolated final class UDPLink: Sendable {
     var closed = false
     /// ProcessInfo.systemUptime when this connection was opened.
     var openedAt: TimeInterval = 0
-    /// The index in endpoints of the address in use.
-    var current = 0
+    /// Connections in a row that failed before they were ready: the wait
+    /// before the next one grows, so a dead address costs next to nothing.
+    var failures = 0
     var status = Status()
   }
 
   /// Datagrams handed to the system and not yet processed by it. More than
   /// this means the network is behind: drop, so no old pose arrives late.
   private static let maxPending = 8
-  private static let retryDelay: DispatchTimeInterval = .seconds(1)
   /// The laptop answered before and has been silent this long: the path is
   /// dead though the system still calls it ready (seen on a campus wifi after
   /// a roam, and when the cable or the peer-to-peer path goes away). Open a
   /// new connection, which looks the laptop up again. At most this often.
-  /// With several addresses the phone moves on to the next one instead (see
-  /// PathChoice in Wire.swift for both rules).
+  /// (LinkRules.reopens holds the rule.)
 
-  /// The laptop's addresses, most wanted first. The phone sends to one at a
-  /// time and moves on when it is not heard there.
-  private let endpoints: [NWEndpoint]
+  private let endpoint: NWEndpoint
   /// true: reach the laptop over Apple's peer-to-peer wifi (AWDL, as AirDrop
   /// does), found by its Bonjour name. Needs no shared access point.
   /// false: a typed address on the wifi both are on.
@@ -70,11 +69,11 @@ nonisolated final class UDPLink: Sendable {
   private let queue = DispatchQueue(label: "medbot.phone.udp", qos: .userInitiated)
   private let state = Mutex(State())
 
-  init(endpoints: [NWEndpoint], peerToPeer: Bool, peerToPeerOnly: Bool = false) {
-    precondition(!endpoints.isEmpty, "UDPLink needs at least one address")
-    self.endpoints = endpoints
+  init(endpoint: NWEndpoint, peerToPeer: Bool, peerToPeerOnly: Bool = false) {
+    self.endpoint = endpoint
     self.peerToPeer = peerToPeer
     self.peerToPeerOnly = peerToPeer && peerToPeerOnly
+    state.withLock { $0.status.address = Self.name(of: endpoint) }
     open()
   }
 
@@ -82,25 +81,16 @@ nonisolated final class UDPLink: Sendable {
 
   /// counted: false for "hello", so "sent" is the number of poses.
   func send(_ data: Data, counted: Bool = true) {
-    var stale: (generation: Int, next: Int)?
-    defer { if let stale { queue.async { [weak self] in self?.reopen(after: stale.generation, at: stale.next) } } }
+    var stale: Int?
+    defer { if let stale { queue.async { [weak self] in self?.reopen(after: stale) } } }
     let target: (NWConnection, Int)? = state.withLock { state in
       let now = ProcessInfo.processInfo.systemUptime
-      if !state.closed, state.status.ready {
-        let step = PathChoice.step(
-          count: endpoints.count, current: state.current, now: now, openedAt: state.openedAt,
-          lastAck: state.status.ackAt)
-        switch step {
-        case .stay: break
-        case .reopen:
-          state.status.reopens += 1
-          stale = (state.generation, state.current)
-        case .move(let next):
-          state.status.moves += 1
-          stale = (state.generation, next)
-        }
-        // One new connection for this silence, not one for each pose.
-        if stale != nil { state.openedAt = now }
+      if !state.closed, state.status.ready,
+        LinkRules.reopens(now: now, openedAt: state.openedAt, lastAck: state.status.ackAt)
+      {
+        state.openedAt = now  // one reopen for this silence, not one for each pose
+        state.status.reopens += 1
+        stale = state.generation
       }
       guard !state.closed, state.status.ready, state.pending < Self.maxPending,
         let connection = state.connection
@@ -137,7 +127,7 @@ nonisolated final class UDPLink: Sendable {
   /// peerToPeerOnly: find the laptop's service on the awdl interface first,
   /// then connect to it there.
   private func browse() {
-    guard case .service(let name, let type, let domain, _) = endpoints[0] else { return }
+    guard case .service(let name, let type, let domain, _) = endpoint else { return }
     let parameters = NWParameters.udp
     parameters.includePeerToPeer = true
     let browser = NWBrowser(for: .bonjour(type: type, domain: domain), using: parameters)
@@ -191,7 +181,7 @@ nonisolated final class UDPLink: Sendable {
   }
 
   private func open() {
-    if peerToPeerOnly { browse() } else { connect(to: endpoints[state.withLock { $0.current }]) }
+    if peerToPeerOnly { browse() } else { connect(to: endpoint) }
   }
 
   private func connect(to endpoint: NWEndpoint, on interface: NWInterface? = nil) {
@@ -215,9 +205,6 @@ nonisolated final class UDPLink: Sendable {
       state.openedAt = ProcessInfo.processInfo.systemUptime
       state.pending = 0
       state.status.ready = false
-      state.status.address = Self.name(of: endpoint)
-      state.status.addressIndex = state.current
-      state.status.addressCount = endpoints.count
       return state.generation
     }
     guard let generation else { return }
@@ -227,20 +214,13 @@ nonisolated final class UDPLink: Sendable {
     connection.start(queue: queue)
   }
 
-  private static func name(of endpoint: NWEndpoint) -> String {
-    switch endpoint {
-    case .hostPort(let host, _): "\(host)"
-    case .service(let name, _, _, _): name
-    default: "\(endpoint)"
-    }
-  }
-
   private func changed(to new: NWConnection.State, generation: Int) {
     var receiving: NWConnection?
     let retry = state.withLock { state in
       guard !state.closed, state.generation == generation else { return false }
       switch new {
       case .ready:
+        state.failures = 0
         state.status.ready = true
         state.status.state = "ready"
         state.status.interface = state.connection?.currentPath?.availableInterfaces.first?.name
@@ -272,17 +252,14 @@ nonisolated final class UDPLink: Sendable {
     }
     if let receiving { receive(on: receiving, generation: generation) }
     guard retry else { return }
+    let delay = state.withLock { state in
+      state.failures += 1
+      return LinkRules.retryDelay(afterFailures: state.failures)
+    }
     // Start again with a new connection. This also covers the usual case:
     // the receiver on the laptop is not running yet.
-    // With several addresses, a path that fails is left for the next one.
-    queue.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in
-      guard let self else { return }
-      let next = self.state.withLock { state in
-        guard self.endpoints.count > 1, state.generation == generation else { return state.current }
-        state.status.moves += 1
-        return (state.current + 1) % self.endpoints.count
-      }
-      self.reopen(after: generation, at: next)
+    queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+      self?.reopen(after: generation)
     }
   }
 
@@ -304,12 +281,10 @@ nonisolated final class UDPLink: Sendable {
     }
   }
 
-  /// at: the index of the address to open next.
-  private func reopen(after generation: Int, at next: Int) {
+  private func reopen(after generation: Int) {
     let old: NWConnection? = state.withLock { state in
       guard !state.closed, state.generation == generation else { return nil }
       defer { state.connection = nil }
-      state.current = next
       return state.connection
     }
     guard let old else { return }
@@ -327,6 +302,14 @@ nonisolated final class UDPLink: Sendable {
       } else if counted {
         state.status.sent += 1
       }
+    }
+  }
+
+  private static func name(of endpoint: NWEndpoint) -> String {
+    switch endpoint {
+    case .hostPort(let host, _): "\(host)"
+    case .service(let name, _, _, _): name
+    default: "\(endpoint)"
     }
   }
 

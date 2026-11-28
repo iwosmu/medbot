@@ -168,29 +168,29 @@ let hosts = [
 ]
 print("tailnet " + hosts.map { Wire.isTailnet($0) ? "1" : "0" }.joined())
 
-// Wire.addresses and PathChoice: the order of laptop addresses, and when to leave one.
+// Wire.addresses and LinkRules: the laptop addresses, when a link reopens, where the camera goes.
 print("addresses " + Wire.addresses(" 100.101.2.3, 192.168.1.10;192.168.1.10  laptop.local,,").joined(separator: "|"))
-func step(_ count: Int, _ current: Int, now: Double, opened: Double, ack: Double?) -> String {
-  switch PathChoice.step(count: count, current: current, now: now, openedAt: opened, lastAck: ack) {
-  case .stay: "stay"
-  case .reopen: "reopen"
-  case .move(let index): "move\(index)"
-  }
+print(
+  "reopen "
+    + [
+      LinkRules.reopens(now: 200, openedAt: 100, lastAck: nil),  // never heard: keep sending
+      LinkRules.reopens(now: 200, openedAt: 100, lastAck: 198),  // heard 2 s ago
+      LinkRules.reopens(now: 200, openedAt: 100, lastAck: 196.5),  // silent 3.5 s: reopen
+      LinkRules.reopens(now: 104, openedAt: 100, lastAck: 90),  // reopened 4 s ago: wait
+    ].map { $0 ? "1" : "0" }.joined()
+    + " retry " + (1...5).map { String(format: "%.0f", LinkRules.retryDelay(afterFailures: $0)) }.joined(separator: ","))
+func camera(_ current: Int?, _ heard: [Double?]) -> String {
+  LinkRules.cameraAddress(current: current, heardAt: heard, now: 100).map(String.init) ?? "nil"
 }
 print(
-  "path "
+  "camera "
     + [
-      step(2, 0, now: 104, opened: 100, ack: nil),  // a new path gets 5 s
-      step(2, 0, now: 105.5, opened: 100, ack: nil),  // no answer in 5 s: next
-      step(2, 1, now: 107, opened: 100, ack: nil),  // the last one: back to the first
-      step(2, 0, now: 200, opened: 100, ack: 198),  // heard 2 s ago: stay
-      step(2, 0, now: 200, opened: 100, ack: 196.5),  // silent 3.5 s: next
-      step(3, 1, now: 106, opened: 100, ack: 99),  // only an earlier path was heard: next
-      step(3, 1, now: 106, opened: 100, ack: 105),  // this path answered: stay
-      step(1, 0, now: 200, opened: 100, ack: nil),  // one address, old receiver without acks: stay
-      step(1, 0, now: 200, opened: 100, ack: 196),  // one address, acks stopped: reopen
-      step(1, 0, now: 104, opened: 100, ack: 90),  // reopened 4 s ago: wait
-      step(0, 0, now: 200, opened: 100, ack: nil),
+      camera(nil, [nil, nil]),  // nothing heard yet: the first address
+      camera(0, [nil, 99]),  // the first is not heard, the second is: move
+      camera(1, [99, 99]),  // the second is heard: stay, even though the first is too
+      camera(1, [99, 96]),  // the second silent 4 s: back to the first
+      camera(1, [nil, 96]),  // none heard: stay
+      camera(nil, []),
     ].joined(separator: ","))
 
 // The place id goes out only while the pose is in the saved place's frame.
