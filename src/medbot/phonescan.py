@@ -490,7 +490,10 @@ class PhoneScan:
             elif ran[0] != 0:
                 model = {"made": False, "why": self._why(*ran, "scan-to-model: ")}
             else:
-                model = {"made": True}
+                # A model made with a lower wall top than asked, or with no walls, says so in its "note" line.
+                said = ran[1].splitlines()
+                model = {"made": True, "note": next((line[11:].strip() for line in said if line.startswith("note")), None)}
+                model["height"] = next((line[11:].strip() for line in said if line.startswith("height")), None)
             model["seconds"] = round(self.clock() - started, 2)
             log.info("model beside %s: %s", yml, model)
         except asyncio.CancelledError:

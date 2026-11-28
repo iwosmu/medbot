@@ -292,7 +292,8 @@ async def test_a_scan_becomes_the_current_map(tmp_path, room_scan):
         assert name.startswith("scan-")
         assert rig.scan.state == "modelling" and rig.scan.busy  # the clean model comes after the answer
         await idle(rig)
-        assert rig.scan.last["model"]["made"] is True, rig.scan.last
+        assert rig.scan.last["model"]["made"] is True and rig.scan.last["model"]["note"] is None, rig.scan.last
+        assert rig.scan.last["model"]["height"].startswith("the scan reaches")
         assert files(tmp_path) == sorted([f"data/scans/{name}.ply", f"maps/{name}.png", f"maps/{name}.yaml", f"maps/{name}.cloud.json",
                                           f"maps/{name}.points.bin", f"maps/{name}.model.json"])  # fmt: skip
         # The phone is placed on the new map by itself, and the old map's alignment is gone.
@@ -315,6 +316,22 @@ async def test_a_scan_the_script_cannot_use_is_failed_and_medbot_goes_on(tmp_pat
         said = await send(rig.port, header(flat), flat)
         assert said[-1]["t"] == "failed" and "too few" in said[-1]["why"], said
         assert not rig.scan.busy and rig.scan.state == "idle"
+
+
+async def test_a_scan_from_a_phone_held_low_gets_a_model_that_says_so(tmp_path):
+    """The room seen to 1.4 m only: the model is made all the same, with a lower wall top, and /api/scan says why."""
+    room = R.make_room(density=600)
+    low = app_ply(R.as_phone_scan(room[room[:, 2] < 1.4]))
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        said = await send(rig.port, header(low), low)
+        assert said[-1]["t"] == "done", said
+        await idle(rig)
+        model = rig.scan.last["model"]
+        assert model["made"] is True and model["note"].startswith("A low scan:"), model
+        assert "not 2 m" in model["height"]
+        written = json.loads((tmp_path / "maps" / f"{said[-1]['map']['name']}.model.json").read_text())
+        assert written["note"] == model["note"] and written["walls_from"]["wall_top"] < 2.0 and written["walls"]
 
 
 async def test_a_model_that_fails_leaves_the_map_current(tmp_path, room_scan):

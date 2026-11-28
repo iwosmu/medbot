@@ -21,7 +21,10 @@ What comes from where:
     walls    from the scan. A wall is what stands as one upright surface from
              near the floor to above 2 m: higher than a person, a cabinet or
              an open door leaf. Lines are fitted to it, pieces of one wall
-             are joined, corners are closed.
+             are joined, corners are closed. A scan that does not reach
+             that high (a phone held low) gets a lower wall top, measured
+             from the scan; with nothing upright at all, no walls. The
+             model then says why in "note", and the panel shows it.
     floor    from the map: every cell the map has seen, plus what floor and
              walls enclose, with the edges put straight.
     things   from the map too: the cells it calls "in the way" that are no
@@ -932,11 +935,56 @@ def find_things(
 # --- the model ------------------------------------------------------------------------------------
 
 
+REACH_SHARE = 99.5  # percent: the scan reaches the height under which this share of its points lie (scan-to-map.py's "height")
+ABOVE = 0.2  # metres: a wall must be seen this far above the wall top, two steps of sort_columns
+LOWEST_TOP = 0.8  # metres: a lower wall top would take desks, counters and sofas for walls
+
+
+def scan_reach(points: np.ndarray, map_file: MapFile) -> float:
+    """How high the scan reaches above the floor: the height under which REACH_SHARE % of its points over the map lie.
+
+    The same number as scan-to-map.py's "height" line. A phone held low, or the robot, sees the walls only
+    to a little above its own height; a scan made with the phone held up sees the ceiling.
+    """
+    res, (ox, oy) = map_file.resolution, map_file.origin
+    rows, cols = map_file.cells.shape
+    x, y, z = points[:, 0], points[:, 1], points[:, 2]
+    over = (z >= 0) & (x >= ox) & (x < ox + cols * res) & (y >= oy) & (y < oy + rows * res)
+    if not over.any():
+        return 0.0
+    return float(np.percentile(z[over], REACH_SHARE))
+
+
+def choose_wall_top(asked: float, reach: float) -> tuple[float, str | None]:
+    """The wall top to read walls with, and why it is not the one asked for (None when it is).
+
+    A wall is what stands from the floor to above the wall top, and the scan must be seen ABOVE metres over
+    it to tell. A scan that does not reach that high gets the wall top it can test: ABOVE under its reach,
+    down to the tenth of a metre, LOWEST_TOP at the least.
+    """
+    if reach - ABOVE >= asked - 1e-9:
+        return asked, None
+    used = max(LOWEST_TOP, math.floor((reach - ABOVE) * 10 + 1e-6) / 10)
+    return used, (
+        f"the scan reaches only {reach:.2f} m above the floor ({REACH_SHARE}% of its points are lower), so nothing in it can stand "
+        f"to above {asked:g} m; walls are read as what stands to above {used:g} m, {ABOVE:g} m under that reach"
+    )
+
+
 def build_model(points: np.ndarray, normals: np.ndarray | None, map_file: MapFile, *, opening: float = 0.7, thickness: float = 0.1, wall_top: float = 2.0, source: str = "") -> tuple[dict, list[str]]:
-    """The model of the building, as the JSON holds it, and what to tell about it. `points` are in the map's frame."""
+    """The model of the building, as the JSON holds it, and what to tell about it. `points` are in the map's frame.
+
+    Never fails for want of walls. A scan that does not reach the wall top gets a lower one, measured from
+    the scan (choose_wall_top); a scan in which nothing stands upright gets the floor and the things alone.
+    The model then says so in "note", one sentence for the panel, and in "walls_from".
+    """
     if len(points) == 0:
         raise ModelError("the scan has no points")
     report = []
+    asked = wall_top
+    reach = scan_reach(points, map_file)
+    wall_top, lowered = choose_wall_top(asked, reach)
+    report.append(f"height     the scan reaches {reach:.2f} m above the floor ({REACH_SHARE}% of its points are lower); walls are read to above {wall_top:g} m" + (f", not {asked:g} m" if lowered else ""))
     columns = sort_columns(points, normals, map_file, wall_top=wall_top)
     res = map_file.resolution
     rows, cols = np.nonzero(columns.upright)
@@ -947,9 +995,15 @@ def build_model(points: np.ndarray, normals: np.ndarray | None, map_file: MapFil
     walls = close_corners(thicken(faces, map_file, thickness=thickness))
     posts = find_posts(columns, taken, walls, map_file)
     walls += posts
+    note = None
+    if lowered:
+        note = f"A low scan: it reaches only {reach:.1f} m high, so walls are what stands to above {wall_top:g} m, not {asked:g} m."
     if not walls:
-        raise ModelError(f"no wall found: nothing in the scan stands upright from the floor to above {wall_top} m. Is the map made from this scan?")
-    report.append(f"walls      {len(walls)} from {pieces} straight pieces ({sum(1 for w in walls if w.h)} of them screens under {wall_top} m, {len(posts)} posts); {sum(w.length for w in walls):.1f} m in all; holes under {opening} m closed")
+        why = f"nothing in the scan stands upright from the floor to above {wall_top:g} m"
+        note = f"No walls: nothing in the scan stands upright to above {wall_top:g} m, so the model is the floor and the things only."
+        report.append(f"walls      none: {why}; the model is the floor and the things only. Is the map made from this scan?")
+    if walls:
+        report.append(f"walls      {len(walls)} from {pieces} straight pieces ({sum(1 for w in walls if w.h)} of them screens under {wall_top} m, {len(posts)} posts); {sum(w.length for w in walls):.1f} m in all; holes under {opening} m closed")
     floor = find_floor(walls, map_file)
     report.append(f"floor      {len(floor)} polygons, {sum(ring_area(f['outline']) - sum(abs(ring_area(h)) for h in f['holes']) for f in floor):.1f} m2; the map has seen {(map_file.cells != UNSEEN).sum() * res * res:.1f} m2")
     things = find_things(walls, columns, map_file)
@@ -957,17 +1011,26 @@ def build_model(points: np.ndarray, normals: np.ndarray | None, map_file: MapFil
     report.append(f"things     {len(things)} solids, {sum(area(t) for t in things):.1f} m2; the map has {(map_file.cells == IN_THE_WAY).sum() * res * res:.1f} m2 in the way")
 
     near = lambda v, digits=3: [round(float(n), digits) for n in v]  # noqa: E731
-    every = np.concatenate([w.corners() for w in walls] + [f["outline"] for f in floor])
+    parts = [w.corners() for w in walls] + [f["outline"] for f in floor] or [t["outline"] for t in things]
+    if not parts:
+        raise ModelError("nothing to draw: the map has no floor and the scan no walls. Is the map made from this scan?")
+    every = np.concatenate(parts)
+    if note:
+        report.append(f"note       {note}")
     model = {
         "schema": SCHEMA,
         "source": source,
         "height": round(columns.ceiling, 2),
         "min": near(every.min(axis=0)) + [0.0],
         "max": near(every.max(axis=0)) + [round(columns.ceiling, 2)],
+        # How the walls were read: the wall top used, the one asked for, how high the scan reaches, and why they differ.
+        "walls_from": {"wall_top": wall_top, "asked": asked, "reach": round(reach, 2), "why": lowered if walls else f"no walls: {why}"},
         "walls": [{"a": near(w.a), "b": near(w.b), "t": round(w.t, 3)} | ({"h": round(w.h, 2)} if w.h else {}) for w in walls],
         "floor": [{"outline": [near(p) for p in f["outline"]], "holes": [[near(p) for p in h] for h in f["holes"]]} for f in floor],
         "things": [{"outline": [near(p) for p in t["outline"]], "holes": [[near(p) for p in h] for h in t["holes"]], "h": round(t["h"], 2)} for t in things],
     }
+    if note:
+        model["note"] = note  # one plain sentence: the panel shows it while it shows the model
     return model, report
 
 

@@ -88,6 +88,24 @@ def test_the_model_beside_the_map(map_file):
     assert str(map_file.parent) not in r.text
 
 
+def test_a_fallback_model_and_a_floor_alone_are_served_with_their_note(map_file):
+    """A model made with a lower wall top, or with no walls, carries "note" and "walls_from": medbot takes and serves both."""
+    note = "A low scan: it reaches only 1.4 m high, so walls are what stands to above 1.1 m, not 2 m."
+    walls_from = {"wall_top": 1.1, "asked": 2.0, "reach": 1.39, "why": "the scan reaches only 1.39 m above the floor"}
+    model = write_model(map_file, note=note, walls_from=walls_from)
+    with TestClient(app(map_file), base_url=BASE) as client:
+        assert client.get("/api/map/model").json() == {"model": model}
+    floor_alone = write_model(map_file, walls=[], note="No walls: nothing in the scan stands upright to above 0.8 m, so the model is the floor and the things only.")
+    assert load_model(map_file) == floor_alone and wall_segments(floor_alone) == []
+
+
+def test_the_panel_shows_the_models_note_in_one_line():
+    """The scene puts the file's "note" in its caption, and only while the clean model is the look shown."""
+    scene = (ROOT / "src" / "medbot" / "static" / "panel" / "scene" / "index.js").read_text()
+    assert 'typeof facts.note === "string"' in scene and "const said = clean ? modelNote" in scene
+    assert ".scene-caption" in (ROOT / "src" / "medbot" / "static" / "panel" / "scene" / "style.js").read_text()
+
+
 def test_the_models_route_is_behind_the_host_and_origin_guard(map_file):
     write_model(map_file)
     with TestClient(app(map_file), base_url=BASE) as client:

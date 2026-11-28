@@ -606,6 +606,34 @@ things are the map's own cells, redrawn.
    on to meet it. Pieces under 0.6 m that meet nothing are dropped. Small
    tall blobs away from every wall are kept as posts.
 
+**A scan that does not reach 2 m.** A phone held low, or the robot, sees
+the walls only to a little above its own height. Then nothing stands to
+above 2 m, and the steps above would find no wall. So the script first
+measures how high the scan reaches: the height under which 99.5 % of its
+points over the map lie (the same number as scan-to-map.py's `height`
+line). A wall must be seen 0.2 m above the wall top to be told from a
+cabinet. When the reach is less than 2.2 m, the wall top becomes 0.2 m
+under the reach, down to the tenth of a metre, and 0.8 m at the least
+(lower, desks and counters would be walls). The model is made with it,
+and says so: the log has a `height` and a `note` line, and the file has
+`walls_from` and `note`. The panel shows the note in one line at the top
+left of the 3D view, while it shows the model. A scan in which nothing
+stands upright even then gets the floor and the things alone, with a note
+that says so. The script fails only when there is nothing at all to draw.
+
+On the first scan from the app (phone held low, 9.3 x 13.55 m):
+
+```
+height     the scan reaches 1.39 m above the floor (99.5% of its points are lower); walls are read to above 1.1 m, not 2 m
+ceiling    1.40 m above the floor; 578 cells hold an upright surface, 578 of them to above 1.1 m
+walls      11 from 7 straight pieces (0 of them screens under 1.1 m, 6 posts); 6.5 m in all; holes under 0.7 m closed
+note       A low scan: it reaches only 1.4 m high, so walls are what stands to above 1.1 m, not 2 m.
+```
+
+This is the same model as one made by hand with `--wall-top 1.1`. In a
+low scan, a cabinet that is taller than the scan reaches looks like a wall:
+nothing tells the two apart below the reach.
+
 **Floor, from the map.** Every cell the map has seen, with unseen patches
 under 0.6 m closed, plus what floor and walls enclose. Its edge is traced,
 simplified, and put straight: a side that runs along a wall goes onto the
@@ -643,6 +671,11 @@ picture):
 - `floor` and `things`: an outline and holes, each a list of corners; an
   outline runs counter-clockwise. A thing has its height `h`.
 - `height` is the ceiling's level, `min` and `max` the model's bounds.
+- `walls_from`: how the walls were read. `wall_top` is the one used,
+  `asked` the one asked for (`--wall-top`, 2.0 by default), `reach` how
+  high the scan reaches, `why` why they differ (null when they do not).
+- `note`: only in a fallback model (a low scan, or no walls). One plain
+  sentence, which the panel shows.
 
 medbot serves it behind the same guard as the map: `GET /api/map/model`
 gives `{"model": <the JSON>}`, or `{"model": null}` when there is none. A
