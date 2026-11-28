@@ -304,6 +304,25 @@ looks along -z. This is ARKit's documented convention; it was not yet checked
 against medbot's map. The pose is the camera's, not the robot's centre: the
 receiver must add the offset of the mount.
 
+## Seen on the real phone
+
+iPhone 16 Pro Max (iPhone17,2), iOS 27.3, held in the hand at a desk, on the
+building's wifi (phone and laptop both clients), 2026-11-28. Not on the robot.
+
+| What | Seen |
+|---|---|
+| Pose at `receiver.py` | 1438 poses in 49.0 s = 29.4 a second (30 asked); 33 lost (2.2 %), none late, none invalid; all `normal` |
+| `wall` against the laptop's clock | 80 ms median, 136 ms at the 95th percentile (it holds the clocks' difference too) |
+| `hello` | `iPhone17,2`, app 0.1.0, 30 a second, `landscape_right` |
+| `front` | a value in every pose, 0.08 to 0.78 m with a desk and a laptop ahead; not compared with a tape measure |
+| Camera picture | live in MediaMTX from the phone: H.264 Baseline 960 x 720, 77 pictures in 5 s (15.4 a second), upright; 8 ms in the encoder; none left out; the pose stayed at 30 a second next to it |
+| medbot | `medbot --phone-pose 47800` (from `main`) reads the same stream: state ok, 29 a second |
+| First seconds | the first 58 poses were not sent ("Network is down", 2 s): the Local Network question was on the screen |
+
+Not seen yet: the pose over a measured distance, Save this place and Load
+saved place, a scan exported from the app, the delay of the camera picture
+from lens to browser, a long run (heat, battery), anything on the robot.
+
 ## Known limits
 
 - **A new origin at every Start and reset**, unless a saved place is loaded.
