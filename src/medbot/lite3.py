@@ -140,16 +140,21 @@ class Lite3Link:
         self._read_acks()
         return self.acked_at is not None and time.monotonic() - self.acked_at < seconds
 
+    @staticmethod
+    def _trim(times: collections.deque[float], now: float) -> None:
+        """Forget what is older than QUALITY_S: kept short even when nobody reads the quality."""
+        while times and times[0] < now - QUALITY_S:
+            times.popleft()
+
     @property
     def quality(self) -> float | None:
         """Relay only: the part of our last datagrams that were acked. None when too few went out to tell."""
         if not self.relay:
             return None
         self._read_acks()
-        old = time.monotonic() - QUALITY_S
+        now = time.monotonic()
         for times in (self._sent_at, self._acks_at):
-            while times and times[0] < old:
-                times.popleft()
+            self._trim(times, now)
         if len(self._sent_at) < 5:
             return None
         return min(1.0, len(self._acks_at) / len(self._sent_at))
@@ -206,6 +211,7 @@ class Lite3Link:
                     self.robot_moving = bool(moving)
                     self.robot_state = state
                     self._acks_at.append(self.acked_at)
+                    self._trim(self._acks_at, self.acked_at)
 
     def _write(self, datagrams: list[bytes]) -> bool:
         try:
@@ -225,6 +231,8 @@ class Lite3Link:
             return False
         self.last_error = None
         if self.relay:
-            self._sent_at.extend([time.monotonic()] * len(datagrams))
+            now = time.monotonic()
+            self._sent_at.extend([now] * len(datagrams))
+            self._trim(self._sent_at, now)
             self._read_acks()
         return True

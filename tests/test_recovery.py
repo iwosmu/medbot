@@ -197,6 +197,23 @@ def test_an_unknown_watchdog_state_refuses_driving(relay):
     assert d.command(me, 0, 0, 0) is True  # a stop always goes
 
 
+def test_the_quality_record_stays_short_when_nobody_reads_it(relay, monkeypatch):
+    import medbot.lite3 as lite3
+
+    now = [1000.0]
+    monkeypatch.setattr(lite3.time, "monotonic", lambda: now[0])
+    link = relay.link
+    for _ in range(50):
+        link.ping()
+    relay.answer(DRIVE)
+    link.heard  # reads the acks, as the dead-man's tick does
+    now[0] += 10.0  # no page asks for the quality
+    link.ping()
+    relay.answer(DRIVE)
+    link.heard
+    assert len(link._sent_at) == 1 and len(link._acks_at) == 1
+
+
 async def test_link_events_are_written(relay, tmp_path):
     d = Driver(relay.link, tick_s=0.02, events=Events(tmp_path / "e.jsonl"))
     d.start()
