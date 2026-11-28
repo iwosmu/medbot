@@ -25,12 +25,18 @@ export function createLayers() {
     }
     // The pins are the menu's to style, so their labels are hidden here: panel.css reads this off the page's root.
     document.documentElement.dataset.labels = state.layers.labels === false ? "off" : "on";
-    none.hidden = !state.map || !!state.cloud;
+    none.hidden = !state.map || !!state.cloud || !!(state.map.scanAssets?.model || state.map.scanAssets?.mesh);
+    if (state.map?.scanAssets) {
+      for (const [key, button] of switches) {
+        button.hidden = !["cloud", "ceiling", "walkable", "path"].includes(key);
+      }
+      switches.get("cloud").firstChild.textContent = "Building model";
+    }
   }
   on("layers", show);
   on("cloud", show);
   on("map", show);
   show();
 
-  return h("section", { class: "sec" }, h("div", { class: "sec__head" }, h("h2", { text: "Layers" })), grid, none);
+  return h("section", { class: "sec layers" }, h("div", { class: "sec__head" }, h("h2", { text: "Layers" })), grid, none);
 }

@@ -5,13 +5,15 @@ operator's real mission log. A test that started medbot so (the kill -9
 test of the watchdog did) left a "mission.started" there at every run of
 the suite. Each test gives its own --data-dir; this is for the one that
 forgets: MEDBOT_DATA_DIR is the default then, here and in every process a
-test starts.
+test starts. The medic fleet (PR #38) gets a scratch event spool and no
+ClickHouse, and each sign-in test a fresh enrolled medic.
 """
 
-import os
 from pathlib import Path
 
 import pytest
+
+from medic_gateway import MedicAccount, credentials
 
 SLOW = {
     line.strip()
@@ -29,7 +31,22 @@ def pytest_collection_modifyitems(items):
 
 @pytest.fixture(scope="session", autouse=True)
 def default_data_dir_is_a_scratch_folder(tmp_path_factory):
-    os.environ["MEDBOT_DATA_DIR"] = str(tmp_path_factory.mktemp("default-data-dir"))
-    os.environ["MEDBOT_NO_NETWORK_CHECK"] = "1"  # /api/links: no test connects to the internet (src/medbot/links.py)
-    yield
-    del os.environ["MEDBOT_DATA_DIR"], os.environ["MEDBOT_NO_NETWORK_CHECK"]
+    # Child processes inherit these settings too, including watchdog and folder-lock tests.
+    scratch = tmp_path_factory.mktemp("default-data-dir")
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("MEDBOT_DATA_DIR", str(scratch))
+        env.setenv("MEDBOT_NO_NETWORK_CHECK", "1")  # /api/links: no test connects to the internet (src/medbot/links.py)
+        env.setenv("MEDBOT_EVENTS_DB", str(tmp_path_factory.mktemp("fleet-events") / "fleet.sqlite"))
+        env.setenv("MEDBOT_CLIPS_DIR", "")
+        env.setenv("CLICKHOUSE_URL", "")
+        yield
+
+
+@pytest.fixture(scope="session")
+def medic_credentials():
+    return credentials()
+
+
+@pytest.fixture
+def enrolled_medic(medic_credentials):
+    return MedicAccount(*medic_credentials)

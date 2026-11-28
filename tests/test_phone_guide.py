@@ -1,7 +1,8 @@
 """The app's scan guide (phone/MedbotPhone/Scan/ScanGuide.swift) on made-up floors.
 
 phone/Tests/GuideSample draws each floor in characters, one for each 20 cm
-cell, and prints what the guide finds. Needs swiftc on macOS.
+cell, and prints what the guide finds. It also writes saved scans and reads
+them back (ScanDisk.coverage). Needs swiftc on macOS: CI on Linux skips these tests.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "phone" / "MedbotPhone"
-SOURCES = [APP / "Scan" / "Coverage.swift", APP / "Scan" / "ScanGuide.swift", ROOT / "phone" / "Tests" / "GuideSample" / "main.swift"]
+SOURCES = [APP / "Scan" / "Coverage.swift", APP / "Scan" / "ScanGuide.swift", APP / "Scan" / "ScanDisk.swift", APP / "Scan" / "PointCloud.swift",
+           ROOT / "phone" / "Tests" / "GuideSample" / "main.swift"]  # fmt: skip
+CLOSED = "No open edge left: this floor is closed. Press Stop scan."
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or shutil.which("swiftc") is None,
@@ -24,10 +27,13 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(scope="module")
-def guide(tmp_path_factory) -> dict[str, dict[str, str]]:
-    binary = tmp_path_factory.mktemp("guide") / "guide-sample"
-    subprocess.run(["swiftc", "-swift-version", "6", "-O", "-o", str(binary), *map(str, SOURCES)], check=True)
-    out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
+def binary(tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("guide") / "guide-sample"
+    subprocess.run(["swiftc", "-swift-version", "6", "-O", "-o", str(path), *map(str, SOURCES)], check=True)
+    return path
+
+
+def _lines(out: str) -> dict[str, dict[str, str]]:
     found: dict[str, dict[str, str]] = {}
     for line in out.splitlines():
         name, *fields = line.split(" | ")
@@ -35,9 +41,14 @@ def guide(tmp_path_factory) -> dict[str, dict[str, str]]:
     return found
 
 
+@pytest.fixture(scope="module")
+def guide(binary) -> dict[str, dict[str, str]]:
+    return _lines(subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout)
+
+
 def test_a_closed_room_has_no_edge(guide):
     assert guide["closed"]["open"] == "0"
-    assert guide["closed"]["words"] == "No open edge left: this floor is closed. Press Stop scan."
+    assert guide["closed"]["words"] == CLOSED
 
 
 def test_a_door_into_the_unknown_is_one_edge_at_the_door(guide):
@@ -65,11 +76,47 @@ def test_the_way_is_said_by_where_the_phone_looks(guide):
 
 def test_a_skipped_edge_is_grey_and_the_floor_counts_as_closed(guide):
     assert (guide["door-skipped"]["open"], guide["door-skipped"]["skipped"]) == ("0", "1")
+    assert guide["door-skipped"]["words"] == CLOSED
+
+
+def test_right_and_behind(guide):
+    assert guide["right"]["words"] == "Scan more: 1 open edge. Nearest: 3 m, to your right."
+    assert guide["behind"]["words"] == "Scan more: 1 open edge. Nearest: 2 m, behind you."
+
+
+def test_a_narrow_door_in_a_thick_wall_is_a_small_gap_never_closed(guide):
+    # Walls 2 cells thick, nothing seen in the doorway: 0.4 and 0.6 m are small gaps, 0.8 and 1 m open edges.
+    for door in (2, 3):
+        assert guide[f"thick-door-{door}"]["open"] == "0"
+        assert guide[f"thick-door-{door}"]["words"] == "1 small gap left (under 0.8 m). Look into them or press Stop scan."
+    for door in (4, 5):
+        assert guide[f"thick-door-{door}"]["open"] == "1"
+
+
+def test_gaps_between_posts_are_never_closed(guide):
+    for gap in (2, 3, 4):
+        words = guide[f"posts-gap-{gap}"]["words"]
+        assert words != CLOSED and ("small gap" in words or "open edge" in words), words
+    assert guide["posts-gap-2"]["words"].startswith("8 small gaps left")
+
+
+def test_saved_scans_read_back_give_the_collectors_coverage(binary, tmp_path):
+    found = _lines(subprocess.run([str(binary), "read", str(tmp_path)], check=True, capture_output=True, text=True).stdout)
+    # The app's old 2 cm cubes and its new 4 cm cubes: the same cells as the collector made, the same edge.
+    for name in ("read old-2cm", "read new-4cm"):
+        assert found[name]["same"] == "1"
+        assert found[name]["open"] == "1"
+    # An old ring with 8 m of its left side not seen (z 8 to 16 m), and a new scan
+    # that fills the upper half: the edges left are at 12 and 16 m.
+    join = found["join"]
+    assert (join["alone"], join["joined"]) == ("2", "2")
+    assert join["z"] == "11.9,16.1"
+    assert join["nearest"] == "1.4" and join["way"] == "ahead"
 
 
 def test_walls_seen_only_low_say_tilt_up(guide):
     assert guide["low"]["low"] == "1"
-    assert guide["low"]["words"] == "Walls here are only seen low: tilt up."
+    assert guide["low"]["words"] == "Walls here are only seen low: tilt up."  # and never "closed" with it
     assert guide["closed"]["low"] == "0"
 
 

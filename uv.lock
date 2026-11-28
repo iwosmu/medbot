@@ -507,7 +507,6 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
-    { name = "websockets" },
 ]
 localize = [
     { name = "numpy" },
@@ -535,7 +534,6 @@ requires-dist = [
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24" },
-    { name = "websockets", specifier = ">=17.4" },
 ]
 localize = [
     { name = "numpy", specifier = ">=2" },

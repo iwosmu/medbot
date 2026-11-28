@@ -57,6 +57,7 @@ def main() -> None:
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
     p.add_argument("--announce", action="store_true", help="say on the local network (Bonjour, _medbot-laptop._udp) where the phone's pose and scan ports are, so the app finds the laptop with no address typed, over the wifi or the USB cable; needs --phone-pose (see phone/README.md)")
     p.add_argument("--phone-scan", metavar="[HOST:]PORT", help="listen on this TCP port for a scan from the phone app (Send scan to laptop), make it into a map in maps/ and show it on the page, e.g. 47801; needs --phone-pose (see docs/mapping.md)")
+    p.add_argument("--fleet", action="store_true", help="the medic fleet (PR #38, docs/FLEET_SETUP.md): a medic signs in, then verifies the robot by SMS before driving; needs MEDBOT_MEDIC_* and VONAGE_* in the environment. Off by default: without it the page needs no sign-in")
     p.add_argument("--allow-walk", action="store_true", help="let the panel walk the REAL robot to a clicked point (docs/autonomy.md). Off by default")
     p.add_argument("--walk-max-m", type=float, default=5.0, metavar="M", help="with --allow-walk: the longest path a walk may have (default 5)")
     p.add_argument("--walk-gap-m", type=float, default=0.5, metavar="M", help="with --allow-walk and --robot-odom: stop when the phone and the odometry are this far apart (default 0.5)")
@@ -74,6 +75,14 @@ def main() -> None:
         p.error("--allow-lead needs --allow-walk: a lead walks in legs of real walks, with every rule of a walk")
     if not (0.5 <= a.lead_leg_m <= 5 and 0.05 <= a.lead_mps <= 0.3 and 0.5 <= a.lead_near_m <= 10 and 1 <= a.lead_wait_s <= 600):
         p.error("--lead-leg-m must be 0.5 to 5, --lead-mps 0.05 to 0.3, --lead-near-m 0.5 to 10 and --lead-wait-s 1 to 600")
+    fleet_auth = None
+    if a.fleet:
+        from .fleet_auth import FleetAuth
+
+        fleet_auth = FleetAuth.from_env()
+        if not fleet_auth.configured:
+            p.error("--fleet needs the enrolled medic and Vonage Verify: MEDBOT_MEDIC_USERNAME, MEDBOT_MEDIC_PASSWORD_HASH, "
+                    "MEDBOT_MEDIC_PHONE, VONAGE_API_KEY and VONAGE_API_SECRET (docs/FLEET_SETUP.md). Without --fleet no sign-in is needed")
     if a.allow_search and not a.allow_walk:
         p.error("--allow-search needs --allow-walk: a search walks in legs of real walks, with every rule of a walk")
     if not 0.3 <= a.search_leg_m <= 5:
@@ -130,7 +139,7 @@ def main() -> None:
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
                          lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
                          allow_lead=a.allow_lead, lead_camera=a.lead_camera,
-                         events=Events(a.events))  # fmt: skip
+                         events=Events(a.events), auth=fleet_auth)  # fmt: skip
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan

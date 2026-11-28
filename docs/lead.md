@@ -185,6 +185,11 @@ All are behind the Host and Origin guard.
 | `POST /api/lead/do` `{"do": ...}` | `follows`, `back`, `on`, `end`, `cancel`, `clear`. 409 when it is not a choice now. |
 | `POST /api/lead/stop` | Ends the lead. With none under way it still sends a stop. |
 
+With `--fleet` (the medic sign-in): `POST /api/lead/plan` and
+`/api/lead/do` need the robot's verification, as a walk does;
+`POST /api/lead/stop` needs none, as every stop. When the verification
+ends, `/ws/walk` closes, and the lead ends as with a page that closes.
+
 ## 7. The log
 
 Each line has the pose (`x`, `y`, `heading`) and `source` (`sim` or
