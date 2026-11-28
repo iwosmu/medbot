@@ -293,7 +293,10 @@ def test_the_script_receives_and_saves_over_udp(tmp_path):
     assert json.loads(lines[1].split("\t", 1)[1])["seq"] == 0
 
 
-@pytest.mark.skipif(shutil.which("swiftc") is None, reason="needs the Swift compiler (macOS with Xcode)")
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("swiftc") is None,
+    reason="needs the Swift compiler on macOS: the app's code uses Apple's CoreFoundation, which swiftc on Linux does not have",
+)
 def test_the_apps_encoder_and_this_parser_agree(tmp_path):
     """Compile the app's own Wire.swift on the laptop and parse what it prints."""
     binary = tmp_path / "wire-sample"

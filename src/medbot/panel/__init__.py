@@ -54,6 +54,7 @@ class PanelContext:
     shutdown: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
     emit: Callable[[str, dict], None] = _no_event  # append to the mission log; a no-op until incidents sets it
     access_point: Callable[[], tuple[float, float] | None] = _no_access_point  # where the Access point tag is; None until incidents sets it
+    blocked: Callable[[], list[tuple[float, float]]] = list  # where the Blocked path tags in force are; none until incidents sets it
 
 
 def scratch_data_dir() -> Path:
@@ -125,6 +126,7 @@ def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
     incidents.mount(app, ctx)  # sets ctx.emit and ctx.access_point
     twin.mount(app, ctx)
     from . import mesh; mesh.mount(app, ctx)  # noqa: E702  the solid model beside the map (panel/mesh.py)
+    from . import model; model.mount(app, ctx)  # noqa: E702  the clean model beside the map (panel/model.py)
     cloud = load_cloud(ctx.map_file) if ctx.map_file else None
 
     @app.get("/panel")

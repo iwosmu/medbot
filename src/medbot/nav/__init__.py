@@ -4,6 +4,7 @@
     reports.py     source 1: the robot's own reports (leg odometry + IMU), UDP 43897
     phone.py       source 2: the phone's pose on the map, as phonepose (medbot's one phone listener) places it
     deadreckon.py  source 3: a guess from the velocities medbot itself sends
+    odom.py        source 4: the robot's leg odometry from the Jetson's ROS 2 topics, as JSON lines (--robot-odom)
     floor.py       the floor map as a grid, with obstacles grown by the robot's size
     planner.py     map + start + goal -> path (the interface, and a grid search)
     follower.py    walks a path through drive.Driver; teleop cancels it

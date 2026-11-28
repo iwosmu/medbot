@@ -1,100 +1,385 @@
+/* The drive page, in the panel's look (panel/tokens.css, panel.css): white and green, a
+   menu on the left, hairlines instead of boxes. The colours, type and sizes come from the
+   panel's tokens, loaded before this file; only what the drive page alone has is set here.
+
+   Rules kept from the panel:
+   - Text is --text, --text-2 or --text-3 (or --accent-strong, --bad-strong). --accent,
+     --warn and --bad only fill shapes.
+   - Green is the brand and "fine". STOP is the one dark thing on the page.
+
+   In order: the page · the menu (header, STOP, sections) · the drive pad · the main area
+   (camera, map) · the phone on the map · a phone-sized screen. */
+
 :root {
-  color-scheme: dark;
-  --bg: #111315; --panel: #1a1d20; --line: #2a2f34; --text: #e6e8ea; --muted: #8b939b;
-  --ok: #3fb68b; --bad: #e5534b; --held: #3a7bd5;
-  --map-wall: #e6e8ea; --map-floor: #454d55; --map-unseen: #1a1d20; --warn: #e8a838;
-  font: 15px/1.4 system-ui, -apple-system, sans-serif;
+  /* The floor map's colours. map.js reads these three as #RRGGBB, so each resolves to one. */
+  --map-wall: var(--text);
+  --map-floor: var(--surface);
+  --map-unseen: #E3E3E8;
+  --side-pad: 20px;
 }
+
+/* --- the page --------------------------------------------------------------------- */
+
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); }
-header { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-h1 { font-size: 18px; margin: 0 6px 0 0; }
-.muted, .facts, .hint { color: var(--muted); }
-.pill { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
-.pill.ok { color: var(--ok); border-color: var(--ok); }
-.pill.bad { color: var(--bad); border-color: var(--bad); }
-.away { margin-left: auto; font-size: 12px; color: var(--muted); text-decoration: none; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid;
+  grid-template-columns: var(--menu-width) minmax(0, 1fr);
+  background: var(--surface);
+  color: var(--text);
+  font: 13px/1.4 var(--font);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden; /* the page does not scroll on a wide screen: the menu and the main area scroll inside */
+}
+h1, h2, p { margin: 0; }
+button, input { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+::selection { background: var(--accent-soft); color: var(--text); }
+
+/* One ring for everything the keyboard can reach, as in the panel. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.muted { color: var(--text-2); }
+.hint { color: var(--text-2); font-size: 12px; line-height: 1.45; }
+.hint.warn { position: relative; padding-left: 14px; color: var(--text); }
+.hint.warn::before { content: ""; position: absolute; left: 0; top: .5em; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+
+kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-2);
+  font: 500 11px/1.2 var(--font);
+}
+
+/* --- the menu: a header, STOP, the sections that scroll, one line at the foot ---------- */
+
+.side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+.side__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.head { position: relative; padding: var(--space-5) var(--side-pad) var(--space-3); }
+.head h1 { font-size: 22px; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; }
+.head__row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 4px; }
+.head__row .muted { font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* The link to the panel: beside the name, quiet, as the panel's link back here. */
+.away {
+  position: absolute;
+  top: var(--space-5);
+  right: var(--side-pad);
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 26px;
+  text-decoration: none;
+}
 .away:hover, .away:focus-visible { color: var(--text); text-decoration: underline; }
 
-main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; padding: 16px; }
-@media (max-width: 800px) { main { grid-template-columns: 1fr; padding: 10px; } }
-/* With a map (medbot --map): it goes under the controls, in a wider right column, and the
-   camera keeps its place. STOP stays where it is, also on a phone. The map takes the height
-   that is left in the window, so the camera, STOP and the map are in view together. */
-@media (min-width: 801px) {
-  main.has-map { grid-template-columns: minmax(0, 1fr) clamp(320px, 30vw, 440px); grid-template-rows: auto 1fr; }
-  main.has-map .view { grid-row: 1 / span 2; }
-  main.has-map .controls, main.has-map .map { grid-column: 2; }
-  main.has-map .plan { max-height: max(240px, 100vh - 560px); }
-  main.has-pose .plan { max-height: max(240px, 100vh - 640px); }
+/* app.js sets class "pill", "pill ok" or "pill bad": a lamp and the words, as the panel's header. */
+.pill { display: inline-flex; align-items: center; gap: 7px; color: var(--text-2); }
+.pill::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: background-color var(--slow) var(--ease);
 }
+.pill.ok { color: var(--text); }
+.pill.ok::before { background: var(--accent); }
+.pill.bad { color: var(--bad-strong); }
+.pill.bad::before { background: var(--bad); border-radius: 2px; } /* a square, not only a colour */
 
-.preview { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
+/* STOP stays in sight while the rest scrolls. The one dark thing: nothing else looks like it. */
+.stopbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: var(--space-3) var(--side-pad);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.stop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 60px;
+  padding: 0 14px 0 20px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--text);
+  color: #FFFFFF;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  transition: transform var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.stop__sign { flex: none; width: 14px; height: 14px; border-radius: 3px; background: var(--bad); }
+.stop kbd { margin-left: auto; border-color: rgb(255 255 255 / .3); background: none; color: #D2D2D7; letter-spacing: 0; }
+.stop:hover { background: #000000; }
+.stop:active { transform: scale(.98); background: #000000; }
+
+.sec { padding: var(--space-4) var(--side-pad) calc(var(--space-4) + 2px); }
+.sec + .sec { border-top: 1px solid var(--line); }
+.sec h2, .rail h2 { margin-bottom: 10px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.sec .hint { margin-top: 10px; }
+
+button {
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+button:disabled { cursor: default; }
+
+/* --- the drive pad: held, a button turns green ------------------------------------------ */
+
+.pad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
+.pad button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 3px;
+  min-height: 76px;
+  padding: 8px 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), opacity var(--fast) var(--ease);
+}
+.pad svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.pad kbd { margin-top: 2px; }
+.pad button:hover:not(:disabled) { border-color: #C7C7CC; }
+.pad button:disabled { opacity: .45; }
+.pad button.held { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+.pad button.held kbd { border-color: currentColor; background: none; color: inherit; }
+
+/* Speed: the name and the value on one line, the slider under them. */
+.speed { display: grid; grid-template-columns: 1fr auto; align-items: baseline; row-gap: 8px; }
+.speed__name { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.speed output { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.speed input { grid-column: 1 / -1; width: 100%; height: 28px; margin: 0; accent-color: var(--accent-strong); cursor: pointer; }
+
+/* Stand / Sit and the buttons by the map: the panel's quiet button. */
+#posture, button.small {
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--surface);
+  font-size: 13px;
+  font-weight: 500;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), opacity var(--fast) var(--ease);
+}
+#posture { width: 100%; }
+#posture:hover:not(:disabled), button.small:hover:not(:disabled) { border-color: #C7C7CC; }
+#posture:disabled, button.small:disabled { opacity: .45; }
+
+/* What the server answered: one line at the foot of the menu, as the panel's. */
+.side > .said {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-height: 1.4em;
+  padding: var(--space-3) var(--side-pad);
+  border-top: 1px solid var(--line);
+  line-height: 1.35;
+}
+.side > .said::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.side > .said.error { color: var(--bad-strong); }
+.side > .said.error::before { background: var(--bad); border-radius: 2px; }
+.side > .said:empty { padding-block: 0; border-top-color: transparent; }
+.side > .said:empty::before { display: none; }
+
+/* --- the main area: the camera and the floor map ----------------------------------------
+   Wide: each has its picture on the left and a rail of words on the right. The camera takes
+   the width it can at 16:9 without crowding out the map; the map takes the height left. */
+
+main {
+  --gap: var(--space-5);
+  --rail: 248px;
+  display: grid;
+  grid-template-rows: auto;
+  align-content: start;
+  gap: var(--gap);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--gap);
+  background: var(--stage);
+  overflow-y: auto;
+}
+main.has-map { grid-template-rows: auto minmax(260px, 1fr); align-content: stretch; }
+
+.view, .map { display: grid; grid-template-columns: minmax(0, 1fr) var(--rail); gap: var(--gap); min-height: 0; }
+.map[hidden] { display: none; }
+
+.rail { min-width: 0; padding-top: 2px; }
+.facts { color: var(--text-2); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; white-space: pre-line; overflow-wrap: anywhere; }
+
+.preview {
+  position: relative;
+  /* As wide as the column, but never so tall that the map below is squeezed. */
+  width: min(100%, (100dvh - 2 * var(--gap)) * 16 / 9);
+  aspect-ratio: 16 / 9;
+  background: #000000;
+  border-radius: var(--radius);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+main.has-map .preview { width: min(100%, (100dvh - 2 * var(--gap)) * .56 * 16 / 9); }
+/* No map: the camera alone takes the width, its heading above and its words under it. */
+main:not(.has-map) .view { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+main:not(.has-map) .view .rail { display: contents; }
+main:not(.has-map) .view .rail h2 { order: -1; margin-bottom: 0; }
+main:not(.has-map) .preview { width: min(100%, (100dvh - 2 * var(--gap) - 120px) * 16 / 9); }
 .preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .preview.playing .note { display: none; }
-.note { color: var(--muted); padding: 0 16px; text-align: center; }
-.facts { font: 12px ui-monospace, monospace; margin: 8px 2px; min-height: 1.4em; }
+.note { max-width: 44ch; padding: 0 var(--space-4); color: #D2D2D7; font-size: 14px; text-align: center; }
 
-.plan { aspect-ratio: var(--map-shape); width: 100%; max-height: 80vh; container-type: size; background: var(--map-unseen); border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
+/* The map's box keeps the page's grid; the map sits inside it whole, on "not seen". */
+.plan {
+  min-height: 260px;
+  height: 100%;
+  container-type: size;
+  background: var(--map-unseen);
+  border-radius: var(--radius);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
 .sheet { position: relative; width: min(100cqw, 100cqh * var(--map-ratio)); aspect-ratio: var(--map-ratio); }
 .sheet canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
-.scale { position: absolute; left: 10px; bottom: 10px; height: 6px; box-sizing: content-box; border: solid var(--text); border-width: 0 1px 1px; pointer-events: none; }
-.scale::after { content: attr(data-label); position: absolute; left: 0; bottom: 8px; font: 11px ui-monospace, monospace; color: var(--text); white-space: nowrap; text-shadow: 0 0 3px var(--map-unseen), 0 0 3px var(--map-unseen); }
-.key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 2px; font-size: 12px; color: var(--muted); }
-.key i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 1px solid var(--line); border-radius: 2px; }
-.key .wall { background: var(--map-wall); } .key .floor { background: var(--map-floor); } .key .unseen { background: var(--map-unseen); }
-.key .phone { background: var(--ok); border-color: var(--bg); border-radius: 50%; }
+.scale { position: absolute; left: 10px; bottom: 10px; height: 6px; box-sizing: content-box; border: solid var(--text); border-width: 0 1.5px 1.5px; pointer-events: none; }
+.scale::after {
+  content: attr(data-label);
+  position: absolute;
+  left: 0;
+  bottom: 9px;
+  color: var(--text);
+  font: 600 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-shadow: 0 0 3px var(--map-unseen), 0 0 3px var(--map-unseen), 0 0 2px var(--map-unseen);
+}
 
-/* The phone's position on the map (medbot --phone-pose). The marker is solid green when the
-   phone tracks well, a hollow amber shape when tracking is limited, and a hollow grey dashed
-   shape when the position is old: told apart by shape as well as by colour. */
+.key { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 12px 0 8px; color: var(--text-2); font-size: 12px; }
+.key span { display: inline-flex; align-items: center; }
+.key i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 1px solid #C7C7CC; border-radius: 3px; }
+.key .wall { background: var(--map-wall); border-color: var(--map-wall); }
+.key .floor { background: var(--map-floor); }
+.key .unseen { background: var(--map-unseen); }
+.key .phone { background: var(--accent); border-color: var(--accent); border-radius: 50%; }
+
+/* --- the phone on the map (medbot --phone-pose) -------------------------------------------
+   The marker is solid green when the phone tracks well, a hollow amber shape when tracking
+   is limited, and a hollow grey dashed shape when the position is old: told apart by shape
+   as well as by colour. */
+
 .marks[hidden], .marker[hidden] { display: none; }  /* the browser's own rule for "hidden" does not reach SVG */
 .marks { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .marks path { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
-#pose-trail { stroke: var(--ok); stroke-width: 2; opacity: .75; }
+#pose-trail { stroke: var(--accent); stroke-width: 2.5; opacity: .8; }
 #pose-front { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 3; stroke-linecap: butt; }
-.marker { position: absolute; left: 0; top: 0; width: 24px; height: 24px; margin: -12px 0 0 -12px; overflow: visible; pointer-events: none; }
-.marker .halo { fill: var(--bg); stroke: var(--bg); stroke-width: 5; stroke-linejoin: round; }
-.marker .body { fill: var(--ok); stroke: var(--ok); stroke-width: 1.5; stroke-linejoin: round; }
-.marker.limited .body { fill: var(--bg); stroke: var(--warn); stroke-width: 2.5; }
-.marker.stale .body { fill: var(--bg); stroke: var(--text); stroke-width: 2; stroke-dasharray: 3 3; }
-.marker.placing .body { fill: var(--held); stroke: var(--text); }
+.marker { position: absolute; left: 0; top: 0; width: 26px; height: 26px; margin: -13px 0 0 -13px; overflow: visible; pointer-events: none; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .25)); }
+.marker .halo { fill: var(--surface); stroke: var(--surface); stroke-width: 5; stroke-linejoin: round; }
+.marker .body { fill: var(--accent); stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; }
+.marker.limited .body { fill: var(--surface); stroke: var(--warn); stroke-width: 2.5; }
+.marker.stale .body { fill: var(--surface); stroke: var(--text-2); stroke-width: 2; stroke-dasharray: 3 3; }
+.marker.placing .body { fill: var(--access-point); stroke: var(--text); }
 .sheet.placing { cursor: crosshair; touch-action: none; }
-.where[hidden] { display: none; }
-.where { display: flex; flex-direction: column; gap: 8px; margin: 10px 2px 12px; }
-.where .said { font-size: 14px; padding-left: 18px; position: relative; }
-.where .said::before { content: ""; position: absolute; left: 1px; top: .45em; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--muted); }
-.where .said.ok::before { background: var(--ok); border-color: var(--ok); }
-.where .said.limited { color: var(--warn); } .where .said.limited::before { border-color: var(--warn); }
+
+.where { display: flex; flex-direction: column; gap: 10px; margin-bottom: 4px; }
+.where .said { position: relative; min-height: 1.4em; padding-left: 16px; font-size: 13px; line-height: 1.45; }
+.where .said::before { content: ""; position: absolute; left: 0; top: .42em; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--text-3); }
+.where .said.ok::before { background: var(--accent); border-color: var(--accent); }
+.where .said.limited::before { border-color: var(--warn); }
 .where .said.stale::before { border-style: dashed; border-width: 1.5px; }
-.where .said.ask::before { background: var(--held); border-color: var(--held); }
-.where .said.error::before { border-color: var(--bad); }
-.where .row { display: flex; flex-wrap: wrap; gap: 8px; }
-button.small { padding: 8px 12px; font-size: 13px; }
-button.small.wanted { background: var(--held); border-color: var(--held); }
-.where button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.where .said.ask::before { background: var(--access-point); border-color: var(--access-point); }
+.where .said.error { color: var(--bad-strong); }
+.where .said.error::before { border-color: var(--bad); border-radius: 2px; }
+.where .row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
-.controls { display: flex; flex-direction: column; gap: 12px; }
-button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; cursor: pointer;
-  user-select: none; -webkit-user-select: none; touch-action: none; -webkit-tap-highlight-color: transparent; }
-button:disabled { opacity: .4; cursor: default; }
-button.held { background: var(--held); border-color: var(--held); }
-button.stop { background: var(--bad); border-color: var(--bad); font-weight: 700; padding: 16px; }
-button.quiet { background: transparent; }
-kbd { font: 11px ui-monospace, monospace; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
-button.held kbd, button.stop kbd { color: inherit; border-color: currentColor; }
-.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.pad button { min-height: 64px; }
-.speed { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; }
-.speed input { min-width: 0; }
-.speed output { font: 12px ui-monospace, monospace; min-width: 10ch; text-align: right; white-space: nowrap; }
-.said { min-height: 1.4em; margin: 0; }
-.said.error { color: var(--bad); }
-.hint { font-size: 13px; margin: 0; }
+/* --- the robot's own odometry on the map (medbot --robot-odom, robot.js) -------------------
+   A violet pentagon with its own trail; hollow and dashed when the odometry is old, as the
+   phone's marker is. */
+:root { --robot: #8A3FD1; }
+#robot-trail { stroke: var(--robot); stroke-width: 2.5; opacity: .8; }
+.marker.robot .body { fill: var(--robot); stroke: var(--robot); }
+.marker.robot.stale .body { fill: var(--surface); stroke: var(--text-2); stroke-width: 2; stroke-dasharray: 3 3; }
+.marker.robot.placing .body { fill: var(--access-point); stroke: var(--text); }
+.where .said.robot.ok::before { background: var(--robot); border-color: var(--robot); }
+.key .robot { background: var(--robot); border-color: var(--robot); }
+button.small { height: 32px; padding: 0 14px; font-size: 12px; }
+/* "The phone is here" when the phone needs it, and "Cancel" while placing: the one green button. */
+button.small.wanted { border-color: transparent; background: var(--accent-strong); color: #FFFFFF; }
 
-/* After a lost link (--relay): the question from the watchdog. Above the pad, under STOP. */
-.asked { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; }
+/* --- narrower: the rails go under the pictures ------------------------------------------- */
+
+@media (max-width: 1180px) {
+  main, main.has-map { grid-template-rows: none; align-content: start; }
+  .view, .map { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-height: auto; } /* rows as tall as their content: main scrolls */
+  .preview, main.has-map .preview { width: 100%; }
+  /* The heading goes above its picture, the words under it. */
+  .rail { display: contents; }
+  .rail h2 { order: -1; margin-bottom: 0; }
+  .key { margin: 0; }
+  .plan { height: auto; min-height: 0; aspect-ratio: var(--map-shape); max-height: 80dvh; }
+}
+
+/* --- a phone: one column that scrolls; STOP stays at the top --------------------------- */
+
+@media (max-width: 800px) {
+  body { display: flex; flex-direction: column; height: auto; min-height: 100%; overflow: visible; }
+  html { height: auto; }
+  .side, .side__scroll, main { display: contents; }
+  .head { order: 1; padding: var(--space-4) var(--space-4) var(--space-2); }
+  .away { top: var(--space-4); right: var(--space-4); }
+  .stopbar { order: 2; padding: var(--space-2) var(--space-4); padding-top: max(var(--space-2), env(safe-area-inset-top)); }
+  .view { order: 3; padding: var(--space-4) var(--space-4) 0; }
+  .side > .said { order: 4; border-top: 0; padding: var(--space-3) var(--space-4) 0; }
+  .sec { order: 5; padding-inline: var(--space-4); }
+  .sec--move { border-top: 1px solid var(--line); margin-top: var(--space-4); }
+  .map { order: 6; padding: var(--space-4); padding-bottom: max(var(--space-5), env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  .stop { height: 56px; }
+  .preview { border-radius: var(--radius-s); }
+  .plan { border-radius: var(--radius-s); }
+  .pad button { min-height: 72px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+/* --- after a lost link (--relay): the watchdog's question, under STOP and above the pad --- */
+.asked { display: grid; gap: var(--space-2); border-left: 3px solid var(--warn); }
 .asked[hidden] { display: none; }
-.asked p { margin: 0; }
-.asked .ways { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.asked .ways button { padding: 12px 4px; }
+.asked h2 { margin-bottom: 0; }
+.asked .hint { margin-top: 0; }
+.asked .ways { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+.asked button { min-height: 44px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); }
+.asked button:hover:not(:disabled) { border-color: #C7C7CC; }
+/* On a phone the question goes right under STOP, above the camera: the person must see it first. */
+@media (max-width: 800px) { .sec.asked { order: 2; } }

@@ -3,34 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light"><!-- light only, as the panel (panel/tokens.css) -->
   <title>medbot · Cerber</title>
   <link rel="icon" href="data:,">
+  <!-- The panel's tokens: one set of colours, type and sizes for both pages. -->
+  <link rel="stylesheet" href="/static/panel/tokens.css">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header>
-    <h1>Cerber</h1>
-    <span id="robot" class="muted"></span>
-    <span id="link" class="pill">…</span>
-    <span id="session" class="pill">…</span>
-    <!-- The operator panel: the map in 3D and a simulated Cerber. It opens in this tab, so this page lets go of the drive. -->
-    <a class="away" href="/panel">Panel</a>
-  </header>
+  <!-- The controls, on the left as in the panel. On a phone the page stacks and STOP stays at the top. -->
+  <aside class="side">
+    <header class="head">
+      <h1>Cerber</h1>
+      <!-- The operator panel: the map in 3D and a simulated Cerber. It opens in this tab, so this page lets go of the drive. -->
+      <a class="away" href="/panel">Panel</a>
+      <p class="head__row"><span id="link" class="pill">…</span></p>
+      <p class="head__row"><span id="session" class="pill">…</span><span id="robot" class="muted"></span></p>
+    </header>
 
-  <main>
-    <section class="view">
-      <div class="preview" id="preview">
-        <p class="note" id="note">Starting the camera…</p>
-      </div>
-      <p class="facts" id="facts"></p>
-    </section>
+    <div class="stopbar">
+      <button id="stop" class="stop"><i class="stop__sign" aria-hidden="true"></i>STOP <kbd>Space</kbd></button>
+    </div>
 
-    <section class="controls">
-      <button id="stop" class="stop">STOP <kbd>Space</kbd></button>
-
-      <!-- Only with the watchdog (--relay): after a lost link the robot has walked back and asks. -->
-      <div class="asked" id="asked" role="group" aria-labelledby="asked-title" hidden>
-        <p id="asked-title"><strong>The robot lost the connection here and walked back.</strong> What now?</p>
+    <div class="side__scroll">
+      <!-- Only with the watchdog (--relay): after a lost link the robot has walked back and asks. Under STOP, above the pad. -->
+      <section class="sec asked" id="asked" role="group" aria-labelledby="asked-title" hidden>
+        <h2 id="asked-title">The robot lost the connection here and walked back. What now?</h2>
         <button id="asked-stay">Stay in teleop: I drive it somewhere else</button>
         <p class="hint">Or let it look for connection. It walks <span id="asked-seconds"></span> s that way by itself, at the Speed set below (0.3 m/s at most).
           If it finds no connection, it comes back. STOP ends it while the robot still hears us.</p>
@@ -40,32 +38,52 @@
           <button data-look="left">Left</button>
           <button data-look="right">Right</button>
         </div>
+      </section>
+
+      <section class="sec sec--move">
+        <h2>Move</h2>
+        <!-- The robot moves only while a button or its key is held down. -->
+        <div class="pad" id="pad" aria-label="Drive pad">
+        <button data-move="left"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H4M9 5l-5 5 5 5"/></svg><span>Left</span> <kbd>Q</kbd></button>
+        <button data-move="forward"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"/></svg><span>Forward</span> <kbd>W</kbd></button>
+        <button data-move="right"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg><span>Right</span> <kbd>E</kbd></button>
+        <button data-move="turn-left"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 7.5A6 6 0 1 1 4 11"/><path d="M5 3.5v4.5h4.5"/></svg><span>Turn left</span> <kbd>A</kbd></button>
+        <button data-move="back"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M5 11l5 5 5-5"/></svg><span>Back</span> <kbd>S</kbd></button>
+        <button data-move="turn-right"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M14.5 7.5A6 6 0 1 0 16 11"/><path d="M15 3.5v4.5h-4.5"/></svg><span>Turn right</span> <kbd>D</kbd></button>
+        </div>
+        <p class="hint">Hold a button or key to walk. Let go and the robot stops. It also stops when this tab loses focus.</p>
+      </section>
+
+      <section class="sec">
+        <label class="speed" for="speed">
+          <span class="speed__name">Speed</span>
+          <output id="speed-value"></output>
+          <input id="speed" type="range" min="10" max="100" step="10" value="30">
+        </label>
+        <p class="hint warn" id="speed-note" hidden>Above 50 % is new: not tried on Cerber yet.</p>
+      </section>
+
+      <section class="sec">
+        <button id="posture" class="quiet">Stand / Sit</button>
+        <p class="hint">Stand / Sit is a toggle: look at the robot before you press it.</p>
+      </section>
+    </div>
+
+    <p class="said" id="said" role="status"></p>
+  </aside>
+
+  <main>
+    <section class="view">
+      <div class="preview" id="preview">
+        <p class="note" id="note">Starting the camera…</p>
       </div>
-
-      <!-- The robot moves only while a button or its key is held down. -->
-      <div class="pad" id="pad" aria-label="Drive pad">
-        <button data-move="left">Left <kbd>Q</kbd></button>
-        <button data-move="forward">Forward <kbd>W</kbd></button>
-        <button data-move="right">Right <kbd>E</kbd></button>
-        <button data-move="turn-left">Turn left <kbd>A</kbd></button>
-        <button data-move="back">Back <kbd>S</kbd></button>
-        <button data-move="turn-right">Turn right <kbd>D</kbd></button>
+      <div class="rail">
+        <h2>Camera</h2>
+        <p class="facts" id="facts"></p>
       </div>
-
-      <label class="speed" for="speed">
-        <span>Speed</span>
-        <input id="speed" type="range" min="10" max="100" step="10" value="30">
-        <output id="speed-value"></output>
-      </label>
-      <p class="hint" id="speed-note" hidden>Above 50 % is new: not tried on Cerber yet.</p>
-
-      <button id="posture" class="quiet">Stand / Sit</button>
-      <p class="said" id="said" role="status"></p>
-      <p class="hint">Hold a button or key to walk. Let go and the robot stops. It also stops when this tab loses focus.
-        Stand / Sit is a toggle: look at the robot before you press it.</p>
     </section>
 
-    <!-- Shown only when medbot runs with --map. After the controls here, so on a phone STOP stays near the top. -->
+    <!-- Shown only when medbot runs with --map. -->
     <section class="map" id="map" hidden>
       <div class="plan">
         <div class="sheet">
@@ -74,6 +92,7 @@
           <svg class="marks" id="map-marks" preserveAspectRatio="none" aria-hidden="true" hidden>
             <path id="pose-trail"/>
             <path id="pose-front"/>
+            <path id="robot-trail"/>
           </svg>
           <svg class="marker" id="pose-marker" viewBox="0 0 28 28" aria-hidden="true" hidden>
             <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
@@ -83,23 +102,44 @@
             <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
             <path class="body" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
           </svg>
+          <!-- The robot's own odometry: only with --robot-odom (robot.js). A pentagon; the phone is a drop. -->
+          <svg class="marker robot" id="robot-marker" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
+            <path class="body" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
+          </svg>
+          <svg class="marker robot placing" id="robot-ghost" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
+            <path class="body" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
+          </svg>
           <span class="scale" id="map-scale"></span>
         </div>
       </div>
-      <p class="facts" id="map-facts"></p>
-      <div class="where" id="pose" hidden>
-        <p class="said" id="pose-said" role="status"></p>
-        <div class="row">
-          <button id="pose-here" class="small">The phone is here</button>
-          <button id="pose-auto" class="small quiet" hidden title="Forget the operator's place and let the phone place itself from the saved place">Use the saved place</button>
-          <button id="pose-trail-clear" class="small quiet" disabled>Clear trail</button>
+      <div class="rail">
+        <h2>Floor map</h2>
+        <div class="where" id="pose" hidden>
+          <p class="said" id="pose-said" role="status"></p>
+          <div class="row">
+            <button id="pose-here" class="small">The phone is here</button>
+            <button id="pose-auto" class="small quiet" hidden title="Forget the operator's place and let the phone place itself from the saved place">Use the saved place</button>
+            <button id="pose-trail-clear" class="small quiet" disabled>Clear trail</button>
+          </div>
         </div>
+        <div class="where" id="robot-where" hidden>
+          <p class="said robot" id="robot-said" role="status"></p>
+          <div class="row">
+            <button id="robot-here" class="small">The robot is here</button>
+            <button id="robot-from-phone" class="small quiet" hidden title="The phone is fixed on the robot and placed: take its position now">From the phone</button>
+            <button id="robot-trail-clear" class="small quiet" disabled>Clear trail</button>
+          </div>
+        </div>
+        <p class="key"><span><i class="wall"></i>in the way</span><span><i class="floor"></i>floor seen</span><span><i class="unseen"></i>not seen</span><span id="pose-key" hidden><i class="phone"></i>the phone</span></p>
+        <p class="facts" id="map-facts"></p>
       </div>
-      <p class="key"><span><i class="wall"></i>in the way</span><span><i class="floor"></i>floor seen</span><span><i class="unseen"></i>not seen</span><span id="pose-key" hidden><i class="phone"></i>the phone</span></p>
     </section>
   </main>
 
   <script src="/static/app.js"></script>
   <script src="/static/map.js"></script>
+  <script src="/static/robot.js"></script>
 </body>
 </html>

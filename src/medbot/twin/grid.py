@@ -7,6 +7,11 @@ the map counted as not floor. So wherever the robot's centre is inside an
 allowed cell, corners and edges too, its circle touches floor only. The
 planner and the follower work on these cells and need no more than that.
 
+The operator can close places on top of that (`Grid.close`: the Blocked
+path tags). `mask` gives the allowed cells with those taken out,
+`open_mask` the ones the map alone allows. Closing only ever takes cells
+away, so what holds for an open cell holds for every cell of `mask`.
+
 No clock, no sockets: plain numbers and numpy.
 """
 
@@ -118,7 +123,9 @@ class Grid:
         self.cells = np.frombuffer(bytes(cells), dtype=np.uint8).reshape(self.height, self.width) if not isinstance(cells, np.ndarray) else cells
         self._gap: np.ndarray | None = None
         self._gap_reach = 0
-        self._masks: dict[float, Mask] = {}
+        self._open: dict[float, Mask] = {}  # for each radius, what the map alone allows
+        self._closed: np.ndarray | None = None  # (height, width) bool: cells the operator closed; None when there are none
+        self._masks: dict[float, Mask] = {}  # for each radius, the open mask with the closed cells taken out
 
     @classmethod
     def from_map(cls, floor_map: dict) -> Grid:
@@ -151,11 +158,51 @@ class Grid:
             self._gap, self._gap_reach = _gaps(self.cells == FLOOR, reach) * self.res, reach
         return self._gap
 
-    def mask(self, radius: float) -> Mask:
-        """The cells allowed for a robot of this radius. Made once for each radius."""
-        if radius not in self._masks:
+    def open_mask(self, radius: float) -> Mask:
+        """The cells the map allows for a robot of this radius, whatever the operator closed. Made once for each radius."""
+        if radius not in self._open:
             ok = np.zeros((self.height + 2, self.width + 2), dtype=bool)
             ok[1:-1, 1:-1] = self.gap(radius) >= radius - SLACK_M
-            area, sizes = _areas(ok)
-            self._masks[radius] = Mask(radius, ok, area, sizes, self.width + 2, ok.tobytes())
+            self._open[radius] = self._made(radius, ok)
+        return self._open[radius]
+
+    def mask(self, radius: float) -> Mask:
+        """The cells allowed for a robot of this radius: the map's, without the closed ones. Made once for each radius and each `close`."""
+        if self._closed is None:
+            return self.open_mask(radius)
+        if radius not in self._masks:
+            ok = self.open_mask(radius).ok.copy()
+            ok[1:-1, 1:-1] &= ~self._closed
+            self._masks[radius] = self._made(radius, ok)
         return self._masks[radius]
+
+    def _made(self, radius: float, ok: np.ndarray) -> Mask:
+        area, sizes = _areas(ok)
+        return Mask(radius, ok, area, sizes, self.width + 2, ok.tobytes())
+
+    # --- what the operator closed ---
+
+    def close(self, places: list[tuple[float, float]], keep: float) -> None:
+        """Close every cell that has a point nearer than `keep` metres to one of the places; no places opens all again.
+
+        So anywhere inside a cell of `mask`, corners and edges too, the
+        robot's centre is at least `keep` from each place: the same promise
+        the radius gives for things in the way.
+        """
+        self._masks = {}
+        self._closed = None
+        if not places:
+            return
+        closed = np.zeros((self.height, self.width), dtype=bool)
+        for x, y in places:
+            u, v = self.to_cells(x, y)
+            reach = keep / self.res + 1
+            c0, c1 = max(0, int(np.floor(u - reach))), min(self.width, int(np.floor(u + reach)) + 1)
+            r0, r1 = max(0, int(np.floor(v - reach))), min(self.height, int(np.floor(v + reach)) + 1)
+            if c0 >= c1 or r0 >= r1:
+                continue  # a place far off the map closes nothing
+            # From the place to the nearest point of each cell's square, in cells.
+            du = np.maximum(np.maximum(np.arange(c0, c1) - u, u - np.arange(c0 + 1, c1 + 1)), 0.0)
+            dv = np.maximum(np.maximum(np.arange(r0, r1) - v, v - np.arange(r0 + 1, r1 + 1)), 0.0)
+            closed[r0:r1, c0:c1] |= np.hypot(du[None, :], dv[:, None]) * self.res < keep - SLACK_M
+        self._closed = closed

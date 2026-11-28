@@ -92,6 +92,25 @@ def test_a_second_access_point_moves_the_first(store):
     assert store.create("access_point", 9, 9)["id"] != first["id"] and store.access_point() == (9.0, 9.0)
 
 
+def test_the_blocked_paths_in_force_are_those_open_or_confirmed(store, tmp_path):
+    """What the twin's planner keeps away from: a Blocked path tag, until it is resolved or was a false alarm."""
+    assert store.blocked() == []
+    one, two = store.create("blocked", 1.0, 2.0), store.create("blocked", -3.5, 0.25)
+    store.create("fire", 9, 9)  # no other type blocks
+    assert sorted(store.blocked()) == [(-3.5, 0.25), (1.0, 2.0)]
+    for status, in_force in (("confirmed", True), ("resolved", False), ("open", True), ("false_alarm", False)):
+        store.update(one["id"], {"status": status})
+        assert ((1.0, 2.0) in store.blocked()) == in_force, status
+    store.update(two["id"], {"x": 4.0, "y": 4.0})
+    assert store.blocked() == [(4.0, 4.0)]
+    store.update(two["id"], {"type": "hazard"})
+    assert store.blocked() == []
+    store.update(one["id"], {"status": "open"})
+    assert Store(tmp_path / "missions").blocked() == [(1.0, 2.0)]  # after a restart: the same
+    store.delete(one["id"])
+    assert store.blocked() == []
+
+
 def test_the_events_have_rising_seq_and_say_what_changed(store):
     fire = store.create("fire", 3.2, -1.5)
     store.update(fire["id"], {"status": "confirmed", "x": 3.0})

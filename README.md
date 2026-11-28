@@ -73,6 +73,14 @@ Cerber on 2026-11-26.
   the app the phone found the saved place and stood within about 0.15 m of where it was.
   Not tried: the phone fixed to the walking robot. The app is on the branch
   `iwosmu/phone-app`, not on `main` yet.
+- **The robot's own odometry (`--robot-odom`), bench only.** The robot's Jetson
+  publishes its leg odometry as ROS 2 topics. `onboard/jetson_odom_reader.py` reads them
+  there and prints JSON lines; medbot reads the lines from a file, from stdin, or from a
+  command you give (`cmd:...`, your own SSH command). The page shows the robot as a
+  second marker with its own trail, placed once after each stand-up ("The robot is here",
+  or "From the phone" when the phone is placed and fixed on the robot). `/api/pose` has a
+  `robot` block. See [docs/position.md](docs/position.md). Tried with a real 10-minute
+  recording played at its pace; not against the live robot.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
@@ -99,7 +107,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 721 tests, about 3 minutes, no robot needed
+uv run pytest                 # 851 tests, about 3 minutes, no robot needed
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -132,6 +140,11 @@ space. The first time, put the robot on a stand with its legs free.
 | Q / E | step left / right |
 | A / D | turn left / right |
 | Space | stop |
+
+The page has the panel's look (it loads `static/panel/tokens.css`). The
+controls are on the left: STOP, always in sight, the pad, Speed and
+Stand / Sit. The camera and, with `--map`, the floor map fill the rest. On a
+phone the page is one column, and STOP stays at the top when you scroll.
 
 Full stick is 0.6 m/s forward, 0.3 m/s sideways, 1.0 rad/s turning. The
 Speed slider sets 10 % to 100 % of that, in steps of 10. It starts at 30 %:
@@ -293,7 +306,10 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `docs/mapping.md` | How to scan, make the map and show it. |
 | `src/medbot/phonepose.py` | Listens for the phone's pose and puts it in the map's frame. |
 | `scripts/fake-phone.py` | A stand-in for the iPhone app: sends poses in the same format. |
-| `docs/position.md` | How to see the phone on the map. |
+| `docs/position.md` | How to see the phone, and the robot's own odometry, on the map. |
+| `src/medbot/nav/odom.py`, `src/medbot/static/robot.js` | The robot's own odometry (`--robot-odom`): the reader of its lines, its place on the map, its marker. |
+| `onboard/jetson_odom_reader.py` | Runs on the robot's Jetson: subscribes to the odometry topics and prints JSON lines. |
+| `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
 | `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run. |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
