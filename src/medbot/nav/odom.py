@@ -4,7 +4,7 @@ The Jetson publishes /leg_odom2 (nav_msgs/Odometry, odom -> base_link, about 80 
 second), /imu/data and /us_publisher/ultrasound_distance. onboard/jetson_odom_reader.py
 subscribes to them and prints one JSON line 10 times a second:
 
-    {"n": odometry messages so far, "st": the robot's stamp (s since its boot),
+    {"n": odometry messages so far, "st": the robot's stamp (s since its boot, or since 1970 once its clock is set),
      "x", "y", "z", "yaw": metres and radians in the odom frame,
      "vx", "vy", "wz": body velocity, "iyaw", "ax", "az", "gz": the IMU, "us": ultrasound m}
 
@@ -63,6 +63,7 @@ STAND_Z = 0.15  # lying, z is 0; standing, about 0.32 m
 MAX_LINE = 4096  # a line is about 230 bytes
 MAX_N = 2**53
 MAX_ABS = 1e6  # metres, radians, m/s: anything larger is not a reading
+MAX_STAMP = 1e11  # "st" is seconds since the robot's boot, or since 1970 once its clock is set (seen 2026-11-28)
 NUMBERS = ("st", "x", "y", "z", "yaw", "vx", "vy", "wz", "iyaw", "ax", "az", "gz", "us")
 POSE = ("x", "y", "z", "yaw")
 WALK_STEP_M = 0.02  # the walked distance grows in steps this long: a robot that stands and sways adds nothing
@@ -137,7 +138,7 @@ def parse(line: str | bytes) -> OdomLine:
         v = obj.get(key)
         if v is None:
             continue
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or abs(v) > MAX_ABS:
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or abs(v) > (MAX_STAMP if key == "st" else MAX_ABS):
             raise BadLine(f"{key} is not a reading")
         values[key] = float(v)
     present = [k in values for k in POSE]

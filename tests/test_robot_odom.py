@@ -424,3 +424,15 @@ def test_stdin_is_read_by_medbots_own_reader(tmp_path):
     )
     out = subprocess.run([sys.executable, "-c", code], stdin=FIXTURE.open("rb"), capture_output=True, text=True, timeout=30, check=True)
     assert json.loads(out.stdout) == [300, 1, 1, "stdin ended"]
+
+
+def test_a_stamp_since_1970_is_a_reading():
+    """The Jetson's clock got set on 2026-11-28: "st" jumped from seconds since boot to seconds since 1970, and every line was refused."""
+    from medbot.nav.odom import BadLine, parse
+
+    m = parse('{"n": 570, "st": 1791791105.936, "x": 0.0, "y": 0.0, "z": 0.0, "yaw": 0.0035, "us": 0.28}')
+    assert m.n == 570 and m.st == 1791791105.936 and m.yaw == 0.0035
+    with pytest.raises(BadLine):
+        parse('{"n": 1, "st": 1e12}')
+    with pytest.raises(BadLine):
+        parse('{"n": 1, "x": 1791791105.9, "y": 0, "z": 0, "yaw": 0}')  # the wider limit is for the stamp only
