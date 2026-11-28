@@ -1,0 +1,57 @@
+# A MediaMTX that takes the Medbot Phone app's camera picture, for trying the
+# phone's video without medbot. Run it from the repo root:
+#
+#   .tools/mediamtx phone/mediamtx-phone.yml
+#
+# The phone publishes to rtsp://<laptop>:8564/phone. Watch it on the laptop at
+# http://127.0.0.1:8899/phone (WebRTC) or with: ffplay rtsp://127.0.0.1:8564/phone
+#
+# The ports are not medbot's (8554, 8889, 8189, 9997), so both can run.
+# Anyone on the wifi can publish to "phone": there is no password. Only this
+# laptop can watch.
+
+logLevel: info
+
+rtsp: yes
+rtspTransports: [tcp]
+rtspAddress: :8564
+
+webrtc: yes
+webrtcAddress: 127.0.0.1:8899
+webrtcLocalUDPAddress: 127.0.0.1:8199
+webrtcLocalTCPAddress: ""
+webrtcIPsFromInterfaces: no
+webrtcAdditionalHosts: [127.0.0.1]
+
+api: yes
+apiAddress: 127.0.0.1:9987
+
+rtmp: no
+hls: no
+srt: no
+moq: no
+metrics: no
+pprof: no
+playback: no
+
+authMethod: internal
+authInternalUsers:
+  # This laptop: everything.
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: publish
+      - action: read
+      - action: api
+  # Any device on the network: publish the phone's picture, nothing else.
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: publish
+        path: phone
+
+paths:
+  phone:
+    source: publisher

@@ -111,6 +111,10 @@
 // every frame, so it moves smoothly. Asking, not a second socket: the answer goes
 // through the same guard as every other route, and a lost answer costs 1/15 s.
 // The alignment maths is in the server (phonepose.py). The page only draws map poses.
+//
+// Who placed the phone on the map (phone.placed_by): "place", by itself, when the map was made
+// from a scan in our app and the phone has loaded that saved place; "operator", with "The phone
+// is here"; or nobody yet, and phone.not_placed_why says why. The status line says which.
 async function showPhone(map, section) {
   const el = (id) => document.getElementById(id);
   const ASK_MS = 66, QUIET_MS = 1000, TRAIL_STEP_M = 0.05, TRAIL_MAX = 4000, JUMP_M = 1.5;
@@ -121,6 +125,14 @@ async function showPhone(map, section) {
     "limited:relocalizing": "the phone is finding its place again",
     "not_available": "the phone has lost its place",
   };
+  // Why the phone is not placed by itself, and what to do (phonepose.py, WHY_...).
+  const NOT_PLACED = {
+    place_not_found: 'The phone has not found the saved place yet: press Load saved place in the app and look around. Or press "The phone is here".',
+    scan_not_in_saved_place: 'This map was scanned without a saved place, so the phone cannot place itself. Press "The phone is here".',
+    other_place: 'The phone is in another saved place than this map: load the right place in the app, or press "The phone is here".',
+    place_frame_unusable: 'This map cannot place the phone by itself. Press "The phone is here".',
+  };
+  const BY = { place: "placed by itself from the saved place", operator: "placed by the operator" };
   let first;
   try {
     const r = await fetch("/api/pose");
@@ -131,7 +143,7 @@ async function showPhone(map, section) {
 
   const sheet = map.canvas.parentElement;
   const marks = el("map-marks"), marker = el("pose-marker"), ghost = el("pose-ghost");
-  const said = el("pose-said"), here = el("pose-here"), clearTrail = el("pose-trail-clear");
+  const said = el("pose-said"), here = el("pose-here"), clearTrail = el("pose-trail-clear"), auto = el("pose-auto");
   marks.setAttribute("viewBox", "0 0 " + map.width + " " + map.height);
   marks.removeAttribute("hidden");
   el("pose").hidden = false;
@@ -185,19 +197,32 @@ async function showPhone(map, section) {
     } else if (state === "stale") {
       text = "No position for " + Math.max(1, Math.round(age)) + " s. The marker shows the last one.";
       if (needs) text = "No position for " + Math.max(1, Math.round(age)) + " s.";
+    } else if (state === "limited" && phone.track === "limited:relocalizing" && phone.not_placed_why === "place_not_found") {
+      text = "";  // the sentence about the saved place, below, says it all
     } else if (state === "limited") {
       text = "Tracking limited: " + (WHY[phone.track] || phone.track) + ".";
+      if (BY[phone.placed_by]) text += " " + BY[phone.placed_by][0].toUpperCase() + BY[phone.placed_by].slice(1) + ".";
     } else {
       text = "Tracking well";
+      if (BY[phone.placed_by]) text += " · " + BY[phone.placed_by];
       if (phone.aligned) text += phone.front == null ? " · no reading ahead" : " · " + phone.front.toFixed(1) + " m to the nearest thing ahead";
       text += ".";
     }
-    if (!placing && !(note && now < note.until) && needs && state !== "stale") text += ' Needs "The phone is here".';
-    if (!placing && state === "ok" && phone.aligned && shown && offMap(shown)) text = 'Tracking well, but the position is off the map. Set "The phone is here" again.';
+    if (!placing && !(note && now < note.until) && needs && state !== "stale") text = (text ? text + " " : "") + (NOT_PLACED[phone.not_placed_why] || 'Needs "The phone is here".');
+    if (!placing && state === "ok" && phone.aligned && shown && offMap(shown)) {
+      text = phone.placed_by === "place"
+        ? 'Tracking well, but the position is off the map: the map may be of another place. Press "The phone is here".'
+        : 'Tracking well, but the position is off the map. Set "The phone is here" again.';
+    }
     if (said.textContent !== text) said.textContent = text;
     const cls = "said " + kind;
     if (said.className !== cls) said.className = cls;
-    said.title = [phone.device, phone.rate + " poses/s", "lost " + phone.lost, phone.session ? "session " + phone.session.slice(0, 8) : ""].filter(Boolean).join(" · ");
+    const pf = phone.place;
+    const paths = phone.paths || [];
+    said.title = [phone.device, phone.rate + " poses/s", paths.length > 1 ? paths.length + " paths" : "", "lost " + phone.lost, phone.session ? "session " + phone.session.slice(0, 8) : "",
+      phone.map === "relocalized" ? "in the saved place" : "", pf && pf.problem ? "map: " + pf.problem : ""].filter(Boolean).join(" · ");
+    // Back from the operator's place to the saved place: only when the map has one the phone can use.
+    auto.hidden = !(phone.placed_by === "operator" && pf && pf.usable) || !!placing;
     here.classList.toggle("wanted", needs && !placing && state === "ok");
     const label = placing ? "Cancel" : "The phone is here";
     if (here.textContent !== label) here.textContent = label;
@@ -321,6 +346,15 @@ async function showPhone(map, section) {
   document.addEventListener("keydown", (e) => { if (e.code === "Escape" && placing) stopPlacing(); });
 
   clearTrail.addEventListener("click", () => { clearTrail.blur(); trail = []; drawTrail(); });
+  auto.addEventListener("click", async () => {
+    auto.blur();
+    try {
+      const r = await fetch("/api/pose/alignment", { method: "DELETE" });
+      const body = await r.json().catch(() => ({}));
+      if (r.ok && body.phone) take(body.phone);
+      else note = { text: "Not changed: " + (body.detail || "the server answered " + r.status), until: performance.now() + 5000 };
+    } catch { note = { text: "Not changed: medbot does not answer.", until: performance.now() + 5000 }; }
+  });
 
   take(first);
   ask();

@@ -21,15 +21,29 @@ import math
 from collections import Counter
 from pathlib import Path
 
+from dataclasses import dataclass
+
+from .. import phonepose
 from ..files import MB, read_text
 from . import draw
 from .floor import FloorMap
-from .phone import PhoneMount, PhonePose, decode
+from .phone import PhoneMount
 from .pose import MapAnchor, Pose2D, PoseSample
 
 
-def read_capture(path: Path) -> tuple[list[PhonePose], int]:
-    """(the poses in the file, how many datagrams were something else)."""
+@dataclass(frozen=True)
+class Captured:
+    """One pose from a capture: phonepose.parse's Pose and the time it was received."""
+
+    pose: phonepose.Pose
+    at: float
+
+    def __getattr__(self, name):  # p, q, track, session, seq: as the pose has them
+        return getattr(self.pose, name)
+
+
+def read_capture(path: Path) -> tuple[list[Captured], int]:
+    """(the poses in the file, how many datagrams were something else). medbot's one parser reads them."""
     poses, other = [], 0
     for line in read_text(path, (".jsonl", ".json", ".txt"), 512 * MB).splitlines():
         try:
@@ -37,15 +51,17 @@ def read_capture(path: Path) -> tuple[list[PhonePose], int]:
             data = bytes.fromhex(row["hex"])
         except (ValueError, KeyError, TypeError):
             continue  # the header line
-        m = decode(data, float(row.get("t", 0.0)))
-        if isinstance(m, PhonePose):
-            poses.append(m)
-        elif not isinstance(m, dict):
+        try:
+            m = phonepose.parse(data)
+        except phonepose.WireError:
             other += 1
+            continue
+        if isinstance(m, phonepose.Pose):
+            poses.append(Captured(m, float(row.get("t", 0.0))))
     return poses, other
 
 
-def on_map(poses: list[PhonePose], mount: PhoneMount, start: Pose2D) -> list[tuple[PhonePose, Pose2D, bool]]:
+def on_map(poses: list[Captured], mount: PhoneMount, start: Pose2D) -> list[tuple[Captured, Pose2D, bool]]:
     """Each pose of the FIRST session as a map pose. The anchor is the first pose with normal tracking."""
     out, anchor = [], None
     for m in poses:

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The keys that a build setting cannot hold. The rest comes from project.yml
+	     (GENERATE_INFOPLIST_FILE merges both). iOS lets an app look for a Bonjour
+	     service only when its type is listed here. -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_medbot-pose._udp</string>
+	</array>
+</dict>
+</plist>

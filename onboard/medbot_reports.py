@@ -15,10 +15,11 @@ every datagram on, unchanged:
     python3 medbot_reports.py --laptop 192.168.2.50:43897     # a fixed laptop
     python3 medbot_reports.py                                 # the laptop subscribes
 
-Without --laptop, the laptop is whoever last sent the 8 bytes "MBRPsub1" to
-the subscribe port (default 43899). Reports go back to that sender's address
-and port. It must ask again every few seconds: after --subscribe-timeout
-(default 5 s) of silence the relay forgets it.
+Without --laptop, the laptop is whoever sent the 8 bytes "MBRPsub1" to the
+subscribe port (default 43899) when nobody else was subscribed. Reports go
+back to that sender's address and port. It must ask again every few
+seconds: after --subscribe-timeout (default 5 s) of silence the relay
+forgets it, and only then can another address take its place.
 
 The copy to the old target never waits for the laptop: each target has its
 own non-blocking socket, the old target is written first, and an error on
@@ -39,6 +40,8 @@ import sys
 import time
 
 SUBSCRIBE = b"MBRPsub1"
+# Subscribe datagrams read in one step at most: a flood on that port cannot starve the vendor's copy.
+SUBSCRIBE_READS = 64
 
 
 def address(text):
@@ -69,6 +72,7 @@ class Relay:
         self.to_laptop = self.sub or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.to_laptop.setblocking(False)
         self.received = self.sent_old = self.sent_laptop = self.failed_old = self.failed_laptop = 0
+        self.refused_subscribers = 0  # another address asked while the laptop was still subscribed
 
     def step(self, timeout):
         """Wait up to `timeout` and pass on everything that came."""
@@ -101,15 +105,19 @@ class Relay:
                         self.failed_laptop += 1
 
     def _subscribers(self, now):
-        while True:
+        for _ in range(SUBSCRIBE_READS):
             try:
                 data, sender = self.sub.recvfrom(64)
             except (BlockingIOError, InterruptedError):
                 return
             except OSError:
                 continue  # an ICMP error from an earlier send to a laptop that left
-            if data == SUBSCRIBE:
-                self.laptop, self.laptop_at = sender, now
+            if data != SUBSCRIBE:
+                continue
+            if self.laptop is not None and sender != self.laptop and now - self.laptop_at <= self.subscribe_timeout:
+                self.refused_subscribers += 1  # the laptop still asks: nobody else takes its reports
+                continue
+            self.laptop, self.laptop_at = sender, now
 
     def close(self):
         for s in {self.rx, self.to_old, self.to_laptop}:

@@ -23,6 +23,11 @@ commands keep coming. It sends:
     would, with its own drift (--phone-scale, --phone-drift-yaw), short
     tracking losses (--phone-loss), a session reset (--phone-reset-at) and
     something in the way ahead (--phone-obstacle, the optional "front" key).
+    With --phone-place TURN,X,Y it is the app after "Load saved place": the
+    poses say "map":"relocalized" and are in the saved place's frame, laid in
+    the true world as scripts/fake-phone.py lays it (--place-frame there).
+    The true world is then fake-phone.py's room, and a map made from
+    fake-phone.py --write-scan with the same frame fits it.
 The true pose never goes on the wire. --truth-log FILE writes it to a file.
 
     uv run scripts/fake-robot.py --port 43950 --no-camera --quiet \\
@@ -94,6 +99,7 @@ class StandIn:
         cmd_timeout_s=0.5, response_s=0.15, require_auto=True, seed=0,
         phone_scale=1.0, phone_drift_yaw=0.0, phone_loss=None, phone_reset_at=None,
         phone_mount=(0.0, 0.0, 0.0), phone_height=0.45, phone_tilt=0.0, phone_obstacle=None,
+        phone_place=None, phone_place_id=None,
     ):  # fmt: skip
         from medbot.nav.pose import Pose2D  # only in pose mode: the plain stand-in needs nothing from medbot
 
@@ -117,6 +123,10 @@ class StandIn:
         self.phone_loss, self.phone_reset_at = phone_loss, phone_reset_at
         self.mount = Pose2D(*phone_mount)
         self.phone_height, self.phone_tilt = phone_height, phone_tilt
+        # In a saved place (fake-phone.py's Place): the phone's frame is the place's, the same in every session.
+        self.place = _fake_phone().Place(phone_place) if phone_place else None
+        self.phone_map = "relocalized" if self.place else "none"  # a test may set "none": the place is not found
+        self.phone_place_id = phone_place_id
         self._new_session()
         self.phone_frozen = None
         # (after, distance, length): something appears `distance` m ahead `after` s into the walk, for `length` s (0: it stays)
@@ -126,9 +136,13 @@ class StandIn:
     def _new_session(self) -> None:
         import uuid
 
-        # ARKit: origin and heading are the camera's when the session starts. The camera looks along -z,
-        # which is +Y on the session's floor (X = x, Y = -z): so the camera starts at (0, 0, 90 deg).
-        self.phone = self.P(0.0, 0.0, math.pi / 2).then(self.mount.inverse())  # the robot's centre, as the phone believes
+        if self.place is not None:
+            # In a saved place a new session finds the same frame: the phone's belief goes on from the truth.
+            self.phone = getattr(self, "phone", None) or self.true
+        else:
+            # ARKit: origin and heading are the camera's when the session starts. The camera looks along -z,
+            # which is +Y on the session's floor (X = x, Y = -z): so the camera starts at (0, 0, 90 deg).
+            self.phone = self.P(0.0, 0.0, math.pi / 2).then(self.mount.inverse())  # the robot's centre, as the phone believes
         self.session = str(uuid.UUID(int=self.rng.getrandbits(128)))
         self.seq = 0
 
@@ -216,16 +230,35 @@ class StandIn:
                     self._obstacle_from = self.walked
                 front = round(max(0.05, distance - (self.walked - self._obstacle_from)), 3)  # it gets closer as the robot walks on
         cam = (self.phone_frozen or self.phone).then(self.mount)
+        if self.place is not None:  # from the true world (the room) into the saved place's frame
+            fx, fy = self.place.floor(cam.x, cam.y)
+            cam = self.P(fx, fy, cam.yaw + self.place.turn)
         half = (cam.yaw - math.pi / 2) / 2
         yaw_q = (0.0, math.sin(half), 0.0, math.cos(half))
         tilt_q = (math.sin(self.phone_tilt / 2), 0.0, 0.0, math.cos(self.phone_tilt / 2))  # camera looking up by phone_tilt
         ax, ay, az, aw = yaw_q
         bx, by, bz, bw = tilt_q
         q = (aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
-        frame = phone.encode(self.seq, self.session, since_start, (cam.x, self.phone_height, -cam.y), q,
-                             "limited:insufficient_features" if lost else "normal", wall=time.time(), front=front)  # fmt: skip
+        height = self.phone_height - (_fake_phone().EYE if self.place is not None else 0.0)
+        relocalized = self.phone_map == "relocalized"
+        track = "limited:insufficient_features" if lost else "normal" if (relocalized or self.place is None) else "limited:relocalizing"
+        frame = phone.encode(self.seq, self.session, since_start, (cam.x, height, -cam.y), q, track, self.phone_map, wall=time.time(), front=front,
+                             place=self.phone_place_id if relocalized else None)  # fmt: skip
         self.seq += 1
         return frame
+
+
+def _fake_phone():
+    """scripts/fake-phone.py as a module: its Place and EYE are the one definition of the bench's saved place."""
+    import importlib.util
+    from pathlib import Path
+
+    if "fake_phone_for_robot" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("fake_phone_for_robot", Path(__file__).with_name("fake-phone.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    return sys.modules["fake_phone_for_robot"]
 
 
 class Runner(threading.Thread):
@@ -336,6 +369,8 @@ def main() -> None:
     g.add_argument("--phone-tilt", type=float, default=0.0, metavar="DEG", help="the camera looks up by this much")
     g.add_argument("--phone-obstacle", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="AFTER,DISTANCE,LENGTH",
                    help="the phone's 'front' key: something DISTANCE m ahead, AFTER s into the walk, for LENGTH s (0: it stays)")  # fmt: skip
+    g.add_argument("--phone-place", metavar="TURN,X,Y", help="in a saved place: relocalized poses in the place's frame, as fake-phone.py --place-frame lays it")
+    g.add_argument("--phone-place-id", metavar="UUID", help='with --phone-place: send "place" with the poses')
     g.add_argument("--truth-log", metavar="FILE", help="write the TRUE pose here, 20 times a second (it is never sent)")
     g.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
@@ -348,6 +383,7 @@ def main() -> None:
             cmd_timeout_s=a.cmd_timeout, response_s=a.response, seed=a.seed, phone_scale=a.phone_scale,
             phone_drift_yaw=math.radians(a.phone_drift_yaw), phone_loss=a.phone_loss, phone_reset_at=a.phone_reset_at,
             phone_mount=a.phone_mount, phone_tilt=math.radians(a.phone_tilt), phone_obstacle=a.phone_obstacle,
+            phone_place=a.phone_place, phone_place_id=a.phone_place_id,
         )  # fmt: skip
         runner = Runner(robot, port=a.port, reports_to=a.reports_to, report_hz=a.report_hz, phone_to=a.phone_to, phone_hz=a.phone_hz,
                         truth_log=a.truth_log, reports_cut_after=a.reports_cut_after, phone_cut_after=a.phone_cut_after, quiet=a.quiet)  # fmt: skip

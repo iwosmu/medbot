@@ -11,7 +11,8 @@ from medbot.drive import Driver, Moving
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.nav.deadreckon import DeadReckoning
 from medbot.nav.follower import Follower, Limits, Outcome
-from medbot.nav.phone import PhoneListener
+from medbot import phonepose
+from medbot.nav.phone import PlacedPhone
 from medbot.nav.pose import MapAnchor, Pose2D
 from medbot.nav.reports import ReportListener
 from nav_rig import STAND_SIT, VX, VY, YAW, fake, simple_codes, velocities
@@ -27,8 +28,11 @@ class Rig:
 @asynccontextmanager
 async def rig(full_stick=FullStick(), source="reports", **robot_options):
     r = Rig()
-    r.reports, r.phone = ReportListener(), PhoneListener()
-    report_port, phone_port = await r.reports.start("127.0.0.1", 0), await r.phone.start("127.0.0.1", 0)
+    r.reports, r.listener = ReportListener(), phonepose.PhonePose(phonepose.listen("127.0.0.1:0"))  # medbot's one phone listener
+    report_port = await r.reports.start("127.0.0.1", 0)
+    await r.listener.start()
+    phone_port = r.listener.sock.getsockname()[1]
+    r.phone = PlacedPhone(r.listener)
     r.robot = fake.StandIn(start=(START.x, START.y, START.yaw), odom_start=ODOM, response_s=0.05, **robot_options)
     r.runner = fake.Runner(r.robot, reports_to=("127.0.0.1", report_port), phone_to=("127.0.0.1", phone_port), phone_hz=60.0)
     r.runner.start()
@@ -39,12 +43,18 @@ async def rig(full_stick=FullStick(), source="reports", **robot_options):
     assert r.driver.take(r.tab)
     r.source = {"reports": r.reports, "phone": r.phone, "guess": DeadReckoning(r.driver)}[source]
     for _ in range(100):
-        if r.reports.latest() is not None and r.phone.latest() is not None:
+        if r.reports.latest() is not None and r.listener.tracker.pose is not None:
             break
         await asyncio.sleep(0.01)
-    r.anchor = MapAnchor.at(START, r.source.latest())
+    if source == "phone":
+        r.listener.tracker.set_alignment(START.x, START.y, START.yaw, None, r.listener.clock())  # "The phone is here" at the start
+        r.anchor = r.phone.anchor()
+    else:
+        r.anchor = MapAnchor.at(START, r.source.latest())
 
     def follower(path, **options):
+        if source == "phone":
+            options.setdefault("max_age_s", r.phone.max_age_s)
         return Follower(r.driver, r.source, r.anchor, path, **options)
 
     r.follower = follower
@@ -56,7 +66,7 @@ async def rig(full_stick=FullStick(), source="reports", **robot_options):
         await r.driver.close()
         r.runner.stop()
         r.reports.close()
-        r.phone.close()
+        r.listener.close()
 
 
 def ahead(metres: float) -> list[tuple[float, float]]:
@@ -387,14 +397,24 @@ async def test_phone_source_short_tracking_loss_is_survived_long_loss_is_lost_po
 
 
 async def test_phone_session_restart_voids_the_start_pose():
+    """The operator placed the phone; a new session drops that place (phonepose), so the walk ends with the reason."""
     async with rig(source="phone") as r:
         walk = asyncio.create_task(r.follower(ahead(3.0)).run())
         await asyncio.sleep(1.0)
         r.robot._new_session()
         result = await asyncio.wait_for(walk, 2)
         await asyncio.sleep(0.15)
-        assert result.outcome is Outcome.LOST_POSE and "new frame" in result.reason
+        assert result.outcome is Outcome.LOST_POSE and "not placed on the map" in result.reason
         assert not r.driver.moving
+
+
+async def test_the_operator_placing_the_phone_again_mid_walk_ends_the_walk():
+    async with rig(source="phone") as r:
+        walk = asyncio.create_task(r.follower(ahead(3.0)).run())
+        await asyncio.sleep(1.0)
+        r.listener.tracker.set_alignment(5.0, 5.0, 0.0, None, r.listener.clock())
+        result = await asyncio.wait_for(walk, 2)
+        assert result.outcome is Outcome.LOST_POSE and "new frame" in result.reason
 
 
 async def test_something_ahead_slows_it_then_stops_it_then_blocked():
