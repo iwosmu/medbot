@@ -17,8 +17,9 @@ ALIGNED_RAD = 1e-9  # looking this exactly at the next point is looking at it
 
 
 class Follower:
-    def __init__(self, points: list[tuple[float, float]]):
+    def __init__(self, points: list[tuple[float, float]], v_max: float = params.V_MAX_MPS):
         self.points = points
+        self.v_max = min(v_max, params.V_MAX_MPS)  # a lead walks slower (lead/machine.py); never faster
         self.next = 1  # the point walked to now; points[0] is where the walk began
 
     def _skip_reached(self, pose: Pose) -> None:
@@ -41,7 +42,7 @@ class Follower:
             return 0.0, max(-params.W_MAX_RADPS, min(params.W_MAX_RADPS, turn / dt))
         # Straight on. The last step is shorter, to end on the point. The turn here is below
         # ALIGNED_RAD: it only takes out what the sums before left over.
-        return min(params.V_MAX_MPS, way / dt), turn / dt
+        return min(self.v_max, way / dt), turn / dt
 
     def left(self, pose: Pose) -> tuple[float, float]:
         """What is left of the walk from here: (metres, radians of turning)."""

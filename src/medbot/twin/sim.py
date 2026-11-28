@@ -76,6 +76,8 @@ class Twin:
         report: Callable[[dict], dict | None] | None = None,
         start: tuple[float, float, float] | None = None,
         access_point_at: Point | None = None,
+        exits: Callable[[], tuple[list, str | None]] | None = None,
+        lead_rules=None,
     ):
         """floor_map is what medbot.app.load_map returns, or None. `now` is the caller's clock, in seconds.
 
@@ -90,6 +92,7 @@ class Twin:
         places of the Blocked path tags: the twin keeps away from each.
         `people` gives the places of the Person (simulation) tags, for the
         simulated search (search.py); `report` makes its find an incident.
+        `exits` gives the ways out of the map and why there are none (lead/exits.py), for Lead to safety (lead.py).
         """
         self.grid = Grid.from_map(floor_map) if floor_map else None
         if walls is None and self.grid is not None:
@@ -102,6 +105,9 @@ class Twin:
         self._people = people or (lambda: [])
         self._report = report
         self.search = None  # the simulated search (search.py), the last one; .active while it runs
+        self._exits = exits or (lambda: ([], "no exit on the map: add an exit on the map first"))
+        self.lead = None  # Lead to safety (lead.py): the plan, or the lead under way or last ended; None for none
+        self.lead_rules = lead_rules  # lead/machine.LeadRules: medbot's --lead-* options; None: the defaults
         self._spin = 0.0  # radians still to turn on the spot (a search looks around)
         self.tags: tuple[Point, ...] = ()  # the Blocked path tags, as last heard: the twin's centre keeps params.BLOCKED_KEEP_M from each
         self.mask: Mask | None = None  # the cells allowed for the robot's radius
@@ -353,28 +359,31 @@ class Twin:
             route = planner.Route([points[0]] + route.points, route.clearance, route.length + math.dist(points[0], points[1]))
         return route, goal, snapped
 
-    def _walk(self, route: planner.Route, goal: Point, snapped: bool, id: int) -> None:
+    def _walk(self, route: planner.Route, goal: Point, snapped: bool, id: int, v_max: float = params.V_MAX_MPS) -> None:
         """Start walking this route: the follower, the "path" message, the mode."""
-        self.follower = Follower(route.points)
+        self.follower = Follower(route.points, v_max)
         self.goal, self.path_id = goal, id
         self.mode = "walking" if self.follower.command(self.pose, params.STEP_S)[0] > 0 else "turning"
         metres, turning = self.follower.left(self.pose)
         self.path = {
             "t": "path", "id": id, "points": [[round(px, 3), round(py, 3)] for px, py in route.points],
-            "length_m": round(route.length, 2), "eta_s": round(metres / params.V_MAX_MPS + turning / params.W_MAX_RADPS),
+            "length_m": round(route.length, 2), "eta_s": round(metres / self.follower.v_max + turning / params.W_MAX_RADPS),
             "snapped": snapped, "goal": {"x": round(goal[0], 3), "y": round(goal[1], 3)},
         }  # fmt: skip
         self.outbox.append(self.path)
 
-    def goto(self, x, y, id: int | None = None, own: bool = False) -> dict:
+    def goto(self, x, y, id: int | None = None, own: bool = False, v_max: float = params.V_MAX_MPS) -> dict:
         """Walk to (x, y). Answers the "path" message, or "rejected": then a walk under way goes on.
 
-        `own`: the search sends the robot (search.py). The operator's goto ends a search under way.
+        `own`: the search or the lead sends the robot (search.py, lead.py). The operator's goto ends a search or a lead under way.
+        `v_max`: slower than the twin's usual speed (a lead); never faster.
         """
         x, y = round(_number(x, "x"), 3), round(_number(y, "y"), 3)  # the millimetre the messages carry
         self._used = True
         if not own and self.search is not None and self.search.active:
             self.search.end("operator")
+        if not own and self.lead is not None and self.lead.active:
+            self.lead.end("goto")
         if id is None:
             self._own_ids += 1
             id = self._own_ids
@@ -389,7 +398,7 @@ class Twin:
         if self.follower is not None:
             self.outbox.append({"t": "stopped", "reason": "replaced"})
         self._spin = 0.0
-        self._walk(route, goal, snapped, id)
+        self._walk(route, goal, snapped, id, v_max)
         self._watched = self.sockets > 0
         if round(self._dbm) <= params.SIGNAL_STOP_DBM:  # it starts where the signal is gone: no drop to stop for
             self._link_armed = False
@@ -423,17 +432,43 @@ class Twin:
             return self._rejected("search", None, self.pose.x, self.pose.y, "unreachable", None) | {"what": "search"}
         if self.search is not None and self.search.active:
             self.search.end("replaced")
+        if self.lead is not None and self.lead.active:
+            self.lead.end("a search started")
         from .search import TwinSearch  # here: it imports medbot.search, which needs nothing of this module at import
 
         self.search = TwinSearch(self, self._people, self._report)
         self.search.begin()
         return {"t": "search"} | self.search.report()
 
+    # --- Lead to safety (lead.py) ---
+
+    def lead_report(self) -> dict:
+        """The lead's block of the state: the plan, the lead under way or last ended, or what a lead would have."""
+        if self.lead is not None:
+            return self.lead.report()
+        exits, why = self._ways_out()
+        return {"state": "idle", "exits": len(exits), "why_off": why}
+
+    def _ways_out(self) -> tuple[list, str | None]:
+        try:
+            return self._exits()
+        except Exception:
+            log.exception("no exits from the places file")
+            return [], "the places file cannot be read"
+
+    def lead_do(self, do, body: dict | None = None) -> dict:
+        """One request of the panel's Lead to safety: plan, go, follows, back, on, end, cancel, clear. The "lead" message, or "rejected"."""
+        from .lead import lead_request  # here: it imports medbot.lead, which needs nothing of this module at import
+
+        self._used = True
+        return lead_request(self, do, body or {})
+
     def stop(self, reason: str = "operator", by: str | None = None) -> dict:
         """Speed zero now, the path gone. Every tab hears it when a walk ended, or when the operator asked.
 
         `by`: what blocked it, when the log should say ("tag": a Blocked path tag with no way round).
         reason "search": the search itself stopped the walk (it saw a person and turns to it); the search goes on.
+        reason "lead": the lead itself stopped the walk (it saw the person on its way back); the lead goes on.
         """
         self._used = True
         walking = self.follower is not None or self._spin != 0
@@ -449,13 +484,18 @@ class Twin:
             self._say("twin.arrived", place | {"odometer_m": round(self.odometer, 2)})
         elif reason == "blocked":
             self._say("twin.blocked", place | ({"by": by} if by else {}))
-        elif reason not in ("replaced", "search"):
+        elif reason not in ("replaced", "search", "lead"):
             self._say("twin.stopped", {"reason": reason} | place)
         if self.search is not None and self.search.active:
             if reason == "arrived":
                 self.search.arrived()
             elif reason not in ("replaced", "search"):
                 self.search.end(reason)
+        if self.lead is not None and self.lead.active:
+            if reason == "arrived":
+                self.lead.arrived()
+            elif reason not in ("replaced", "lead"):
+                self.lead.end(reason)
         return message
 
     def teleport(self, x, y, yaw=0.0) -> dict | None:
@@ -473,6 +513,8 @@ class Twin:
             self.outbox.append({"t": "stopped", "reason": "operator"})
         if self.search is not None:
             self.search.end("operator")
+        if self.lead is not None and self.lead.active:
+            self.lead.end("teleport")
         self._spin = 0.0
         self.follower = self.goal = self.path_id = self.path = None
         self.v = self.w = 0.0
@@ -530,6 +572,8 @@ class Twin:
         # Nobody watching. In real seconds: it is about the operator, not about the robot.
         if self.follower is not None and self._watched and self.sockets == 0 and self._alone_since is not None and now - self._alone_since >= params.SILENCE_STOP_S:
             self.stop("silent")
+        elif self.lead is not None and self.lead.active and self.lead.watched and self.sockets == 0 and self._alone_since is not None and now - self._alone_since >= params.SILENCE_STOP_S:
+            self.lead.end("silent")  # it stands and waits, and nobody sees the panel: the lead ends as a walk would
         self._find_access_point()
         self._find_blocked()
         self._owed += passed * self.scale
@@ -565,6 +609,8 @@ class Twin:
                 self.mode = "idle"
                 if self.search is not None:
                     self.search.spun()
+                if self.lead is not None and self.lead.active:
+                    self.lead.spun()
         # The battery counts from the first page or command: a medbot left running with nobody at the
         # panel must not show a half-empty pack to the first one who opens it.
         if self._used:
@@ -596,6 +642,8 @@ class Twin:
                 self.stop("link")
         if searching:
             self.search.tick()
+        if self.lead is not None and self.lead.active:
+            self.lead.tick()
 
     # --- messages ---
 
@@ -613,6 +661,7 @@ class Twin:
             "path_id": self.path_id, "odometer_m": round(self.odometer, 2), "scale": self.scale, "walkable_rev": self.walkable_rev,
             "battery": self.battery.report(self.v), "signal": signal.report(self._dbm, self._walls),
             "search": None if self.search is None else self.search.report(),
+            "lead": self.lead_report(),
         }  # fmt: skip
 
     def walkable(self) -> bytes:

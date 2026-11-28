@@ -11,6 +11,7 @@
 //   cloud.js   the points, one draw call        floor.js   the floor's picture, the blocks
 //   marks.js   the path, the goal, the footprint  pins.js    the incidents, as DOM elements
 //   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
+//   lead.js    Lead to safety: the path to the exit, the legs, the exit, the simulated person
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
 //
 // Cheap by design. A picture is drawn only when something changed
@@ -27,6 +28,7 @@ import { createModel, CUT_M } from "./model.js";
 import { createFloor, BLOCK_M } from "./floor.js";
 import { createMarks } from "./marks.js";
 import { createSearchMarks } from "./search.js";
+import { createLeadMarks } from "./lead.js";
 import { createPins } from "./pins.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
@@ -83,6 +85,7 @@ export function createScene(container) {
   const floor = createFloor(renderer.capabilities.getMaxAnisotropy());
   const marks = createMarks();
   const searchMarks = createSearchMarks();
+  const leadMarks = createLeadMarks();
   let frame = 0, last = 0, disposed = false;
   const requestRender = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
   const rig = createRig(canvas, { onChange: requestRender, onRest: requestRender });
@@ -108,7 +111,7 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object);
+  scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object);
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -571,6 +574,16 @@ export function createScene(container) {
     searchMarks.setIncidents(state.incidents);
     requestRender();
   }
+  // Lead to safety: the real robot's lead when the panel shows it, else the twin's.
+  let leadShown = null;
+  function showLead() {
+    const r = isReal() ? (state.walk ? state.walk.lead : null) : (state.twin ? state.twin.lead : null);
+    const key = JSON.stringify(r && r.state !== "idle" ? [r.state, r.path, r.exit, r.person] : null);
+    if (key === leadShown) return;
+    leadShown = key;
+    leadMarks.setLead(r);
+    requestRender();
+  }
   const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
   const off = [
     on("map", loadMap),
@@ -593,6 +606,8 @@ export function createScene(container) {
     on("incidents", showSearch),
     on("walk", showSearch),
     on("odom", showSearch),
+    on("twin", showLead),
+    on("walk", showLead),
   ];
   const watch = new ResizeObserver(resize);
   watch.observe(container);
@@ -642,6 +657,7 @@ export function createScene(container) {
       floor.dispose();
       marks.dispose();
       searchMarks.dispose();
+      leadMarks.dispose();
       renderer.dispose();
       removeDom();
     },

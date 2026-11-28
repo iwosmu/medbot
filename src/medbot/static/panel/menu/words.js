@@ -64,12 +64,12 @@ const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: 
 const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
-const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low", "search.found"]);
+const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low", "search.found", "lead.person_not_seen", "lead.refused"]);
 const SEARCH_STOPPED = { operator: "stopped by the operator", blocked: "stopped: the way is blocked", silent: "stopped: no page was watching", replaced: "started again" };
 // What only the simulation writes today. Each line says "source": "sim" since 2026-11-28; an older line
 // of these kinds has no source and is the simulation's all the same. A line that names another source
 // (one day: the robot's own battery) is not called simulated.
-const SIMULATED = /^(twin\.|search\.|battery\.low$|signal\.low$)/;
+const SIMULATED = /^(twin\.|search\.|battery\.low$|signal\.low$)/; // a lead's lines always say their source
 export const isSimulated = (kind, data) => (data && data.source != null ? data.source === "sim" : SIMULATED.test(String(kind)));
 
 const isObject = (v) => !!v && typeof v === "object";
@@ -96,6 +96,7 @@ export function createTeller(labelOf = plain) {
     // The log is kept and taken away as a file: a line of the simulation says so in its own words.
     const sim = isSimulated(kind, d), cerber = sim ? "Simulated Cerber" : "Cerber";
     const search = sim ? "Simulated search" : "Real Cerber's search";
+    const lead = sim ? "Simulated lead" : "Real Cerber's lead";
     switch (kind) {
       case "mission.started": return "Mission started";
       case "map.changed": return "New map from the phone" + (d.map ? ": " + d.map : "");
@@ -122,7 +123,8 @@ export function createTeller(labelOf = plain) {
       case "twin.teleport": return cerber + " put at " + place(d.x, d.y);
       // A real walk (medbot --allow-walk): the robot itself moved. Each line says "source": "real".
       case "walk.planned": return "Real Cerber: walk planned to " + place(d.x, d.y) + ", " + num(d.length_m) + " m";
-      case "walk.refused": return "Real Cerber: walk refused" + (d.reason ? ": " + d.reason : "");
+      case "walk.refused": return "Real Cerber: " + (d.turn ? "turn" : "walk") + " refused" + (d.reason ? ": " + d.reason : "");
+      case "walk.turn": return "Real Cerber turns on the spot to look back";
       case "walk.started": return "Real Cerber started walking, " + num(d.length_m) + " m" + (d.checked_by_odometry ? "" : ", no odometry to check against");
       case "walk.ended": return "Real Cerber " + (WALK_ENDED[d.outcome] || "stopped") + (d.outcome !== "arrived" && d.reason ? ": " + d.reason : "") + (typeof d.walked_m === "number" ? ", walked " + num(d.walked_m, 2) + " m" : "");
       // The search (docs/search.md): the simulated one (twin/search.py), or the real robot's (search/real.py, "source": "real").
@@ -138,6 +140,18 @@ export function createTeller(labelOf = plain) {
       case "search.reported": return "Injured person reported" + (typeof d.held_s === "number" ? ", " + num(d.held_s, 0) + " s after the find" : "");
       case "search.returned": return search + " done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" : "nobody found");
       case "search.stopped": return search + " " + (SEARCH_STOPPED[d.reason] || (!sim && d.reason ? "stopped: " + d.reason : "stopped"));
+      // Lead to safety (docs/lead.md): the simulated Cerber (twin/lead.py), or the real one (lead/real.py, "source": "real").
+      case "lead.planned": return lead + " planned: " + (d.exit || "an exit") + ", " + num(d.length_m) + " m by path, " + d.legs + (d.legs === 1 ? " leg" : " legs");
+      case "lead.refused": return lead + " refused" + (d.reason ? ": " + d.reason : "");
+      case "lead.started": return lead + " started, to " + (d.exit || "the exit") + ", " + num(d.mps) + " m/s";
+      case "lead.leg": return lead + (d.back ? ": a leg back toward the person" : ": leg " + d.leg + " done, " + num(d.along_m) + " of " + num(d.of_m) + " m");
+      case "lead.person_seen": return lead + ": person " + (d.by === "operator" ? "follows (the operator)" : "seen" + (typeof d.distance_m === "number" ? ", " + num(d.distance_m) + " m away" : ""));
+      case "lead.waiting": return lead + ": waiting for the person";
+      case "lead.person_not_seen": return lead + ": the person is not following" + (d.why ? " (" + d.why + ")" : "");
+      case "lead.going_back": return lead + ": going back to the person";
+      case "lead.resumed": return lead + " goes on" + (d.how ? ": " + d.how.replace(/^the operator: /, "") : "");
+      case "lead.arrived": return lead + ": at the exit" + (d.exit ? ", " + d.exit : "");
+      case "lead.ended": return lead + (d.reason === "at the exit" ? " done in " + num(d.seconds, 0) + " s" : " ended: " + (d.reason || "stopped"));
       case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
       case "signal.low": return (sim ? "Simulated signal" : "Signal") + " is weak";
       default: return capital(plain(kind)) || "Something happened";
@@ -156,7 +170,8 @@ export function createTeller(labelOf = plain) {
     }
     const warn = WARN.has(event.kind) || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason))
       || (event.kind === "search.stopped" && !["operator", "replaced"].includes(d.reason)) || event.kind === "search.refused"
-      || event.kind === "walk.refused" || (event.kind === "walk.ended" && d.outcome !== "arrived");
+      || event.kind === "walk.refused" || (event.kind === "walk.ended" && d.outcome !== "arrived")
+      || (event.kind === "lead.ended" && d.reason !== "at the exit");
     return { seq: event.seq, time: clock(event.ts), text, warn, sim: isSimulated(event.kind, d) };
   };
 }
@@ -203,6 +218,51 @@ export function searchWords(s) {
       return { kind: "idle", title: "Search stopped", find, report, line: capital(SEARCH_STOPPED[s.reason] || "stopped") + " · after " + time, progress: null, button: "Search again" };
     default:
       return ready;
+  }
+}
+
+// The Lead to safety card (menu/lead.js), from the lead report (twin/lead.py or lead/real.py), or null for none.
+// {kind, title, line, person, says, progress, buttons}: buttons are [do, label, big] in the order they are shown.
+const LEAD_PERSON = { follows: "follows", stopped: "stopped", stays: "stays behind", nobody: "nobody there" };
+export function leadWords(r, real) {
+  const off = (why) => ({ kind: "idle", title: "Lead to safety", line: why, person: null, says: null, progress: null, buttons: [], off: true });
+  if (!isObject(r)) return off(real ? "Real leads are off: start medbot with --allow-lead." : "There is no map.");
+  if (r.state === "idle") {
+    if (r.allowed === false && r.exits) return off(capital(r.why_off || "real leads are off") + ".");
+    if (!r.exits) {
+      const why = r.why_off && !/^no exit/.test(r.why_off) ? capital(r.why_off) + "." : "Exits and entries come from the map's places.";
+      return { ...off(why), buttons: [["plan", "Add an exit on the map first", true, true]] };
+    }
+    return { kind: "idle", title: "Ready", line: "Cerber walks a person who can walk to the nearest exit, slowly, and checks that they follow.",
+      person: null, says: null, progress: null, buttons: [["plan", "Lead to safety", true]] };
+  }
+  const exit = r.exit ? r.exit.name : "the exit";
+  const of = r.legs ? " of " + r.legs : "";
+  const rules = isObject(r.rules) ? r.rules : {};
+  if (r.state === "planned") {
+    return { kind: "ask", title: exit + ", " + num(r.length_m) + " m",
+      warn: r.exit && r.exit.source === "plan" ? "This exit comes from the building plan and was not checked on the floor." : null,
+      line: "By path. " + r.legs + (r.legs === 1 ? " leg" : " legs") + " of at most " + num(rules.leg_m) + " m at " + num(rules.mps) + " m/s. Cerber stops " + num(rules.short_m) + " m before the exit. Nothing moves until you confirm.",
+      person: null, says: null, progress: null, buttons: [["go", "Confirm", true], ["cancel", "Cancel", false]] };
+  }
+  const p = isObject(r.person) ? r.person : null;
+  const seen = r.seen_s == null ? "Person not seen yet" : (r.seen_by === "operator" ? "Person follows (you said so) " : "Person seen ") + num(r.seen_s, 0) + " s ago" + (typeof r.seen_m === "number" ? ", " + num(r.seen_m) + " m away" : "");
+  const person = seen + (p ? " · simulated person: " + (LEAD_PERSON[p.doing] || p.doing) : "");
+  const says = r.says ? "Cerber says: \u201C" + r.says + "\u201D" : null;
+  const progress = r.walk_m ? Math.min(1, (r.along_m || 0) / r.walk_m) : null;
+  const along = num(r.along_m) + " of " + num(r.walk_m) + " m · " + r.legs_done + (r.legs_done === 1 ? " leg done" : " legs done");
+  const base = { person, says, progress };
+  switch (r.state) {
+    case "walking": return { ...base, kind: "live", title: "Leading: leg " + r.leg + of, line: "To " + exit + " · " + along, buttons: [["end", "End the lead", false]] };
+    case "turning": return { ...base, kind: "live", title: "Turning to look back", line: along, buttons: [["follows", "Person follows", true]] };
+    case "looking": return { ...base, kind: "live", title: "Looking for the person", line: along, buttons: [["follows", "Person follows", true]] };
+    case "waiting": return { ...base, kind: "warn", title: "Waiting for the person", line: num(r.waited_s, 0) + " of " + num(rules.wait_s, 0) + " s · " + along, buttons: [["follows", "Person follows", true]] };
+    case "not_following": return { ...base, kind: "warn", title: "The person is not following", line: capital((r.note || "").replace(/^The person is not following: /, "")) + ". Cerber stays here.",
+      buttons: [["back", "Go back to the person", true], ["on", "Go on anyway", false], ["end", "End", false]] };
+    case "going_back": return { ...base, kind: "warn", title: "Going back to the person", line: "Along the path, looking · " + along, buttons: [["follows", "Person follows", true]] };
+    case "at_exit": return { ...base, kind: "done", title: "At the exit: " + exit, line: "Cerber stopped " + num(rules.short_m) + " m before it · " + num(r.seconds, 0) + " s · " + r.legs_done + (r.legs_done === 1 ? " leg" : " legs"), buttons: [["clear", "Done", true]] };
+    case "ended": return { ...base, kind: "idle", title: "Lead ended", line: capital(r.reason || "stopped") + " · after " + num(r.seconds, 0) + " s", buttons: [["clear", "Done", true]] };
+    default: return off("");
   }
 }
 

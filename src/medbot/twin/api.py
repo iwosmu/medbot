@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
+from ..lead.exits import ways_out
 from ..space import find_space
 from . import params
 from .sim import Twin
@@ -235,6 +236,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         access_point_at=ap,
         people=lambda: ctx.sim_people(),
         report=lambda find: ctx.report_find(find),
+        exits=lambda: ways_out(ctx.map_file),
+        lead_rules=ctx.lead_rules,
     )
     hub = Hub(twin)
     hub.map = {"map": ctx.map_version, "model": ctx.model_rev}
@@ -245,7 +248,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     def new_map() -> None:
         """A scan from the phone made a new map (medbot.phonescan): a new twin on it, with no restart."""
         new = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked(),
-                   people=lambda: ctx.sim_people(), report=lambda find: ctx.report_find(find))  # fmt: skip
+                   people=lambda: ctx.sim_people(), report=lambda find: ctx.report_find(find), exits=lambda: ways_out(ctx.map_file),
+                   lead_rules=ctx.lead_rules)  # fmt: skip
         hub.replace(new, ctx.map_version, ctx.model_rev)
 
     ctx.on_map.append(new_map)
@@ -293,6 +297,23 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         """Search this room with the simulated Cerber: the "search" message (its plan), or "rejected"."""
         ctx.guard(request)
         answer = twin.search_start()
+        hub.flush(state=True)
+        return answer
+
+    @app.post("/api/twin/lead")
+    async def twin_lead(request: Request) -> dict:
+        """Lead to safety with the simulated Cerber (twin/lead.py, docs/lead.md).
+
+        {"do": "plan"}: the nearest exit by path, its path and length; nothing moves. {"do": "go", "id", "person"}: the confirm.
+        {"do": "follows" | "back" | "on" | "end"}: the operator's buttons. {"do": "cancel"}: forget the plan. {"do": "clear"}: Done.
+        The "lead" message, or "rejected" with a reason and a detail for the operator.
+        """
+        ctx.guard(request)
+        data = await numbers(request)
+        try:
+            answer = hub.twin.lead_do(data.get("do"), data)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
         return answer
 

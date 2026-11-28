@@ -274,6 +274,34 @@ button { cursor: pointer; }
 .search__line, .search__find, .search__report { line-height: 1.45; }
 .search__find { margin-top: 4px; color: var(--text); font-weight: 500; }
 .search__bar { margin-top: var(--space-2); }
+/* Lead to safety (menu/lead.js): the plan card, then the status card with one big button. */
+.lead { padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.lead .mode { margin-top: 4px; }
+.mode[data-mode^="lead-"]::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+  vertical-align: 1px;
+}
+.mode[data-mode="lead-live"]::before { background: var(--accent); }
+.mode[data-mode="lead-ask"]::before { background: var(--access-point); }
+.mode[data-mode="lead-warn"]::before { background: var(--warn); }
+.mode[data-mode="lead-done"]::before { background: var(--accent); }
+.lead__line, .lead__person, .lead__note { line-height: 1.45; }
+.lead__person { color: var(--text); }
+.lead__note { color: var(--bad-strong); }
+.lead__warn { padding: 6px 10px; border-radius: var(--radius-s); background: #FFF4E5; color: var(--text); font-weight: 500; line-height: 1.4; }
+.lead__bar { margin-top: var(--space-2); }
+.lead__says { margin-top: var(--space-2); padding: 6px 10px; border-radius: var(--radius-s); background: var(--surface-2); font-size: 13px; line-height: 1.4; }
+.lead__pickrow { display: flex; align-items: center; gap: var(--space-2); }
+.lead__pick { height: 28px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); font: inherit; font-size: 12px; }
+.lead__buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.button.lead__big { flex: 1 1 100%; height: 40px; font-size: 14px; font-weight: 600; }
+.button.lead__big:disabled { background: var(--surface-2); color: var(--text-2); border-color: var(--line); }
 .controls__why { flex-basis: 100%; color: var(--text-2); font-size: 12px; line-height: 1.45; }
 
 .seg { display: flex; height: 44px; padding: 3px; border-radius: var(--radius); background: var(--surface-2); }

@@ -6,6 +6,7 @@
 //   the readings    battery, signal, state: simulated, and marked so
 //   a real walk     with the real robot only: the plan, Walk here, how far   walk.js
 //   search          with the simulation only: Search this room, its progress, the find   search.js
+//   lead            Lead to safety: the plan card, then the status card and its one big button   lead.js
 //   the controls    Stop (also Space) and the time scale; they stay in sight while the rest scrolls
 //   connections     what is connected now, as a small picture (GET /api/links)   links.js
 //   tags            the chips to drag onto the map, and the name box    tags.js
@@ -22,6 +23,7 @@ import { createHeader, createReadings, createControls } from "./cerber.js";
 import { createTags } from "./tags.js";
 import { createWalk } from "./walk.js";
 import { createSearch } from "./search.js";
+import { createLead } from "./lead.js";
 import { createLinks, createLinksBar } from "./links.js";
 import { createIncidents } from "./incidents.js";
 import { createLayers } from "./layers.js";
@@ -36,6 +38,7 @@ export function createMenu(root) {
     createReadings(),
     createWalk(),
     createSearch(),
+    createLead(),
     createControls(),
     createLinks(),
     createTags(),

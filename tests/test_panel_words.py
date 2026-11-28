@@ -188,3 +188,57 @@ def test_a_new_map_from_the_phone_has_its_own_line():
     assert [(line["text"], line["sim"]) for line in lines] == [
         ("New map from the phone: scan-20261128-210147", False), ("Simulated Cerber stopped: a new map came", True),
     ]  # fmt: skip
+
+
+# --- Lead to safety (docs/lead.md) ---------------------------------------------------------
+
+
+def lead_words(report, real=False):
+    return words(f"return w.leadWords({json.dumps(report)}, {json.dumps(real)});")
+
+
+RULES = {"leg_m": 3.0, "mps": 0.3, "near_m": 4.0, "wait_s": 20.0, "short_m": 1.5}
+PLANNED = {"state": "planned", "exit": {"name": "Main entrance", "source": "scan"}, "length_m": 14.36, "walk_m": 12.85, "legs": 5, "rules": RULES}
+
+
+def test_the_lead_card_with_no_exit_has_one_button_that_is_off():
+    w = lead_words({"state": "idle", "exits": 0, "why_off": "no exit on the map: add an exit on the map first"})
+    assert w["buttons"] == [["plan", "Add an exit on the map first", True, True]]
+    assert lead_words({"state": "idle", "exits": 2})["buttons"] == [["plan", "Lead to safety", True]]
+
+
+def test_a_real_lead_that_is_off_says_how_to_switch_it_on_and_has_no_button():
+    w = lead_words({"state": "idle", "exits": 2, "allowed": False, "why_off": "real leads are off: start medbot with --allow-lead (and --allow-walk)"}, True)
+    assert w["buttons"] == [] and "--allow-lead" in w["line"]
+
+
+def test_the_plan_card_names_the_exit_the_metres_and_warns_for_an_exit_from_the_building_plan():
+    w = lead_words(PLANNED)
+    assert w["title"] == "Main entrance, 14.4 m" and w["warn"] is None and w["buttons"] == [["go", "Confirm", True], ["cancel", "Cancel", False]]
+    assert "5 legs of at most 3.0 m at 0.3 m/s" in w["line"] and "Nothing moves until you confirm" in w["line"]
+    w = lead_words(PLANNED | {"exit": {"name": "Main entrance", "source": "plan"}})
+    assert w["warn"] == "This exit comes from the building plan and was not checked on the floor."
+
+
+def test_each_state_has_its_one_big_button():
+    base = PLANNED | {"along_m": 3.0, "legs_done": 1, "leg": 2, "seen_s": None, "says": "I wait for you."}
+    big = {s: [b[:2] for b in lead_words(base | {"state": s, "note": "The person is not following: not seen for 20 s"})["buttons"] if b[2]]
+           for s in ("walking", "turning", "looking", "waiting", "not_following", "going_back", "at_exit", "ended")}  # fmt: skip
+    assert big == {"walking": [], "turning": [["follows", "Person follows"]], "looking": [["follows", "Person follows"]], "waiting": [["follows", "Person follows"]],
+                   "not_following": [["back", "Go back to the person"]], "going_back": [["follows", "Person follows"]], "at_exit": [["clear", "Done"]], "ended": [["clear", "Done"]]}  # fmt: skip
+    w = lead_words(base | {"state": "not_following", "note": "The person is not following: not seen for 20 s"})
+    assert w["title"] == "The person is not following" and w["line"] == "Not seen for 20 s. Cerber stays here."
+    assert [b[1] for b in w["buttons"]] == ["Go back to the person", "Go on anyway", "End"]
+    assert lead_words(base | {"state": "at_exit", "legs_done": 1, "seconds": 40})["line"].endswith("· 1 leg")
+
+
+def test_the_log_says_what_the_lead_did_and_whose_it_was():
+    lines = tell([
+        {"kind": "lead.planned", "data": {"exit": "Main entrance", "length_m": 14.36, "legs": 5, "source": "sim"}},
+        {"kind": "lead.person_not_seen", "data": {"why": "not seen for 20 s", "source": "sim"}},
+        {"kind": "lead.ended", "data": {"reason": "at the exit", "source": "real"}},
+        {"kind": "walk.turn", "data": {"heading": 3.1, "source": "real"}},
+    ])  # fmt: skip
+    assert lines[0]["text"].startswith("Simulated lead planned: Main entrance, 14.4 m by path, 5 legs") and lines[0]["sim"]
+    assert lines[1]["warn"] and not lines[2]["warn"] and not lines[2]["sim"]
+    assert lines[3]["text"] == "Real Cerber turns on the spot to look back"

@@ -32,6 +32,9 @@ from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
 from .detect.person import PersonDetector
 from .search.real import Frames, RealSearch, SearchRules, add_routes as add_search_routes
+from .lead.exits import ways_out
+from .lead.machine import LeadRules
+from .lead.real import RealLead, add_routes as add_lead_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
 from .video import SESSION_ID, Video
@@ -270,6 +273,9 @@ def create_app(
     walk_rules: WalkRules | None = None,
     search_rules: SearchRules | None = None,
     search_camera: str | None = None,
+    lead_rules: LeadRules | None = None,
+    allow_lead: bool = False,
+    lead_camera: str | None = None,
     network: Network | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s, events=events)
@@ -289,7 +295,7 @@ def create_app(
             raise HTTPException(403, "wrong host or origin")
 
     # The operator panel (/panel): a simulation and a viewer, see medbot.panel. With no data_dir, a scratch folder.
-    ctx = PanelContext(guard=guard, trusted=trusted, floor_map=floor_map, map_file=map_file, data_dir=data_dir or scratch_data_dir())
+    ctx = PanelContext(guard=guard, trusted=trusted, floor_map=floor_map, map_file=map_file, data_dir=data_dir or scratch_data_dir(), lead_rules=lead_rules)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -310,6 +316,7 @@ def create_app(
             if robot:
                 robot.close()
             await search.close()  # a real search stops before its walk: it must not start another leg
+            await lead.close()  # and so does a real lead
             await walk.close()  # a real walk ends with its stop before the Driver closes
             await driver.close()  # a stop goes out if the robot was moving
             await video.close()
@@ -417,6 +424,12 @@ def create_app(
                         emit=lambda kind, data: ctx.emit(kind, data), report=lambda find: ctx.report_find(find))  # fmt: skip
     walk.search = search
     add_search_routes(app, guard, search)
+    # A real lead to safety (lead/real.py): legs of real walks to the nearest exit, turns on the spot to look back, the
+    # person detector on the camera. Off unless allow_lead (--allow-lead, which needs --allow-walk).
+    lead = RealLead(walk, lambda: Frames(lead_camera or search_camera or camera_url), PersonDetector, lead_rules or LeadRules(),
+                    allowed=allow_lead, exits=lambda: ways_out(ctx.map_file), emit=lambda kind, data: ctx.emit(kind, data))  # fmt: skip
+    walk.lead = lead
+    add_lead_routes(app, guard, lead)
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:
