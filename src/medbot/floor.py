@@ -35,7 +35,7 @@ from .lite3 import source_for
 from .sim import Floor, SpaceWorld, wd
 
 CONTROLLER = ("controller", 0)  # what the watchdog thinks it sends to; FloorRelay takes it from there
-STATES = ("drive", "back", "wait", "probe", "listen")
+STATES = ("drive", "back", "wait", "probe", "listen", "hold")
 
 
 def coverage(edge: float, strip: float) -> Callable[[float, float], bool]:

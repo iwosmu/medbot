@@ -672,5 +672,415 @@ class ProbeTest(Rig):
         self.assertEqual(self.dog.state, wd.WAIT)
 
 
+# --- the phone link (--phone-link, docs/phone-robot-link.md) ---------------------------
+
+PHONE_BRIDGE = ("192.0.2.5", 50000)  # the Jetson's bridge (a documentation address)
+
+
+class FakePhoneSock(FakeSock):
+    def getsockname(self):
+        return ("127.0.0.1", wd.PHONE_PORT)
+
+
+def phone(interview=wd.INTERVIEW_RUNNING, ahead=float("nan"), ahead_ms=wd.AGE_UNKNOWN, seq=0, magic=wd.PHONE_MAGIC, version=1):
+    return wd.PHONE.pack(magic, version, interview, 0, 0, ahead, ahead_ms, 0xFFFFFFFF, seq)
+
+
+def backwards(frames):
+    return [t for t in triples(frames) if t[0] < 0]
+
+
+def forwards(frames):
+    return [t for t in triples(frames) if t[0] > 0]
+
+
+class PhoneRig(TimedRig):
+    """The phone bridge sends a datagram every 0.1 s, saying self.says (None: silent)."""
+
+    options = {"walk_back": True, "pause_s": 1.0}
+
+    def setUp(self):
+        self.phone_sock = FakePhoneSock()
+        self.options = dict(self.options, phone_sock=self.phone_sock)
+        super().setUp()
+        self.says = None
+        self.seq = 0
+
+    def step(self, *frames, sender=CLIENT):
+        if self.says is not None:
+            self.seq += 1
+            self.dog.on_phone(phone(seq=self.seq, **self.says), PHONE_BRIDGE)
+        super().step(*frames, sender=sender)
+
+    def lose(self, seconds=2.0, vx=0.3):
+        self.walk(seconds, vx=vx)
+        self.out()
+        self.silence(0.6)  # the stop
+        self.assertEqual(self.out(), wd.stop_frames())
+        self.assertEqual(self.dog.state, wd.BACK)
+        self.lost = self.clock.t
+
+
+class HoldTest(PhoneRig):
+    def test_the_stop_on_a_lost_link_comes_as_before(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.walk(2.0, vx=0.3)
+        self.out()
+        self.silence(0.6)
+        self.assertEqual(self.out(), wd.stop_frames())
+
+    def test_an_interview_holds_the_walk_back_until_it_ends(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.lose()
+        self.silence(30.0)
+        self.assertEqual(self.out(), [], "the robot stays")
+        self.assertEqual(self.dog.state, wd.HOLD)
+        self.assertEqual(self.acked_state(), wd.HOLD)  # leg 0: before the first leg
+        self.says = {"interview": wd.INTERVIEW_ENDED}
+        self.silence(0.5)
+        self.assertEqual(self.dog.state, wd.BACK)
+        self.assertTrue(backwards(self.out()), "then it walks back")
+        self.assertEqual(self.dog.leg, 1)
+
+    def test_none_ends_the_hold_too(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.lose()
+        self.silence(3.0)
+        self.says = {"interview": wd.INTERVIEW_NONE}
+        self.silence(0.5)
+        self.assertTrue(backwards(self.out()))
+
+    def test_a_silent_phone_ends_the_hold_after_phone_silent_s(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.lose()
+        self.silence(2.0)
+        self.assertEqual(self.dog.state, wd.HOLD)
+        self.says = None
+        quiet_from = self.clock.t
+        self.assertTrue(self.run_until(lambda: self.dog.state != wd.HOLD, 20))
+        self.assertAlmostEqual(self.clock.t - quiet_from, wd.PHONE_SILENT_S, delta=0.25)
+        self.silence(0.5)
+        self.assertTrue(backwards(self.out()))
+
+    def test_unknown_counts_as_silence(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.lose()
+        self.silence(2.0)
+        self.says = {"interview": wd.INTERVIEW_UNKNOWN}
+        quiet_from = self.clock.t
+        self.assertTrue(self.run_until(lambda: self.dog.state != wd.HOLD, 20))
+        self.assertAlmostEqual(self.clock.t - quiet_from, wd.PHONE_SILENT_S, delta=0.25)
+
+    def test_the_longest_hold(self):
+        self.dog.interview_max_s = 5.0
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.lose(seconds=10.0)
+        self.assertTrue(self.run_until(lambda: self.dog.state == wd.HOLD, 5))
+        held_from = self.clock.t
+        self.assertTrue(self.run_until(lambda: self.dog.state != wd.HOLD, 20))
+        self.assertAlmostEqual(self.clock.t - held_from, 5.0, delta=0.25)
+        self.assertTrue(self.run_until(lambda: self.dog.state == wd.LISTEN, 20))
+        self.silence(wd.LISTEN_S + 1.0)
+        self.assertNotEqual(self.dog.state, wd.HOLD, "no second hold: the time is used up")
+
+    def test_running_heard_more_than_2_s_ago_holds_nothing(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.walk(1.0, vx=0.3)
+        self.says = None  # silent from here: 1 s of walking, 0.5 s to the stop, 1 s of pause: 2.5 s
+        self.walk(1.0, vx=0.3)
+        self.silence(0.6)
+        self.out()
+        self.silence(3.0)
+        self.assertTrue(backwards(self.out()))
+        self.assertNotEqual(self.dog.state, wd.HOLD)
+
+    def test_an_interview_that_starts_in_a_leg_ends_the_leg(self):
+        self.lose(seconds=10.0)
+        self.run_until(lambda: self.dog.leg == 1 and self.dog.moving, 5)
+        self.silence(1.0)
+        self.out()
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.silence(0.1)
+        self.assertEqual(self.dog.state, wd.HOLD)
+        self.assertEqual(self.out()[-len(wd.stop_frames()):], wd.stop_frames())
+        self.assertEqual(self.acked_state(), wd.HOLD | 1 << 8)
+        self.silence(10.0)
+        self.assertEqual(self.out(), [])
+        self.says = {"interview": wd.INTERVIEW_ENDED, "ahead": float("inf"), "ahead_ms": 10}
+        self.silence(0.5)
+        self.assertEqual((self.dog.state, self.dog.leg), (wd.BACK, 2))
+        self.assertTrue(backwards(self.out()))
+
+    def test_an_interview_at_the_end_of_a_listen_holds(self):
+        self.lose(seconds=10.0)
+        self.run_until(lambda: self.dog.state == wd.LISTEN, 20)
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.run_until(lambda: self.dog.state != wd.LISTEN, 10)
+        self.assertEqual(self.dog.state, wd.HOLD)
+        self.assertEqual(self.acked_state(), wd.HOLD | 1 << 8)
+
+    def test_the_link_back_during_a_hold_the_robot_stays(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.lose()
+        self.silence(2.0)
+        self.out()
+        self.pings(5)
+        self.assertEqual(self.dog.state, wd.HOLD)
+        self.assertTrue(self.dog.hold_link)
+        self.walk(1.0, vx=0.3)  # a held key does nothing
+        self.assertEqual(self.out(), [])
+        self.says = {"interview": wd.INTERVIEW_ENDED}
+        self.pings(2)
+        self.assertEqual(self.dog.state, wd.WAIT, "the link works here: the person answers")
+        self.assertEqual(self.out(), [])
+
+    def test_the_person_can_drive_again_once_the_link_is_back(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.lose()
+        self.silence(2.0)
+        self.step(wd.RESUME)  # one datagram is not the link
+        self.assertEqual(self.dog.state, wd.HOLD)
+        self.pings(3)
+        self.step(wd.RESUME)
+        self.assertEqual(self.dog.state, wd.DRIVE)
+        self.out()
+        self.walk(0.1, vx=0.2)
+        self.assertEqual(triples(self.out()), [(0.2, 0.0, 0.0)])
+
+    def test_the_link_lost_again_in_the_hold_walks_back_at_its_end(self):
+        self.says = {"interview": wd.INTERVIEW_RUNNING}
+        self.lose()
+        self.silence(2.0)
+        self.pings(5)
+        self.silence(3.0)  # lost again
+        self.says = {"interview": wd.INTERVIEW_ENDED}
+        self.silence(0.5)
+        self.assertEqual(self.dog.state, wd.BACK)
+        self.assertTrue(backwards(self.out()))
+
+
+class BlockTest(PhoneRig):
+    def test_something_ahead_ends_a_leg_that_goes_forward(self):
+        self.lose(seconds=10.0, vx=-0.3)  # it backed out: the walk back goes forward, where the phone looks
+        self.run_until(lambda: self.dog.moving, 5)
+        self.silence(0.5)
+        self.assertTrue(forwards(self.out()))
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": 0.4, "ahead_ms": 80}
+        self.silence(0.1)
+        self.assertEqual(self.dog.state, wd.LISTEN)
+        self.assertEqual(self.out()[-len(wd.stop_frames()):], wd.stop_frames())
+        self.assertEqual(self.dog.blocks, 1)
+        self.silence(wd.LISTEN_S * 2)
+        self.assertEqual(self.out(), [], "still in the way: it listens once more")
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": float("inf"), "ahead_ms": 80}
+        self.silence(wd.LISTEN_S + 0.5)
+        self.assertTrue(forwards(self.out()), "clear: the next leg")
+        self.assertEqual((self.dog.state, self.dog.leg), (wd.BACK, 2))
+
+    def test_far_enough_changes_nothing(self):
+        self.lose(seconds=10.0, vx=-0.3)
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": 0.7, "ahead_ms": 80}
+        self.run_until(lambda: self.dog.state == wd.LISTEN, 20)
+        self.assertAlmostEqual(self.walked_back(self.lost)[0], wd.LEG_M, delta=0.01)
+        self.assertEqual(self.dog.blocks, 0)
+
+    def test_stale_missing_or_silent_changes_nothing(self):
+        for says in ({"ahead": 0.3, "ahead_ms": 900}, {"ahead": float("nan"), "ahead_ms": 50},
+                     {"ahead": 0.3, "ahead_ms": wd.AGE_UNKNOWN}, None):
+            with self.subTest(says=says):
+                self.setUp()
+                self.says = {"interview": wd.INTERVIEW_NONE, "ahead": 0.3, "ahead_ms": 50}
+                self.walk(10.0, vx=-0.3)
+                self.says = says and dict(says, interview=wd.INTERVIEW_NONE)
+                self.out()
+                self.silence(0.6)
+                self.lost = self.clock.t
+                self.run_until(lambda: self.dog.state == wd.LISTEN, 20)
+                self.assertAlmostEqual(self.walked_back(self.lost)[0], wd.LEG_M, delta=0.01)
+                self.assertEqual(self.dog.blocks, 0)
+
+    def test_a_walk_back_that_goes_backwards_is_not_stopped_by_what_is_ahead(self):
+        # The robot walked out forwards and walks back backwards: the phone looks the other way.
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": 0.2, "ahead_ms": 50}
+        self.lose(seconds=10.0, vx=0.3)
+        self.run_until(lambda: self.dog.state == wd.LISTEN, 20)
+        self.assertAlmostEqual(self.walked_back(self.lost)[0], wd.LEG_M, delta=0.01)
+        self.assertEqual(self.dog.blocks, 0)
+
+    def test_a_look_forward_ends_at_something_ahead(self):
+        self.walk(1.0, vx=0.2)
+        self.silence(2.0)
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.WAIT)
+        self.step(probe(vx=0.2, seconds=5.0))
+        self.pings(5)
+        self.out()
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": 0.5, "ahead_ms": 50}
+        self.pings(1)
+        self.assertEqual(self.out()[-len(wd.stop_frames()):], wd.stop_frames())
+        self.assertEqual(self.dog.state, wd.DRIVE, "the link was there: medbot drives")
+        self.assertEqual(self.dog.blocks, 1)
+
+    def test_a_look_forward_with_the_link_lost_walks_back_at_something_ahead(self):
+        self.walk(1.0, vx=0.2)
+        self.silence(2.0)
+        self.pings(3)
+        self.step(probe(vx=0.2, seconds=5.0))
+        self.silence(1.0)  # the link goes in the look
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": 0.5, "ahead_ms": 50}
+        self.silence(0.1)
+        self.assertEqual((self.dog.state, self.dog.leg), (wd.BACK, 0))
+        self.silence(3.0)
+        self.assertTrue(backwards(self.out()))
+
+    def test_a_look_backwards_is_not_stopped_by_what_is_ahead(self):
+        self.walk(1.0, vx=0.2)
+        self.silence(2.0)
+        self.pings(3)
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": 0.2, "ahead_ms": 50}
+        self.step(probe(vx=-0.2, seconds=2.0))
+        self.pings(10)
+        self.assertEqual(self.dog.state, wd.PROBE)
+        self.assertEqual(self.dog.blocks, 0)
+
+
+class PhoneNeverStartsTest(PhoneRig):
+    """The phone can only hold or stop: it never starts a movement and never cancels a stop."""
+
+    every = [{"interview": i, "ahead": a, "ahead_ms": 50} for i in range(4) for a in (0.1, 2.0, float("inf"), float("nan"))]
+
+    def test_standing_in_drive_the_phone_sends_nothing(self):
+        self.pings(3)
+        self.out()
+        for says in self.every:
+            self.says = says
+            self.silence(0.3)
+        self.assertEqual(self.out(), [])
+        self.assertEqual(self.dog.state, wd.DRIVE)
+
+    def test_waiting_for_the_answer_the_phone_starts_nothing(self):
+        self.walk(1.0, vx=0.2)
+        self.silence(2.0)
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.WAIT)
+        self.out()
+        for says in self.every:
+            self.says = says
+            self.silence(0.3)
+        self.assertEqual(self.out(), [])
+        self.assertEqual(self.dog.state, wd.WAIT)
+
+    def test_after_a_lost_link_the_phone_does_not_shorten_the_pause(self):
+        self.says = {"interview": wd.INTERVIEW_ENDED, "ahead": float("inf"), "ahead_ms": 50}
+        self.lose()
+        self.silence(0.3)  # inside the 1 s pause
+        self.assertEqual(self.out(), [])
+
+    def test_clear_after_a_block_does_not_cut_the_listen_short(self):
+        self.lose(seconds=10.0, vx=-0.3)
+        self.run_until(lambda: self.dog.moving, 5)
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": 0.3, "ahead_ms": 50}
+        self.silence(0.1)
+        self.assertEqual(self.dog.state, wd.LISTEN)
+        self.out()
+        self.says = {"interview": wd.INTERVIEW_NONE, "ahead": float("inf"), "ahead_ms": 50}
+        self.silence(wd.LISTEN_S - 0.3)
+        self.assertEqual(self.out(), [])
+
+    def test_the_phones_datagrams_are_not_the_link(self):
+        self.lose()
+        self.silence(1.0)
+        for i in range(30):  # from the client's own address, even
+            self.dog.on_phone(phone(wd.INTERVIEW_NONE, seq=i), CLIENT)
+        self.assertNotEqual(self.dog.state, wd.WAIT)
+        self.assertEqual(self.dog.client, CLIENT)
+        self.assertEqual(len(self.dog.arrivals), 0)
+
+    def test_a_phone_datagram_on_medbots_port_is_dropped(self):
+        self.pings(3)
+        dropped = self.dog.dropped
+        self.step(phone(wd.INTERVIEW_RUNNING))
+        self.assertEqual(self.dog.dropped, dropped + 1)
+        self.assertIsNone(self.dog.running_at)
+
+    def test_broken_phone_datagrams_are_counted(self):
+        for bad in (b"junk", phone(magic=b"MBWDxxxx"), phone(version=2), phone()[:-1]):
+            self.dog.on_phone(bad, PHONE_BRIDGE)
+        self.assertEqual((self.dog.phone_bad, self.dog.phone_count), (4, 0))
+
+    def test_only_the_bridge_counts_with_phone_from(self):
+        self.dog.phone_from = PHONE_BRIDGE[0]
+        self.dog.on_phone(phone(), ("192.0.2.66", 1))
+        self.assertIsNone(self.dog.running_at)
+        self.dog.on_phone(phone(), PHONE_BRIDGE)
+        self.assertIsNotNone(self.dog.running_at)
+
+    def test_each_phone_datagram_is_answered_with_the_state(self):
+        self.dog.on_phone(phone(), PHONE_BRIDGE)
+        frame, to = self.phone_sock.sent[-1]
+        self.assertEqual(to, PHONE_BRIDGE)
+        self.assertEqual(wd.PHONE_ACK.unpack(frame), (b"MBWDpack", 1, wd.DRIVE, 1))
+
+
+class PhoneOffTest(unittest.TestCase):
+    """Without --phone-link: no phone port, and the same frames as before, byte for byte."""
+
+    def run_one(self, phone_sock):
+        sock, clock = FakeSock(), Clock()
+        dog = wd.Watchdog(None, CONTROLLER, clock=clock, sock=sock, walk_back=True, pause_s=1.0, phone_sock=phone_sock)
+
+        def step(*frames):
+            for f in frames:
+                dog.on_datagram(f, CLIENT)
+            for _ in range(5):
+                clock.t += 0.02
+                dog.tick()
+
+        for _ in range(60):
+            step(vel(wd.VX, -0.3), vel(wd.VY, 0.1), vel(wd.YAW, 0.2))
+        for _ in range(250):
+            step()
+        for _ in range(3):
+            step(wd.PING)
+        step(probe(vx=0.2, seconds=2.0))
+        for _ in range(100):
+            step()
+        return [(clock_frame, to) for clock_frame, to in sock.sent]
+
+    def test_a_silent_phone_link_changes_no_byte(self):
+        self.assertEqual(self.run_one(None), self.run_one(FakePhoneSock()))
+
+    def test_off_by_default(self):
+        dog = wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=FakeSock(), walk_back=True)
+        self.assertIsNone(dog.phone_sock)
+        self.assertIsNone(wd.options(["--walk-back"]).phone_link)
+
+    def test_phone_link_needs_walk_back(self):
+        with self.assertRaises(SystemExit):
+            wd.options(["--phone-link", "127.0.0.1:43991"])
+        a = wd.options(["--walk-back", "--phone-link", "127.0.0.1:43991", "--phone-silent-s", "5", "--interview-max-s", "60", "--phone-stop-m", "0.5"])
+        self.assertEqual((a.phone_link, a.phone_silent_s, a.interview_max_s, a.phone_stop_m), ("127.0.0.1:43991", 5.0, 60.0, 0.5))
+        with self.assertRaises(SystemExit):
+            wd.options(["--walk-back", "--phone-link", "127.0.0.1:43991", "--phone-stop-m", "-1"])
+
+    def test_the_phone_port_on_real_sockets(self):
+        dog = wd.Watchdog(("127.0.0.1", 0), ("127.0.0.1", 9), walk_back=True, phone_listen=("127.0.0.1", 0))
+        running = [True]
+        thread = threading.Thread(target=dog.serve, args=(lambda: running[0],), daemon=True)
+        thread.start()
+        me = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        me.settimeout(1.0)
+        try:
+            me.sendto(phone(), dog.phone_sock.getsockname())
+            self.assertEqual(wd.PHONE_ACK.unpack(me.recv(64))[0], wd.PHONE_ACK_MAGIC)
+            self.assertEqual(dog.phone_count, 1)
+            self.assertIsNone(dog.client, "the phone is not medbot")
+        finally:
+            running[0] = False
+            thread.join(1)
+            dog.close()
+            me.close()
+
+
 if __name__ == "__main__":
     unittest.main()

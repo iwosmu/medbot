@@ -43,6 +43,13 @@
         </div>
       </section>
 
+      <!-- Only with a watchdog started with --phone-link: the link was lost and the phone on the robot interviews a person. -->
+      <section class="sec asked" id="held" role="group" aria-labelledby="held-title" hidden>
+        <h2 id="held-title">The robot stays with the person: the phone runs an interview.</h2>
+        <p class="hint">It walks back when the interview ends, or when the phone is silent for 10 s.</p>
+        <button id="held-drive">Drive now: the robot stops waiting for the interview</button>
+      </section>
+
       <section class="sec sec--move">
         <h2>Move</h2>
         <!-- The robot moves only while a button or its key is held down. -->
