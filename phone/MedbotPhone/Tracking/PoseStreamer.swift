@@ -80,9 +80,9 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
 
   /// Call just before ARSession.run with Tracking.freshStart.
   /// inSavedPlace: that run loads the saved map.
-  func start(host: NWEndpoint.Host, port: NWEndpoint.Port, rate: Int, window: FrontWindow, inSavedPlace: Bool) {
+  func start(to endpoint: NWEndpoint, peerToPeer: Bool, rate: Int, window: FrontWindow, inSavedPlace: Bool) {
     let old = state.withLock { state in
-      defer { state.link = UDPLink(host: host, port: port) }
+      defer { state.link = UDPLink(endpoint: endpoint, peerToPeer: peerToPeer) }
       state.rate = rate
       state.window = window
       state.snapshot = StreamSnapshot()

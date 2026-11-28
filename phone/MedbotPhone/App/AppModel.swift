@@ -9,6 +9,8 @@ final class AppModel {
   var host: String
   var port: String
   var rate: Int
+  /// Find the laptop by itself over peer-to-peer wifi; the typed address is then for the camera picture only.
+  var findsLaptop: Bool
   /// The window of the depth picture that counts as "ahead", in percent of the picture.
   var frontWidthPercent: Int
   var frontHeightPercent: Int
@@ -28,6 +30,7 @@ final class AppModel {
   private(set) var phoneAddress = wifiAddress()
   /// Where the poses go, for the screen.
   private(set) var target = ""
+  private var usesPeerToPeer = false
   /// The app went to the background while it streamed: start again when it is back.
   private var startsAgainWhenActive = false
   /// ProcessInfo.systemUptime when the session id last changed, as far as the screen saw it.
@@ -64,6 +67,7 @@ final class AppModel {
     frontWidthPercent = Self.frontPercentRange.contains(savedWidth) ? savedWidth : 33
     let savedHeight = defaults.integer(forKey: Key.frontHeight)
     frontHeightPercent = Self.frontPercentRange.contains(savedHeight) ? savedHeight : 67
+    findsLaptop = defaults.bool(forKey: Key.findsLaptop)
     sendsVideo = defaults.bool(forKey: Key.sendsVideo)
     let savedVideoPort = defaults.integer(forKey: Key.videoPort)
     videoPort = String(savedVideoPort == 0 ? Int(VideoStreamer.defaultPort) : savedVideoPort)
@@ -98,8 +102,8 @@ final class AppModel {
     guard !isStreaming else { return true }
     guard canTrack else { return false }
     let address = host.trimmingCharacters(in: .whitespaces)
-    guard !address.isEmpty else {
-      notice = "Type the laptop's address first."
+    guard !address.isEmpty || (findsLaptop && !sendsVideo) else {
+      notice = findsLaptop ? "The camera picture needs the laptop's address." : "Type the laptop's address first."
       return false
     }
     guard let number = UInt16(port.trimmingCharacters(in: .whitespaces)), number > 0,
@@ -139,17 +143,22 @@ final class AppModel {
     history = []
     videoHistory = []
     videoPerSecond = 0
-    if let videoTarget { streamer.video.start(host: address, port: videoTarget) }
+    if let videoTarget, !address.isEmpty { streamer.video.start(host: address, port: videoTarget) }
+    defaults.set(findsLaptop, forKey: Key.findsLaptop)
+    let endpoint: NWEndpoint =
+      findsLaptop
+      ? .service(name: Wire.bonjourName, type: Wire.bonjourType, domain: "local.", interface: nil)
+      : .hostPort(host: NWEndpoint.Host(address), port: endpointPort)
     streamer.start(
-      host: NWEndpoint.Host(address), port: endpointPort, rate: rate, window: window,
-      inSavedPlace: place != nil)
+      to: endpoint, peerToPeer: findsLaptop, rate: rate, window: window, inSavedPlace: place != nil)
     session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
     isStreaming = true
     sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
-    log("start target=\(address):\(number) rate=\(rate) savedPlace=\(place != nil)")
-    target = address
+    log("start target=\(findsLaptop ? "bonjour" : "\(address):\(number)") rate=\(rate) savedPlace=\(place != nil)")
+    target = findsLaptop ? "the laptop it found" : address
+    usesPeerToPeer = findsLaptop
     // Remembered so the app can start by itself next time (see opened()).
     defaults.set(true, forKey: Key.streamsWhenOpened)
     defaults.set(place != nil, forKey: Key.usesSavedPlace)
@@ -314,9 +323,15 @@ final class AppModel {
     guard isStreaming else { return (.notSending, "NOT sending: \(notice ?? "stopped. Press Start.")") }
     if snapshot.interrupted { return (.notSending, "NOT sending: the camera is interrupted") }
     guard let link = snapshot.link else { return (.notSending, "NOT sending: starting") }
-    if phoneAddress == nil { return (.notSending, "NOT sending: this phone is on no wifi") }
-    if !link.ready {
-      return (.notSending, "NOT sending: no way to \(target) (\(link.state)). Wifi on? Local Network allowed?")
+    if usesPeerToPeer {
+      if !link.ready {
+        return (.notSending, "NOT sending: looking for the laptop. Is mac-bridge running on it? Wi-Fi on, on both? Local Network allowed?")
+      }
+    } else {
+      if phoneAddress == nil { return (.notSending, "NOT sending: this phone is on no wifi") }
+      if !link.ready {
+        return (.notSending, "NOT sending: no way to \(target) (\(link.state)). Wifi on? Local Network allowed?")
+      }
     }
     if sentPerSecond < 1 {
       if let error = link.lastError, let seconds = secondsSinceSendError, seconds < 5 {
@@ -367,7 +382,7 @@ final class AppModel {
     log(
       "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
-        + " link=\(link?.state ?? "-") hearing=\(headline.hearing) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
+        + " link=\(link?.state ?? "-") if=\(link?.interface ?? "-") hearing=\(headline.hearing) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
         + " interrupted=\(new.interrupted)"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
@@ -387,6 +402,7 @@ final class AppModel {
     static let host = "laptopHost"
     static let port = "laptopPort"
     static let rate = "rate"
+    static let findsLaptop = "findsLaptop"
     static let streamsWhenOpened = "streamsWhenOpened"
     static let usesSavedPlace = "usesSavedPlace"
     static let sendsVideo = "sendsVideo"

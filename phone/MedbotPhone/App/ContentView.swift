@@ -53,6 +53,9 @@ private struct ControlPanel: View {
         .submitLabel(.done)
         .disabled(model.isStreaming)
 
+        Toggle("Find the laptop by itself (no wifi needed)", isOn: $model.findsLaptop)
+          .disabled(model.isStreaming)
+
         Stepper(value: $model.rate, in: Wire.rateRange, step: 5) {
           Text("Send \(model.rate) poses per second")
         }
@@ -253,7 +256,7 @@ private struct StatusPanel: View {
 
   private var network: String {
     guard model.isStreaming, let link = model.snapshot.link else { return "Not connected" }
-    if link.ready { return "Ready (wifi)" }
+    if link.ready { return "Ready (\(link.interface ?? "?")\(link.interface == "awdl0" ? ", peer-to-peer" : ""))" }
     return "\(link.state). Check the wifi, and Local Network in Settings > Privacy & Security."
   }
 }

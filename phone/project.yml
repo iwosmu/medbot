@@ -25,9 +25,10 @@ targets:
         SWIFT_APPROACHABLE_CONCURRENCY: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Config/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Medbot Phone
-        INFOPLIST_KEY_NSCameraUsageDescription: Medbot Phone uses the camera to track where the phone is (ARKit), to show you what the phone sees, and, when you switch it on, to send that picture to your laptop.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Medbot Phone sends the phone's position, and the camera picture when you switch it on, to the laptop address you type, on the same wifi. It sends nothing anywhere else.
+        INFOPLIST_KEY_NSCameraUsageDescription: "Medbot Phone uses the camera to track where the phone is (ARKit), to show you what the phone sees, and, when you switch it on, to send that picture to your laptop."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Medbot Phone sends the phone's position, and the camera picture when you switch it on, to your laptop: to the address you type, or to the laptop it finds nearby when you switch that on. It sends nothing anywhere else."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeRight

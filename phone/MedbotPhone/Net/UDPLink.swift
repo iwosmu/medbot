@@ -17,6 +17,8 @@ nonisolated final class UDPLink: Sendable {
     /// ProcessInfo.systemUptime at the last error.
     var lastErrorAt: TimeInterval?
     /// The laptop's last "I hear you", and ProcessInfo.systemUptime when it came.
+    /// The network interface in use, e.g. "en0" (wifi) or "awdl0" (peer-to-peer).
+    var interface: String?
     var ack: AckMessage?
     var ackAt: TimeInterval?
     var acks = 0
@@ -35,14 +37,17 @@ nonisolated final class UDPLink: Sendable {
   private static let maxPending = 8
   private static let retryDelay: DispatchTimeInterval = .seconds(1)
 
-  private let host: NWEndpoint.Host
-  private let port: NWEndpoint.Port
+  private let endpoint: NWEndpoint
+  /// true: reach the laptop over Apple's peer-to-peer wifi (AWDL, as AirDrop
+  /// does), found by its Bonjour name. Needs no shared access point.
+  /// false: a typed address on the wifi both are on.
+  private let peerToPeer: Bool
   private let queue = DispatchQueue(label: "medbot.phone.udp", qos: .userInitiated)
   private let state = Mutex(State())
 
-  init(host: NWEndpoint.Host, port: NWEndpoint.Port) {
-    self.host = host
-    self.port = port
+  init(endpoint: NWEndpoint, peerToPeer: Bool) {
+    self.endpoint = endpoint
+    self.peerToPeer = peerToPeer
     open()
   }
 
@@ -81,9 +86,14 @@ nonisolated final class UDPLink: Sendable {
 
   private func open() {
     let parameters = NWParameters.udp
-    // The laptop is on the same wifi. Never try the mobile network.
-    parameters.requiredInterfaceType = .wifi
-    let connection = NWConnection(host: host, port: port, using: parameters)
+    if peerToPeer {
+      parameters.includePeerToPeer = true
+      parameters.prohibitedInterfaceTypes = [.cellular]
+    } else {
+      // The laptop is on the same wifi. Never try the mobile network.
+      parameters.requiredInterfaceType = .wifi
+    }
+    let connection = NWConnection(to: endpoint, using: parameters)
     let generation: Int? = state.withLock { state in
       guard !state.closed else { return nil }
       state.generation += 1
@@ -107,6 +117,7 @@ nonisolated final class UDPLink: Sendable {
       case .ready:
         state.status.ready = true
         state.status.state = "ready"
+        state.status.interface = state.connection?.currentPath?.availableInterfaces.first?.name
         receiving = state.connection
         return false
       case .waiting(let error):
@@ -114,7 +125,9 @@ nonisolated final class UDPLink: Sendable {
         state.status.state = "waiting: \(Self.words(error))"
         state.status.lastError = Self.words(error)
         state.status.lastErrorAt = ProcessInfo.processInfo.systemUptime
-        return true
+        // Looking for the laptop's service goes on inside this connection:
+        // a new one every second would only start the search again.
+        return !peerToPeer
       case .failed(let error):
         state.status.ready = false
         state.status.state = "failed: \(Self.words(error))"

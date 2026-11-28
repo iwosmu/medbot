@@ -10,6 +10,10 @@ nonisolated enum Wire {
   static let defaultPort: UInt16 = 47800
   static let rateRange = 10...60
   static let defaultRate = 30
+  /// The Bonjour service the laptop's bridge (phone/mac-bridge) advertises
+  /// for the link that needs no shared wifi.
+  static let bonjourType = "_medbot-pose._udp"
+  static let bonjourName = "medbot"
 }
 
 nonisolated enum TrackState: String, Sendable, CaseIterable {

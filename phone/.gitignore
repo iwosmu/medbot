@@ -5,6 +5,7 @@ DerivedData/
 xcuserdata/
 *.xcresult/
 .swiftpm/
+.build/
 
 # Signing: team id and bundle id live here, never in git (see Config/Local.example.xcconfig)
 Config/Local.xcconfig
