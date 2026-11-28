@@ -25,6 +25,12 @@ link, a crashed laptop or a killed medbot cannot leave the robot walking.
     The phone can only hold or stop, never start a movement: while the phone
     runs an interview the walk back waits (HOLD), and something near ahead
     ends a leg of the robot's own walking that goes forward.
+  * With --odom-link (and --walk-back), it also hears the robot's own leg
+    odometry, through onboard/odom_bridge.py on the Jetson. With fresh
+    odometry the record is also the path the robot measured, and the walk back
+    steers back along it to the place where the record began, never past it,
+    whatever the robot's gain backwards. Odometry stale, jumping or missing:
+    the walk back is the velocity record's, as without --odom-link.
 
 Standard library only, and Python 3.6 syntax, so it runs on the robot's
 own Python. Run it on the robot:
@@ -118,6 +124,26 @@ PHONE_SILENT_S = 10.0  # a hold ends after this long without "interview running"
 INTERVIEW_MAX_S = 600.0  # ASSUMED: the longest hold for one lost link, all holds together
 PHONE_STOP_M = 0.6  # something nearer than this ahead ends a leg that goes forward
 
+# --odom-link: the robot's leg odometry (/leg_odom2, odom -> base_link), from onboard/odom_bridge.py on
+# the Jetson, on a port of its own (43992). Nothing is sent back. magic, version, flags (ODOM_YAW_IMU),
+# 0, seq, the odometry's stamp in s (its own clock), x, y, z (NaN: not known), yaw: the odom frame, m and rad.
+ODOM = struct.Struct("<8sBBHIddddd")
+ODOM_MAGIC = b"MBWDodom"
+ODOM_YAW_IMU = 1  # flag: the yaw is /imu/data's, turned into the odom frame by the bridge
+ODOM_PORT = 43992
+ODOM_STALE_S = 0.3  # ASSUMED: odometry older than this is not used (the bridge sends 25 a second)
+ODOM_JUMP_M = 0.2  # ASSUMED: two readings further apart than this, plus 1 m/s of the time between them, are a jump
+ODOM_JUMP_RAD = 0.5  # ASSUMED: the same for the yaw, plus 2 rad/s of the time between them
+ODOM_LIE_M = 0.15  # ASSUMED: the body this much lower than where the record began: the robot lies down
+ODOM_AHEAD_M = 0.25  # the walk back by odometry steers to the point of the path this far back
+ODOM_REACH_M = 0.05  # a point of the path is reached this near; the start of the record too
+ODOM_REACH_RAD = 0.3  # and with the heading of that point this near (a turn on the spot is a point too)
+ODOM_TURN_FIRST = 0.5  # rad: off the path's heading by more than this, the robot turns before it walks
+ODOM_TURN_GAIN = 1.5  # rad/s of turn per rad off the path's heading
+ODOM_SLOW_S = 1.5  # near the end the speed is the path left over this, so it does not overrun the start
+ODOM_MIN_MPS = 0.03  # but not slower than this
+ODOM_STUCK_S = 6.0  # no measured progress in a leg for this long: the walk back ends there
+
 
 def stop_frames():
     """The stop medbot also sends: three zero velocities, then manual mode."""
@@ -163,6 +189,16 @@ def back_rate(step, mps, yaw_rate):
     return rate
 
 
+def wrap(a):
+    """An angle in -pi..pi."""
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def odom_datagram(seq, stamp, x, y, yaw, z=float("nan"), flags=0):
+    """One odometry datagram, as onboard/odom_bridge.py sends it (the simulations use this)."""
+    return ODOM.pack(ODOM_MAGIC, 1, flags, 0, seq & 0xFFFFFFFF, stamp, x, y, z, yaw)
+
+
 def host_port(text):
     host, _, port = text.rpartition(":")
     return host, int(port)
@@ -177,7 +213,8 @@ class Watchdog:
                  sock=None, walk_back=False, record_s=10.0, pause_s=2.0, link_back=(3, 1.0), probe_max_s=10.0, rest_s=5.0,
                  back_mps=BACK_MPS, back_yaw=BACK_YAW, back_gain=BACK_GAIN, ramp_s=RAMP_S, fresh_s=FRESH_S, leg_m=LEG_M,
                  listen_s=LISTEN_S, phone_listen=None, phone_sock=None, phone_from=None, phone_silent_s=PHONE_SILENT_S,
-                 interview_max_s=INTERVIEW_MAX_S, phone_stop_m=PHONE_STOP_M):
+                 interview_max_s=INTERVIEW_MAX_S, phone_stop_m=PHONE_STOP_M, odom_listen=None, odom_sock=None, odom_from=None,
+                 odom_stale_s=ODOM_STALE_S, odom_lie_m=ODOM_LIE_M):
         self.controller = controller
         self.timeout_s = timeout_s
         self.limits = {VX: limits[0], VY: limits[1], YAW: limits[2]}
@@ -249,6 +286,32 @@ class Watchdog:
         self.held_s = 0.0  # holds so far in this lost link, all together
         self.hold_link = False  # the link came back during this hold
         self.blocks = 0  # legs and looks ended by something ahead
+        # --odom-link. Off: odom_sock is None, and none of this is ever used.
+        if odom_sock is None and odom_listen is not None:
+            odom_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            odom_sock.bind(odom_listen)
+        self.odom_sock = odom_sock
+        self.odom_from = odom_from  # only datagrams from this host count; None: any
+        self.odom_stale_s = odom_stale_s
+        self.odom_lie_m = odom_lie_m
+        self.odom = None  # the last good reading: (x, y, yaw, z) in the odom frame
+        self.odom_at = None  # when it arrived, on this clock
+        self.odom_seq = None
+        self.odom_count = 0
+        self.odom_bad = 0
+        self.odom_jumps = 0
+        # The record's path as the odometry measured it, in step with the record: the pose where the
+        # record's oldest step began, then the pose at the end of each step (one more than the record).
+        self.path = collections.deque(maxlen=self.record.maxlen + 1)
+        self.path_ok = True  # the path covers all of the record: fresh odometry all along, no jump
+        self.path_why = None  # why not, for the log
+        self.path_from = None  # the pose at the last sample, or while standing: where the next record begins
+        self.back_mode = None  # the walk back under way: "odometry" or "velocity record"
+        self.odom_last = None  # walking back by odometry: (x, y, time) at the last command
+        self.odom_asked = 0.0  # the ground speed asked then, m/s
+        self.odom_gain = None  # measured ground per m/s asked, walking back (an average)
+        self.odom_best = None  # the least path left in this leg, and when
+        self.odom_best_at = None
 
     @property
     def moving(self):
@@ -258,6 +321,8 @@ class Watchdog:
         self.sock.close()
         if self.phone_sock is not None:
             self.phone_sock.close()
+        if self.odom_sock is not None:
+            self.odom_sock.close()
 
     def _send(self, frames):
         for frame in frames:
@@ -358,6 +423,8 @@ class Watchdog:
                 self.dropped += 1
             else:
                 self._send([frame])
+                if self.odom_sock is not None and len(frame) == SIMPLE.size and SIMPLE.unpack(frame)[0] == STAND_SIT:
+                    self._drop_record("medbot's stand/sit went to the robot: it lies down or gets up")
         elif self.state == WAIT and data == RESUME:
             log("the person stays in teleop")
             self._to(DRIVE)
@@ -425,6 +492,205 @@ class Watchdog:
         except OSError:
             pass
 
+    # --- the robot's leg odometry (--odom-link) ---------------------------------------
+
+    def on_odom(self, data, sender):
+        """A datagram from the odometry bridge. It changes no state by itself: the record and the
+        walk back read it. A jump (a reset of the odom frame) voids the path of this record."""
+        if self.odom_from is not None and sender[0] != self.odom_from:
+            self.odom_bad += 1
+            return
+        if len(data) != ODOM.size:
+            self.odom_bad += 1
+            return
+        magic, version, _flags, _, seq, stamp, x, y, z, yaw = ODOM.unpack(data)
+        if magic != ODOM_MAGIC or version != 1 or not all(math.isfinite(v) for v in (stamp, x, y, yaw)):
+            self.odom_bad += 1
+            return
+        now = self.clock()
+        if self.odom_at is None or now - self.odom_at > 1.0:
+            log("the odometry is heard (%s)" % (sender,))
+            if self.odom_at is not None:
+                self._void_path("the odometry was silent for %.1f s" % (now - self.odom_at))
+        elif self.odom_seq is not None and (self.odom_seq - seq) & 0xFFFFFFFF < 16:
+            self.odom_bad += 1  # the same one again, or an old one late: dropped
+            return
+        if self.odom is not None and self.odom_at is not None:
+            gap = now - self.odom_at
+            px, py, pyaw, _ = self.odom
+            moved = math.hypot(x - px, y - py)
+            turned = abs(wrap(yaw - pyaw))
+            restarted = seq == self.odom_seq or (seq - self.odom_seq) & 0xFFFFFFFF > 0x7FFFFFFF
+            if restarted or moved > ODOM_JUMP_M + 1.0 * gap or turned > ODOM_JUMP_RAD + 2.0 * gap:
+                self.odom_jumps += 1
+                why = ("the odometry restarted (seq %d after %d)" % (seq, self.odom_seq) if restarted else
+                       "the odometry jumped %.2f m, %.0f deg in %.2f s (the odom frame reset?)" % (moved, math.degrees(turned), gap))
+                self._void_path(why)
+        self.odom = (x, y, yaw, z)
+        self.odom_at = now
+        self.odom_seq = seq
+        self.odom_count += 1
+        if (self.state == DRIVE and self.path and self.odom_lie_m > 0 and math.isfinite(z)
+                and math.isfinite(self.path[0][3]) and z < self.path[0][3] - self.odom_lie_m):
+            self._drop_record("the body is %.2f m lower than where the record began: the robot lies down" % (self.path[0][3] - z))
+
+    def _odom_pose(self, now):
+        """The robot's pose (x, y, yaw, z) in the odom frame, or None when the odometry is stale or missing."""
+        if self.odom is None or now - self.odom_at > self.odom_stale_s + 1e-9:
+            return None
+        return self.odom
+
+    def _odom_stale(self, now):
+        """Why the odometry cannot be used now, or None."""
+        if self.odom is None:
+            return "no odometry heard"
+        if now - self.odom_at > self.odom_stale_s + 1e-9:
+            return "the odometry is stale (%.2f s old)" % (now - self.odom_at)
+        return None
+
+    def _void_path(self, why):
+        """The path cannot be trusted for this record: the walk back is the velocity record's."""
+        if self.path_ok and self.record:
+            log("the odometry path is void for this record: %s" % why)
+        self.path.clear()
+        self.path_ok = False
+        self.path_why = why
+        self.path_from = None
+
+    def _drop_record(self, why):
+        """The robot lay down, or got up: its way back is void, the velocity record's too."""
+        if self.record:
+            log("the record is dropped: %s" % why)
+        self.record.clear()
+        self.recorded_at.clear()
+        self.path.clear()
+        self.path_ok = True
+        self.path_why = None
+        self.path_from = self._odom_pose(self.clock())
+
+    def _path_step(self, now):
+        """Before a step goes into the record: the path gets the pose where it ends."""
+        if not self.record:  # a new record: a new path with it
+            self.path.clear()
+            self.path_ok = True
+            self.path_why = None
+        if not self.path_ok:
+            return
+        pose = self._odom_pose(now)
+        if pose is None:
+            self._void_path(self._odom_stale(now) + " while the robot walked")
+            return
+        if not self.record:
+            if self.path_from is None:
+                self._void_path("no odometry where the robot started")
+                return
+            self.path.append(self.path_from)
+        elif len(self.path) != len(self.record) + 1:
+            self._void_path("the path does not cover the record")
+            return
+        self.path.append(pose)
+
+    def _path_usable(self, now):
+        """Why the walk back cannot go by odometry now, or None: it can."""
+        if not self.path_ok:
+            return self.path_why or "the path is void"
+        stale = self._odom_stale(now)
+        if stale:
+            return stale
+        if len(self.path) != len(self.record) + 1 or len(self.path) < 2:
+            return "the path does not cover the record"
+        return None
+
+    def _path_left(self, x, y):
+        """m of path from (x, y) back to where the record began, through the next point back."""
+        p = self.path
+        if len(p) < 2:
+            return math.hypot(p[0][0] - x, p[0][1] - y) if p else 0.0
+        left = math.hypot(p[-2][0] - x, p[-2][1] - y)
+        for i in range(len(p) - 2, 0, -1):
+            left += math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1])
+        return left
+
+    def _path_reached(self, x, y, yaw):
+        """Drop the points of the path the robot has reached, and the record's steps with them. A point
+        is reached when the robot is near it with its heading, or has walked past it along the path."""
+        p = self.path
+        while len(p) >= 2:
+            fx, fy, _, _ = p[-1]
+            tx, ty, tyaw, _ = p[-2]
+            sx, sy = tx - fx, ty - fy
+            seg = math.hypot(sx, sy)
+            last = len(p) == 2  # the start of the record: never past it, heading or not
+            near = math.hypot(tx - x, ty - y) <= ODOM_REACH_M and (last or abs(wrap(tyaw - yaw)) <= ODOM_REACH_RAD)
+            past = seg > 1e-6 and ((x - fx) * sx + (y - fy) * sy) / seg >= seg and (last or abs(wrap(tyaw - yaw)) <= ODOM_REACH_RAD)
+            if not (near or past):
+                return
+            p.pop()
+            if self.record:
+                self.record.pop()
+                if self.recorded_at:
+                    self.recorded_at.pop()
+
+    def _path_target(self, x, y):
+        """The point to steer to: back along the path, the first one ODOM_AHEAD_M away or the record's
+        start; and the heading the path had at its next point."""
+        p = self.path
+        heading = p[-2][2] if len(p) >= 2 else p[0][2]
+        for i in range(len(p) - 2, -1, -1):
+            if math.hypot(p[i][0] - x, p[i][1] - y) >= ODOM_AHEAD_M:
+                return p[i][0], p[i][1], heading
+        return p[0][0], p[0][1], heading
+
+    def _steer_back(self, now, x, y, yaw):
+        """The command toward the path, in the robot's frame: (vx, vy, yaw rate to the left), ground speed at
+        most back_mps by the odometry. Measured, not asked: no BACK_GAIN."""
+        tx, ty, theading = self._path_target(x, y)
+        dx, dy = tx - x, ty - y
+        bx = math.cos(yaw) * dx + math.sin(yaw) * dy
+        by = -math.sin(yaw) * dx + math.cos(yaw) * dy
+        off = wrap(theading - yaw)
+        w = max(-self.back_yaw, min(self.back_yaw, ODOM_TURN_GAIN * off))
+        far = math.hypot(bx, by)
+        speed = min(self.back_mps, max(ODOM_MIN_MPS, self._path_left(x, y) / ODOM_SLOW_S))
+        speed = min(speed, far / RECORD_STEP_S)  # never asked past the point it steers to
+        if abs(off) > ODOM_TURN_FIRST or far < 1e-6:
+            speed = 0.0
+        if self.odom_gain is not None and self.odom_gain > 1.0:
+            speed /= self.odom_gain  # the robot covers more ground than asked: ask less
+        vx, vy = (bx / far * speed, by / far * speed) if far > 1e-6 else (0.0, 0.0)
+        vy = max(-self.limits[VY], min(self.limits[VY], vy))
+        return vx, vy, w
+
+    def _walk_back_by_odometry(self, now):
+        """One RECORD_STEP_S of the walk back by odometry. True: a command went out. False: the leg or
+        the path is done (the caller stops the robot)."""
+        x, y, yaw, _ = self.odom
+        if self.odom_last is not None:
+            lx, ly, lt = self.odom_last
+            d = math.hypot(x - lx, y - ly)
+            self.leg_walked += d
+            if self.odom_asked >= 0.05 and now > lt:
+                ratio = d / (self.odom_asked * (now - lt))
+                if 0.3 < ratio < 3.0:
+                    self.odom_gain = ratio if self.odom_gain is None else 0.8 * self.odom_gain + 0.2 * ratio
+        self._path_reached(x, y, yaw)
+        self.odom_last = (x, y, now)
+        self.odom_asked = 0.0
+        if len(self.path) < 2:
+            return False
+        # Progress: path left, and the turn left to the heading of the next point (a turn on the spot is progress too).
+        left = self._path_left(x, y) + ODOM_AHEAD_M * abs(wrap(self.path[-2][2] - yaw))
+        if self.odom_best is None or left < self.odom_best - 0.02:
+            self.odom_best, self.odom_best_at = left, now
+        if self.leg_m > 0 and self.leg_walked >= self.leg_m:
+            return False
+        if now - self.odom_best_at > ODOM_STUCK_S:
+            return False
+        vx, vy, w = self._steer_back(now, x, y, yaw)
+        self.odom_asked = math.hypot(vx, vy)
+        self._drive(vx, vy, -w)  # the wire's yaw is to the right
+        return True
+
     def _interview_running(self, now):
         """The phone said "interview running" lately, and the holds of this lost link have time left."""
         return (self.phone_sock is not None and self.interview == INTERVIEW_RUNNING and self.running_at is not None
@@ -438,6 +704,10 @@ class Watchdog:
     def _back_goes_forward(self):
         """The next part of the walk back moves the robot forward, where the phone looks. The walk
         back reverses the record: only a step the robot walked backwards comes back forward."""
+        if self.back_mode == "odometry" and self.odom is not None and len(self.path) >= 2:
+            x, y, yaw, _ = self.odom
+            tx, ty, _ = self._path_target(x, y)
+            return math.cos(yaw) * (tx - x) + math.sin(yaw) * (ty - y) >= 0.01
         step = self.step_back if self.part_left > 1e-9 else (self.record[-1] if self.record else None)
         return step is not None and -step[0] >= STILL
 
@@ -451,6 +721,8 @@ class Watchdog:
         self.hold_from = now
         self.hold_link = False
         self.stepped_at = None
+        self.odom_last = None  # by odometry: the progress of the next leg counts from its own start
+        self.odom_best = None
 
     def _holding(self, now):
         held = self.held_s + now - self.hold_from
@@ -541,6 +813,21 @@ class Watchdog:
         oldest = now - self.recorded_at[0] if len(self.recorded_at) == len(self.record) and self.record else 0.0
         log("the record: %.2f m of ground, %.0f deg of turn (wire sign), %d steps, the oldest %.1f s ago"
             % (ground, math.degrees(turn), len(self.record), oldest))
+        self.back_mode = "velocity record"
+        if self.odom_sock is not None:
+            why = self._path_usable(now)
+            if why is None:
+                self.back_mode = "odometry"
+                x, y, _, _ = self.odom
+                p0 = self.path[0]
+                log("the walk back by odometry: %.2f m of measured path, %d points, to where the record began, %.2f m from here"
+                    % (self._path_left(x, y), len(self.path), math.hypot(p0[0] - x, p0[1] - y)))
+            else:
+                log("the walk back by the velocity record: %s" % why)
+        self.odom_last = None
+        self.odom_asked = 0.0
+        self.odom_gain = None
+        self.odom_best = None
         self._to(BACK)
         self.lost_at = now
         self.stepped_at = None
@@ -568,9 +855,18 @@ class Watchdog:
             self.leg += 1
             self.leg_walked = 0.0
             self.stepped_at = None
+            self.odom_last = None
+            self.odom_best = None
             log("no link: walking back, leg %d" % self.leg)
         if self.stepped_at is not None and now - self.stepped_at < RECORD_STEP_S - 1e-6:
             return
+        if self.back_mode == "odometry":
+            why = self._path_usable(now) if len(self.path) >= 2 else None
+            if why is not None:
+                log("the walk back goes on by the velocity record: %s" % why)
+                self.back_mode = "velocity record"
+                self.step_back = None
+                self.part_left = 0.0
         if self._interview_running(now):
             self._hold(now, "the phone runs an interview: the robot stays" + (" (in leg %d)" % self.leg if self.leg else ""))
             return
@@ -591,7 +887,32 @@ class Watchdog:
         if self.leg == 0:
             self.leg = 1
             self.leg_walked = 0.0
-            log("walking back, leg 1, at %.2f m/s at most" % self.back_mps)
+            self.odom_last = None
+            self.odom_best = None
+            log("walking back, leg 1, at %.2f m/s at most, by the %s" % (self.back_mps, self.back_mode))
+        if self.back_mode == "odometry":
+            if self._walk_back_by_odometry(now):
+                return
+            x, y, _, _ = self.odom
+            if len(self.path) < 2:
+                p0 = self.path[0] if self.path else (x, y)
+                self.stop("walked back by odometry to where the record began (%.2f m from it), still no link%s"
+                          % (math.hypot(p0[0] - x, p0[1] - y), self._gain_words()))
+                self.record.clear()
+                self.recorded_at.clear()
+                self._to(WAIT)
+                return
+            if now - self.odom_best_at > ODOM_STUCK_S:
+                self.stop("no progress by odometry for %.0f s in leg %d, %.2f m of path left: the walk back ends here"
+                          % (ODOM_STUCK_S, self.leg, self._path_left(x, y)))
+                self._to(WAIT)
+                return
+            self.stop("leg %d walked back by odometry (%.2f m measured%s): listening for the link for %.0f s"
+                      % (self.leg, self.leg_walked, self._gain_words(), self.listen_s))
+            self.state = LISTEN
+            self.listen_from = now
+            self.stepped_at = None
+            return
         # Walk one RECORD_STEP_S along the record, newest step first: as much of it as the top
         # speed and turn allow. The path is the record's; only the pace is slower.
         time_left = 1.0  # of this RECORD_STEP_S
@@ -604,6 +925,8 @@ class Watchdog:
                 self.step_back = self.record.pop()
                 if self.recorded_at:
                     self.recorded_at.pop()
+                if len(self.path) > len(self.record) + 1:
+                    self.path.pop()  # in step with the record
                 self.part_left = 1.0
             rate = back_rate(self.step_back, self.back_mps, self.back_yaw)
             part = min(self.part_left, rate * time_left)
@@ -620,13 +943,18 @@ class Watchdog:
             self._drive(*asked(moved[0], moved[1], moved[2], self.back_gain))
             return
         if self.part_left <= 1e-9 and not self.record:
-            self.stop("walked back all of the record, still no link")
+            self.stop("walked back all of the record, still no link" + (" (by the velocity record)" if self.odom_sock is not None else ""))
             self._to(WAIT)
             return
         self.stop("leg %d walked back (%.2f m): listening for the link for %.0f s" % (self.leg, self.leg_walked, self.listen_s))
         self.state = LISTEN
         self.listen_from = now
         self.stepped_at = None
+
+    def _gain_words(self):
+        if self.odom_gain is None:
+            return ""
+        return "; %.2f m of ground per m/s asked" % self.odom_gain
 
     def _model(self, now, command):
         """The robot's speed as the record sees it: it follows the command with ramp_s (from
@@ -657,8 +985,12 @@ class Watchdog:
         self.since_sample = [0.0, 0.0, 0.0, 0.0]
         self.sampled_at = on_grid(self.sampled_at, now)
         if max(abs(v) for v in step) >= STILL:
+            if self.odom_sock is not None:
+                self._path_step(now)
             self.record.append(step)
             self.recorded_at.append(now)
+        if self.odom_sock is not None:
+            self.path_from = self._odom_pose(now)
 
     def _sample(self, now):
         """Add what the robot does now to the record. Standing still is not recorded."""
@@ -677,6 +1009,8 @@ class Watchdog:
             if max(abs(v) for v in self.speed) < STILL:
                 self.sampled_at = None
                 self.since_sample = [0.0, 0.0, 0.0, 0.0]
+                if self.odom_sock is not None:
+                    self.path_from = self._odom_pose(now)  # it stands here: a new record begins here
                 return
         else:
             self.stood_at = None
@@ -684,11 +1018,13 @@ class Watchdog:
 
     def serve(self, should_run=lambda: True):
         log("listening on %s:%d, controller %s:%d, timeout %.0f ms" % (self.address + self.controller + (self.timeout_s * 1000,)))
+        socks = [self.sock]
         if self.phone_sock is not None:
             log("the phone link on %s:%d" % self.phone_sock.getsockname())
-            socks = [self.sock, self.phone_sock]
-        else:
-            socks = [self.sock]
+            socks.append(self.phone_sock)
+        if self.odom_sock is not None:
+            log("the odometry link on %s:%d" % self.odom_sock.getsockname())
+            socks.append(self.odom_sock)
         while should_run():
             ready, _, _ = select.select(socks, [], [], 0.02)
             if self.sock in ready:
@@ -704,6 +1040,13 @@ class Watchdog:
                     data = None
                 if data is not None:
                     self.on_phone(data, sender)
+            if self.odom_sock is not None and self.odom_sock in ready:
+                try:
+                    data, sender = self.odom_sock.recvfrom(256)
+                except OSError:
+                    data = None
+                if data is not None:
+                    self.on_odom(data, sender)
             self.tick()
 
 
@@ -731,6 +1074,10 @@ def options(argv=None):
     p.add_argument("--phone-silent-s", type=float, default=PHONE_SILENT_S, help="with --phone-link: a hold ends after this long without 'interview running'")
     p.add_argument("--interview-max-s", type=float, default=INTERVIEW_MAX_S, help="with --phone-link: the longest hold for one lost link, all holds together (600 s: ASSUMED)")
     p.add_argument("--phone-stop-m", type=float, default=PHONE_STOP_M, help="with --phone-link: something nearer than this ahead ends a leg that goes forward")
+    p.add_argument("--odom-link", metavar="HOST:PORT", help="hear the leg odometry bridge here (UDP, e.g. the inner network's address:%d; a bare PORT: every address); off by default. Needs --walk-back" % ODOM_PORT)
+    p.add_argument("--odom-from", metavar="HOST", help="with --odom-link: only datagrams from this host (the Jetson) count")
+    p.add_argument("--odom-stale-ms", type=int, default=int(ODOM_STALE_S * 1000), help="with --odom-link: odometry older than this is not used (300: ASSUMED)")
+    p.add_argument("--odom-lie-m", type=float, default=ODOM_LIE_M, help="with --odom-link: the body this much lower than where the record began drops the record (0: off; 0.15: ASSUMED)")
     a = p.parse_args(argv)
     for name in ("back_mps", "back_yaw", "back_gain"):
         if not getattr(a, name) > 0:
@@ -739,6 +1086,10 @@ def options(argv=None):
         p.error("--leg-m, --listen-s, --ramp-ms and --fresh-ms cannot be below 0")
     if a.phone_link is not None and not a.walk_back:
         p.error("--phone-link only holds or stops the walk back: it needs --walk-back")
+    if a.odom_link is not None and not a.walk_back:
+        p.error("--odom-link only steers the walk back: it needs --walk-back")
+    if a.odom_stale_ms <= 0 or a.odom_lie_m < 0:
+        p.error("--odom-stale-ms must be above 0 and --odom-lie-m cannot be below 0")
     for name in ("phone_silent_s", "interview_max_s", "phone_stop_m"):
         if not getattr(a, name) >= 0:
             p.error("--%s cannot be below 0" % name.replace("_", "-"))
@@ -753,7 +1104,9 @@ def main(argv=None):
                    back_mps=a.back_mps, back_yaw=a.back_yaw, back_gain=a.back_gain, leg_m=a.leg_m, listen_s=a.listen_s,
                    ramp_s=a.ramp_ms / 1000.0, fresh_s=a.fresh_ms / 1000.0,
                    phone_listen=host_port(a.phone_link) if a.phone_link else None, phone_from=a.phone_from,
-                   phone_silent_s=a.phone_silent_s, interview_max_s=a.interview_max_s, phone_stop_m=a.phone_stop_m)
+                   phone_silent_s=a.phone_silent_s, interview_max_s=a.interview_max_s, phone_stop_m=a.phone_stop_m,
+                   odom_listen=host_port(a.odom_link) if a.odom_link else None, odom_from=a.odom_from,
+                   odom_stale_s=a.odom_stale_ms / 1000.0, odom_lie_m=a.odom_lie_m)
     running = [True]
 
     def finish(signum, _frame):
