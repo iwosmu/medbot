@@ -15,11 +15,13 @@ Keep it current: when an issue closes or a decision is made, update it here.
 
 ### The scenario (added 2026-11-28)
 
-A public place, for example a gallery. There is smoke. The robot is off;
-its control hangs on the wall. A passer-by takes the control and drives the
-robot (#8). The robot gathers information and sends it to a database (#12).
-An operator sits at the other end and sees that information. At any moment
-the operator can log in with 2FA (#3) and take control of the robot.
+The building we work in: a room or a corridor here, so we can show it and
+record the demo on the spot. There is smoke. The robot is off; its control
+hangs on the wall. A person who happens to be there takes the control and
+drives the robot (#8). The robot gathers information and sends it to a
+database (#12). An operator sits at the other end and sees that
+information. At any moment the operator can log in with 2FA (#3) and take
+control of the robot. The 2FA is a specific side-quest product (#12).
 
 So there are two kinds of driver: a passer-by with a limited control, and an
 operator with 2FA who can take over. And two ways to move: teleop, which is
