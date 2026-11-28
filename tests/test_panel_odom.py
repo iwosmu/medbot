@@ -104,6 +104,17 @@ def test_walk_words_from_off_to_arrived():
     assert (w[6]["title"], w[6]["line"], w[6]["kind"]) == ("Stopped", "Stop in the panel. 0.64 m from the goal, as the phone says. Walked 0.45 m.", "warn")
 
 
+def test_the_walk_says_what_the_phone_and_the_odometry_each_walked_and_the_gap_against_its_limit():
+    """From the walk's start (nav/walk.py CrossCheck): the operator sees the scale while it walks and when it ends."""
+    check = {"phone_m": 1.22, "odom_m": 0.85, "gap_m": 0.37, "limit_m": 0.93}
+    walking = WALK | {"state": "walking", "plan": {"id": 1, "goal": {"x": 3.0, "y": 2.0}, "length_m": 2.24},
+                      "progress": {"along_m": 1.12, "length_m": 2.24, "seconds": 4.2}, "check": check}  # fmt: skip
+    ended = WALK | {"state": "ended", "result": {"outcome": "arrived", "reason": "0.12 m from the goal, as believed", "walked_m": 2.1, "to_goal_m": 0.12, "check": check}}
+    a, b = run([["walkWords", walking, None], ["walkWords", ended, None]])
+    assert a["line"] == "4 s · phone 1.22 m, odometry 0.85 m, 0.37 m apart (limit 0.93 m)"
+    assert b["line"] == "0.12 m from the goal, as believed. Walked 2.10 m. Phone 1.22 m, odometry 0.85 m, 0.37 m apart (limit 0.93 m)."
+
+
 def test_a_refused_click_is_said_and_offers_no_walk():
     (w,) = run([["walkWords", WALK, "goal blocked: the goal is not seen by the scan"]])
     assert (w["line"], w["kind"], w["go"]) == ("Not possible: goal blocked: the goal is not seen by the scan.", "warn", False)

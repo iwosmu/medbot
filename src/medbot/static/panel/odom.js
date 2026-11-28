@@ -57,6 +57,13 @@ export function odomWords(robot, now) {
 //   go        true when "Walk here" and "Cancel" are offered
 //   progress  0 to 1 while it walks, else null
 const ENDED = { arrived: "Arrived", cancelled: "Stopped", blocked: "Stopped: blocked", "lost pose": "Stopped: position lost" };
+// The check against the odometry (nav/walk.py CrossCheck), from the walk's start: what each source walked, so the
+// operator sees the scale, and how far apart they moved against the limit, which grows with the walk.
+export function checkWords(c) {
+  const walked = typeof c.phone_m === "number" && typeof c.odom_m === "number" ? "phone " + num(c.phone_m, 2) + " m, odometry " + num(c.odom_m, 2) + " m, " : "phone and odometry ";
+  return walked + num(c.gap_m, 2) + " m apart" + (typeof c.limit_m === "number" ? " (limit " + num(c.limit_m, 2) + " m)" : "");
+}
+
 export function walkWords(walk, note) {
   if (!walk) return null;
   const refused = note ? "Not possible: " + note + "." : "";
@@ -69,7 +76,7 @@ export function walkWords(walk, note) {
     const p = walk.progress, c = walk.check;
     return {
       title: "Walking: " + num(p.along_m) + " of " + num(p.length_m) + " m",
-      line: [Math.round(p.seconds) + " s", c ? "phone and odometry " + num(c.gap_m, 2) + " m apart" : "no odometry to check the phone against"].join(" · "),
+      line: [Math.round(p.seconds) + " s", c ? checkWords(c) : "no odometry to check the phone against"].join(" · "),
       kind: "live", go: false, progress: p.length_m > 0 ? Math.min(1, p.along_m / p.length_m) : 0,
     };
   }
@@ -82,7 +89,7 @@ export function walkWords(walk, note) {
     const x = walk.result;
     if (x.turn) return { title: x.outcome === "arrived" ? "Turned on the spot" : ENDED[x.outcome] || "Stopped", line: refused || sentence(x.reason), kind: refused || x.outcome !== "arrived" ? "warn" : "done", go: false, progress: null };
     const far = typeof x.to_goal_m === "number" && !/from the goal/.test(x.reason || "") ? " " + num(x.to_goal_m, 2) + " m from the goal, as the phone says." : "";
-    const far2 = far + (typeof x.walked_m === "number" ? " Walked " + num(x.walked_m, 2) + " m." : "");
+    const far2 = far + (typeof x.walked_m === "number" ? " Walked " + num(x.walked_m, 2) + " m." : "") + (x.check ? " " + sentence(checkWords(x.check)) : "");
     return { title: ENDED[x.outcome] || sentence(x.outcome).slice(0, -1), line: refused || sentence(x.reason) + far2, kind: refused || x.outcome !== "arrived" ? "warn" : "done", go: false, progress: null };
   }
   return { title: "Walk", line: refused || idle, kind: refused ? "warn" : "idle", go: false, progress: null };

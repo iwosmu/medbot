@@ -61,7 +61,11 @@ def main() -> None:
     p.add_argument("--fleet", action="store_true", help="the medic fleet (PR #38, docs/FLEET_SETUP.md): a medic signs in, then verifies the robot by SMS before driving; needs MEDBOT_MEDIC_* and VONAGE_* in the environment. Off by default: without it the page needs no sign-in")
     p.add_argument("--allow-walk", action="store_true", help="let the panel walk the REAL robot to a clicked point (docs/autonomy.md). Off by default")
     p.add_argument("--walk-max-m", type=float, default=5.0, metavar="M", help="with --allow-walk: the longest path a walk may have (default 5)")
-    p.add_argument("--walk-gap-m", type=float, default=0.5, metavar="M", help="with --allow-walk and --robot-odom: stop when the phone and the odometry are this far apart (default 0.5)")
+    p.add_argument("--walk-gap-m", type=float, default=0.5, metavar="M",
+                   help="with --allow-walk and --robot-odom: the fixed part of the gap allowed between the phone and the odometry, from the walk's start; "
+                        "also the most they may be apart at a plan or a start (default 0.5)")  # fmt: skip
+    p.add_argument("--walk-gap-per-m", type=float, default=0.35, metavar="PART",
+                   help="with --walk-gap-m: and this part of the distance walked (default 0.35, ASSUMED: the odometry read 30 %% short of the phone)")  # fmt: skip
     p.add_argument("--teleop-guard", action="store_true", help="also slow and stop the Drive page's forward motion when something is ahead, as a walk would (docs/autonomy.md). Off by default: the page only warns")
     p.add_argument("--allow-search", action="store_true", help="let the panel's API start a search with the REAL robot: legs of real walks and the person detector on the camera (docs/search.md). Needs --allow-walk. Off by default; never run on the robot yet")
     p.add_argument("--search-leg-m", type=float, default=2.0, metavar="M", help="with --allow-search: the longest leg of a search (default 2)")
@@ -93,8 +97,8 @@ def main() -> None:
         p.error("--announce needs --phone-pose: it announces the pose port")
     if a.phone_scan and not a.phone_pose:
         p.error("--phone-scan needs --phone-pose: medbot takes a scan only from a phone that sends its pose")
-    if not (0.1 <= a.walk_max_m <= 50 and 0.05 <= a.walk_gap_m <= 5):
-        p.error("--walk-max-m must be 0.1 to 50 and --walk-gap-m 0.05 to 5")
+    if not (0.1 <= a.walk_max_m <= 50 and 0.05 <= a.walk_gap_m <= 5 and 0 <= a.walk_gap_per_m <= 1):
+        p.error("--walk-max-m must be 0.1 to 50, --walk-gap-m 0.05 to 5 and --walk-gap-per-m 0 to 1")
     if a.map:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
@@ -146,7 +150,7 @@ def main() -> None:
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
-                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m),
+                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m),
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
                          lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
                          allow_lead=a.allow_lead, lead_camera=a.lead_camera,
