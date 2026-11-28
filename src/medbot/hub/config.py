@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import secrets
-import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +15,7 @@ RUNS = ("stand_in", "staged_hardware", "replay")
 @dataclass
 class HubConfig:
     path: Path
-    mission_id: str
+    mission_id: str  # "" = the panel's mission folder
     robot_id: str = "robot-a"
     run: str = "stand_in"
     enabled: list[str] = field(default_factory=list)  # installed plugins that are not built in start disabled
@@ -25,15 +23,15 @@ class HubConfig:
     plugins: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, data_dir: Path, create: bool = True) -> HubConfig:
-        """Read hub.toml; with none, make one (a new mission id). Raises ValueError for a file that cannot be used."""
+    def load(cls, data_dir: Path) -> HubConfig:
+        """Read hub.toml; with none, the defaults (nothing is written: only 'medbot hub enable|disable' writes it).
+
+        An empty mission_id means: the hub takes the panel's mission folder (one for each map) as the mission.
+        Raises ValueError for a file that cannot be used.
+        """
         path = Path(data_dir) / FILE
         if not path.exists():
-            mission = time.strftime("m-%Y%m%d-", time.gmtime()) + secrets.token_hex(2)
-            config = cls(path, mission)
-            if create:
-                config.save()
-            return config
+            return cls(path, "")
         try:
             raw = tomllib.loads(path.read_text())
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
@@ -41,7 +39,7 @@ class HubConfig:
         hub = raw.get("hub", {})
         plugins = raw.get("plugins", {})
         config = cls(
-            path, str(hub.get("mission_id") or "m-unknown"), str(hub.get("robot_id", "robot-a")), str(hub.get("run", "stand_in")),
+            path, str(hub.get("mission_id") or ""), str(hub.get("robot_id", "robot-a")), str(hub.get("run", "stand_in")),
             [str(n) for n in hub.get("enabled", [])], [str(n) for n in hub.get("disabled", [])],
             {str(k): dict(v) for k, v in plugins.items() if isinstance(v, dict)},
         )  # fmt: skip
@@ -72,6 +70,8 @@ class HubConfig:
 
         lines = ["# medbot hub: docs/ARCHITECTURE.md §5. medbot reads it at start.", "[hub]"]
         for key in ("mission_id", "robot_id", "run", "enabled", "disabled"):
+            if key == "mission_id" and not self.mission_id:
+                continue  # the panel's mission folder names the mission
             lines.append(f"{key} = {value(getattr(self, key))}")
         for name, settings in sorted(self.plugins.items()):
             lines += ["", f"[plugins.{name}]"] + [f"{k} = {value(v)}" for k, v in settings.items()]

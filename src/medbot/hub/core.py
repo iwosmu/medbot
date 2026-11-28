@@ -53,6 +53,10 @@ class Hub:
         self.services["hub"] = self
         self.software = software_version()
         self._store = self.services.get("store")
+        if not self.config.mission_id:
+            # One mission for each map (incidents/folder.py): the folder of the log the panel writes names it.
+            folder = getattr(self._store, "path", None)
+            self.config.mission_id = folder.parent.name if folder is not None else "m-" + self.data_dir.name
         self._lock = threading.Lock()
         self._seqs: dict[str, int] = {}
         self._used: set[tuple[str, str]] = set()

@@ -27,6 +27,7 @@ from medbot.hub import registry
 from medbot.hub.api import GROUP
 from medbot.hub.config import HubConfig
 from medbot.hub.grants import Principal
+from medbot.incidents.folder import NO_MAP
 from medbot.lite3 import FullStick, Lite3Link
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -217,3 +218,11 @@ async def test_the_stdio_face_bridges_to_the_running_server(server):
     assert "position_get" in names
     assert pos.structured_content["x"] == 1.25
     assert refused.is_error and "needs scope incidents:read" in refused.content[0].text
+
+
+def test_the_hub_writes_to_the_panels_mission(server):
+    # No mission_id in hub.toml: the panel's mission folder (one for each map; no map here) names it, and both write one log.
+    assert server.hub.config.mission_id == NO_MAP
+    env = server.hub.emit("note.test", {"text": "one log"}, None, "python", "t")
+    assert env.mission_id == NO_MAP
+    assert server.hub.store().path.parent == server.data / NO_MAP
