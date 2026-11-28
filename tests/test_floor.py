@@ -45,7 +45,7 @@ def test_coverage_is_an_edge_or_a_dead_strip():
 
 
 def test_walk_out_of_coverage_and_come_back_on_real_sockets(started):
-    relay = started(covered=coverage(edge=0.2, strip=0.0), pause_s=0.3)
+    relay = started(covered=coverage(edge=0.2, strip=0.0), pause_s=0.3, back_gain=1.0, ramp_s=0.0)  # this floor walks backwards as far as asked, at once
     link = link_to(relay)
     furthest, deadline = 0.0, time.monotonic() + 6
     while relay.dog.state != wd.WAIT and time.monotonic() < deadline:

@@ -133,9 +133,10 @@ def test_kill_9_with_walk_back_the_stop_comes_first_then_the_walk_back():
             except TimeoutError:
                 continue
         frames = [f for _, f in got]
-        back = wd.VELOCITY.pack(wd.VX, 8, 1, -0.5 * FullStick().vx)  # half stick, as it was sent, the other way
         first_stop = next(i for i in range(len(frames)) if frames[i:i + len(stop)] == stop)
-        first_back = frames.index(back)
+        backwards = [i for i, f in enumerate(frames) if len(f) == wd.VELOCITY.size and wd.VELOCITY.unpack(f)[0] == wd.VX and wd.VELOCITY.unpack(f)[3] < 0]
+        first_back = backwards[0]  # the walk back, at its own slow pace
+        assert all(wd.VELOCITY.unpack(frames[i])[3] >= -wd.BACK_MPS / wd.BACK_GAIN - 1e-9 for i in backwards)
         assert got[first_stop + len(stop) - 1][0] - killed < 0.8  # the stop first, as without --walk-back
         assert first_back > first_stop
         assert got[first_back][0] - got[first_stop + len(stop) - 1][0] >= 0.25  # nothing during the pause
