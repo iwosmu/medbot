@@ -186,6 +186,17 @@ def test_a_refused_autopilot_is_ended_for_good(relay):
     assert again is not None and d.auto_command(again, 0.5, 0, 0) is True
 
 
+def test_an_unknown_watchdog_state_refuses_driving(relay):
+    d, me = driver(relay, state=7)  # not DRIVE, BACK, WAIT or PROBE
+    assert d.command(me, 0.5, 0, 0) is False
+    assert "does not know" in relay.link.last_error
+    token = d.engage(lambda why: None)
+    assert d.auto_command(token, 0.5, 0, 0) is False
+    with pytest.raises(Busy):
+        d.stand_sit()
+    assert d.command(me, 0, 0, 0) is True  # a stop always goes
+
+
 async def test_link_events_are_written(relay, tmp_path):
     d = Driver(relay.link, tick_s=0.02, events=Events(tmp_path / "e.jsonl"))
     d.start()

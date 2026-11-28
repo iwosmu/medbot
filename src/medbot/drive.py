@@ -198,7 +198,10 @@ class Driver:
             return None
         if not self.link.heard_within(ACK_DRIVE_S):
             return "the watchdog on the robot does not answer"
-        return BUSY.get(self.link.robot_state)
+        state = self.link.robot_state
+        if state == DRIVE:
+            return None
+        return BUSY.get(state, f"the watchdog reports a state medbot does not know ({state})")  # refused all the same
 
     def _robot_walks_by_itself(self) -> bool:
         """With the watchdog: it walks the robot back or looks for connection. Our own `moving` is False then."""
