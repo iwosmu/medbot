@@ -46,11 +46,13 @@ nonisolated enum ScanUpload {
     _ scan: ScanDisk.Upload, session: UUID, to hosts: [String], port: UInt16,
     progress: @escaping @Sendable (Event) -> Void
   ) async -> Outcome {
-    let file: FileHandle
-    do { file = try FileHandle(forReadingFrom: scan.body) } catch {
-      return .unreadable(error.localizedDescription)
+    var files: [(handle: FileHandle, points: Int)] = []
+    defer { files.forEach { try? $0.handle.close() } }
+    for body in scan.bodies {
+      do { files.append((try FileHandle(forReadingFrom: body.url), body.points)) } catch {
+        return .unreadable(error.localizedDescription)
+      }
     }
-    defer { try? file.close() }
     var problems: [String] = []
     for host in hosts {
       progress(.connecting(host))
@@ -74,22 +76,24 @@ nonisolated enum ScanUpload {
         }
         try await line.send(scan.header, within: chunkS)
         var sent = scan.header.count
-        var left = scan.points * ScanDisk.pointBytes
-        try file.seek(toOffset: 0)
-        while left > 0 {
-          let slice: Data
-          do {
-            guard let read = try file.read(upToCount: min(left, chunk)), !read.isEmpty else {
-              return .unreadable("the scan file ends early")
+        for file in files {
+          var left = file.points * ScanDisk.pointBytes
+          try file.handle.seek(toOffset: 0)
+          while left > 0 {
+            let slice: Data
+            do {
+              guard let read = try file.handle.read(upToCount: min(left, chunk)), !read.isEmpty else {
+                return .unreadable("the scan file ends early")
+              }
+              slice = read
+            } catch {
+              return .unreadable(error.localizedDescription)
             }
-            slice = read
-          } catch {
-            return .unreadable(error.localizedDescription)
+            try await line.send(slice, within: chunkS)
+            left -= slice.count
+            sent += slice.count
+            progress(.sending(sent: sent, of: scan.bytes))
           }
-          try await line.send(slice, within: chunkS)
-          left -= slice.count
-          sent += slice.count
-          progress(.sending(sent: sent, of: scan.bytes))
         }
         switch try await line.answer(within: mapS) {
         case .received(_, let points): progress(.received(points: points))

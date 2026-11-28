@@ -81,7 +81,7 @@ def test_connect_tries_the_typed_then_the_used_then_the_cable_each_once(sample, 
     assert out[-1] == "candidates 192.168.1.10,laptop.local,100.101.2.3,172.20.10.2,172.20.10.3"
 
 
-def test_a_saved_scan_goes_to_medbot_and_makes_a_map(sample, tmp_path):
+def _send(sample, tmp_path, *more):
     points = R.as_phone_scan(R.make_room(density=600)).astype("<f4")
     raw = tmp_path / "points.f32"
     raw.write_bytes(points.tobytes())
@@ -90,13 +90,34 @@ def test_a_saved_scan_goes_to_medbot_and_makes_a_map(sample, tmp_path):
         async with Rig(tmp_path) as rig:
             rig.heard()
             proc = await asyncio.create_subprocess_exec(
-                str(sample), "send", str(tmp_path / "disk"), str(raw), SESSION, str(rig.port),
+                str(sample), "send", str(tmp_path / "disk"), str(raw), SESSION, str(rig.port), *more,
                 stdout=asyncio.subprocess.PIPE)  # fmt: skip
             stdout, _ = await asyncio.wait_for(proc.communicate(), 120)
             await idle(rig)
             return stdout.decode().strip(), rig.scan.snapshot()
 
     said, snap = asyncio.run(run())
+    return points, said, snap
+
+
+def test_two_scans_of_one_place_make_one_map_and_scans_of_two_places_do_not(sample, tmp_path):
+    points, said, snap = _send(sample, tmp_path, "100000", "split")
+    lines = said.splitlines()
+    assert lines[0] == "refused: these scans are in different saved places, so in different frames"
+    assert lines[1].startswith("done scan-"), said
+    scans = list((tmp_path / "data" / "scans").glob("*.ply"))
+    assert len(scans) == 1
+    facts = ps.check_ply(scans[0], scans[0].stat().st_size)
+    assert facts["points"] == len(points) and facts["saved_place"] is True
+    assert b"comment joined: 2 scans" in scans[0].read_bytes()[:2000]
+    # The same map as the room sent in one scan: "done <name> W × H m <secs>".
+    (tmp_path / "one").mkdir()
+    _, one, _ = _send(sample, tmp_path / "one")
+    assert lines[1].split()[2:6] == one.split()[2:6]
+
+
+def test_a_saved_scan_goes_to_medbot_and_makes_a_map(sample, tmp_path):
+    points, said, snap = _send(sample, tmp_path)
     assert said.startswith("done scan-"), said
     assert snap["last"]["t"] == "done"
     scans = list((tmp_path / "data" / "scans").glob("*.ply"))

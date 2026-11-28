@@ -712,7 +712,9 @@ robot.
 - **Landscape only.** The mount, the pose's `mount` and the camera picture
   assume landscape right; the screen is not laid out for portrait.
 - **One scan holds 6 M points** (about 72 MB on disk, about 320 MB of memory
-  while scanning). Several scans of one floor are not joined into one map. The scan port has no
+  while scanning). Several scans of one saved place can be sent as one map
+  (Saved scans); how well their frames line up on a real floor is not
+  measured (docs/mapping.md, Limits). The scan port has no
   field on the screen: it is the pose port + 1 unless `-scanPort` says another.
 - **At most 60 poses a second**, ARKit's frame rate. Rates that do not divide
   60 are met on average, with uneven spacing.

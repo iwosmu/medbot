@@ -78,7 +78,28 @@ case "send":
     try await disk.write(ScanPiece(info: info, from: from, xyz: Array(floats[(from * 3)..<end])))
     from = end / 3
   }
-  let upload = try await disk.upload(id)
+  // Optional: the points split in two scans of the same place, sent joined.
+  var ids = [id]
+  if args.count > 7, args[7] == "split" {
+    let half = (floats.count / 3 / 2) * 3
+    var second = info
+    second.id = UUID()
+    try await disk.delete(id)
+    try await disk.write(ScanPiece(info: info, from: 0, xyz: Array(floats[..<half])))
+    try await disk.write(ScanPiece(info: second, from: 0, xyz: Array(floats[half...])))
+    ids = [id, second.id]
+    var elsewhere = info
+    elsewhere.id = UUID()
+    elsewhere.place = UUID()
+    try await disk.write(ScanPiece(info: elsewhere, from: 0, xyz: [0, 0, 0]))
+    do {
+      _ = try await disk.upload([id, elsewhere.id])
+      say("joined across places")
+    } catch {
+      say("refused: \(error.localizedDescription)")
+    }
+  }
+  let upload = try await disk.upload(ids)
   let started = Date.now
   let outcome = await ScanUpload.send(
     upload, session: UUID(uuidString: args[4])!, to: ["127.0.0.1"], port: UInt16(args[5])!

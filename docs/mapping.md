@@ -797,9 +797,19 @@ a 10 s orbit come in under 16.7 ms.
   map) leave room for both. On the phone, 6 M points take about 320 MB of
   memory (measured with the app's `PointCloud` and `Coverage` on the Mac).
 - **One scan holds about 6 M points.** Past that the app adds nothing and
-  says so; it warns at 85 %. A bigger floor: send the scan, Clear scan, and
-  scan the rest in the same saved place. Joining the scans into one map is
-  not built.
+  says so; it warns at 85 %. A bigger floor: Stop scan, Clear scan, and scan
+  the rest in the same saved place. Under Saved scans, **Send the N scans of
+  one place as one map** joins them on the way into one PLY (one header, then
+  each scan's points) and medbot makes one map. The app refuses to join scans
+  of different saved places, or a scan not in a saved place: their frames
+  differ. Up to 300 MB together (medbot's limit), about 25 M points.
+- **How well joined scans line up is not measured.** Each scan's session
+  found the saved place again, so its frame is the place's frame, the same
+  rule the robot's pose relies on. Tested on the laptop only: a generated room
+  split in two scans makes the same map as the room in one scan. On a real
+  floor, how far apart two sessions' frames come out (a few centimetres, or
+  more on a long walk) is not measured: compare a wall seen in both scans on
+  the map before you trust the join.
 - **Vertical drift on a real floor scan.** The first floor scan's floor
   points spread over about 30 cm of height (-0.95 to -0.65 m) in 2 minutes.
   The map's cut (0.2 to 0.5 m above the floor) may then catch the floor at one

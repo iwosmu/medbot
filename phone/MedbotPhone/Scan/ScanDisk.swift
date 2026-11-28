@@ -21,6 +21,8 @@ nonisolated struct ScanInfo: Codable, Sendable, Equatable, Identifiable {
   var place: UUID?
   var app: String
   var device: String
+  /// Set on a PLY made of several scans of one saved place: how many.
+  var joined: Int?
 
   /// The PLY header's comments. scripts/scan-to-map.py and medbot
   /// (phonescan.check_ply) read them: keep the words.
@@ -34,6 +36,7 @@ nonisolated struct ScanInfo: Codable, Sendable, Equatable, Identifiable {
         : "saved_place no: the frame of this session only",
       "points: LiDAR depth, high confidence, at most one in each \(PointCloud.voxel) m cube",
     ] + (place.map { ["place \($0.uuidString)"] } ?? [])
+      + (joined.map { ["joined: \($0) scans of this saved place, each found again in its frame"] } ?? [])
   }
 
   /// The PLY header for this many points: x y z as 32-bit floats, little-endian, follow it.
@@ -128,37 +131,72 @@ actor ScanDisk {
     }
   }
 
-  /// What to send: the PLY header, then `points` points from the start of the file `body`.
+  /// What to send: the PLY header, then from each body file its first count points.
   nonisolated struct Upload: Sendable {
     var header: Data
-    var body: URL
-    var points: Int
+    var bodies: [(url: URL, points: Int)]
+    var points: Int { bodies.reduce(0) { $0 + $1.points } }
     var bytes: Int { header.count + points * ScanDisk.pointBytes }
   }
 
-  func upload(_ id: UUID) throws -> Upload {
-    let data = try Data(contentsOf: facts(id))
-    let info = try JSONDecoder().decode(ScanInfo.self, from: data)
-    let count = onDisk(id)
-    guard count > 0 else { throw CocoaError(.fileReadNoSuchFile) }
-    return Upload(header: info.plyHeader(points: count), body: points(id), points: count)
+  nonisolated enum JoinError: Error, LocalizedError {
+    case notInSavedPlace
+    case differentPlaces
+    var errorDescription: String? {
+      switch self {
+      case .notInSavedPlace: "a scan not made in a saved place has a frame of its own: it cannot be joined"
+      case .differentPlaces: "these scans are in different saved places, so in different frames"
+      }
+    }
   }
 
-  /// A PLY file of the scan, for the share sheet. Copied in slices.
-  func export(_ id: UUID, to url: URL) throws {
-    let upload = try upload(id)
+  /// One scan, or several joined into one PLY. Several must all be in the same
+  /// saved place: only then are their points in one frame (each session that
+  /// found the place again has the place's origin and axes).
+  func upload(_ ids: [UUID]) throws -> Upload {
+    var infos: [ScanInfo] = []
+    var bodies: [(url: URL, points: Int)] = []
+    for id in ids {
+      let info = try JSONDecoder().decode(ScanInfo.self, from: Data(contentsOf: facts(id)))
+      let count = onDisk(id)
+      guard count > 0 else { throw CocoaError(.fileReadNoSuchFile) }
+      infos.append(info)
+      bodies.append((points(id), count))
+    }
+    guard let first = infos.first else { throw CocoaError(.fileReadNoSuchFile) }
+    if infos.count > 1 {
+      guard let place = first.place else { throw JoinError.notInSavedPlace }
+      guard infos.allSatisfy({ $0.place == place }) else {
+        throw infos.contains { $0.place == nil } ? JoinError.notInSavedPlace : JoinError.differentPlaces
+      }
+    }
+    let total = bodies.reduce(0) { $0 + $1.points }
+    var header = first
+    if infos.count > 1 { header.joined = infos.count }
+    return Upload(header: header.plyHeader(points: total), bodies: bodies)
+  }
+
+  func upload(_ id: UUID) throws -> Upload { try upload([id]) }
+
+  /// A PLY file of the scan (or scans joined), for the share sheet. Copied in slices.
+  func export(_ id: UUID, to url: URL) throws { try export([id], to: url) }
+
+  func export(_ ids: [UUID], to url: URL) throws {
+    let upload = try upload(ids)
     guard FileManager.default.createFile(atPath: url.path, contents: upload.header) else {
       throw CocoaError(.fileWriteUnknown)
     }
     let out = try FileHandle(forWritingTo: url)
     defer { try? out.close() }
     try out.seekToEnd()
-    let input = try FileHandle(forReadingFrom: upload.body)
-    defer { try? input.close() }
-    var left = upload.points * Self.pointBytes
-    while left > 0, let slice = try input.read(upToCount: min(left, 4 << 20)), !slice.isEmpty {
-      try out.write(contentsOf: slice)
-      left -= slice.count
+    for body in upload.bodies {
+      let input = try FileHandle(forReadingFrom: body.url)
+      defer { try? input.close() }
+      var left = body.points * Self.pointBytes
+      while left > 0, let slice = try input.read(upToCount: min(left, 4 << 20)), !slice.isEmpty {
+        try out.write(contentsOf: slice)
+        left -= slice.count
+      }
     }
   }
 }

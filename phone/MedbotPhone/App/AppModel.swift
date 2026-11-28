@@ -419,7 +419,10 @@ final class AppModel {
   /// The scan as a PLY file, offered through the share sheet (AirDrop, Files,
   /// a cable: no internet needed). nil: the scan in hand.
   func exportScan(_ id: UUID? = nil) {
-    let id = id ?? scan.id
+    exportScans([id ?? scan.id])
+  }
+
+  func exportScans(_ ids: [UUID]) {
     let written = writeScan()
     let disk = disk
     let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).timeSeparator(.omitted))
@@ -427,7 +430,7 @@ final class AppModel {
     Task { [weak self] in
       await written.value
       do {
-        try await disk.export(id, to: url)
+        try await disk.export(ids, to: url)
         self?.exportedScan = ExportedScan(url: url)
         self?.log("scan exported bytes=\((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)")
       } catch {
@@ -454,9 +457,15 @@ final class AppModel {
   /// The laptop makes the map and says its size. The scan stays here, and
   /// can be sent again, as often as needed. nil: the scan in hand.
   func sendScan(_ id: UUID? = nil) {
-    let id = id ?? scan.id
+    sendScans([id ?? scan.id])
+  }
+
+  /// Several saved scans of one saved place, joined into one PLY on the way:
+  /// one map of all of them (ScanDisk.upload refuses scans in different frames).
+  func sendScans(_ ids: [UUID]) {
+    guard let id = ids.first else { return }
     guard canSendScans, let session = snapshot.session else { return }
-    if id == scan.id, scan.isOn { streamer.scan.setOn(false); scan = streamer.scan.status }
+    if ids.contains(scan.id), scan.isOn { streamer.scan.setOn(false); scan = streamer.scan.status }
     let links = snapshot.links
     // A link to a Bonjour name goes by the address it resolved to.
     let heard = links.filter { $0.isHeard(session: session) }.map { $0.remote ?? $0.address }
@@ -471,14 +480,19 @@ final class AppModel {
       port = announced
     }
     let started = ProcessInfo.processInfo.systemUptime
-    scanSend = ScanSend(kind: .working, words: "Saving the scan on this phone…", scan: id)
+    scanSend = ScanSend(kind: .working, words: ids.count > 1 ? "Joining \(ids.count) scans…" : "Saving the scan on this phone…", scan: id)
     let written = writeScan()
     let disk = disk
     Task { [weak self] in
       await written.value
       let upload: ScanDisk.Upload
-      do { upload = try await disk.upload(id) } catch {
+      do { upload = try await disk.upload(ids) } catch {
         self?.scanSent(.unreadable(error.localizedDescription), started: started)
+        return
+      }
+      // medbot takes at most 300 MB (phonescan.MAX_BYTES).
+      guard upload.bytes <= Self.maxUploadBytes else {
+        self?.scanSent(.unreadable(String(format: "%.0f MB is more than the %.0f MB medbot takes; send fewer scans together", Double(upload.bytes) / 1e6, Double(Self.maxUploadBytes) / 1e6)), started: started)
         return
       }
       self?.scanSend?.words = "Connecting to the laptop…"
@@ -528,7 +542,7 @@ final class AppModel {
         scan: id)
       log("scan send unreachable secs=\(secs) why=\(why)")
     case .unreadable(let why):
-      scanSend = ScanSend(kind: .problem, words: "Not sent: this phone could not read the scan's file: \(why).", scan: id)
+      scanSend = ScanSend(kind: .problem, words: "Not sent: \(why). The scans stay on this phone.", scan: id)
       log("scan send unreadable why=\(why)")
     }
   }
@@ -941,6 +955,8 @@ final class AppModel {
 
   /// Seconds between writes of the scan to the disk while streaming: at most this much is lost if the app dies.
   static let writeEvery = 5
+  /// medbot's own limit for one upload (phonescan.MAX_BYTES, 300 MiB).
+  static let maxUploadBytes = 300 * 1024 * 1024
   static let corridorWidthRange = 30...150
   static let corridorTopRange = 30...200
   static let phoneHeightRange = 10...200

@@ -505,6 +505,17 @@ private struct SavedScans: View {
       if model.savedScans.isEmpty {
         Text("None yet. A scan is saved here while you scan.").font(.caption).foregroundStyle(.secondary)
       }
+      // Scans of one saved place share its frame: they can make one map together.
+      ForEach(Self.places(model.savedScans), id: \.place) { group in
+        Button {
+          model.sendScans(group.ids)
+        } label: {
+          Label("Send the \(group.ids.count) scans of one place as one map", systemImage: "square.stack.3d.up")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!model.canSendScans)
+      }
       ForEach(model.savedScans) { scan in
         VStack(alignment: .leading, spacing: 4) {
           Text(Self.title(scan, inHand: scan.id == model.scan.id)).font(.subheadline.bold())
@@ -531,6 +542,18 @@ private struct SavedScans: View {
     } message: { scan in
       Text("\(Self.title(scan, inHand: false)). A map the laptop made from it stays on the laptop.")
     }
+  }
+
+  /// The saved places with two or more scans, the newest scans first.
+  static func places(_ scans: [ScanInfo]) -> [(place: UUID, ids: [UUID])] {
+    var order: [UUID] = []
+    var ids: [UUID: [UUID]] = [:]
+    for scan in scans {
+      guard let place = scan.place else { continue }
+      if ids[place] == nil { order.append(place) }
+      ids[place, default: []].append(scan.id)
+    }
+    return order.compactMap { place in ids[place].flatMap { $0.count > 1 ? (place, $0) : nil } }
   }
 
   static func title(_ scan: ScanInfo, inHand: Bool) -> String {
