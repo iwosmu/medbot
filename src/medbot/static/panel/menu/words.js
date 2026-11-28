@@ -113,6 +113,18 @@ export function createTeller(labelOf = plain) {
         return who + " changed";
       }
       case "incident.deleted": return (d.name || known || "A tag") + " deleted";
+      // The places of the map (docs/places.md): exits, ways in, AEDs. Information only.
+      case "place.added": return "Place added: " + (d.name || "a place") + (d.kind ? " (" + plain(d.kind) + ")" : "");
+      case "place.changed": {
+        const c = isObject(d.changed) ? d.changed : {};
+        const was = isObject(d.was) ? d.was : {};
+        if ("name" in c) return "Place renamed: " + (was.name || "a place") + " is now " + c.name;
+        if ("x" in c || "y" in c) return "Place moved: " + (d.name || "a place");
+        if ("kind" in c) return "Place " + (d.name || "") + " is now " + plain(c.kind);
+        if ("note" in c) return "Place " + (d.name || "") + ": note written";
+        return "Place changed: " + (d.name || "a place");
+      }
+      case "place.removed": return "Place removed: " + (d.name || "a place");
       case "twin.goto": return cerber + " sent to " + place(d.x, d.y);
       case "twin.arrived": return cerber + " arrived";
       case "twin.stopped": return cerber + " " + (STOPPED[d.reason] || "stopped");

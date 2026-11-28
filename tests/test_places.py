@@ -84,7 +84,7 @@ def test_a_name_left_out_is_the_label_and_the_next_free_number(map_file):
 
 
 @pytest.mark.parametrize("bad, words", [
-    ({"kind": "door"}, "'kind' must be one of exit"),
+    ({"kind": "door"}, "'kind' must be one of aed"),
     ({"x": float("nan")}, "'x' must be a number"),
     ({"y": True}, "'y' must be a number"),
     ({"x": 1e9}, "'x' must be a number"),
@@ -147,10 +147,22 @@ def test_the_write_is_atomic_a_failed_rename_leaves_the_old_file_whole(map_file,
     assert [p.name for p in map_file.parent.iterdir() if p.name.endswith(".tmp")] == []  # no half-written file left
 
 
+def test_a_place_is_information_the_module_has_no_way_to_the_robot():
+    import ast
+    from pathlib import Path
+
+    import medbot.places
+
+    tree = ast.parse(Path(medbot.places.__file__).read_text())
+    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    names |= {(n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert not {n for n in names if "drive" in n or "lite3" in n or "walk" in n}, names
+
+
 def test_every_kind_has_a_label_and_a_group_and_is_unique():
     assert len({k.kind for k in KINDS}) == len(KINDS)
     assert {k.group for k in KINDS} == {"way", "equipment"}
-    want = {"exit", "entry", "stairs", "elevator", "assembly_point", "aed", "first_aid_kit", "fire_extinguisher", "fire_alarm", "stretcher"}
+    want = {"bleeding_control_kit", "exit", "entry", "stairs", "elevator", "assembly_point", "aed", "first_aid_kit", "fire_extinguisher", "fire_alarm", "stretcher"}
     assert want <= {k.kind for k in KINDS}
 
 
@@ -204,7 +216,7 @@ def client(map_file, tmp_path):
 def test_the_routes_add_change_and_remove_and_the_log_says_so(client, map_file):
     listed = client.get("/api/places").json()
     assert listed["places"] == [] and listed["editable"] is True
-    assert [k["kind"] for k in listed["kinds"]][:2] == ["exit", "entry"] and {k["group"] for k in listed["kinds"]} == {"way", "equipment"}
+    assert [k["kind"] for k in listed["kinds"]][:2] == ["aed", "bleeding_control_kit"] and {k["group"] for k in listed["kinds"]} == {"way", "equipment"}
     assert set(listed["kinds"][0]) == {"kind", "label", "group"}
     r = client.post("/api/places", json={"kind": "exit", "x": 1.2, "y": 3.4, "name": "Main entrance"})
     assert r.status_code == 201

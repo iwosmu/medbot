@@ -65,19 +65,21 @@ class Kind:
 
 # The kinds, in the order the panel lists them. A new kind is one line here (and, for its own picture, one line in
 # static/places-icons.js; without that the panel draws a plain sign in its group's colour).
+# AED and the Stop the bleed kit first: the two a rescuer needs fastest, so the panel offers and lists them first.
 KINDS: tuple[Kind, ...] = (
+    Kind("aed", "AED", "equipment"),
+    Kind("bleeding_control_kit", "Stop the bleed kit", "equipment"),  # tourniquet and gauze, for heavy bleeding
     Kind("exit", "Exit", "way"),
     Kind("entry", "Entry for rescuers", "way"),
     Kind("assembly_point", "Assembly point", "way"),
     Kind("stairs", "Stairs", "way"),
     Kind("elevator", "Elevator", "way"),
-    Kind("aed", "AED", "equipment"),
     Kind("first_aid_kit", "First aid kit", "equipment"),
     Kind("stretcher", "Stretcher", "equipment"),
     Kind("fire_extinguisher", "Fire extinguisher", "equipment"),
     Kind("fire_alarm", "Fire alarm", "equipment"),
 )
-GROUPS = {"way": "Ways out and in", "equipment": "Emergency equipment"}
+GROUPS = {"equipment": "Emergency equipment", "way": "Ways out and in"}  # in this order in the panel's list
 LABELS = {k.kind: k.label for k in KINDS}
 SOURCES = ("operator", "plan", "scan")
 
