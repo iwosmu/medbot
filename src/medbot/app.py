@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .lite3 import Lite3Link
-from .spotter import Watcher
+from .spotter import NOTE_MAX, Watcher
 from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
@@ -194,15 +194,16 @@ def load_map(path: Path) -> dict:
 
 def create_app(
     link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
-    spotter: list[str] | None = None,
+    spotter: list[str] | None = None, sightings_dir: Path | None = None,
 ) -> FastAPI:
-    """`spotter` is the command of the process that finds people (medbot.spotter); None for no spotter."""
+    """`spotter` is the command of the process that finds people (medbot.spotter); None for no spotter.
+    `sightings_dir` is where that process keeps its pictures (its --save)."""
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
     cells_gz = gzip.compress(floor_map["cells"], 6) if floor_map else b""
     private = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}  # no other page may embed the map
     video = Video(camera_url)
-    watcher = Watcher(spotter) if spotter else None
+    watcher = Watcher(spotter, sightings_dir) if spotter else None
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
 
@@ -368,6 +369,33 @@ def create_app(
         finally:
             closed.cancel()
             watcher.leave(q)
+
+    @app.get("/api/sightings")
+    async def sightings(request: Request) -> dict:
+        """The people the spotter saw, the newest first: times, the pictures kept, the operator's note."""
+        guard(request)
+        return {"sightings": watcher.list_sightings() if watcher else []}
+
+    @app.get("/api/sightings/{sighting}/{file}")
+    async def sighting_picture(request: Request, sighting: str, file: str) -> FileResponse:
+        guard(request)
+        path = watcher.picture(sighting, file) if watcher else None
+        if path is None:
+            raise HTTPException(404, "no such picture")
+        return FileResponse(path, media_type="image/jpeg", headers=private)  # a picture of a person: this page only
+
+    @app.post("/api/sightings/{sighting}/note")
+    async def sighting_note(request: Request, sighting: str) -> dict:
+        guard(request)
+        try:
+            text = (await request.json())["note"]
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(400, 'send {"note": "..."}') from None
+        if not isinstance(text, str) or len(text) > NOTE_MAX:
+            raise HTTPException(400, f"a note is text of at most {NOTE_MAX} characters")
+        if watcher is None or not watcher.set_note(sighting, text):
+            raise HTTPException(404, "no such sighting")
+        return {"saved": True}
 
     # --- live video: WHEP, passed on to MediaMTX -----------------------------
 

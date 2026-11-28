@@ -11,7 +11,7 @@ import uvicorn
 
 from .app import create_app, load_map
 from .lite3 import FullStick, Lite3Link
-from .video import CAMERA_HERE
+from .video import CAMERA_HERE, ROOT
 
 
 def main() -> None:
@@ -32,6 +32,7 @@ def main() -> None:
     p.add_argument("--spot", action="store_true", help="find people in the camera picture and box them on the page (needs `uv run --group spotter medbot`)")
     p.add_argument("--spot-model", metavar="NAME", help="the spotter's detector weights (see `python -m medbot.spotter --help`)")
     p.add_argument("--spot-source", metavar="URL", help="what the spotter looks at (default: the camera, through medbot's MediaMTX)")
+    p.add_argument("--spot-save", type=Path, metavar="DIR", default=ROOT / "sightings", help="where the spotter keeps the best pictures of each person seen (default: sightings/ here, not in git)")
     a = p.parse_args()
     if a.spot and a.no_video and not a.spot_source:
         p.error("--spot reads the camera from MediaMTX: drop --no-video or give --spot-source")
@@ -51,11 +52,12 @@ def main() -> None:
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     spotter = None
     if a.spot:
-        spotter = [sys.executable, "-m", "medbot.spotter", "--source", a.spot_source or CAMERA_HERE]
+        spotter = [sys.executable, "-m", "medbot.spotter", "--source", a.spot_source or CAMERA_HERE, "--save", str(a.spot_save)]
         if a.spot_model:
             spotter += ["--model", a.spot_model]
     app = create_app(
-        link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, spotter=spotter
+        link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, spotter=spotter,
+        sightings_dir=a.spot_save if a.spot else None,
     )
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)

@@ -61,10 +61,19 @@
       <p class="facts" id="map-facts"></p>
       <p class="key"><span><i class="wall"></i>in the way</span><span><i class="floor"></i>floor seen</span><span><i class="unseen"></i>not seen</span></p>
     </section>
+
+    <!-- Shown only when medbot runs with --spot: each person the spotter saw, with its best pictures. -->
+    <section class="sightings" id="sightings" hidden>
+      <h2>Sightings <span class="muted" id="sightings-count"></span></h2>
+      <p class="hint">The best pictures of each person the spotter boxed. It can miss a person and can box something that is not one: look at the picture.</p>
+      <p class="hint" id="sightings-none">Nobody seen yet.</p>
+      <ul id="sightings-list"></ul>
+    </section>
   </main>
 
   <script src="/static/app.js"></script>
   <script src="/static/map.js"></script>
   <script src="/static/spotter.js"></script>
+  <script src="/static/sightings.js"></script>
 </body>
 </html>

@@ -59,7 +59,7 @@ Aikido, ClickHouse (#12).
 | Refuse to send off the robot's network | built, tested | `tests/test_lite3.py` |
 | Watchdog on the robot's computer (#2) | built, tested on the laptop; **not installed on the robot** | `onboard/`, `kill -9` test in `tests/test_watchdog.py` |
 | LiDAR map (#1) | **built; first real scan mapped and on the page** | `scripts/scan-to-map.py` on the 21.7 M point scan: 25 × 23 m, 211 m² of floor; seen on the page in Chrome and WebKit against the stand-in robot, 2026-11-28. Left/right not yet checked against the real space. No robot position on the map. The scan is a release asset (`scan-2026-11-28`) |
-| Spotter: people boxed in the camera picture (#5, first step) | built; seen on the **stand-in** robot only | `medbot --spot`, `tests/test_spotter.py`; 4 people boxed at 14 frames a second on a MacBook, Firefox, 2026-11-28. Not tried on Cerber's camera or on a person lying down. No saved pictures, no assessment yet |
+| Spotter: people boxed in the camera picture (#5, first step) | built; seen on the **stand-in** robot only | `medbot --spot`, `tests/test_spotter.py`; 4 people boxed at 14 frames a second on a MacBook, Firefox, 2026-11-28. Not tried on Cerber's camera or on a person lying down. Sightings: the best 3 pictures of each person are kept in `sightings/` (not in git) and listed on the page with a note for the operator. No assessment by a model yet |
 | Everything else | not started | the issues below |
 
 Robot facts (read from Cerber over SSH, 2026-11-28; the full list is in

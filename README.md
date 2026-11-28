@@ -57,7 +57,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 69 tests, no robot needed
+uv run pytest                 # 75 tests, no robot needed
 ```
 
 For the spotter (below), also once, with internet: `uv sync --group spotter`,
@@ -164,7 +164,22 @@ up, the models are close. These numbers are kinder than a rescue: no rubble,
 smoke or dark, and the camera is higher than Cerber's. The dataset's test
 set is for reporting only, not for tuning.
 
-Not built yet: saving the best pictures of a person, the phone's camera, the
+**Sightings.** A sighting is one stretch of time with a person in view. The
+spotter keeps up to 3 pictures of each: the sharpest ones with the surest
+box, at least a second apart, because a walking robot gives blurred frames.
+They go to `sightings/` here (`--spot-save DIR` for another place), one
+folder for each sighting, with the times and boxes in `sighting.json`. The
+folder is not in git: these are pictures of people. The page lists the
+sightings under the camera, the newest first, with the pictures, the time,
+and a note the operator can write (kept as `note.txt` in the folder).
+Sightings of earlier runs stay in the list. Seen working on 2026-11-28
+against the stand-in robot sending a clip where people come and go, in
+Firefox: a sighting for each stretch, the sharp frames kept and the blurred
+ones not, a note typed and saved; typing W, A, S, D in a note sent nothing to
+the robot. While the cursor is in a note, Space does not stop the robot: use
+the STOP button.
+
+Not built yet: the phone's camera, the
 person's place on the map, the spotter on the robot's Jetson, the assessment.
 
 The detector library (Ultralytics) has the AGPL-3.0 licence. That is fine

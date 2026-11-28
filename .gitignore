@@ -11,3 +11,5 @@ scans/
 maps/
 *.ply
 *.pcd
+# the spotter's pictures of people
+sightings/
