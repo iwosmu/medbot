@@ -99,11 +99,18 @@ def load_mesh(map_file: Path) -> dict | None:
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the model's two routes. Raises ValueError on a bad model: medbot does not start with one."""
-    mesh = load_mesh(ctx.map_file) if ctx.map_file else None
+    held = {"mesh": load_mesh(ctx.map_file) if ctx.map_file else None}
+
+    def new_map() -> None:
+        held["mesh"] = None
+        held["mesh"] = load_mesh(ctx.map_file) if ctx.map_file else None
+
+    ctx.on_map.append(new_map)
 
     @app.get("/api/map/mesh")
     async def mesh_facts(request: Request) -> JSONResponse:
         ctx.guard(request)
+        mesh = held["mesh"]
         facts = None if mesh is None else {k: v for k, v in mesh.items() if k != "file"} | {"mesh": "/api/map/mesh.glb"}
         return JSONResponse({"mesh": facts}, headers=PRIVATE)
 
@@ -111,6 +118,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def mesh_bytes(request: Request) -> FileResponse:
         """The GLB as written: binary glTF 2.0, y up, metres."""
         ctx.guard(request)
+        mesh = held["mesh"]
         if mesh is None:
             raise HTTPException(404, "no solid model: make one with scripts/scan-to-mesh.py")
         # Not under /static: this route has the guard.

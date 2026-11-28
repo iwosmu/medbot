@@ -21,6 +21,8 @@ nonisolated enum ScanUpload {
     case refused(String)
     /// No address answered, or the connection broke: the words say which.
     case unreachable(String)
+    /// This phone could not read its own scan file.
+    case unreadable(String)
   }
 
   enum Problem: Error {
@@ -37,10 +39,20 @@ nonisolated enum ScanUpload {
   static let mapS = 330.0
   static let chunk = 256 * 1024
 
+  /// scan: the PLY's header and the file with its points (ScanDisk), read in
+  /// slices as they go: a scan of 150 MB is never whole in memory.
   @concurrent
   static func send(
-    _ ply: Data, session: UUID, to hosts: [String], port: UInt16, progress: @escaping @Sendable (Event) -> Void
+    _ scan: ScanDisk.Upload, session: UUID, to hosts: [String], port: UInt16,
+    progress: @escaping @Sendable (Event) -> Void
   ) async -> Outcome {
+    var files: [(handle: FileHandle, points: Int)] = []
+    defer { files.forEach { try? $0.handle.close() } }
+    for body in scan.bodies {
+      do { files.append((try FileHandle(forReadingFrom: body.url), body.points)) } catch {
+        return .unreadable(error.localizedDescription)
+      }
+    }
     var problems: [String] = []
     for host in hosts {
       progress(.connecting(host))
@@ -53,7 +65,7 @@ nonisolated enum ScanUpload {
         continue  // the next address
       }
       do {
-        try await line.send(ScanWire.header(session: session, bytes: ply.count), within: answerS)
+        try await line.send(ScanWire.header(session: session, bytes: scan.bytes), within: answerS)
         switch try await line.answer(within: answerS) {
         case .go: break
         case .refused(let why) where why.contains("sends no pose") && host != hosts.last:
@@ -62,12 +74,26 @@ nonisolated enum ScanUpload {
         case .refused(let why): return .refused(why)
         default: throw Problem.rubbish
         }
-        var sent = 0
-        while sent < ply.count {
-          let end = min(ply.count, sent + chunk)
-          try await line.send(ply.subdata(in: sent..<end), within: chunkS)
-          sent = end
-          progress(.sending(sent: sent, of: ply.count))
+        try await line.send(scan.header, within: chunkS)
+        var sent = scan.header.count
+        for file in files {
+          var left = file.points * ScanDisk.pointBytes
+          try file.handle.seek(toOffset: 0)
+          while left > 0 {
+            let slice: Data
+            do {
+              guard let read = try file.handle.read(upToCount: min(left, chunk)), !read.isEmpty else {
+                return .unreadable("the scan file ends early")
+              }
+              slice = read
+            } catch {
+              return .unreadable(error.localizedDescription)
+            }
+            try await line.send(slice, within: chunkS)
+            left -= slice.count
+            sent += slice.count
+            progress(.sending(sent: sent, of: scan.bytes))
+          }
         }
         switch try await line.answer(within: mapS) {
         case .received(_, let points): progress(.received(points: points))

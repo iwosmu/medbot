@@ -1,0 +1,183 @@
+// The call card (issue #6): Cerber's camera and the voice link, in the corner of the stage.
+// The operator sees the person the robot has found, hears them through the phone on the robot,
+// and holds Talk (or T) to speak to them.
+//
+// It is on the stage and not in the menu because the menu scrolls: Talk must stay in sight, as
+// Stop does. The card builds itself, brings its own look (style.js), and is wired by one line of
+// main.js. It reads nothing of the panel's state and sends the robot nothing: sound and picture
+// only (link.js, camera.js).
+
+import { on, emit } from "../state.js";
+import { h, put, typing } from "../menu/dom.js";
+import { createLink } from "./link.js";
+import { createCamera } from "./camera.js";
+import { createTranscript } from "./transcript.js";
+import { STYLE } from "./style.js";
+
+// /panel?mock=1 asks the server for nothing (api.js): the card is shown, and stays still.
+const MOCK = new URLSearchParams(location.search).has("mock");
+const LEVELS_MS = 80; // how often the two bars are drawn while the link is on; nothing is drawn while it is off
+
+const HEARS = {
+  off: ["off", ""], starting: ["connecting…", ""], on: ["live", "ok"],
+  waiting: ["phone's microphone is off", "bad"], lost: ["lost, trying again", "bad"], failed: ["no connection, trying again", "bad"],
+};
+const HEARD = {
+  off: ["off", ""], starting: ["connecting…", ""], on: ["ready", "ok"], taken: ["another page is talking", "bad"],
+  waiting: ["no connection, trying again", "bad"], lost: ["lost, trying again", "bad"], failed: ["no connection, trying again", "bad"],
+  "no microphone": ["no microphone", "bad"],
+};
+
+// A camera, drawn here as the menu's icons are (menu/icons.js): a 16 x 16 grid, one filled shape,
+// nothing from the network. Parsed as HTML, so the <svg> gets its namespace without this file naming it.
+function cameraSign() {
+  const box = document.createElement("template");
+  box.innerHTML = '<svg class="call__sign" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M5.6 3.2 6.5 2h3l.9 1.2h2.1c.8 0 1.5.7 1.5 1.5v6.8c0 .8-.7 1.5-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5V4.7c0-.8.7-1.5 1.5-1.5zM8 5.4a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4z"/></svg>';
+  return box.content.firstChild;
+}
+
+export function createVoice(stage) {
+  const link = createLink("operator", { changed: show, said: (text) => text && emit("say", { text, kind: "warn" }) });
+  let startedAt = 0;   // when Start was last pressed
+  let spoken = false;  // Talk was used in this link: the first-words hint has done its work
+  let levels = 0;
+
+  // --- the head and the picture ---------------------------------------------------------
+  // A title and two quiet links, as the menu's sections have. Nothing is laid over the picture.
+  const larger = h("button", { class: "link", type: "button", text: "Larger", onclick: () => { card.classList.toggle("is-large"); put(larger, card.classList.contains("is-large") ? "Smaller" : "Larger"); } });
+  const hide = h("button", { class: "link", type: "button", text: "Hide", onclick: () => fold(true) });
+  const head = h("div", { class: "call__head" }, h("h2", { text: "Cerber's camera" }), larger, hide);
+  // With no picture the place is a quiet grey with a camera on it, and one line that says why.
+  const note = h("p", { class: "call__note", id: "note", text: MOCK ? "No camera in mock mode." : "Starting the camera…" });
+  const view = h("div", { class: "call__view", id: "preview" }, h("div", { class: "call__empty" }, cameraSign(), note));
+
+  // --- the voice link -------------------------------------------------------------------
+  const lamp = h("i", { class: "lamp" });
+  const nowText = h("span");
+  const now = h("p", { class: "call__now", id: "now", role: "status" }, lamp, nowText);
+  const start = h("button", { class: "call__start", id: "start", type: "button", text: "Talk with the person", disabled: MOCK, onclick: begin });
+
+  const line = (name, id) => {
+    const state = h("span", { class: "call__state", id: id + "-state" });
+    const level = h("div", { class: "call__level", id: id + "-level", "aria-hidden": "true" }, h("i"));
+    return { state, level, row: h("div", { class: "call__line" }, h("span", { text: name }), state, level) };
+  };
+  const person = line("The person", "in"), you = line("You", "out");
+  // What both say, as text (issue #6: "their answer appears as text on the operator's screen").
+  const transcript = createTranscript({ said: (text, kind) => emit("say", { text, kind }) });
+
+  const talkLabel = h("span", { id: "talk-label", text: "Hold to talk" });
+  const talk = h("button", { class: "call__talk", id: "talk", type: "button", "aria-keyshortcuts": "T" }, talkLabel, h("kbd", { text: "T" }));
+  const hint = h("p", { class: "call__hint", text: "Say first who you are: “This is the rescue operator.”" });
+  const take = h("button", { class: "button call__take", id: "take", type: "button", text: "Talk from this page instead", hidden: true,
+    onclick: (e) => { e.currentTarget.blur(); link.take(); } });
+
+  const open = h("button", { class: "switch", id: "open", type: "button", role: "switch", "aria-checked": "false", title: "Both of you can talk at once. Wear headphones.",
+    onclick: () => link.setOpen(!link.open) }, h("span", { text: "Keep microphone open" }), h("i"));
+  const facts = h("p", { class: "call__facts", id: "facts", hidden: true });
+  const more = h("button", { class: "link", type: "button", text: "Details", onclick: () => { facts.hidden = !facts.hidden; } });
+  const end = h("button", { class: "link link--bad", id: "end", type: "button", text: "End the voice link", onclick: finish });
+
+  const live = h("div", { class: "call__live", hidden: true }, person.row, you.row, transcript.node, take, talk, hint, open,
+    h("div", { class: "call__foot" }, more, end), facts);
+  const card = h("section", { class: "call", id: "call", "aria-label": "Cerber's camera and the voice link" },
+    h("style", { text: STYLE }), head, view, h("div", { class: "call__body" }, now, start, live));
+
+  // Folded away it is one small button in the same corner. The link goes on, and T still talks.
+  const pillLamp = h("i", { class: "lamp" });
+  const pillText = h("span", { text: "Camera and voice" });
+  const pill = h("button", { class: "call-pill", type: "button", hidden: true, onclick: () => fold(false) }, pillLamp, pillText);
+  function fold(away) { card.hidden = away; pill.hidden = !away; }
+
+  // --- start, end, Talk -------------------------------------------------------------------
+  function begin(e) {
+    e.currentTarget.blur(); // Space is Stop on this page: a button that kept the focus would take it as a press
+    startedAt = Date.now();
+    spoken = false;
+    link.start();
+    transcript.start();
+  }
+  function finish() {
+    if (Date.now() - startedAt <= 800) return; // sooner is the second half of a double click on Start
+    transcript.stop(link.heard === "on");
+    link.end();
+  }
+
+  talk.addEventListener("pointerdown", (e) => { talk.setPointerCapture(e.pointerId); link.hold("button"); });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) talk.addEventListener(name, () => link.release("button"));
+  // T from anywhere on the page, except while the operator types: a tag's name with a "t" in it
+  // must not open the microphone. Not Space: Space is Stop, and one key must not mean two things.
+  document.addEventListener("keydown", (e) => {
+    if (e.code === "KeyT" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target)) link.hold("key");
+  });
+  document.addEventListener("keyup", (e) => { if (e.code === "KeyT") link.release("key"); });
+  // A key let go in another window never reaches this page: let Talk go when the page loses focus.
+  addEventListener("blur", () => link.releaseAll());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) link.releaseAll(); });
+
+  // While a tag is dragged from the menu the card gets out of its way: the floor under it shows,
+  // and the tag lands where the operator sees it land.
+  on("tag-drag", ({ phase }) => card.classList.toggle("is-under", phase === "start" || phase === "move"));
+
+  // --- what the card shows -----------------------------------------------------------------
+
+  // One sentence: what the link is doing now, and what to do next. With it, how the lamp looks.
+  function sentence() {
+    const hears = link.hears === "on", heard = link.heard === "on";
+    if (link.heard === "taken" && hears) return ["You hear the person. Another page has the line to the phone.", "warn"];
+    if (!hears && !heard && link.heard !== "taken") return ["Connecting…", ""];
+    if (!hears) return [link.hears === "waiting" ? "Waiting for the phone on the robot. Its microphone is not on yet." : "The sound from the phone is lost. Trying again…", "warn"];
+    if (!link.mic) return ["You hear the person. They cannot hear you: this page has no microphone.", "warn"];
+    if (!heard) return ["You hear the person. Your microphone is still connecting…", "warn"];
+    if (link.open) return ["The line is open both ways.", "ok"];
+    if (link.holding) return ["The person hears you. Let go to listen.", "ok"];
+    return ["You hear the person. Hold Talk to speak.", "ok"];
+  }
+
+  function show() {
+    const live_ = link.on;
+    start.hidden = live_;
+    now.hidden = !live_;
+    live.hidden = !live_;
+    if (live_) {
+      const [words, kind] = sentence();
+      put(nowText, words);
+      lamp.className = "lamp" + (kind === "ok" ? " is-on" : kind === "warn" ? " is-warn" : "");
+      const silent = link.quiet && link.hears === "on";
+      const [inText, inKind] = HEARS[link.hears];
+      put(person.state, silent ? "silent while you talk" : inText);
+      person.state.dataset.kind = silent ? "" : inKind;
+      person.level.classList.toggle("is-silent", silent); // the bar still moves, in grey: the person makes a sound you do not hear
+      let [outText, outKind] = HEARD[link.heard];
+      if (link.heard === "on") outText = link.sending ? "the phone hears you" : "ready, not sending";
+      put(you.state, outText);
+      you.state.dataset.kind = outKind;
+
+      const taken = link.heard === "taken";
+      if (link.holding) spoken = true;
+      take.hidden = !taken;
+      talk.disabled = !link.mic || link.open || taken; // on another page's line a held Talk would reach nobody
+      talk.classList.toggle("is-held", link.holding);
+      put(talkLabel, link.open && link.mic ? "Your microphone is open" : link.holding ? "Talking… let go to listen" : "Hold to talk");
+      hint.hidden = spoken || link.open;
+      open.setAttribute("aria-checked", String(link.open));
+      put(facts, link.numbers || "No numbers yet.");
+    }
+    pillLamp.className = lamp.className && live_ ? lamp.className : "lamp";
+    put(pillText, live_ ? "Voice link on · hold T to talk" : "Camera and voice");
+    // The two bars are drawn only while the link is on: a page that stands still draws nothing.
+    if (live_ && !levels) levels = setInterval(drawLevels, LEVELS_MS);
+    if (!live_ && levels) { clearInterval(levels); levels = 0; setLevel(person.level, 0); setLevel(you.level, 0); }
+  }
+  const setLevel = (bar, value) => { bar.firstElementChild.style.width = `${Math.round(value * 100)}%`; };
+  function drawLevels() {
+    const l = link.levels();
+    setLevel(person.level, l.in);
+    setLevel(you.level, l.out);
+  }
+
+  stage.append(card, pill);
+  if (!MOCK) createCamera(view, note);
+  show();
+  return { link };
+}

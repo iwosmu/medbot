@@ -292,7 +292,8 @@ async def test_a_scan_becomes_the_current_map(tmp_path, room_scan):
         assert name.startswith("scan-")
         assert rig.scan.state == "modelling" and rig.scan.busy  # the clean model comes after the answer
         await idle(rig)
-        assert rig.scan.last["model"]["made"] is True, rig.scan.last
+        assert rig.scan.last["model"]["made"] is True and rig.scan.last["model"]["note"] is None, rig.scan.last
+        assert rig.scan.last["model"]["height"].startswith("the scan reaches")
         assert files(tmp_path) == sorted([f"data/scans/{name}.ply", f"maps/{name}.png", f"maps/{name}.yaml", f"maps/{name}.cloud.json",
                                           f"maps/{name}.points.bin", f"maps/{name}.model.json"])  # fmt: skip
         # The phone is placed on the new map by itself, and the old map's alignment is gone.
@@ -315,6 +316,22 @@ async def test_a_scan_the_script_cannot_use_is_failed_and_medbot_goes_on(tmp_pat
         said = await send(rig.port, header(flat), flat)
         assert said[-1]["t"] == "failed" and "too few" in said[-1]["why"], said
         assert not rig.scan.busy and rig.scan.state == "idle"
+
+
+async def test_a_scan_from_a_phone_held_low_gets_a_model_that_says_so(tmp_path):
+    """The room seen to 1.4 m only: the model is made all the same, with a lower wall top, and /api/scan says why."""
+    room = R.make_room(density=600)
+    low = app_ply(R.as_phone_scan(room[room[:, 2] < 1.4]))
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        said = await send(rig.port, header(low), low)
+        assert said[-1]["t"] == "done", said
+        await idle(rig)
+        model = rig.scan.last["model"]
+        assert model["made"] is True and model["note"].startswith("A low scan:"), model
+        assert "not 2 m" in model["height"]
+        written = json.loads((tmp_path / "maps" / f"{said[-1]['map']['name']}.model.json").read_text())
+        assert written["note"] == model["note"] and written["walls_from"]["wall_top"] < 2.0 and written["walls"]
 
 
 async def test_a_model_that_fails_leaves_the_map_current(tmp_path, room_scan):
@@ -379,7 +396,53 @@ def test_the_current_map_is_served_with_its_cells(tmp_path, room_scan):
         assert len(cells) == facts["width"] * facts["height"] and set(cells) <= {0, 1, 2}
         image = client.get(facts["image"])
         assert image.status_code == 200 and image.content[:8] == b"\x89PNG\r\n\x1a\n"
-        assert client.get("/api/map").json() == {"map": None}  # the panel's map stays the one medbot started with
+
+
+
+def test_the_panel_takes_the_new_map_and_then_its_model_with_no_restart(tmp_path, room_scan):
+    """medbot started with no map. A scan comes: the panel's map, cloud, twin and walkable cells are the new map's,
+    an open /ws/twin hears "map", and when the model is made it hears "model" and /api/map/model serves it."""
+    rig = Rig(tmp_path)
+    with TestClient(make_app(rig.scan), base_url=BASE) as client, client.websocket_connect("/ws/twin", headers={"Host": "127.0.0.1:8000"}) as ws:
+        hello = ws.receive_json()
+        assert hello["t"] == "hello" and hello["map"] == 0 and hello["model"] == 0
+        assert client.get("/api/map").json() == {"map": None}
+        rig.heard()
+        said = client.portal.call(send, rig.port, header(room_scan), room_scan)
+        assert said[-1]["t"] == "done", said
+        name = said[-1]["map"]["name"]
+        facts = client.get("/api/map").json()["map"]
+        assert facts["name"] == name and facts["version"] == 1 and facts["model_rev"] == 1
+        assert len(client.get("/api/map/cells").content) == facts["width"] * facts["height"]
+        assert client.get("/api/map/cloud").json()["cloud"]["count"] > 0
+        assert len(client.get("/api/twin/walkable").content) == facts["width"] * facts["height"]
+        # The new twin stands on the new map and walks on it.
+        state = client.get("/api/twin/state").json()
+        goal = client.post("/api/twin/goto", json={"x": state["pose"]["x"] + 1.0, "y": state["pose"]["y"]}).json()
+        assert goal["t"] in ("path", "rejected") and goal.get("reason") != "no_map"
+        seen = []
+        while not any(m["t"] == "map" for m in seen):
+            seen.append(ws.receive_json())
+        assert next(m for m in seen if m["t"] == "map") == {"t": "map", "version": 1, "model": 1}
+        # The model comes after the map. Until then /api/map/model may say null; then it serves the new model.
+        for _ in range(600):
+            if client.get("/api/scan").json()["scan"]["state"] == "idle":
+                break
+            time.sleep(0.05)
+        assert rig.scan.last["model"]["made"] is True, rig.scan.last
+        while not any(m["t"] == "model" for m in seen):
+            seen.append(ws.receive_json())
+        assert next(m for m in seen if m["t"] == "model")["model"] == 2
+        model = client.get("/api/map/model").json()["model"]
+        assert model is not None and model["source"] == f"{name}.ply" and model["walls"]
+        assert client.get("/api/map").json()["map"]["model_rev"] == 2
+        # The mission log says so.
+        kinds = [e["kind"] for e in client.get("/api/events?after=0&limit=200").json()["events"]]
+        assert "map.changed" in kinds
+        # A tab that opens now gets the new map in its hello.
+        with client.websocket_connect("/ws/twin", headers={"Host": "127.0.0.1:8000"}) as late:
+            first = late.receive_json()
+            assert first["t"] == "hello" and first["map"] == 1 and first["model"] == 2
 
 
 # --- the app's half of the wire (phone/MedbotPhone/Wire/ScanWire.swift) ---------------------

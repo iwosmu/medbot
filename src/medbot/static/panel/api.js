@@ -112,6 +112,34 @@ function real() {
     soonTimer = setTimeout(pullEvents, 120);
   }
 
+  // The map can change while the page is open: a scan from the phone makes a new one, and medbot says "map"
+  // on /ws/twin (and its version in each hello). The page loads the map and the cloud again; the scene then
+  // loads the model. "model" says the model beside the map was made after it: the scene fetches it again.
+  let mapAsk = 0;
+  async function reloadMap() {
+    const ask = ++mapAsk, before = state.map && state.map.name;
+    let map, cloud;
+    try {
+      [map, cloud] = await Promise.all([ask_("/api/map", (j) => j.map && { ...j.map, walkable: "/api/twin/walkable" }), ask_("/api/map/cloud", (j) => j.cloud)]);
+    } catch (e) {
+      say("Could not load the new map: " + e.message, "warn");
+      return;
+    }
+    if (ask !== mapAsk) return; // a newer one came meanwhile
+    set("cloud", cloud);
+    set("map", map);
+    if (map && map.name !== before) say("New map from the phone: " + map.name + ". The model follows when it is made.");
+  }
+  const ask_ = async (path, pick) => pick(await ask("GET", path));
+  function mapSaid(version, model) {
+    if (!state.map) { if (version) reloadMap(); return; }
+    if (typeof version === "number" && version !== state.map.version) reloadMap();
+    else if (typeof model === "number" && model !== state.map.model_rev) {
+      state.map = { ...state.map, model_rev: model };
+      emit("model", model);
+    }
+  }
+
   function connect() {
     // wss when the page itself came over TLS, as the drive page does; today medbot serves http on 127.0.0.1 only.
     ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` + "/ws/twin");
@@ -121,6 +149,7 @@ function real() {
       try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === "hello") {
         state.robot = m.robot;
+        mapSaid(m.map, m.model); // a tab that missed a "map" while its socket was closed catches up here
         // A new socket, perhaps to a medbot that was started again: its twin stands still until it says
         // otherwise. A walk under way comes next, as a "path" of its own.
         if (state.path) set("path", null);
@@ -128,6 +157,8 @@ function real() {
       } else if (m.t === "state") set("twin", m);
       else if (m.t === "path") { set("path", m); pullSoon(); }
       else if (m.t === "rejected") { emit("rejected", m); pullSoon(); }
+      else if (m.t === "map") { mapSaid(m.version, m.model); pullSoon(); }
+      else if (m.t === "model") mapSaid(state.map ? state.map.version : null, m.model);
       else if (m.t === "stopped") {
         if (m.reason !== "replaced") set("path", null); // replaced: the new path is the one to show
         emit("stopped", m);

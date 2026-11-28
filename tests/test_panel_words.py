@@ -178,3 +178,13 @@ def test_the_real_robots_search_is_not_called_simulated():
     ]  # fmt: skip
     assert not any(line["sim"] for line in lines)
     assert [line["warn"] for line in lines] == [False, True, True, False, True]
+
+
+def test_a_new_map_from_the_phone_has_its_own_line():
+    lines = tell([
+        {"kind": "map.changed", "data": {"map": "scan-20261128-210147", "version": 1, "from": "phone scan"}},
+        {"kind": "twin.stopped", "data": {"reason": "map", "source": "sim"}},
+    ])  # fmt: skip
+    assert [(line["text"], line["sim"]) for line in lines] == [
+        ("New map from the phone: scan-20261128-210147", False), ("Simulated Cerber stopped: a new map came", True),
+    ]  # fmt: skip

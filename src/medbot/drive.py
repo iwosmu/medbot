@@ -13,7 +13,8 @@ import logging
 import math
 import time
 
-from .lite3 import Lite3Link
+from .events import Events
+from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, PROBE, WAIT, Lite3Link
 
 log = logging.getLogger("medbot.drive")
 
@@ -25,6 +26,35 @@ class Moving(Exception):
 class TooSoon(Exception):
     """Stand/sit is refused while the last one may still be under way."""
 
+
+class NotWaiting(Exception):
+    """An answer is refused when the watchdog on the robot did not ask."""
+
+
+class Busy(Exception):
+    """Stand/sit is refused while the watchdog walks the robot, waits for an answer, or is not heard."""
+
+
+# Why the robot does not take driving now, by the watchdog's state.
+BUSY = {
+    BACK: "the robot is walking back",
+    WAIT: "the robot waits for your answer",
+    PROBE: "the robot is looking for connection",
+}
+# The watchdog's states, as they are written to the events and sent to the page.
+STATES = ("drive", "back", "wait", "probe")
+# The fastest "look for connection", in m/s. In simulation a look comes back up to this speed
+# (scripts/walk-back-sweep.py); faster ones did not. The Speed slider goes to twice that.
+PROBE_MPS = 0.3
+# How long the robot may look for connection, in seconds.
+PROBE_S = (1.0, 10.0)
+# Pings to the watchdog while the robot stands: so the page shows whether it answers.
+PING_S = 0.2
+# While the watchdog does not answer, or answers that it walks the robot by itself, faster: it
+# takes the link as back after 3 datagrams within 1 s, and the walk back starts 2 s after its
+# stop. At 0.2 s the third ping came up to 0.6 s after the link returned, and a 2 s hiccup
+# sometimes made the robot walk back (seen end to end).
+PING_SILENT_S = 0.05
 
 # The robot is up or down within about 6 s. A second toggle before that undoes the first.
 POSTURE_PAUSE_S = 8.0
@@ -43,8 +73,11 @@ def _stick(v) -> float:
 
 
 class Driver:
-    def __init__(self, link: Lite3Link, deadman_s: float = 0.3, tick_s: float = 0.05):
+    def __init__(self, link: Lite3Link, deadman_s: float = 0.3, tick_s: float = 0.05, events: Events | None = None):
         self.link = link
+        self.events = events or Events()
+        self._was_heard = False  # for the events: a normal start writes one link-heard and nothing else
+        self._was_state = DRIVE
         self.deadman_s = deadman_s
         self.tick_s = tick_s
         self.owner: object | None = None  # the socket that drives
@@ -77,6 +110,15 @@ class Driver:
     def auto_command(self, token: object, vx, vy, yaw) -> bool:
         """Sticks from the autopilot. Nothing is sent for a dead token."""
         if self._auto is None or self._auto[0] is not token:
+            return False
+        refused = self._refused()
+        if refused:  # the autopilot must not drive into silence, or while the robot walks back
+            # Ended for good: after a walk back and the person's answer it must not walk on by itself.
+            self._cancel_auto(refused)
+            if self.moving:
+                self.applied = None
+                self.link_ok = self.link.stop()  # it may still reach the robot
+            self.link.last_error = refused
             return False
         self.link_ok = self.link.send(_stick(vx), _stick(vy), _stick(yaw))
         self.applied = (_stick(vx), _stick(vy), _stick(yaw)) if self.link_ok else None
@@ -115,7 +157,7 @@ class Driver:
         if self._task is not None:
             self._task.cancel()
         self._cancel_auto("medbot shuts down")
-        if self.moving:
+        if self.moving or self._robot_walks_by_itself():
             self.stop()
         self.link.close()
 
@@ -129,7 +171,7 @@ class Driver:
         if self.owner is who:
             self.owner = None
             self._cancel_auto("the driving tab closed")
-            if self.moving:
+            if self.moving or self._robot_walks_by_itself():
                 self.stop()
 
     def command(self, who: object, vx, vy, yaw) -> bool:
@@ -147,9 +189,56 @@ class Driver:
             if self.moving or was_auto:
                 self.stop()
             return True
+        refused = self._refused()
+        if refused:
+            if self.moving:
+                self.stop()  # it may still reach the robot
+            self.link.last_error = refused
+            return False
         self.link_ok = self.link.send(*sticks)
         self.applied = sticks if self.link_ok else None
         self._last_cmd = time.monotonic()
+        return self.link_ok
+
+    def _refused(self) -> str | None:
+        """With the watchdog: why driving is refused now, or None."""
+        if not self.link.relay:
+            return None
+        if not self.link.heard_within(ACK_DRIVE_S):
+            return "the watchdog on the robot does not answer"
+        state = self.link.robot_state
+        if state == DRIVE:
+            return None
+        return BUSY.get(state, f"the watchdog reports a state medbot does not know ({state})")  # refused all the same
+
+    def _robot_walks_by_itself(self) -> bool:
+        """With the watchdog: it walks the robot back or looks for connection. Our own `moving` is False then."""
+        if not self.link.relay:
+            return False
+        self.link.heard  # reads the acks that came, so the state is the newest one
+        return self.link.robot_state in (BACK, PROBE)  # also a stale one: a stop into silence costs nothing
+
+    def _must_wait(self) -> None:
+        if not (self.link.relay and self.link.heard_within(ACK_FRESH_S) and self.link.robot_state == WAIT):
+            raise NotWaiting
+
+    def resume(self) -> bool:
+        """The person's answer after a walk back: stay in teleop."""
+        self._must_wait()
+        self.link_ok = self.link.resume()
+        return self.link_ok
+
+    def probe(self, vx, vy, seconds) -> bool:
+        """The other answer: look for connection this way (sticks) for this long."""
+        sticks = (_stick(vx), _stick(vy))
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not PROBE_S[0] <= seconds <= PROBE_S[1]:
+            raise ValueError("seconds out of range")
+        if sticks == (0.0, 0.0):
+            raise ValueError("no direction")
+        self._must_wait()
+        full = self.link.full_stick
+        vx, vy = (max(-PROBE_MPS / top, min(PROBE_MPS / top, stick)) if top > PROBE_MPS else stick for stick, top in zip(sticks, (full.vx, full.vy)))
+        self.link_ok = self.link.probe(vx, vy, 0.0, seconds)
         return self.link_ok
 
     def stop(self) -> bool:
@@ -163,6 +252,9 @@ class Driver:
     def stand_sit(self) -> bool:
         if self.moving:
             raise Moving
+        refused = self._refused()  # our own `moving` does not see a robot the watchdog walks
+        if refused:
+            raise Busy(refused)
         now = time.monotonic()
         if self._posture_at is not None and now - self._posture_at < POSTURE_PAUSE_S:
             raise TooSoon
@@ -170,6 +262,16 @@ class Driver:
         if self.link_ok:
             self._posture_at = now
         return self.link_ok
+
+    def _note_the_link(self, heard: bool) -> None:
+        """Write an event when the watchdog starts or stops answering, or does something else."""
+        if heard != self._was_heard:
+            self._was_heard = heard
+            self.events.write("link-heard" if heard else "link-silent")
+        state = self.link.robot_state
+        if heard and state != self._was_state and state is not None and state < len(STATES):
+            self._was_state = state
+            self.events.write("robot-state", state=STATES[state])
 
     async def _watch(self) -> None:
         next_ping = 0.0
@@ -180,8 +282,11 @@ class Driver:
                 if self.moving and now - self._last_cmd > self.deadman_s:
                     self._cancel_auto("the dead-man: no command in time")
                     self.stop()
-                if self.link.relay and not self.moving and now >= next_ping:
-                    next_ping = now + 0.5
-                    self.link.ping()  # so the page shows whether the robot side answers
+                if self.link.relay:
+                    self._note_the_link(self.link.heard)  # reads the acks now: an ack counts from when it is read
+                    if not self.moving and now >= next_ping:
+                        settled = self.link.heard_within(ACK_DRIVE_S) and self.link.robot_state not in (BACK, PROBE)
+                        next_ping = now + (PING_S if settled else PING_SILENT_S)
+                        self.link.ping()  # so the page shows whether the robot side answers
             except Exception:  # one bad tick must not end the dead-man for the rest of the run
                 log.exception("dead-man tick failed; it keeps watching")

@@ -1,0 +1,90 @@
+// The call card's own CSS, as a string in a <style> inside the card, the way the scene brings its
+// own (scene/style.js). Everything is made of the panel's parts: its tokens (tokens.css) for every
+// colour, radius, shadow and time, and panel.css's own switch, links, small button and lamp, used
+// as they are. The head is a section's head (.sec__head): a title, and quiet links beside it.
+//
+// Stop is the one dark thing on the page. So Talk is light, and green while it is held: green is
+// "fine", and here it says "the person hears you".
+
+export const STYLE = `
+.call {
+  position: absolute; right: var(--space-4); bottom: var(--space-4); z-index: 5; width: 340px; max-width: calc(100% - 2 * var(--space-4));
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow);
+  overflow: hidden; transition: opacity var(--fast) var(--ease), width var(--slow) var(--ease);
+}
+.call.is-large { width: min(760px, calc(100% - 2 * var(--space-4))); }
+.call.is-under { opacity: .15; pointer-events: none; }
+
+.call__head { display: flex; align-items: baseline; gap: var(--space-3); padding: var(--space-3) var(--space-4) 10px; }
+.call__head h2 { flex: 1; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+
+/* The picture's place. Empty, it is the quiet grey of the page's other wells, with a camera on it. */
+.call__view { position: relative; aspect-ratio: 16 / 9; background: var(--surface-2); border-block: 1px solid var(--line); }
+.call__view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--surface-2); }
+.call__empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--space-2); padding: 0 var(--space-4); }
+.call__sign { width: 36px; height: 36px; fill: #C7C7CC; } /* a picture, not text: the line under it says the same in words */
+.call__note { color: var(--text-2); font-size: 12px; text-align: center; }
+
+.call__body { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4); }
+.call__now { display: flex; align-items: baseline; gap: var(--space-2); min-height: 2.8em; font-weight: 500; line-height: 1.4; }
+.call__now .lamp { position: relative; top: -1px; }
+.call__now .lamp.is-warn, .call-pill .lamp.is-warn { background: var(--warn); }
+
+.call__start {
+  height: 44px; border: 0; border-radius: var(--radius); background: var(--accent-strong); color: #FFFFFF;
+  font-size: 15px; font-weight: 600; transition: transform var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.call__start:active { transform: scale(.97); }
+.call__start:disabled { background: var(--surface-2); color: var(--text-3); cursor: default; }
+
+.call__live { display: grid; gap: var(--space-3); }
+.call__line { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--space-2); align-items: baseline; }
+.call__line > span:first-child { font-weight: 500; }
+.call__state { color: var(--text-2); font-size: 12px; }
+.call__state[data-kind="bad"] { color: var(--bad-strong); }
+/* The battery's bar, without its slow glide: a voice moves fast. */
+.call__level { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.call__level i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); }
+.call__level.is-silent i { background: var(--text-3); }
+
+/* What was said: a quiet well that scrolls inside itself, as the menu does. The person's words are the dark ones. */
+.call__said {
+  max-height: 132px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+  padding: var(--space-2) 10px; border-radius: var(--radius-s); background: var(--surface-2);
+}
+.call.is-large .call__said { max-height: 240px; }
+.call__quiet { color: var(--text-2); font-size: 12px; line-height: 1.45; }
+.call__quiet.is-bad { color: var(--bad-strong); }
+.call__quiet + .call__turns:not(:empty) { margin-top: var(--space-2); }
+.call__turns { display: grid; gap: var(--space-2); }
+.call__turn { display: grid; gap: 1px; line-height: 1.4; }
+.call__who { color: var(--text-2); font-size: 11px; font-weight: 500; }
+.call__turn[data-channel="medic"] .call__words { color: var(--text-2); }
+.call__turn.is-open .call__words { color: var(--text-3); }
+.call__turn.is-open .call__words::after { content: " …"; }
+
+/* As tall as Stop and shaped like it; light where Stop is dark. */
+.call__talk {
+  display: flex; align-items: center; justify-content: center; gap: 9px; height: 44px;
+  border: 0; border-radius: var(--radius); background: var(--surface-2);
+  font-size: 15px; font-weight: 600; touch-action: none; user-select: none; -webkit-user-select: none;
+  transition: transform var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.call__talk kbd { padding: 2px 6px; border: 1px solid #C7C7CC; border-radius: 6px; color: var(--text-2); font: 500 11px/1.2 var(--font); }
+.call__talk.is-held { transform: scale(.97); background: var(--accent-strong); color: #FFFFFF; }
+.call__talk.is-held kbd { border-color: rgb(255 255 255 / .45); color: #FFFFFF; }
+.call__talk:disabled { color: var(--text-3); cursor: default; }
+.call__talk:disabled kbd { visibility: hidden; }
+.call__take { justify-self: start; border-color: var(--warn); }
+.call__hint, .call__facts { color: var(--text-2); font-size: 12px; line-height: 1.45; }
+.call__hint { margin-top: -4px; }
+.call__facts { font-variant-numeric: tabular-nums; }
+.call__live > .switch { margin: -4px 0; } /* the menu's own switch: the words on the left, the switch on the right */
+.call__foot { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+
+.call-pill {
+  position: absolute; right: var(--space-4); bottom: var(--space-4); z-index: 5; display: flex; align-items: center; gap: var(--space-2);
+  height: 34px; padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: 99px; background: var(--surface);
+  box-shadow: var(--shadow); font-size: 12px; font-weight: 500;
+}
+`;

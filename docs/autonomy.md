@@ -28,6 +28,7 @@ it, too, ran only against the stand-in.
 | `src/medbot/nav/floor.py`, `planner.py` | The map as a grid. `Planner.plan(floor, start, goal)`; `GridPlanner` is A*. |
 | `src/medbot/nav/follower.py` | Walks a path through the `Driver`. |
 | `src/medbot/nav/bench.py`, `draw.py`, `track.py` | The bench run, its pictures, and the phone-track picture. |
+| `src/medbot/nav/explore.py`, `explore_sim.py`, `explore_bench.py` | Explore an unknown space and find a human (issue #30): growing map, frontiers, mission, report (`explore.py`, no network); simulated world (`explore_sim.py`); stand-in robot bench (`explore_bench.py`). |
 | `src/medbot/drive.py` | New: `engage`, `auto_command`, `release`. Teleop kills the token. |
 | `scripts/fake-robot.py` | New options: a pose, reports in the vendor's format, phone poses, drift. Off by default. `--phone-place TURN,X,Y`: relocalized poses in fake-phone.py's saved place. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. |
@@ -173,9 +174,11 @@ and `api.js`.
   and no start. No reading for 1 s while walking: the walk stops.
 - **One map.** The walk plans on the map medbot started with (`--map`).
   A scan sent from the phone (`--phone-scan`) makes a new map and places
-  the phone on it, while the panel still shows the old one. From then on
-  the walk refuses to plan or start, and a walk under way stops: "a new map
-  came from the phone: restart medbot with --map <that map>". The walk also
+  the phone on it, and the panel shows it at once (docs/mapping.md,
+  section 4). The real walk does not follow: from then on it refuses to
+  plan or start, and a walk under way stops: "a new map came from the
+  phone: restart medbot with --map <that map>". On purpose: the real robot
+  should not walk on a map that nobody has looked at yet. The walk also
   refuses and stops when the phone's pose names another saved place than
   the map's `medbot_place`.
 - **No hidden scale correction for the phone.** `--robot-odom-scale`
@@ -425,6 +428,105 @@ the datagrams now come from another source port.
   #5 must come from the same app.
 - Draw a capture: `uv run python -m medbot.nav.track <capture.jsonl> --map
   <map.yaml> --start X,Y,DEG`. The scan's own origin is map (0, 0).
+
+## Explore and find a human (issue #30), simulation only
+
+**What ran where:** the planner ran on the laptop; simulated range sensor and
+simulated person detector (and the stand-in robot over loopback UDP in the
+bench), not Cerber. Nothing here has moved Cerber, read live iPhone LiDAR
+scans, or run a real person detector.
+
+### How it works
+
+`src/medbot/nav/explore.py` has no network imports and does not talk to a
+robot. It sits on top of `FloorMap`, `GridPlanner` and `draw.py`:
+
+- **`GrowingMap`**: a grid where each cell is not seen, floor, or wall, plus a
+  `searched` mask for floor cells checked within the camera's shorter detection
+  reach (`detect_range`, default 3.0 m vs range sensor 4.0 m). Floor seen by
+  the range sensor between 3 m and 4 m can be planned across immediately, while
+  staying unsearched until the camera looks at it too. `GrowingMap.save` writes
+  a `map_server` PNG + YAML that `FloorMap.load` reads back.
+- **Frontiers**: searched floor cells next to not-seen or unsearched cells, in
+  connected groups. At each step `Mission` picks the reachable frontier that
+  shows the most new area within `detect_range` per second of walking
+  (`gain / (metres / speed + stop_s)`). `nearest_first=True` picks the nearest
+  frontier instead, as a baseline.
+- **`Mission`**: phases `explore`, `return`, `done`. It heads home on its own
+  growing map when a person is found, when no worthwhile frontier is left, or
+  when the remaining time budget is down to `home_margin * seconds_home + home_spare_s`.
+  Frontiers the robot's body cannot reach (e.g. behind a narrow gap) are listed
+  in `not_reached`.
+- **Report and picture**: `Mission.report()` returns JSON-safe values — phase,
+  reason, `found`, `people`, `time_s`, `walked_m`, `seen_m2`, `searched_m2`,
+  `seen_fraction` (fraction of the map grid mapped so far), `home`,
+  `not_reached`, `track`, and map metadata. `draw_mission` draws the grown map,
+  route, start, people, and unreachable frontiers with `nav/draw.py`.
+
+Two runners exercise `Mission` without a real robot:
+
+- `src/medbot/nav/explore_sim.py`: `World` (a hidden true map, or
+  `World.from_floor_map` from any `map_server` YAML), a simulated 360° range
+  sensor, and a line-of-sight person detector. The robot moves along planned
+  paths with no physics and perfect position.
+- `src/medbot/nav/explore_bench.py`: drives `scripts/fake-robot.py` over
+  loopback UDP through `Lite3Link`, `Driver`, `ReportListener` and `Follower`
+  (the team's walk), replanning as the map grows. Teleop cancels the mission
+  immediately and never sends stand/sit.
+
+### How to run it
+
+```bash
+uv run pytest tests/test_explore.py
+uv run scripts/explore-compare.py                                           # 8-room building, gain/s vs nearest-first
+uv run scripts/explore-compare.py --map nav-local/maps/scan-13-19-42.yaml --start 10.0,5.2
+uv run scripts/explore-show.py                                              # writes nav-local/explore/explore.gif, .png and -map.png
+uv run python -m medbot.nav.explore_bench                                   # stand-in robot over loopback UDP
+```
+
+### Measured in simulation (2026-11-28, laptop only)
+
+All runs below used 0.3 m/s walking speed, 4.0 m simulated range sensor, 3.0 m
+simulated camera detection reach, and 40 random person positions (0.3 m clear
+of walls).
+
+Simulated 8-room corridor building (`20 m × 12 m`, `228 m²` of floor):
+
+| Strategy | Found after (mean) | Worst | Not found | Nobody there: time | Walked | Floor seen |
+|---|---|---|---|---|---|---|
+| `gain per second` | 98 s | 282 s | 0 / 40 | 601 s | 179 m | 100.0 % |
+| `nearest first` (baseline) | 128 s | 328 s | 0 / 40 | 367 s | 109 m | 100.0 % |
+
+Real LiDAR scan used as the hidden world (`scan-13-19-42.yaml`, `25.1 m × 23.1 m`,
+`207 m²` of connected floor, start `(10.0, 5.2)` in the east corridor):
+
+| Strategy | Found after (mean) | Worst | Not found | Nobody there: time | Walked | Floor seen |
+|---|---|---|---|---|---|---|
+| `gain per second` | 63 s | 192 s | 12 / 40 | 413 s | 120 m | 60.5 % |
+| `nearest first` (baseline) | 59 s | 195 s | 12 / 40 | 258 s | 73 m | 61.0 % |
+
+On `scan-13-19-42.yaml`, both strategies miss the same 12 places and see about
+61 % of the connected floor because the rooms on the left are filled with
+furniture and narrow passages that the 0.46 m inflated planner cannot enter;
+those edges are reported in `not_reached`.
+
+Against the stand-in robot (`uv run python -m medbot.nav.explore_bench`,
+6 m × 4 m two-room world, person at `(4.8, 2.5)`): found the person after 2.2 s
+and returned to the start in 9.6 s (1.08 m walked, 2 legs, 0 stand/sit frames).
+
+### Not verified (issue #30)
+
+- **Real sensors.** Neither the iPhone LiDAR scan stream nor the person
+  detector (#5) feeds `GrowingMap` or `Mission` yet.
+- **Position drift.** `explore_sim` assumes perfect position and
+  `explore_bench` uses drift-free stand-in reports. Real drift will bend the
+  growing map.
+- **2D and guessed ranges.** The map is 2D (a person behind a table can be
+  hidden), and the 4 m / 3 m sensor ranges are guesses until measured.
+- **Panel and real out-of-contact.** The panel button/report display (panel has
+  its own owner) and running the planner on the Jetson with no link are not
+  built here.
+- **Cerber.** Nothing here has run on the real robot.
 
 ## Limits to keep in mind
 

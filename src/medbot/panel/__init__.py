@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import logging
 import math
 import shutil
 import tempfile
@@ -20,6 +21,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from .. import incidents, twin
+
+log = logging.getLogger("medbot.panel")
 
 STATIC = Path(__file__).parent.parent / "static"
 CLOUD_SCHEMA = "medbot.cloud/1"
@@ -57,6 +60,32 @@ class PanelContext:
     blocked: Callable[[], list[tuple[float, float]]] = list  # where the Blocked path tags in force are; none until incidents sets it
     sim_people: Callable[[], list[tuple[float, float]]] = list  # where the Person (simulation) tags are, for the simulated search
     report_find: Callable[[dict], dict | None] = lambda find: None  # a search's find {x, y, radius, note} as an Injured person incident; set by incidents
+    # The map can change while medbot runs: a scan from the phone (medbot.phonescan) makes a new one. Each part
+    # that holds something of the map puts its reload into on_map (the cloud, the model, the mesh, the twin), and
+    # what holds the model into on_model too: the model is made after the map, a few seconds later.
+    map_version: int = 0  # 0: the map medbot started with; one more for each new map
+    model_rev: int = 0  # one more each time the model beside the map may have changed
+    on_map: list[Callable[[], None]] = field(default_factory=list)
+    on_model: list[Callable[[], None]] = field(default_factory=list)
+
+    def use_map(self, map_file: Path, floor_map: dict) -> None:
+        """Make map_file the panel's map: every part reloads. A part that fails keeps nothing of the old map and logs why."""
+        self.map_file, self.floor_map = map_file, floor_map
+        self.map_version += 1
+        self.model_rev += 1
+        self._run(self.on_map, "map")
+
+    def model_changed(self) -> None:
+        """The model beside the map was made (or made again): what shows it reloads."""
+        self.model_rev += 1
+        self._run(self.on_model, "model")
+
+    def _run(self, hooks: list[Callable[[], None]], what: str) -> None:
+        for hook in hooks:
+            try:
+                hook()
+            except Exception:  # noqa: BLE001  one part that cannot take the new map must not keep the others from it
+                log.exception("the panel could not take the new %s (%s)", what, getattr(hook, "__qualname__", hook))
 
 
 def scratch_data_dir() -> Path:
@@ -129,7 +158,13 @@ def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
     twin.mount(app, ctx)
     from . import mesh; mesh.mount(app, ctx)  # noqa: E702  the solid model beside the map (panel/mesh.py)
     from . import model; model.mount(app, ctx)  # noqa: E702  the clean model beside the map (panel/model.py)
-    cloud = load_cloud(ctx.map_file) if ctx.map_file else None
+    held = {"cloud": load_cloud(ctx.map_file) if ctx.map_file else None}
+
+    def new_map() -> None:
+        held["cloud"] = None  # first: a cloud that cannot be read must not stay as the old map's
+        held["cloud"] = load_cloud(ctx.map_file) if ctx.map_file else None
+
+    ctx.on_map.append(new_map)
 
     @app.get("/panel")
     async def panel_page(request: Request) -> FileResponse:
@@ -139,6 +174,7 @@ def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
     @app.get("/api/map/cloud")
     async def cloud_facts(request: Request) -> JSONResponse:
         ctx.guard(request)
+        cloud = held["cloud"]
         facts = None if cloud is None else {k: v for k, v in cloud.items() if k != "file"} | {"points": "/api/map/points"}
         return JSONResponse({"cloud": facts}, headers=PRIVATE)
 
@@ -146,6 +182,7 @@ def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
     async def cloud_points(request: Request) -> FileResponse:
         """count x 3 uint16 (x, y, z), then count x 3 uint8 (red, green, blue), little-endian, no header."""
         ctx.guard(request)
+        cloud = held["cloud"]
         if cloud is None:
             raise HTTPException(404, "no point cloud: make one with scripts/scan-to-map.py --cloud")
         # Not under /static: this route has the guard.

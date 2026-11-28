@@ -12,14 +12,60 @@ map. medbot shows the map next to the camera.
 **With our app (`phone/`), the better way.** The scan is in the same frame
 as the phone's pose. Then the phone's dot is on the map with no click.
 
-1. Start, wait for "Tracking well", press **Scan for the map**, walk the place.
-2. Press **Save this place**. Do it before the export or the send.
-3. Press **Stop scan**, then **Send scan to laptop**. medbot, started with
+The screen shows the steps **1 Connect, 2 Place, 3 Scan, 4 Send** and one
+big button for the next one. A line at the top says what the app is doing
+and, when something is wrong, what to do.
+
+1. **Connect.** The app tries, at the same time, the address in the box, the
+   addresses that answered before, the laptop's addresses over the cable
+   (the phone's Personal Hotspot, `172.20.10.2` to `.14`), and a medbot
+   that announces itself (`medbot ... --phone-pose 47800 --phone-scan 47801
+   --announce`, which also works over the bare USB cable). The first that
+   answers wins. With a saved place it starts in it.
+2. **Place.** Wait until it has found the saved place, or press **Save this
+   place** in the room where you start.
+3. **Scan.** Read the card below, press **Start scan**, walk the floor. A map
+   from above shows what is seen so far, with the floor area, the time, the
+   mesh blocks and the points. Warnings say when to slow down, turn slower,
+   switch the lights on or aim at a wall with detail.
+4. **Stop scan**, then **Send scan to laptop**. Stop scan saves the place
+   again, so the saved place covers the whole scan. medbot, started with
    `--phone-scan`, makes the map and the page shows it with no restart:
-   section 4, "One button". That is all.
-4. By hand instead: **Export scan (PLY)**, copy the file to the laptop, then
-   `uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply`. No options needed.
-5. In the app, **Load saved place** before each run. docs/position.md has the rest.
+   section 4, "One button".
+
+**A scan is never lost.** It is written to the phone every 5 s and at every
+stop. Connect, Stop, a new origin and closing the app do not throw it away.
+**Saved scans on this phone** lists every scan: send it again (to another
+laptop, as often as needed), share the PLY, or delete it (with a confirm).
+**Clear scan** begins a new, empty scan and keeps the old one unless you
+choose to delete it. A scan in a saved place goes on when a later session
+finds that place again. A failed send says what failed and keeps the scan.
+
+By hand instead: **Share** a saved scan (AirDrop, Files), then
+`uv run scripts/scan-to-map.py scans/medbot-scan-<date>.ply`. No options needed.
+
+### How to scan a floor well
+
+The app shows this card before a scan starts (`ScanTips` in
+`phone/MedbotPhone/App/ContentView.swift`; keep the two the same).
+
+1. Begin in the room where the place is saved; end there too, after a loop.
+2. Walk slowly, half your normal pace, and turn slowly.
+3. Hold the phone at chest height, tilted a little down: floor and wall feet in view.
+4. Go through each door slowly and straight; look back into the room from the door.
+5. Glass and mirrors fool the depth sensor: walk past them, do not scan into them.
+6. Lights on. Aim at walls with things on them, not at blank walls.
+7. Watch the map on the right: fill the grey gaps before you leave a room.
+8. One scan holds a floor of about 800 m² (6 M points); the app warns before it is full.
+
+Why 800 m²: the first real floor scan (2026-11-28) gave 1.69 M points for
+about 226 m² of floor in 2 minutes, so 6 M points is about 800 m². The
+app warns at 85 % and stops adding at 100 %.
+
+For a good clean 3D model, the walls must also be seen to 2 m or more: at
+each wall, tilt the phone up once to the top of the wall. Section 7, "How to
+scan so the model comes out well". (The card in the app does not say this yet.)
+
 
 **With another app**, as for the first scan:
 
@@ -191,7 +237,7 @@ place in metres.
 
 - medbot reads the `--map` map once, at the start. After you make the map
   again by hand, start medbot again. A map made from a scan the app sends
-  (below) needs no restart on this page.
+  (below) needs no restart, on this page or on the panel.
 - A map file with a mistake stops medbot at the start, with the reason.
 - The picture must be an 8-bit PNG, not interlaced. A `.pgm` map from ROS
   must be converted first.
@@ -243,11 +289,36 @@ map in place of the old one, with no reload: the phone's marker and the
 robot's (robot.js) go on through `window.medbotMap`, which keeps its object
 and gets the new numbers. A page opened later shows the newest map.
 
-**The panel and its twin keep the map medbot started with.** The twin
-(`twin.Twin`) builds its grid once, and its mask, planner, signal model and
-places hold it; `/api/map` stays the twin's map so the panel's layers agree
-with each other. To see the new map in the panel, start medbot again with
-`--map maps/scan-<time>.yaml`: the cloud and the clean model are beside it.
+**The panel takes the new map by itself too, and then its clean model.**
+No reload, no restart, no option. When the map is made, medbot makes it the
+panel's map (`PanelContext.use_map`): `/api/map`, its cells and picture,
+the cloud, the mesh and the model routes all answer for the new map, and a
+new twin stands on it (its grid, mask, planner and signal model are built
+anew, in 0.07 s on a 66 x 27 m map). An open panel hears `{"t":"map"}` on
+`/ws/twin`, loads the new map and its points, and says "New map from the
+phone". When the model is made a moment later, it hears `{"t":"model"}` and
+draws the clean model in place of the points. A tab whose socket was closed
+meanwhile catches up from the versions in its next `hello`. The mission log
+writes `map.changed`.
+
+What does not change with the map:
+
+- **Incidents and the mission log** stay in the folder of the map medbot
+  started with (or of "no map"). Tags placed before the scan keep their
+  places. With a scan made in the saved place, the new map has the same
+  frame and they stand right; with a scan made without it they may not.
+- **A walk of the twin under way stops** ("a new map came"): its path was
+  on the old map. The new twin starts where a twin starts on the new map.
+- **A real walk (`--allow-walk`) still plans on the map medbot started
+  with**, and refuses after a scan (docs/autonomy.md, "One map"). On
+  purpose: the real robot should not walk on a map that nobody has looked
+  at yet. Restart medbot with `--map` of the new map to walk on it.
+
+Seen in the browser (2026-11-28, medbot on 127.0.0.1 with no `--map`, the
+panel open, scans sent as the app sends them): the generated floor (27 MB)
+was the clean model in the panel 1.4 s after the send; then the same floor
+seen low, and then the first real app scan, each in place of the one
+before, with the low-scan sentence over the view.
 
 **Not the solid mesh** (section 6): `scripts/scan-to-mesh.py` needs the
 points' normals, which the app's PLY does not have, and open3d, which is
@@ -291,7 +362,8 @@ later, "Map made: 9.3 × 13.6 m" on the phone 4.27 s after the press, the
 drive page showed the new map 1.8 s after that, with no reload, and the
 phone's marker was "placed by itself from the saved place" at once. The
 clean model failed on that scan ("no wall found": the area had no wall
-the scan saw up to 2 m); the map was not affected.
+the scan saw up to 2 m); the map was not affected. Since then a scan that
+low gets a model all the same (section 7, "A scan that does not reach 2 m").
 
 ## 5. The point cloud for the 3D panel
 
@@ -560,7 +632,8 @@ The script needs `numpy` and `opencv-python-headless`, named at its own
 top. Both are in this repo's environment already, so the tests run it. A
 map with no `.model.json` beside it works as before. Add
 `--picture over.png` to see what it read, drawn over the map: the floor
-blue, things orange, walls red, screens purple.
+blue, things orange, walls red, screens purple. Add `--compare both.png`
+to see the scan from above beside the model from above, at one scale.
 
 ### What comes from where
 
@@ -585,7 +658,9 @@ things are the map's own cells, redrawn.
 3. **Lines** are fitted to the cells' points: the line with the most cells
    on it first, its cells taken away, then the next (a Hough transform, in
    which each cell votes only for lines that run as the cells around it
-   do). A line within a few degrees of the map's axes is put on the axis:
+   do: those within 0.14 m, else those within 0.3 m. The wider look finds
+   the way of a thin wall seen from both sides, whose two faces fill a
+   band two or three cells wide). A line within a few degrees of the map's axes is put on the axis:
    the map's matrix has put the walls square. A line that stays oblique is
    kept when it is 0.6 m long.
 4. **Pieces of one wall are joined.** A hole under 0.7 m (`--opening`) is
@@ -601,10 +676,39 @@ things are the map's own cells, redrawn.
 6. **Thickness.** Two faces back to back, up to 0.45 m apart, are the two
    sides of one wall. A face alone gets 0.1 m (`--thickness`) behind it:
    away from the side where the map has floor. The face the scan saw stays
-   where the scan has it.
+   where the scan has it. A face left over inside another wall (a door on
+   one side cut it into a shorter piece) is dropped.
 7. **Corners are closed.** An end within 0.4 m of another wall's line goes
    on to meet it. Pieces under 0.6 m that meet nothing are dropped. Small
    tall blobs away from every wall are kept as posts.
+
+**A scan that does not reach 2 m.** A phone held low, or the robot, sees
+the walls only to a little above its own height. Then nothing stands to
+above 2 m, and the steps above would find no wall. So the script first
+measures how high the scan reaches: the height under which 99.5 % of its
+points over the map lie (the same number as scan-to-map.py's `height`
+line). A wall must be seen 0.2 m above the wall top to be told from a
+cabinet. When the reach is less than 2.2 m, the wall top becomes 0.2 m
+under the reach, down to the tenth of a metre, and 0.8 m at the least
+(lower, desks and counters would be walls). The model is made with it,
+and says so: the log has a `height` and a `note` line, and the file has
+`walls_from` and `note`. The panel shows the note in one line at the top
+left of the 3D view, while it shows the model. A scan in which nothing
+stands upright even then gets the floor and the things alone, with a note
+that says so. The script fails only when there is nothing at all to draw.
+
+On the first scan from the app (phone held low, 9.3 x 13.55 m):
+
+```
+height     the scan reaches 1.39 m above the floor (99.5% of its points are lower); walls are read to above 1.1 m, not 2 m
+ceiling    1.40 m above the floor; 578 cells hold an upright surface, 578 of them to above 1.1 m
+walls      11 from 7 straight pieces (0 of them screens under 1.1 m, 6 posts); 6.5 m in all; holes under 0.7 m closed
+note       A low scan: it reaches only 1.4 m high, so walls are what stands to above 1.1 m, not 2 m.
+```
+
+This is the same model as one made by hand with `--wall-top 1.1`. In a
+low scan, a cabinet that is taller than the scan reaches looks like a wall:
+nothing tells the two apart below the reach.
 
 **Floor, from the map.** Every cell the map has seen, with unseen patches
 under 0.6 m closed, plus what floor and walls enclose. Its edge is traced,
@@ -620,7 +724,8 @@ of floor all round, the twin's own rule). The outline is drawn on a grid
 of 0.25 m, squared off, and stops at walls. Each solid has one height:
 what the scan has there (the lower third of it: a desk's top, not the
 screen on it), to 10 cm, 1 m at the most. Blobs under 0.05 m² are dropped:
-a chair's leg is not drawn.
+a chair's leg is not drawn. A blob in which the scan saw nothing standing
+is dropped too: it is unseen floor in a doorway, between two wall ends.
 
 ### The file
 
@@ -643,6 +748,11 @@ picture):
 - `floor` and `things`: an outline and holes, each a list of corners; an
   outline runs counter-clockwise. A thing has its height `h`.
 - `height` is the ceiling's level, `min` and `max` the model's bounds.
+- `walls_from`: how the walls were read. `wall_top` is the one used,
+  `asked` the one asked for (`--wall-top`, 2.0 by default), `reach` how
+  high the scan reaches, `why` why they differ (null when they do not).
+- `note`: only in a fallback model (a low scan, or no walls). One plain
+  sentence, which the panel shows.
 
 medbot serves it behind the same guard as the map: `GET /api/map/model`
 gives `{"model": <the JSON>}`, or `{"model": null}` when there is none. A
@@ -652,15 +762,57 @@ of git, as the map: it is the plan of a real place.
 On the first scan (the paths made short):
 
 ```
-scan       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points, read in 6.4 s
-ceiling    3.17 m above the floor; 3,744 cells hold an upright surface, 2,912 of them to above 2.0 m
-walls      49 from 43 straight pieces (5 of them screens under 2.0 m, 19 posts); 67.3 m in all; holes under 0.7 m closed
-floor      1 polygons, 260.2 m2; the map has seen 236.4 m2
-things     57 solids, 67.2 m2; the map has 32.3 m2 in the way
-wrote      maps/space.model.json (17,011 bytes) in 7.7 s
+scan       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points, read in 6.0 s
+height     the scan reaches 3.24 m above the floor (99.5% of its points are lower); walls are read to above 2 m
+ceiling    3.17 m above the floor; 3,692 cells hold an upright surface, 2,865 of them to above 2.0 m
+walls      51 from 52 straight pieces (5 of them screens under 2.0 m, 21 posts); 72.2 m in all; holes under 0.7 m closed
+floor      1 polygons, 257.1 m2; the map has seen 232.2 m2
+things     56 solids, 47.0 m2; the map has 20.8 m2 in the way
+wrote      maps/space.model.json (15,387 bytes) in 7.3 s
 ```
 
 Nearly all of the time is reading the file; 2.2 GB of memory at the most.
+
+### A whole floor
+
+`tests/floor.py` generates a whole floor: five rooms and a corridor, six
+doors, glass between a room and the corridor, furniture, an open door leaf,
+and two edges where the scan just ends (the corridor runs on past the
+building, and a room's far end was not scanned). `tests/test_floor_model.py`
+checks the model against its true plan, once with the ceiling seen and once
+seen to 1.4 m only:
+
+- every stretch of true wall has a model wall on it, and the walls between
+  rooms are one wall each, 0.12 m thick, as built;
+- the six doors stay open, and open floor has no wall and no thing;
+- no wall is drawn across an edge where the scan ends: the floor just ends;
+- the glass is closed: its frame and the wall above it say a wall stands
+  there, as the map does;
+- the sofa, the counter, the cabinet and the box are low blocks; the tables
+  on legs are not drawn (as before); the open door leaf is a small block.
+
+Seen to 1.4 m, things taller than that (a 1.8 m cabinet, a 2 m shelf, the
+door leaf) are drawn as short walls: below the reach nothing tells them
+from a wall.
+
+Before this test, walls between rooms (two faces 0.12 m apart) came out as
+low blocks, not walls. Only walls seen from one side were found.
+
+Time and memory on this laptop, for the generated floor as the app writes
+it, and for the real scans:
+
+| scan | points | file | map (`--cloud`) | model |
+|---|---|---|---|---|
+| generated floor, 22 x 13 m | 2.3 M | 27 MB | 1.1 s | 0.3 s |
+| the same, denser | 4.2 M | 50 MB | 1.5 s, 0.7 GB | 0.4 s, 0.35 GB |
+| the same, denser | 8.3 M | 100 MB | 3.6 s, 1.2 GB | 0.6 s, 0.7 GB |
+| the same, denser | 12.5 M | 150 MB | 5.5 s, 1.8 GB | 0.7 s, 0.9 GB |
+| six floors side by side, 66 x 27 m | 10.9 M | 130 MB | 8.3 s, 1.6 GB | 2.6 s, 1.2 GB |
+| first app scan, 9.3 x 13.6 m | 0.55 M | 6.6 MB | 0.4 s, 0.18 GB | 0.1 s |
+| first scan (another app, ASCII) | 21.7 M | | 10.4 s, 3.4 GB | 7.9 s |
+
+medbot gives each step 300 s (`JOB_S` in `phonescan.py`) and takes 300 MB at
+most: far from both.
 
 ### How the panel draws it
 
@@ -702,14 +854,149 @@ a 10 s orbit come in under 16.7 ms.
 - **Furniture is not recognised.** A solid says "the map blocks here, and
   the scan is about this high". A table on thin legs is not drawn at all:
   the map has only its legs, and those are specks.
-- **Thresholds are numbers, tried on one scan and one generated room.**
-  The tests (`tests/test_scan_to_model.py`) check the room's four walls,
-  its door, its cabinet and its floor against its known shape.
+- **Thresholds are numbers, tried on three real scans, a generated room
+  and a generated floor.** The tests (`tests/test_scan_to_model.py`,
+  `tests/test_floor_model.py`) check them against the known shapes.
+- **On the real scans many walls are still missing.** On the first app
+  scan (phone held low), most walls were seen only to about 0.9 m: they are
+  low blocks, not walls. On the first scan (another app, the ceiling seen)
+  some long walls that the scan clearly has are not found, for example
+  where shelves stand along them. `--compare` shows where.
+
+### Remake a model by hand
+
+Any saved scan, one line, from the folder medbot runs in:
+
+```bash
+uv run scripts/scan-to-model.py ~/medbot-data/missions/scans/scan-<time>.ply --map maps/scan-<time>.yaml --compare maps/scan-<time>.compare.png
+```
+
+- medbot keeps each scan the phone sends in `<data dir>/scans/`
+  (`--data-dir`, `~/medbot-data/missions` by default) and its map in
+  `maps/`, with the same `scan-<time>` name.
+- The script writes `maps/scan-<time>.model.json` over the old one, and
+  prints the same report as medbot's log.
+- `--compare` is optional: the scan and the model from above, side by
+  side. Look at it before you trust the model.
+- `--wall-top 1.5` reads walls as what stands to above 1.5 m. Leave it
+  out: the script lowers it by itself when the scan is low, and says so.
+- A running medbot does not see a model made by hand. Restart it with
+  `--map maps/scan-<time>.yaml`, or send a new scan from the phone.
+
+### How to scan so the model comes out well
+
+The model finds a wall where the scan has an upright surface to above the
+wall top: 2 m by default. The map needs only the band from 0.2 to 0.5 m
+above the floor. So a scan can make a good map and a poor model.
+
+What the two real scans show:
+
+| | first app scan (phone held low) | first scan (another app) |
+|---|---|---|
+| reach (99.5% of points lower) | 1.39 m | 3.24 m |
+| points above 1.5 m | 0.1% | 42% |
+| wall cells: half are seen no higher than | 0.77 m | 2.61 m |
+| wall cells seen to above 1 m | 38% | 74% |
+| wall cells seen to above 1.5 m | 6% | 71% |
+| wall cells seen to above 2 m | none | 68% |
+| model | walls read to above 1.1 m; most walls are low blocks | walls read to above 2 m; 51 walls |
+
+"Wall cells" are the 5 cm cells where the scan has points 0.2 to 0.5 m
+high: what the map blocks, walls and furniture both. On the app scan the
+phone looked down at the floor and the foot of the walls, and almost
+never at the walls above chest height. (Measured with the script's own
+reader, over all points of each file.)
+
+So, when you scan for the model:
+
+1. Hold the phone at chest or head height. Tilt it up from time to time,
+   so the camera sees each wall to the ceiling, or at least to 2.2 m.
+2. Walk slowly along each wall, about 1 to 2 m from it. LiDAR on the
+   phone sees to about 5 m; far walls come out thin and ragged.
+3. Scan interior walls from both rooms. A wall seen from both sides is
+   one wall in the model; a wall seen from one side only is still found,
+   but its thickness is a guess.
+4. Sweep low too, for the map: the floor and the foot of every wall,
+   furniture included.
+5. Save the place first (section 1), so the next runs line up with this
+   scan.
+6. After the send, open the panel. A low scan says so in one line at the
+   top left of the 3D view. Then make the compare picture (above) and
+   look where walls are missing.
+
+A scan that reaches 1.4 m still gives a model: walls are read lower and
+the panel says so. But things taller than the reach (a cabinet, a shelf,
+a door leaf) then look like short walls. Only a high scan tells them apart.
+
+## 8. One space for every simulation (issue #32)
+
+Every simulation (the panel's twin, explore and find a human, the walk
+back, the nav bench) starts from the same space: one folder made from one
+scan by one command.
+
+```bash
+uv run scripts/make-space.py scans/scan.ply --out spaces/space-v1   # about 1.5 min with the mesh; --no-mesh: 20 s
+uv run medbot --host 127.0.0.1 --no-video --map spaces/space-v1/space-v1.yaml   # the panel shows it; the twin walks in it
+```
+
+The folder, every file named after it:
+
+| File | What |
+|---|---|
+| `space-v1.yaml` + `.png` | the map as scanned (sections 2 and 3), cut 0.08 to 0.60 m above the floor (`--z-min`, `--z-max`). What the operator sees and what a real walk plans on |
+| `.cloud.json` + `.points.bin`, `.mesh.json` + `.mesh.glb`, `.model.json` | the 3D panel's pieces (sections 5 to 7) |
+| `space-v1.closed.yaml` + `.png` | **the true world for simulations**: floor or wall, nothing unknown |
+| `space-v1.guessed.png` | which floor of the closed map the scan did not see (white): guessed, not scanned |
+| `space-v1.space.json` | the rest, below |
+
+**The closed map.** What the scan saw as floor is floor, what it saw in the
+way is wall. What it did not see is floor when it lies inside the clean
+model's floor outline (section 7) and under none of its walls, and wall
+everywhere else. So a simulated robot cannot leave through an open corridor
+end, and a strip the scan missed between two rooms does not cut one off.
+The guessed cells stay apart in their own file: a simulation may treat them
+as it likes, and the panel may draw them apart. Without a clean model
+nothing is guessed: every cell not seen as floor is wall.
+
+**`space-v1.space.json`** (`medbot.space`):
+
+| Key | What | Default |
+|---|---|---|
+| `scanned_map`, `closed_map`, `guessed_map` | the three files above, inside the folder | |
+| `start` | where Cerber stands at the start: x, y, yaw in degrees | the cell the twin starts on in the closed map without one: the allowed cell nearest to map (0, 0), where the phone began the scan. `--start x,y,yaw` |
+| `access_point` | where the wifi is: the twin's signal model starts from it until an Access point tag on the panel says another place | the start. `--access-point x,y` |
+| `people` | test people, for the explore simulation (#30) | 3, spread as far apart as can be on seen floor the robot reaches from the start, 1.5 m from anything the scan missed (`--keep-off`). `--people N`, or `--person x,y` as often as wanted |
+| `made_from` | the scan's name and SHA-256, when, the commit, the cut | |
+| `checked_against_building` | false until a person compared one door and one corner with the real building and set it by hand | false |
+
+**In code.** A simulation reads a space with
+`medbot.space.load_space(folder)` (also the space's JSON, or the YAML of
+its scanned or closed map) and gets a `Space`: `scanned_map`,
+`closed_map`, `guessed_map`, `start`, `access_point`, `people`,
+`made_from`, `checked_against_building`. `space.closed()` gives the true
+world as arrays of the map's shape, row 0 at the top: `walls`, `guessed`,
+`resolution`, `origin`.
+
+**In medbot.** With `--map` on a space's scanned map, the twin walks in the
+closed map, starts at `start` and takes `access_point`. The page still
+draws the map as scanned. `GET /api/map/space` gives the space, or
+`{"space": null}`. A bad space file, or a closed map of another size than
+the scanned one, stops medbot at the start, as a bad map does. A map with
+no space file works as before.
+
+`spaces/` is not in git: a space shows a real place. Share it as a release
+asset, as the scan is.
+
+**The first space, `space-v1`**, from `scan-2026-11-28`: 204 m² of floor
+seen, 27 m² guessed inside the building. The robot (0.40 m around its
+centre) reaches 80 m² of it from the start: the cross-shaped corridor and
+its arms. Most of the big furnished room on the left stays out of reach:
+not for a hole in the scan any more, but because the gaps between its
+furniture are narrower than the robot (with the cut at 0.20 to 0.50 m it
+reaches 91 m²). Not checked against the building.
 
 ## Limits
 
-- **The panel shows a map sent from the phone after a restart only** (its
-  twin's grid is built once). The drive page shows it at once.
 - **A real walk from the panel (`--allow-walk`) refuses after a scan**, and
   stops one under way, until medbot restarts with `--map` of the new map
   (docs/autonomy.md, "One map").
@@ -745,6 +1032,33 @@ a 10 s orbit come in under 16.7 ms.
   floor is still open (issue #1). The first scan is one piece, 25 × 22 m.
 - **Memory.** The whole cloud is in memory: about 110 bytes for each point,
   150 with `--cloud`.
+- **A whole floor, measured on the laptop (2026-11-28)**, generated floors in
+  the app's PLY. `scan-to-map.py --cloud`: 3 M points (36 MB) 0.95 s and
+  0.54 GB; 6 M points (72 MB, the app's limit) 2.3 s and 1.0 GB; 12 M points
+  (144 MB) 6.1 s and 1.8 GB. The upload from the app's own code into medbot's
+  listener, map included, over loopback: 72 MB in 2.5 s, 144 MB in 5.9 s. Over
+  wifi at the 13 Mbit/s seen on 2026-11-28: about 45 s for 72 MB. medbot's
+  limits (300 MB, 15 min for the upload, 20 s with no data, 300 s for the
+  map) leave room for both. On the phone, 6 M points take about 320 MB of
+  memory (measured with the app's `PointCloud` and `Coverage` on the Mac).
+- **One scan holds about 6 M points.** Past that the app adds nothing and
+  says so; it warns at 85 %. A bigger floor: Stop scan, Clear scan, and scan
+  the rest in the same saved place. Under Saved scans, **Send the N scans of
+  one place as one map** joins them on the way into one PLY (one header, then
+  each scan's points) and medbot makes one map. The app refuses to join scans
+  of different saved places, or a scan not in a saved place: their frames
+  differ. Up to 300 MB together (medbot's limit), about 25 M points.
+- **How well joined scans line up is not measured.** Each scan's session
+  found the saved place again, so its frame is the place's frame, the same
+  rule the robot's pose relies on. Tested on the laptop only: a generated room
+  split in two scans makes the same map as the room in one scan. On a real
+  floor, how far apart two sessions' frames come out (a few centimetres, or
+  more on a long walk) is not measured: compare a wall seen in both scans on
+  the map before you trust the join.
+- **Vertical drift on a real floor scan.** The first floor scan's floor
+  points spread over about 30 cm of height (-0.95 to -0.65 m) in 2 minutes.
+  The map's cut (0.2 to 0.5 m above the floor) may then catch the floor at one
+  end and miss the wall feet at the other. Not measured further.
 
 ## Try it without a scan
 

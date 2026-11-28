@@ -14,6 +14,14 @@ const KEYS = { KeyW: "forward", KeyS: "back", KeyQ: "left", KeyE: "right", KeyA:
 let ws = null;
 let fullStick = null;
 const held = new Set();
+// With the watchdog (--relay): what it does after a lost link. null without it, or while it is not heard.
+//   "drive"  it passes our commands on        "back"   it walks the robot back
+//   "wait"   it asks the person what now      "probe"  it looks for connection
+let recovery = null;
+const free = () => recovery === null || recovery === "drive"; // the pad drives the robot
+// How long "look for connection" walks. Short: in simulation a robot that turns a little
+// by itself does not find its way back after 5 s (scripts/walk-back-sweep.py).
+const LOOK_S = 3;
 
 function say(text, bad) {
   $("#said").textContent = text;
@@ -62,9 +70,9 @@ setInterval(() => {
 
 function mark() {
   for (const b of document.querySelectorAll("#pad [data-move]")) b.classList.toggle("held", held.has(b.dataset.move));
-  $("#posture").disabled = held.size > 0;
+  $("#posture").disabled = held.size > 0 || !free(); // the watchdog passes no stand/sit on while it walks the robot or waits
 }
-function hold(move) { if (!driving() || held.has(move)) return; held.add(move); mark(); }
+function hold(move) { if (!driving() || !free() || held.has(move)) return; held.add(move); mark(); }
 function letGo(move) {
   if (!held.delete(move)) return;
   if (held.size === 0) send({ t: "stop" }); // at once, not after the dead-man
@@ -142,14 +150,48 @@ function drawSpeed() {
 $("#speed").addEventListener("input", drawSpeed);
 setInterval(drawSpeed, 100); // the moves held change the axis shown
 
-function draw() { for (const b of document.querySelectorAll("#pad [data-move]")) b.disabled = !driving(); mark(); }
+function draw() { for (const b of document.querySelectorAll("#pad [data-move]")) b.disabled = !driving() || !free(); mark(); }
+
+// --- after a lost link: the person's answer -----------------------------------------
+
+$("#asked-seconds").textContent = LOOK_S;
+
+async function answer(path, body, done) {
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const got = await r.json().catch(() => ({}));
+    if (got.sent) { say(done); $("#asked").hidden = true; }
+    else say(`Not sent: ${got.detail || got.error || r.status}`, true);
+  } catch { say("Not sent: the server did not answer.", true); }
+  refresh();
+}
+$("#asked-stay").addEventListener("click", () => answer("/api/recovery/resume", {}, "You drive again."));
+for (const b of document.querySelectorAll("#asked [data-look]")) {
+  b.addEventListener("click", () => {
+    const [x, y] = MOVES[b.dataset.look];
+    const part = Number($("#speed").value) / 100;
+    answer("/api/recovery/probe", { vx: x * part, vy: y * part, seconds: LOOK_S }, `The robot looks for connection for ${LOOK_S} s. STOP ends it.`);
+  });
+}
 
 async function refresh() {
   try {
     const s = await (await fetch("/api/status")).json();
     $("#robot").textContent = `${s.robot.host}:${s.robot.port}`;
+    const was = recovery;
+    recovery = s.robot.relay ? s.recovery.state : null;
+    // A key held from before must not drive on when the link returns, or after the robot has walked back.
+    if (s.robot.relay && (!s.link.heard || !free())) clearHeld();
+    $("#asked").hidden = recovery !== "wait";
+    if (recovery !== was) { draw(); if (recovery === "wait") say(""); } // the question replaces "Command not sent"
+    const weak = s.recovery.quality !== null && s.recovery.quality < 0.7; // under 70 % of what we send is answered
     if (s.link.ok === false) pill($("#link"), "not on the robot's network", "bad");
-    else if (s.robot.relay) pill($("#link"), s.link.heard ? (s.moving ? "walking · watchdog hears us" : "watchdog hears us") : "watchdog silent", s.link.heard ? "ok" : "bad");
+    else if (s.robot.relay && !s.link.heard) pill($("#link"), "watchdog silent", "bad");
+    else if (recovery === "back") pill($("#link"), "link was lost · walking back", "bad");
+    else if (recovery === "wait") pill($("#link"), "walked back · waits for your answer", "bad");
+    else if (recovery === "probe") pill($("#link"), "looking for connection", "bad");
+    else if (s.robot.relay && weak) pill($("#link"), "weak link", "bad");
+    else if (s.robot.relay) pill($("#link"), s.moving ? "walking · watchdog hears us" : "watchdog hears us", "ok");
     else if (s.link.ok) pill($("#link"), s.moving ? "walking" : "commands sent", "ok");
     else pill($("#link"), "nothing sent yet");
     $("#link").title = s.link.error || "";
