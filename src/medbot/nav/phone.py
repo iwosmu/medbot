@@ -63,12 +63,18 @@ MAX_DATAGRAM = 4096
 MAX_SEQ = 2**53
 
 
+def _small_int(text: str) -> int:
+    if len(text) > 20:  # a float cannot hold it: float() and isfinite() would raise OverflowError
+        raise ValueError("integer too long")
+    return int(text)
+
+
 def decode(data: bytes, at: float | None = None) -> PhonePose | dict | None:
     """A pose, a "hello" (as its dict), or None for anything else."""
     if len(data) > MAX_DATAGRAM:
         return None
     try:
-        m = json.loads(data.decode("utf-8"))
+        m = json.loads(data.decode("utf-8"), parse_int=_small_int)
     except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     if not isinstance(m, dict) or m.get("v") != 1 or isinstance(m.get("v"), bool):
