@@ -36,6 +36,8 @@ import { createExploreOverlay } from "./explore.js";
 import { createSearchMarks } from "./search.js";
 import { createPins } from "./pins.js";
 import { createPlaceSigns } from "./places.js";
+import { createPathFx } from "./fx/paths.js";
+import { createDrillFx } from "./fx/drill.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
@@ -175,8 +177,12 @@ export function createScene(container) {
   }
 
   const pins = createPins({ pickFloor, placeLabels });
-  const places = createPlaceSigns({ placeLabels, requestRender }); // exits, ways in, AEDs, and the routes to the nearest
-  scene.add(floor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object);
+  const places = createPlaceSigns({ placeLabels, requestRender, drawRoutes: false }); // exits, ways in, AEDs; their routes are fx's
+  // What moves on its own (scene/fx/): the routes to the nearest, alive; the fire drill (a simulation). Each update() says when it wants its next
+  // picture (0 at once, ms, or -1 at rest), so the scene still rests when nothing moves.
+  const fx = [createPathFx({ placeLabels, requestRender }), createDrillFx({ placeLabels, requestRender, container, model })];
+  let fxWait = -1, fxTimer = 0;
+  scene.add(floor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object, ...fx.map((f) => f.object));
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -547,7 +553,7 @@ export function createScene(container) {
   }
 
   // --- drawing -------------------------------------------------------------------------
-  const counts = { frames: 0, drawMs: 0 };   // for scene/perf.html
+  const counts = { frames: 0, drawMs: 0, fxMs: 0 };   // for scene/perf.html
   let slow = false, streak = 0, pace = 0;    // pace: the smoothed time between frames while the robot walks
 
   function draw() {
@@ -569,6 +575,10 @@ export function createScene(container) {
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
     places.update(rig.camera, height * ratio, ratio);
+    fxWait = -1;
+    const fxBegan = performance.now();
+    for (const f of fx) { const w = f.update(rig.camera, height * ratio, ratio, performance.now()); if (w >= 0) fxWait = fxWait < 0 ? w : Math.min(fxWait, w); }
+    counts.fxMs = performance.now() - fxBegan;
     markView();
     drawEye(); // first: the main view is drawn over the corner it used
     const began = performance.now();
@@ -580,6 +590,7 @@ export function createScene(container) {
 
   function tick(now) {
     frame = 0;
+    clearTimeout(fxTimer);
     const gap = last ? now - last : 0;
     last = now;
     const cameraMoves = rig.update(now);
@@ -594,9 +605,12 @@ export function createScene(container) {
       streak = 0;
     }
     draw();
-    if (robotMoves) requestRender();
+    if (robotMoves || fxWait === 0) requestRender();
     else if (cameraMoves) askFrame();
-    else if (!frame) last = 0; // nothing moves: the next picture starts a new count of time
+    else {
+      if (!frame) last = 0; // nothing moves: the next picture starts a new count of time
+      if (fxWait > 0 && !document.hidden) fxTimer = setTimeout(requestRender, fxWait); // a flow at its own pace
+    }
   }
 
   function resize() {
@@ -650,6 +664,9 @@ export function createScene(container) {
   canvas.addEventListener("pointercancel", onCancel);
   canvas.addEventListener("pointermove", onMove);
   canvas.addEventListener("webglcontextrestored", requestRender);
+  // A hidden tab draws nothing: the flow's timer stops, and the first picture after it is drawn when the tab shows again.
+  const onVisible = () => { if (document.hidden) clearTimeout(fxTimer); else requestRender(); };
+  document.addEventListener("visibilitychange", onVisible);
   labelLayer.addEventListener("wheel", onPinWheel, { passive: false });
 
   // --- what the scene listens to -------------------------------------------------------------
@@ -749,6 +766,9 @@ export function createScene(container) {
       eyeTo = null;
       clearTimeout(eyeLate);
       cancelAnimationFrame(frame);
+      clearTimeout(fxTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      fx.forEach((f) => f.dispose());
       off.forEach((stop) => stop());
       watch.disconnect();
       canvas.removeEventListener("pointerdown", onDown);
@@ -783,7 +803,8 @@ export function createScene(container) {
       setLook: (name) => { lookWanted = name; wantMesh(); draw(); },      // "clean", "solid" or "points", as the buttons
       looks: () => ({ ...has(), now: lookNow() }),
       caption: () => (caption.hidden ? "" : caption.textContent),  // the sentence under a fallback model, or ""
-      stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, points: cloud.drawn, triangles: mesh.drawn, clean: model.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
+      fx: () => fx.map((f) => (f.probe ? f.probe() : null)),
+      stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, fxMs: counts.fxMs, points: cloud.drawn, triangles: mesh.drawn, clean: model.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },
   };
 }
