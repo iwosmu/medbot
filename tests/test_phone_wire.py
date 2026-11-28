@@ -289,13 +289,14 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "Wire.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "FrontWindow.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Scan" / "PointCloud.swift"),
+         str(ROOT / "phone" / "MedbotPhone" / "Video" / "RTP.swift"),
          str(ROOT / "phone" / "Tests" / "WireSample" / "main.swift")],
         check=True,
     )
     scan = tmp_path / "scan.ply"
     lines = subprocess.run([str(binary), str(scan)], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 20
-    lines, window, cloud = lines[:10], lines[10:18], lines[18:]
+    assert len(lines) == 26
+    lines, window, cloud, rtp = lines[:10], lines[10:18], lines[18:20], lines[20:]
     poses = [rx.parse(line.encode()) for line in lines[:7]]
     assert [p.seq for p in poses] == list(range(7))
     assert {p.track for p in poses[:6]} == rx.TRACK_STATES
@@ -343,3 +344,15 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
     assert points[1] == pytest.approx((0.021, 0.001, 0.001))
     assert points[2] == pytest.approx((-0.001, 0.001, 0.001))
     assert points[3] == (1.5, -2.25, 3.125)
+
+    # RTPPacketizer (RFC 6184). Header: 80, marker+type 96, sequence, timestamp, ssrc.
+    assert rtp == [
+        "rtp 8060fffe010203041122334467010203",        # a small NAL goes whole; not the last: no marker
+        # A 10-byte NAL with room for 6: FU-A. Indicator 7c = NRI of 65 + type 28;
+        # then start (85), middle (05), end (45) with the NAL's type 5. Sequence wraps.
+        "rtp 8060ffff00015f90112233447c850a0b0c0d",
+        "rtp 8060000000015f90112233447c050e0f1011",
+        "rtp 80e0000100015f90112233447c4512",          # the picture's last packet: marker
+        "framed 2400000301" "0203",
+        "sdp a=fmtp:96 packetization-mode=1;profile-level-id=42c01f;sprop-parameter-sets=Z0LAH6o=,aM4=",
+    ]

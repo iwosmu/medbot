@@ -95,3 +95,16 @@ if CommandLine.arguments.count > 1 {
   try file.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
   print("ply \(file.count)")
 }
+
+// RTPPacketizer: a small NAL, and one that must be split (FU-A).
+func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+var packetizer = RTPPacketizer(ssrc: 0x1122_3344, sequence: 0xFFFE)
+packetizer.maxPayload = 6
+for packet in packetizer.packets(nal: Data([0x67, 1, 2, 3]), timestamp: 0x0102_0304, isLastOfPicture: false) {
+  print("rtp \(hex(packet))")
+}
+for packet in packetizer.packets(nal: Data([0x65] + Array(10...18)), timestamp: 90_000, isLastOfPicture: true) {
+  print("rtp \(hex(packet))")
+}
+print("framed \(hex(RTPPacketizer.interleaved(Data([1, 2, 3]), channel: 0)))")
+print("sdp \(RTPPacketizer.sdp(sps: Data([0x67, 0x42, 0xC0, 0x1F, 0xAA]), pps: Data([0x68, 0xCE])).split(separator: "\r\n")[7])")

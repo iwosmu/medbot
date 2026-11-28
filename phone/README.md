@@ -140,6 +140,48 @@ tracking is normal. At most one point is kept in each 2 cm cube, and at most
 phone's memory only: a new origin (Start, Reset origin here, Load saved
 place) clears them, and so does closing the app. Stop does not.
 
+### The camera picture to the laptop (issue #5)
+
+The app can also send what the camera sees, as H.264, to a MediaMTX on the
+laptop. The pose stream does not wait for it.
+
+1. On the laptop, from the repo root (`./scripts/get-mediamtx.sh` once):
+   ```bash
+   .tools/mediamtx phone/mediamtx-phone.yml
+   ```
+2. In the app, switch on **Send the camera picture** and set the port to
+   **8564** (that config's port; the field starts at 8554, medbot's own).
+   Then Start.
+3. Watch on the laptop: http://127.0.0.1:8899/phone in a browser (WebRTC), or
+   `ffplay -fflags nobuffer rtsp://127.0.0.1:8564/phone`.
+
+The stream is `rtsp://<laptop>:<port>/phone`: H.264 Constrained Baseline,
+960 x 720, 15 pictures a second, about 2 Mbit/s, a key frame every second,
+no B-frames. It is the picture ARKit already has (`ARFrame.capturedImage`),
+scaled down by the phone's hardware encoder. The app opens no second camera.
+
+**Why RTSP over TCP.** MediaMTX takes a published stream as RTSP, WebRTC
+(WHIP), SRT or RTMP. RTSP with RTP inside the TCP connection is the one this
+app can speak with Apple's frameworks alone, in a few hundred lines. WHIP
+needs a whole WebRTC stack (ICE, DTLS, SRTP) and SRT needs libsrt: both are
+third-party code, and this app carries none. RTSP needs no internet, no STUN
+server and no certificate, so it works on the robot's wifi. medbot's robot
+camera goes into MediaMTX as RTSP already; the browser still gets WebRTC
+from MediaMTX. The price of TCP: a lost packet is sent again, so on a bad
+wifi the picture falls behind. When more than about 1.5 s of picture is
+waiting, the app drops pictures up to the next key frame. It never queues
+without limit.
+
+**medbot's own MediaMTX does not take the phone yet.** `mediamtx.yml` in the
+repo root listens for RTSP on 127.0.0.1 only and lets only this laptop
+publish. To take the phone it needs `rtspAddress: :8554`, a `phone` path
+with `source: publisher`, and a user entry that may publish to `phone` from
+the wifi (as in `phone/mediamtx-phone.yml`). That file is not this
+directory's to change.
+
+There is no password on `phone`: anyone on the wifi can publish a picture
+there. Only the laptop can watch.
+
 ### What the app does when something goes wrong
 
 - **Tracking limited or lost:** the pose still goes out, with `track` saying so.
@@ -151,6 +193,8 @@ place) clears them, and so does closing the app. Stop does not.
 - **Camera interrupted in the foreground** (a call, Control Centre): nothing
   is sent meanwhile. Afterwards the app starts a new session, because the
   phone may have moved.
+- **No MediaMTX, or it refuses:** the Camera picture row says why, and the
+  app tries again every 2 s. The pose stream goes on.
 - **Network errors:** poses that cannot be sent are dropped and counted, not
   queued. The app opens a new connection every second until one works. The
   AR session does not wait for the network. If `receiver.py` is not running,
@@ -220,8 +264,18 @@ A receiver must not rely on more than the format above.
 `tests/test_phone_wire.py` (`uv run pytest`). One of them compiles the app's
 encoder (`MedbotPhone/Wire/Wire.swift`) on the Mac and parses what it prints,
 so the two sides cannot drift apart unnoticed. The same test runs
-`FrontWindow` on made-up depth pictures and reads a PLY file that
-`PointCloud` wrote.
+`FrontWindow` on made-up depth pictures, reads a PLY file that
+`PointCloud` wrote, and checks `RTPPacketizer`'s bytes.
+
+The video path can be run on the Mac, with made-up pictures of the camera's
+size, against a MediaMTX:
+
+```bash
+cd phone/MedbotPhone/Video
+swiftc -swift-version 6 -O -o /tmp/video-sample RTP.swift H264Encoder.swift RTSPPublisher.swift \
+  VideoStreamer.swift ../../Tests/VideoSample/main.swift
+/tmp/video-sample 127.0.0.1 8564 10        # host, port, seconds
+```
 
 ## Mount the phone on the robot
 
@@ -287,14 +341,17 @@ receiver must add the offset of the mount.
 | `MedbotPhone/Tracking/CameraPreview.swift` | The camera picture on the screen. |
 | `MedbotPhone/Scan/PointCloud.swift` | Thinned points and the PLY file. Foundation only. |
 | `MedbotPhone/Scan/ScanCollector.swift` | LiDAR depth to points in the world frame. |
+| `MedbotPhone/Video/RTP.swift` | H.264 to RTP packets, and the SDP. Foundation only. |
+| `MedbotPhone/Video/H264Encoder.swift` | The hardware encoder (VideoToolbox). |
+| `MedbotPhone/Video/RTSPPublisher.swift` | ANNOUNCE, SETUP, RECORD to MediaMTX; reconnects. |
+| `MedbotPhone/Video/VideoStreamer.swift` | Pictures in, RTSP out. Knows nothing of ARKit. |
 | `MedbotPhone/App/` | The app, its state, the one screen. |
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
+| `Tests/VideoSample/` | Runs the video path on the Mac against a MediaMTX. |
+| `mediamtx-phone.yml` | A MediaMTX config that takes the phone's picture. |
 | `receiver.py` | The laptop side: check, count, print, save. |
 
 Room for what comes later (none of it is built):
 
-- **Camera picture to MediaMTX (issue #5):** a second consumer of the same
-  `ARSession`, next to `PoseStreamer`, that encodes `ARFrame.capturedImage`.
-  It needs its own type in `Net/`; `UDPLink` is for small datagrams only.
 - **Audio for the voice interview (issue #6):** its own module; it does not
   touch the AR session.

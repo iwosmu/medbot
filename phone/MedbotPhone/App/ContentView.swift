@@ -57,6 +57,18 @@ private struct ControlPanel: View {
         }
         .disabled(model.isStreaming)
 
+        HStack(spacing: 8) {
+          Toggle("Send the camera picture (RTSP port)", isOn: $model.sendsVideo)
+          TextField("Port", text: $model.videoPort)
+            .keyboardType(.numbersAndPunctuation)
+            .textFieldStyle(.roundedBorder)
+            .focused($typing)
+            .frame(width: 76)
+            .disabled(!model.sendsVideo)
+            .accessibilityLabel("Camera picture port")
+        }
+        .disabled(model.isStreaming)
+
         DisclosureGroup("Obstacle window: \(model.frontWidthPercent) % wide, \(model.frontHeightPercent) % high") {
           Stepper("Middle \(model.frontWidthPercent) % of the width", value: $model.frontWidthPercent,
             in: AppModel.frontPercentRange, step: 5)
@@ -133,6 +145,7 @@ private struct ControlPanel: View {
 
         Row("Tracking", tracking)
         Row("Place", place)
+        Row("Camera picture", video)
         Row("Scan", scan)
         Row("Nearest thing ahead", front)
         Row("Sent", sent)
@@ -171,6 +184,16 @@ private struct ControlPanel: View {
     }
     if model.snapshot.map == .relocalized { return "In the saved place: the pose is in its frame" }
     return "New origin, not the saved place. Map: \(model.snapshot.mapping.plainWords). \(saved)."
+  }
+
+  private var video: String {
+    guard model.video.isOn else { return model.sendsVideo ? "Starts with Start" : "Not sent" }
+    if let failure = model.video.encoder.failure { return failure }
+    let publisher = model.video.publisher
+    guard publisher.isLive else { return publisher.state }
+    let rate = model.videoPerSecond.formatted(.number.precision(.fractionLength(1)))
+    let dropped = publisher.picturesDropped + model.video.encoder.skipped
+    return "\(rate) pictures per second to the laptop" + (dropped > 0 ? ", \(dropped) left out" : "")
   }
 
   private var scan: String {

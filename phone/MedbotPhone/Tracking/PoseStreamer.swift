@@ -26,9 +26,10 @@ nonisolated struct StreamSnapshot: Sendable {
 /// and the tracking state, and lets the ARFrame go at once: a frame that is
 /// kept stalls the AR session.
 ///
-/// Later work plugs in next to this type, not into it: the camera picture
-/// (issue #5) and the audio (issue #6) are other consumers of the session,
-/// and the scan export reads the session's mesh, not this stream.
+/// The scan (ScanCollector) and the camera picture (VideoStreamer) are fed
+/// from here, because an ARSession has one delegate. Each takes what it
+/// needs from the frame and returns at once. Audio (issue #6) will not need
+/// the AR session at all.
 nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   private struct State {
     var link: UDPLink?
@@ -57,6 +58,8 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   private let state = Mutex(State())
   /// The point cloud for the floor map. Fed from here, with trusted frames only.
   let scan = ScanCollector()
+  /// The camera picture to the laptop. Off until AppModel starts it.
+  let video = VideoStreamer()
   private let device: String
   private let app: String
   /// The app is locked to this orientation (see project.yml).
@@ -195,6 +198,9 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       return (state.session, state.window, track, map, isDue, state.place == .looking)
     }
     guard let due = now else { return }
+
+    // The camera picture goes its own way. It takes the pixel buffer, not the frame.
+    video.offer(frame.capturedImage, at: ts)
 
     // The scan takes its own share of the frames, and only poses it can trust.
     if due.track == .normal, !due.isLooking { scan.take(frame) }

@@ -12,6 +12,9 @@ final class AppModel {
   /// The window of the depth picture that counts as "ahead", in percent of the picture.
   var frontWidthPercent: Int
   var frontHeightPercent: Int
+  /// Also send the camera picture, as H.264 to a MediaMTX on the laptop.
+  var sendsVideo: Bool
+  var videoPort: String
 
   let canTrack = Tracking.isSupported
   private(set) var isStreaming = false
@@ -24,6 +27,10 @@ final class AppModel {
   /// The saved place on this phone's disk, if there is one.
   private(set) var savedPlace = PlaceStore.info
   private(set) var isSavingPlace = false
+  private(set) var video = VideoStreamer.Status()
+  /// Pictures the system really took for the laptop, per second.
+  private(set) var videoPerSecond = 0.0
+  private var videoHistory: [(at: TimeInterval, sent: Int)] = []
   private(set) var scan = ScanCollector.Status()
   /// A PLY file ready for the share sheet.
   var exportedScan: ExportedScan?
@@ -49,6 +56,9 @@ final class AppModel {
     frontWidthPercent = Self.frontPercentRange.contains(savedWidth) ? savedWidth : 33
     let savedHeight = defaults.integer(forKey: Key.frontHeight)
     frontHeightPercent = Self.frontPercentRange.contains(savedHeight) ? savedHeight : 67
+    sendsVideo = defaults.bool(forKey: Key.sendsVideo)
+    let savedVideoPort = defaults.integer(forKey: Key.videoPort)
+    videoPort = String(savedVideoPort == 0 ? Int(VideoStreamer.defaultPort) : savedVideoPort)
     streamer = PoseStreamer(device: Self.deviceModel, app: Self.appVersion)
     session.delegate = streamer
     session.delegateQueue = streamer.delegateQueue
@@ -72,6 +82,16 @@ final class AppModel {
       notice = "The port must be a number from 1 to 65535."
       return
     }
+    var videoTarget: UInt16?
+    if sendsVideo {
+      guard let number = UInt16(videoPort.trimmingCharacters(in: .whitespaces)), number > 0 else {
+        notice = "The camera picture's port must be a number from 1 to 65535."
+        return
+      }
+      videoTarget = number
+      defaults.set(Int(number), forKey: Key.videoPort)
+    }
+    defaults.set(sendsVideo, forKey: Key.sendsVideo)
     defaults.set(address, forKey: Key.host)
     defaults.set(Int(number), forKey: Key.port)
     defaults.set(rate, forKey: Key.rate)
@@ -91,6 +111,9 @@ final class AppModel {
 
     notice = nil
     history = []
+    videoHistory = []
+    videoPerSecond = 0
+    if let videoTarget { streamer.video.start(host: address, port: videoTarget) }
     streamer.start(
       host: NWEndpoint.Host(address), port: endpointPort, rate: rate, window: window,
       inSavedPlace: place != nil)
@@ -116,6 +139,9 @@ final class AppModel {
     poll = nil
     session.pause()
     streamer.stop()
+    streamer.video.stop()
+    video = streamer.video.status
+    videoPerSecond = 0
     isStreaming = false
     UIApplication.shared.isIdleTimerDisabled = false
     snapshot = streamer.snapshot
@@ -222,7 +248,15 @@ final class AppModel {
     let new = streamer.snapshot
     snapshot = new
     scan = streamer.scan.status
+    video = streamer.video.status
     let now = ProcessInfo.processInfo.systemUptime
+    if video.isOn {
+      videoHistory.append((now, video.publisher.picturesSent))
+      videoHistory.removeAll { now - $0.at > 2.2 }
+      if let first = videoHistory.first, now - first.at > 1 {
+        videoPerSecond = Double(video.publisher.picturesSent - first.sent) / (now - first.at)
+      }
+    }
     if let link = new.link {
       history.append((now, link.sent))
       history.removeAll { now - $0.at > 1.3 }
@@ -242,7 +276,9 @@ final class AppModel {
       "state track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
         + " link=\(link?.state ?? "-") lastError=\(link?.lastError ?? "none")"
-        + " interrupted=\(new.interrupted) scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
+        + " interrupted=\(new.interrupted)"
+        + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
+        + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
   }
 
   /// One line per second on stdout while streaming. With the phone on a
@@ -258,6 +294,8 @@ final class AppModel {
     static let host = "laptopHost"
     static let port = "laptopPort"
     static let rate = "rate"
+    static let sendsVideo = "sendsVideo"
+    static let videoPort = "videoPort"
     static let frontWidth = "frontWidthPercent"
     static let frontHeight = "frontHeightPercent"
   }
