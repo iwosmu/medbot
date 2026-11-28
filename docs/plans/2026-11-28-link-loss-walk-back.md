@@ -20,12 +20,23 @@
 | Walk back | the record backwards, every speed with its sign flipped, at the recorded speeds. **Only until the link is back: then it stops at once.** The 10 s of record is the most it can ever walk back, for when the link never returns | the shortest way back into coverage; #9: the robot may not follow low speeds, so we do not slow the replay down |
 | Link back | the robot hears medbot 3 times within 1.0 s. (A datagram is one small message from medbot: a ping every 0.2 s while standing, about 50 a second while driving.) | one lucky message at the edge of coverage must not count |
 | After a walk back | the watchdog drops all velocities until the person answers | a key still held must not send the robot back out |
-| Look for connection | a direction the person picks, 5 s (at most 10 s); no link at the end: it walks the same path back | #11 |
+| Look for connection | a direction the person picks, **3 s** on the page (the watchdog takes at most 10 s); no link at the end: it walks back along the look and on along the older record, until the link returns | #11. Changed while building, from 5 s and "the look's samples only": see "What the simulation changed" |
 | Walk-back switch | off unless the watchdog is started with `--walk-back` | installing the watchdog for #2 must not make the robot walk by itself |
 | medbot stops sending | when no ack came for 0.5 s | one-way loss: the robot must see silence too |
 | medbot's ping | every 0.2 s while standing (was 0.5 s) | so "3 within 1 s" is reached fast |
 
 What no simulation tells us: whether the real Lite3 retraces its path when the commands are replayed backwards. That is Part B.
+
+### What the simulation changed (2026-11-28, after Part A was built)
+
+`scripts/walk-back-sweep.py` runs the watchdog against robots that walk less far backwards than forwards, turn a little by themselves, and answer late.
+
+- **The walk back after a loss came back in every run.** The robot is only about 0.15 to 0.25 m past the edge when it stops, so almost any way back works.
+- **A failed look must walk back further than the look.** Walking only the look's samples back left a robot that walks 80 % as far backwards outside the coverage in every run. Now it goes on along the older record until the link returns.
+- **The look is 3 s, not 5 s.** With a turn of 0.05 rad/s by itself (3 degrees a second) a 5 s look did not come back; a 3 s look did. With 0.1 rad/s not even 2 s is safe. So before "look for connection" is used on the floor, B3 must measure how much the real robot turns by itself.
+- **STOP cannot end a look outside the coverage.** No stop reaches the robot there. The look ends by time or when the link is found.
+- Main changed the watchdog meanwhile: the silence now counts from the last velocity, so pings cannot hold a walk. The walk back keeps that rule.
+- The autopilot from #7 is refused like the driving tab while the watchdog is silent or not in its drive state.
 
 ## Global Constraints
 
