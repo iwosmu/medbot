@@ -8,7 +8,7 @@ medbot drives Cerber and gathers what a rescue drill needs. Kimoworwa's six part
 
 Readers: the team, Kimoworwa, and authors of outside agents. Kimoworwa's guide, [SIDE_CHALLENGES.md](SIDE_CHALLENGES.md), stays the design of each partner integration. This document says where each one plugs in.
 
-**State (2026-11-28): design.** Section 13 (build order) says what is real. Nothing in this document was tried on Cerber.
+**State (2026-11-28):** the hub core is real on the laptop: the plugin registry, the envelope, tokens, the three faces, the built-in plugins and `plugins/medbot-research` (a fixture stand-in). The partner integrations are design. Section 13 says what is real and how it was checked. Nothing here was tried on Cerber.
 
 ## 1. The picture
 
@@ -72,7 +72,7 @@ uv run medbot hub enable research             # 2. enable it (installed is not e
 uv run medbot hub doctor                      # 3. check its secrets, its service and its state
 ```
 
-Restart medbot. The plugin's tools are now in the MCP tool list, in `/api/v1`, in the OpenAPI schema and on the `/hub` page. Without its key (`TAVILY_API_KEY`), the research plugin answers from its stand-in, and every answer says `"source": "fixture"`.
+Restart medbot. The plugin's tools are now in the MCP tool list, in `/api/v1`, in the OpenAPI schema and on the `/hub` page. The research plugin answers from a fixture until its Tavily client is built, and every answer says `"source": "fixture"`.
 
 Make a new one: `uv run medbot hub new <name>` writes `plugins/medbot-<name>/` with one tool, one test and a README.
 
@@ -489,7 +489,7 @@ Reading back, `ts` becomes `recorded_at` and `seq` stays `seq`. A line the hub d
 |---|---|---|---|---|
 | `station` | A volunteer at the robot's control | Physical presence: the local page on the laptop (127.0.0.1, Host/Origin guard). Later a station token, paired by staff, for one robot. | position, map, incidents, record:read, drive:read, drive:stop | access:admin |
 | `medic` | A remote medic | Planned: password + Vonage code (`app_login`), then a fresh code per robot (`robot_connect`) for a short grant. | all `:read` except camera, record:append, drive:read, drive:stop, drive:propose | access:admin |
-| `agent` | Somebody's software | A token that staff make with the CLI | read-only: the `:read` scopes it is given | drive:confirm, access:admin, anything `access:` |
+| `agent` | Somebody's software | A token that staff make with the CLI | none: it names its scopes. Read-only unless `--allow-write` | drive:confirm, anything `access:` |
 | `staff` | The team | A token from the CLI | everything | none |
 
 Teleop is not a scope. Teleop is the local page's drive socket, and it stays that way.
@@ -505,6 +505,7 @@ Teleop is not a scope. Teleop is the local page's drive socket, and it stays tha
 - Checked: on every request, by id, with a constant-time compare. Expired or revoked: 401.
 - Life: 8 h for an agent, 12 h for others by default; 30 days at most.
 - Robots: a token lists the robots it may touch. A tool marked `robot` needs this hub's `robot_id` in that list.
+- Read-only by default: a scope whose level changes something (`append`, `write`, `propose`, `stop`, `confirm`, `run`, `connect`, `admin`, `speak`) is refused for an agent unless the CLI gets `--allow-write`. `research:query` and `reason:ask` are reads.
 
 Over MCP streamable HTTP and HTTP the token is `Authorization: Bearer mbh_...`. Over stdio there is no header: `medbot-mcp` reads `MEDBOT_HUB_TOKEN` and calls the running medbot's HTTP face with it, so every check happens in one place.
 
@@ -555,7 +556,7 @@ Today medbot listens on 127.0.0.1 only, so an agent on another machine cannot re
 3. Write the stand-in first: local, deterministic, every answer labelled `stand_in` or `fixture`.
 4. Declare the tools: input and output models, one scope each, and the events each writes.
 5. Write `start`: pick the partner provider when its secret is set, else the stand-in. Write `check`.
-6. Run the plugin's own test: `uv run --project plugins/medbot-<name> pytest`.
+6. Run the plugin's own test with medbot's helper, `medbot.hub.testing.run_tool(plugin, "<name>.<verb>", {...})`: no server, no network. `uv run pytest plugins/medbot-<name>/tests` once it is installed.
 7. Install and enable it: the three commands in section 2.
 8. Run medbot's tests: `tests/test_hub_faces.py` checks every enabled tool on all three faces.
 9. Add the partner provider. Read its key with `ctx.secret`. Say in its README what was not verified against the real service.
@@ -573,12 +574,12 @@ Example values in code, tests and docs are placeholders (`<token>`, `<token id>`
 | #20 Tavily | `medbot-research` (in this repo, stand-in) | scope `research:query`; tool `research.venue`; event `research.brief_made`; secret `TAVILY_API_KEY` | The Tavily client (Search, Map, Extract), claim status, caching with times. | The package, the stand-in, the faces, the event. |
 | #21 Gemini | `medbot-reason` | scope `reason:ask`; tools `reason.draft`, `reason.handoff`; events `reason.drafted`, `reason.handoff_drafted`; secret `GEMINI_API_KEY` | Structured output, id checks, the case card, the handoff. Reuse `assess/`'s Gemini provider for the call. | Events and claims to cite, `drive.propose` for `draft_intent`, the labelled stand-in. |
 
-## 13. Build order
+## 13. Build order, and what is real
 
 | Step | What | State |
 |---|---|---|
-| 1 | Hub core: plugin registry, manifests, envelope, tokens, three faces; built-ins `position`, `map`, `record`, `incidents`; `assess`, `camera` declared not wired; `drive` declared, proposal only | this PR, part B |
-| 2 | `plugins/medbot-research`: the install path proven, stand-in only | this PR, part B |
+| 1 | Hub core: plugin registry, manifests, envelope, tokens, three faces; built-ins `hub`, `position`, `map`, `record`, `incidents`; `assess`, `camera` declared not wired; `drive` declared, proposal only | **real**, on the laptop (this PR) |
+| 2 | `plugins/medbot-research`: the install path, fixture stand-in only | **real**, on the laptop (this PR) |
 | 3 | ClickHouse uploader (#18) | design |
 | 4 | Vonage login and robot grants (#17); grants guard the drive socket and media | design |
 | 5 | Drive gate: `drive.propose` with confirmation on the page | design |
@@ -586,7 +587,25 @@ Example values in code, tests and docs are placeholders (`<token>`, `<token id>`
 | 7 | `assess` and `camera` wired | design |
 | 8 | A remote gateway for agents on other machines | design |
 
-Not checked on the robot, at all: any of the hub. The hub reads what medbot already has (the phone's pose, the map, the log). It never sends to the robot in this step.
+### What was checked (2026-11-28, on the laptop)
+
+- **Tests.** `tests/test_hub.py` (registry rules, broken plugins, grants, tokens, the envelope through the store, config, the CLI, `hub new`) and `tests/test_hub_faces.py` (a real medbot under uvicorn on 127.0.0.1: OpenAPI, the MCP tool list and the registry agree field by field; the three faces give the same answers; a research-only token is refused position on HTTP, MCP and the resource; a real MCP client over streamable HTTP and over stdio through `medbot-mcp`). `plugins/medbot-research/tests` runs the plugin alone.
+- **By hand.** medbot on 127.0.0.1:8040. `medbot hub list` before and after `uv pip install -e plugins/medbot-research`; enable; restart; an MCP client listed `research_venue` and got a brief with `"source": "fixture"`. A package with an import error and one with a `drive.go` tool: medbot started, both were listed as failed with the reason, the other plugins answered. The `/hub` page at 1280 and 390 px wide.
+
+### What is not checked
+
+- Anything on Cerber. The hub reads what medbot already has and never sends to the robot.
+- Any partner service: Tavily, Gemini, Gradium, Vonage, ClickHouse, Aikido.
+- An agent on another machine: medbot listens on 127.0.0.1 only.
+- A real MCP host application (Claude Desktop or another). The client used was the SDK's own `Client`.
+
+### Limits to know
+
+- The tool list is fixed when medbot starts. Enable or install a plugin, then restart medbot.
+- `uv sync` removes a package installed with `uv pip install -e`. Install it again after a sync, or add it to the project with `uv add --editable`.
+- `medbot-mcp` reads `hub.toml` in its own `--data-dir` to know which tools to offer. Give it the same folder as the running medbot.
+- The MCP tool list shows every enabled tool, also those the token may not call: an agent sees what exists, and a call without the scope is refused with the scope it needs.
+- `access.token_used` is written once per token and face for each medbot run. There is no event for a medbot start: the log is the panel's too.
 
 Coming on other branches, not depended on here: the robot's odometry as a position source; a restyled drive page; PR #23 (walk back after a lost link).
 
