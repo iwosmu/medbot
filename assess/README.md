@@ -300,6 +300,9 @@ clip's report:
   in 0.3 s, for both `assess models` and `assess reassess`. So the
   request, with its pictures, is accepted by the SDK and reaches Google.
 - `--timeout 0.02`: "no answer … within 0.02 s (ConnectTimeout)".
+- A dead proxy (`HTTPS_PROXY` to a closed port), to stand in for no
+  network: "no connection to the Gemini API (ConnectError)". The wifi was
+  not switched off.
 - Vertex AI variables set, no `gcloud` login: "found no application-default
   credentials", after 9 s of the SDK looking for them.
 - The comparison with no credential: a "not run" row for Gemini, and the
