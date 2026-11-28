@@ -18,10 +18,11 @@
 //
 // With ?real=1 nothing is made: the page asks the server for its own map and
 // cloud, as the panel does, and measures those. There the time to the first
-// picture is also counted from the moment the page was opened. When the map
-// has a solid model (scene/mesh.js), the orbit is measured with the model,
-// and the time until it is drawn is printed too; ?look=points measures the
-// points instead.
+// picture is also counted from the moment the page was opened. The orbit is
+// measured with the look the panel shows by itself: the clean model
+// (scene/model.js) when the map has one, else the scan's surface
+// (scene/mesh.js), else the points; and the time until that look is drawn
+// is printed too. ?look=clean, ?look=scan or ?look=points measures that one.
 //
 // This page writes to `state` in the place of api.js. Nothing else does.
 
@@ -32,7 +33,8 @@ import { generateCloud } from "./gen.js";
 const query = new URLSearchParams(location.search);
 const SECONDS = +(query.get("seconds") || 10);
 const SIZES = query.get("points") ? [+query.get("points")] : [1_200_000, 2_000_000];
-const HOLD = query.has("hold"), REAL = query.has("real"), POINTS = query.get("look") === "points";
+const HOLD = query.has("hold"), REAL = query.has("real");
+const LOOK = { clean: "clean", scan: "solid", points: "points" }[query.get("look")] || null; // as the scene names its looks
 const out = document.getElementById("out");
 const lines = [];
 const say = (text) => { lines.push(text); out.textContent = lines.join("\n"); console.log(text); };
@@ -93,23 +95,38 @@ async function measure(count) {
   began = performance.now();
   state.cloud = facts;
   emit("cloud", state.cloud);
-  // The points, or the solid model when it came before them (a small model does).
-  while (!probe.stats().points && !probe.stats().triangles) await frame();
+  // The points, or a model when it came before them (the clean model does: it is a few kilobytes).
+  while (!probe.stats().points && !probe.stats().triangles && !probe.stats().clean) await frame();
   settle();
   const first = performance.now() - began, sinceOpen = performance.now();
   say("  first picture      " + Math.round(first) + " ms" + (first < 3000 ? "" : "   OVER 3 s")
     + (count ? "" : "; " + Math.round(sinceOpen) + " ms after the page was opened" + (sinceOpen < 3000 ? "" : "   OVER 3 s")));
   const result = { points: facts.count, firstPictureMs: Math.round(first), ranges: facts.ranges };
   if (!count) result.firstPictureSinceOpenMs = Math.round(sinceOpen);
-  // The solid model, when the map has one: the scene asked for it itself when the map came. The points are
-  // the first picture; the model takes their place when it is on the graphics card.
-  const model = count ? null : (await (await fetch("/api/map/mesh")).json().catch(() => ({}))).mesh;
-  if (model && POINTS) probe.setLook("points");
-  if (model && !POINTS) {
+  // The models, when the map has them: the scene asked for them itself when the map came.
+  const asked = async (address, key) => (count ? null : (await (await fetch(address)).json().catch(() => ({})))[key]);
+  const clean = await asked("/api/map/model", "model"), model = await asked("/api/map/mesh", "mesh");
+  const look = LOOK || (clean ? "clean" : model ? "solid" : "points");
+  if ((look === "clean" && !clean) || (look === "solid" && !model)) return say("The server's map has no such look: " + query.get("look")), null;
+  // Asked for as the look's button does. The scan's surface is fetched when it is first shown.
+  if (!count) {
+    while (!probe.looks()[look]) await frame();
+    probe.setLook(look);
+  }
+  result.look = look;
+  if (look === "clean") {
+    while (!probe.stats().clean) await frame();
+    settle();
+    const here = performance.now();
+    say("  the clean model    " + clean.walls.length + " walls, " + clean.floor.length + " floor polygons, " + clean.things.length + " things, " + probe.stats().clean + " triangles built here: drawn "
+      + Math.round(here) + " ms after the page was opened" + (here < 3000 ? "" : "   OVER 3 s"));
+    Object.assign(result, { walls: clean.walls.length, things: clean.things.length, cleanSinceOpenMs: Math.round(here) });
+  }
+  if (look === "solid") {
     while (!probe.stats().triangles) await frame();
     settle();
     const here = performance.now();
-    say("  the solid model    " + model.triangles + " triangles, " + (model.bytes / 1e6).toFixed(1) + " MB: drawn " + Math.round(here) + " ms after the page was opened" + (here < 3000 ? "" : "   OVER 3 s"));
+    say("  the scan's surface " + model.triangles + " triangles, " + (model.bytes / 1e6).toFixed(1) + " MB: drawn " + Math.round(here) + " ms after the page was opened" + (here < 3000 ? "" : "   OVER 3 s"));
     Object.assign(result, { triangles: model.triangles, modelBytes: model.bytes, modelSinceOpenMs: Math.round(here) });
   }
   if (HOLD) return result;
@@ -117,7 +134,7 @@ async function measure(count) {
   // At rest: all the points under the ceiling (or all, with the ceiling on). One picture, timed to the end.
   await new Promise((done) => setTimeout(done, 400));
   await frame();
-  const resting = probe.stats().points, restingTriangles = probe.stats().triangles, rests = [];
+  const resting = probe.stats().points, restingTriangles = probe.stats().triangles || probe.stats().clean, rests = [];
   for (let i = 0; i < 9; i++) {
     began = performance.now();
     probe.draw();
@@ -147,7 +164,7 @@ async function measure(count) {
     medianMs: +at(gaps, 0.5).toFixed(2), p95Ms: +at(gaps, 0.95).toFixed(2), p99Ms: +at(gaps, 0.99).toFixed(2), worstMs: +at(gaps, 1).toFixed(2),
     sceneMedianMs: +at(draws, 0.5).toFixed(2), sceneP95Ms: +at(draws, 0.95).toFixed(2),
   });
-  if (restingTriangles) say("  triangles drawn    " + restingTriangles + ", at rest and while the camera moves (the points are not drawn under the model)");
+  if (restingTriangles) say("  triangles drawn    " + restingTriangles + ", at rest and while the camera moves (the points are not drawn under a model)");
   else say("  points drawn       " + resting + " at rest, " + moving + " while the camera moves");
   result.trianglesDrawn = restingTriangles;
   say("  one picture at rest " + ms(result.restPictureMs) + " (all its points, to the end of the graphics card's work; median of 9)");

@@ -452,6 +452,172 @@ Things to know about the model:
   scan with "Failed to close loop". So the surface takes half a minute.
 - **Memory:** 8.2 GB at the most on the first scan (12 GB with `--depth 11`).
 
+## 7. The clean model for the 3D panel
+
+The scan, even as surfaces, looks like a scan: ragged edges, blobs, the
+colours of a photo. `scripts/scan-to-model.py` reads the building out of
+it and writes it down clean: straight walls with a thickness, the floor as
+polygons with straight edges, and low solids where things stand in the
+way. The panel builds an architect's white model from that, and shows it
+first. The scan itself stays one click away, as a surface and as points
+(Model / Scan / Points, at the top right of the 3D view).
+
+```bash
+uv run scripts/scan-to-map.py scans/room.ply --cloud                # first the map
+uv run scripts/scan-to-model.py scans/room.ply --map maps/room.yaml # then maps/room.model.json
+uv run medbot --map maps/room.yaml                                  # medbot finds it beside room.yaml
+```
+
+The script needs `numpy` and `opencv-python-headless`, named at its own
+top. Both are in this repo's environment already, so the tests run it. A
+map with no `.model.json` beside it works as before. Add
+`--picture over.png` to see what it read, drawn over the map: the floor
+blue, things orange, walls red, screens purple.
+
+### What comes from where
+
+The twin plans on the map's cells, and the model must not say anything
+else. So only the walls are read anew from the scan. The floor and the
+things are the map's own cells, redrawn.
+
+**Walls, from the scan.**
+
+1. The points go through the map's matrix (the comments of `room.yaml`)
+   and are sorted into the map's cells and into steps of 10 cm of height.
+   Only how upright a surface is, is taken from the normals (`nx ny nz`):
+   a floor, a table top and the ceiling are no walls. A file without
+   normals works too; every point then counts as upright.
+2. A cell holds an **upright surface** when nearly every step from 0.9 m to
+   1.9 m has it, looked at over the cell and the eight around it (a wall
+   that leans by a few centimetres is in one cell lower down and in the
+   next higher up). Not from the floor: a wall behind a desk is seen above
+   it only. It is **tall** when it goes on above 2 m (`--wall-top`).
+   People, cabinets and open door leaves end under that; walls do not. A
+   wall behind shelves, seen from 1.5 m up only, counts too.
+3. **Lines** are fitted to the cells' points: the line with the most cells
+   on it first, its cells taken away, then the next (a Hough transform, in
+   which each cell votes only for lines that run as the cells around it
+   do). A line within a few degrees of the map's axes is put on the axis:
+   the map's matrix has put the walls square. A line that stays oblique is
+   kept when it is 0.6 m long.
+4. **Pieces of one wall are joined.** A hole under 0.7 m (`--opening`) is
+   closed: the scan left it. A wider one stays open, with two exceptions
+   where something stood in front of the wall: the scan has the wall up
+   high there (a header) and the map has no floor in the hole; or the hole
+   is under 2 m and the map has something standing in it and no floor. A
+   door has floor in it and stays open.
+5. **What is tall is a wall.** A run that is not tall is kept as a wall of
+   its own height when it is a screen (floor on both sides, 1 m long) or a
+   row of cupboards (1.5 m long). Anything shorter (a cabinet's side, an
+   open door's leaf) is no wall.
+6. **Thickness.** Two faces back to back, up to 0.45 m apart, are the two
+   sides of one wall. A face alone gets 0.1 m (`--thickness`) behind it:
+   away from the side where the map has floor. The face the scan saw stays
+   where the scan has it.
+7. **Corners are closed.** An end within 0.4 m of another wall's line goes
+   on to meet it. Pieces under 0.6 m that meet nothing are dropped. Small
+   tall blobs away from every wall are kept as posts.
+
+**Floor, from the map.** Every cell the map has seen, with unseen patches
+under 0.6 m closed, plus what floor and walls enclose. Its edge is traced,
+simplified, and put straight: a side that runs along a wall goes onto the
+wall's middle line (the floor ends under the wall), any other long side
+that is nearly along an axis is put along it.
+
+**Things, from the map.** The cells the map calls "in the way" that are
+not within 15 cm of a wall. Cells closer than 0.4 m grow together; a
+pocket the scan never saw with things around it is the inside of one (a
+cabinet); nothing is ever drawn over a cell where the robot fits (0.4 m
+of floor all round, the twin's own rule). The outline is drawn on a grid
+of 0.25 m, squared off, and stops at walls. Each solid has one height:
+what the scan has there (the lower third of it: a desk's top, not the
+screen on it), to 10 cm, 1 m at the most. Blobs under 0.05 m² are dropped:
+a chair's leg is not drawn.
+
+### The file
+
+`room.model.json`, one line, in the map's frame (metres, x right, y up the
+picture):
+
+```json
+{"schema": "medbot.model/1", "source": "room.ply", "height": 2.57,
+ "min": [1.19, -2.05, 0.0], "max": [6.39, 2.67, 2.57],
+ "walls":  [{"a": [1.19, 2.62], "b": [6.39, 2.62], "t": 0.1},
+            {"a": [3.1, 0.2], "b": [4.6, 0.9], "t": 0.06, "h": 1.8}],
+ "floor":  [{"outline": [[6.34, 2.62], [1.24, 2.62], [1.24, -1.48], …], "holes": []}],
+ "things": [{"outline": [[1.25, 1.2], [2.0, 1.2], [2.0, 2.6], [1.25, 2.6]], "holes": [], "h": 1.0}]}
+```
+
+- `walls`: each wall's middle line from `a` to `b`, and its thickness `t`.
+  `h` is there for a wall lower than the ceiling (a screen); the others
+  are `height` high. In Python: `medbot.panel.model.wall_segments(model)`
+  gives `((ax, ay), (bx, by), t)` for each.
+- `floor` and `things`: an outline and holes, each a list of corners; an
+  outline runs counter-clockwise. A thing has its height `h`.
+- `height` is the ceiling's level, `min` and `max` the model's bounds.
+
+medbot serves it behind the same guard as the map: `GET /api/map/model`
+gives `{"model": <the JSON>}`, or `{"model": null}` when there is none. A
+wrong file stops medbot at the start and says what is wrong. Keep it out
+of git, as the map: it is the plan of a real place.
+
+On the first scan (the paths made short):
+
+```
+scan       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points, read in 6.4 s
+ceiling    3.17 m above the floor; 3,744 cells hold an upright surface, 2,912 of them to above 2.0 m
+walls      49 from 43 straight pieces (5 of them screens under 2.0 m, 19 posts); 67.3 m in all; holes under 0.7 m closed
+floor      1 polygons, 260.2 m2; the map has seen 236.4 m2
+things     57 solids, 67.2 m2; the map has 32.3 m2 in the way
+wrote      maps/space.model.json (17,011 bytes) in 7.7 s
+```
+
+Nearly all of the time is reading the file; 2.2 GB of memory at the most.
+
+### How the panel draws it
+
+All solids are built in the browser from the JSON (`static/panel/scene/model.js`):
+one geometry of about 3,200 triangles, no file of triangles to load. On
+the laptop it is drawn 0.15 s after the page is opened, and all frames of
+a 10 s orbit come in under 16.7 ms.
+
+- **White and near-white**, in the panel's own tokens. The walls' tops are
+  a shade darker, so from above the plan reads as a drawing does.
+- **The walls are cut at 1.1 m**, as a doll's house is open at the top:
+  the operator sees into every room, and things (1 m at the most) stay
+  under the cut. The menu's **Ceiling** layer gives the walls their full
+  height.
+- **One soft light, from the south-west.** The shadows are not computed
+  each frame: the shadow of an upright solid on a flat floor is its
+  footprint pushed away from the light, so it is drawn once into a small
+  picture, blurred, and laid on the floor. It cannot shimmer.
+- **The walkable area** lies over the floor as a light green, cell for
+  cell as the twin has it; only its edge is drawn smooth. The path, the
+  pins and Cerber are where they were. Clicks and tag drops are still
+  plane math on z = 0.
+- The scan's surface (section 6) is now fetched only when its look is
+  chosen: 68 MB that the clean look does not need.
+
+### Things to know about the clean model
+
+- **It shows what the scan saw, tidied, not the architect's plan.** A wall
+  the phone never saw above 1.5 m is not a wall here. Where the map blocks
+  and no wall was read, a low solid stands in for it: on the first scan,
+  parts of the hall's walls are such solids.
+- **Glass.** The large room's side to the hall has no points between 0.6
+  and 2.3 m. It is open in the model, as it is free in the map. Whether
+  there is glass, nobody has checked.
+- **Walls are straight; buildings and scans are not quite.** A wall that
+  bends or that the scan drew 5 cm off is drawn straight, so its face can
+  be a cell or two from the map's black cells. `--picture` shows where.
+- **A closed door is a wall**, an open leaf is a thing or nothing.
+- **Furniture is not recognised.** A solid says "the map blocks here, and
+  the scan is about this high". A table on thin legs is not drawn at all:
+  the map has only its legs, and those are specks.
+- **Thresholds are numbers, tried on one scan and one generated room.**
+  The tests (`tests/test_scan_to_model.py`) check the room's four walls,
+  its door, its cabinet and its floor against its known shape.
+
 ## Limits
 
 - **Which end is up is not detected.** A floor and a ceiling look the same

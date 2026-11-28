@@ -2,10 +2,15 @@
 // mark, and the robot's footprint, a ring of its radius with a notch for its
 // heading. The footprint is the scene's own: it shows what must stay clear
 // of everything, under whatever model the robot package draws.
+//
+// The robot must be found at a glance, in every look and view. So the
+// footprint's ring is drawn once more, pale, where a wall hides it (as the
+// path is); and when the robot is small in the picture a ring of a fixed
+// size on the screen stands around it, over everything.
 
 import {
-  BufferAttribute, BufferGeometry, CircleGeometry, DoubleSide, GreaterDepth, Group, Mesh, MeshBasicMaterial, RingGeometry,
-  ShaderMaterial,
+  BufferAttribute, BufferGeometry, CircleGeometry, Color, DoubleSide, GreaterDepth, Group, Mesh, MeshBasicMaterial, RingGeometry,
+  ShaderMaterial, SRGBColorSpace,
 } from "three";
 import { LIFT, rgbOf, colourOf, mix, clamp } from "./util.js";
 
@@ -13,6 +18,9 @@ const LINE_PX = 4;        // the line's width in CSS pixels, wherever it is in t
 const LINE_MIN_M = 0.03;  // close by it is a band on the floor at least this wide, not a hair
 const LINE_MAX_M = 0.6;
 const ROUND = 10;         // triangles in the round cap at each corner
+const FIND_PX = 15;       // the finding ring's radius in CSS pixels
+const FIND_UNDER_PX = 26; // it comes when the footprint's own radius in the picture is under this many CSS pixels
+const FIND_LIFT_M = 0.25; // it stands around the robot's body, not around its feet
 
 // WebGL draws lines one pixel wide. So the line is a strip of triangles
 // lying on the floor, and the vertex shader gives it its width: as many
@@ -109,21 +117,39 @@ export function createMarks() {
     new MeshBasicMaterial({ color: colourOf("--accent-soft", "#E6F5EC"), transparent: true, opacity: 0.55, depthWrite: false }),
     new MeshBasicMaterial({ color: colourOf("--accent", "#1E9E52"), transparent: true, opacity: 0.75, depthWrite: false, side: DoubleSide }),
   ];
+  // The ring and the notch once more where something hides them, pale: behind a wall the robot's place is still read.
+  const footHidden = new MeshBasicMaterial({ color: new Color().setRGB(...mix(accent, rgbOf("--stage", "#FAFAFA"), 0.5), SRGBColorSpace), depthFunc: GreaterDepth, depthWrite: false, side: DoubleSide });
   let footRadius = 0;
   function shapeFoot(radius) {
     if (radius === footRadius) return;
     footRadius = radius;
-    for (const mesh of foot.children) mesh.geometry.dispose();
+    const shared = new Set(foot.children.map((mesh) => mesh.geometry));
+    for (const geometry of shared) geometry.dispose();
     foot.clear();
     const notch = new BufferGeometry(); // a small arrow head on the ring's front: the map's +x for yaw 0
     notch.setAttribute("position", new BufferAttribute(new Float32Array([radius + 0.11, 0, 0, radius - 0.01, 0, -0.075, radius - 0.01, 0, 0.075]), 3));
+    const ring = flat(new RingGeometry(radius - 0.02, radius, 64));
     foot.add(
       new Mesh(flat(new CircleGeometry(radius, 64)), footMaterials[0]),
-      new Mesh(flat(new RingGeometry(radius - 0.02, radius, 64)), footMaterials[1]),
+      new Mesh(ring, footMaterials[1]),
       new Mesh(notch, footMaterials[1]),
+      new Mesh(ring, footHidden),
+      new Mesh(notch, footHidden),
     );
     foot.children.forEach((mesh, i) => { mesh.renderOrder = 2 + i; });
   }
+
+  // --- the finding ring ---------------------------------------------------------
+  // Turned to the camera and sized in pixels, drawn over everything: white under green, so it shows on any ground.
+  const find = new Group();
+  find.visible = false;
+  object.add(find);
+  const findMaterials = [
+    new MeshBasicMaterial({ color: 0xffffff, transparent: true, depthTest: false, depthWrite: false }),
+    new MeshBasicMaterial({ color: colourOf("--accent", "#1E9E52"), transparent: true, depthTest: false, depthWrite: false }),
+  ];
+  find.add(new Mesh(new RingGeometry(0.74, 1.08, 48), findMaterials[0]), new Mesh(new RingGeometry(0.82, 1, 48), findMaterials[1]));
+  find.children.forEach((mesh, i) => { mesh.renderOrder = 20 + i; });
 
   return {
     object,
@@ -171,12 +197,23 @@ export function createMarks() {
         m.uniforms.uPx.value = LINE_PX * ratio;
       }
       if (way.visible) goal.scale.setScalar(clamp(camera.position.distanceTo(goal.position) / 14, 1, 3));
+      // The finding ring: there when the footprint is small in the picture, gone when the robot is large enough to see.
+      find.visible = false;
+      if (!foot.visible) return;
+      find.position.set(foot.position.x, FIND_LIFT_M, foot.position.z);
+      const far = camera.position.distanceTo(find.position), px = (footRadius * scale) / Math.max(far, 1e-6) / ratio; // the footprint's radius, in CSS pixels
+      const strength = clamp((FIND_UNDER_PX - px) / 6, 0, 1);
+      if (!strength) return;
+      find.visible = true;
+      find.quaternion.copy(camera.quaternion);
+      find.scale.setScalar((FIND_PX * ratio * far) / scale);
+      for (const m of findMaterials) m.opacity = strength;
     },
 
     dispose() {
       line.geometry.dispose();
-      for (const part of [goal, foot]) for (const mesh of part.children) mesh.geometry.dispose();
-      for (const m of [lineMaterial, hiddenMaterial, goalMaterial, ...footMaterials]) m.dispose();
+      for (const part of [goal, foot, find]) for (const mesh of part.children) mesh.geometry.dispose();
+      for (const m of [lineMaterial, hiddenMaterial, goalMaterial, footHidden, ...footMaterials, ...findMaterials]) m.dispose();
     },
   };
 }
