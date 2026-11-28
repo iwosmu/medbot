@@ -12,7 +12,7 @@
 // "The robot is here" and "From the phone" place it on the map. Stop and the
 // time scale are the twin's, so they are off then: the panel never drives.
 
-import { state, on } from "../state.js";
+import { state, on, isReal } from "../state.js";
 import * as api from "../api.js";
 import { h, put, typing } from "./dom.js";
 import { num, place, MODES } from "./words.js";
@@ -105,11 +105,21 @@ export function createReadings() {
 
   // 7 times a second while medbot reads the robot's odometry; not at all without it.
   function showOdom() {
-    const o = state.odom;
-    realName.hidden = !o;
-    simName.hidden = !!o;
-    why.hidden = placing.hidden = !o;
-    if (!o) return;
+    const o = state.odom, real = isReal();
+    realName.hidden = !real;
+    simName.hidden = real;
+    why.hidden = placing.hidden = !real;
+    if (!real) return;
+    if (!o) {
+      // Real walks without the odometry: the robot is where the phone on it says.
+      const w = state.walk, p = w.pose;
+      put(mode, p ? "Placed by the phone" : "No position");
+      mode.dataset.mode = p ? "odom-live" : "odom-wait";
+      put(where, p ? "at " + place(p.x, p.y) + " m · heading " + Math.round((((p.heading * 180) / Math.PI) % 360 + 360) % 360) + "°" : " ");
+      put(why, p ? "From the phone on the robot. No odometry to check it against (--robot-odom)." : "The phone: " + (w.pose_why || "no pose") + ".");
+      placing.hidden = true;
+      return;
+    }
     const w = odomWords(o, performance.now());
     put(mode, w.mode);
     mode.dataset.mode = "odom-" + w.kind;
@@ -145,7 +155,7 @@ export function createReadings() {
     batteryMark.say(b.source);
     signalMark.say(s.source);
 
-    if (state.odom) return; // the state block is the real robot's
+    if (isReal()) return; // the state block is the real robot's
     put(mode, MODES[t.mode] || t.mode);
     mode.dataset.mode = t.mode;
     put(where, "at " + place(t.pose.x, t.pose.y) + " m · walked " + num(t.odometer_m) + " m");
@@ -165,6 +175,7 @@ export function createReadings() {
   on("wifi", showWifi);
   on("odom", showOdom);
   on("placing", showOdom);
+  on("walk", showOdom);
   showTwin();
   showWifi();
   showOdom();
@@ -179,7 +190,8 @@ export function createControls() {
 
   function stopNow() {
     if (stop.disabled) return;
-    api.stop();
+    if (isReal()) api.stopWalk(); // the real walk's Stop: the twin is not shown
+    else api.stop();
     // The button answers the key as it answers a finger: the operator sees that Space was heard.
     stop.classList.add("is-hit");
     setTimeout(() => stop.classList.remove("is-hit"), 220);
@@ -239,17 +251,23 @@ export function createControls() {
   showScale();
 
   // With the real robot on the map, the twin's controls would stop and speed up a robot that is not shown.
-  const why = h("p", { class: "controls__why", hidden: true, text: "Stop and the time scale belong to the simulation. The panel does not drive the real robot: use the Drive page." });
-  let real = null;
+  // With real walks allowed, Stop and Space stop the real walk; the time scale stays the simulation's, and off.
+  const why = h("p", { class: "controls__why", hidden: true });
+  let shown = null;
   function showReal() {
-    if (!!state.odom === real) return;
-    real = !!state.odom;
-    stop.disabled = real;
+    const real = isReal(), walks = real && !!(state.walk && state.walk.allowed), key = real + "|" + walks;
+    if (key === shown) return;
+    shown = key;
+    stop.disabled = real && !walks;
+    stop.title = walks ? "Stops a real walk at once (also Space)" : "";
     choices.forEach((one) => { one.disabled = real; });
     scale.setAttribute("aria-disabled", String(real));
     why.hidden = !real;
+    put(why, walks ? "Stop and Space stop a real walk. The time scale belongs to the simulation."
+      : "Stop and the time scale belong to the simulation. Real walks are off: start medbot with --allow-walk. The Drive page walks the robot.");
   }
   on("odom", showReal);
+  on("walk", showReal);
   showReal();
 
   return h("div", { class: "controls" }, stop, scale, why);

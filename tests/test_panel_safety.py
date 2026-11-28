@@ -3,7 +3,10 @@
 The panel is a simulation and a viewer (docs/panel/CONTRACTS.md). Four
 things must hold whatever is built on it later:
 
-  1. the page never opens /ws/drive: everything the page loads is read here;
+  1. the page never opens /ws/drive: everything the page loads is read here.
+     Its one way to move the real robot is /ws/walk, a walk to a clicked point,
+     and medbot takes it only when started with --allow-walk (docs/autonomy.md;
+     tests/test_nav_walk.py holds that walk's rules);
   2. a whole session of twin commands sends the robot no datagram;
   3. the drive page (/) still drives with the panel open in another tab;
   4. every route that changes anything refuses a wrong Origin, and a wrong Host.
@@ -36,7 +39,8 @@ EVIL = ({"Origin": "https://evil.example"}, {"Host": "evil.example"})  # another
 CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 # What the panel's page may ask the server for. Nothing of the drive page's is here.
 # /api/pose: the real robot's odometry and its place on the map (--robot-odom). It tells medbot where the robot stands, nothing goes to the robot.
-PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose")
+# /api/walk, /ws/walk: a real walk to a clicked point; medbot refuses it without --allow-walk (tests/test_nav_walk.py).
+PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk")
 DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/whep")
 
 
@@ -148,8 +152,9 @@ def test_the_page_never_opens_the_drive_socket(made):
         for way in ("EventSource", "sendBeacon", "RTCPeerConnection", "XMLHttpRequest"):
             assert way + "(" not in code, f"{address} uses {way}"
         sockets += [(address, line.strip()) for line in code.splitlines() if "new WebSocket" in line]
-    # One socket in the whole page, and it is the twin's.
-    assert len(sockets) == 1 and sockets[0][0] == "/static/panel/api.js" and '"/ws/twin"' in sockets[0][1], sockets
+    # Two sockets in the whole page, both in api.js: the twin's, and the real walk's (refused without --allow-walk).
+    assert [a for a, _ in sockets] == ["/static/panel/api.js"] * 2, sockets
+    assert sorted(re.search(r'"(/ws/\w+)"', line).group(1) for _, line in sockets) == ["/ws/twin", "/ws/walk"], sockets
 
 
 # --- 2. a session of twin commands --------------------------------------------------------
@@ -269,7 +274,7 @@ def test_every_changing_route_refuses_a_wrong_origin(made, robot):
     sockets = [r.path for r in made.routes if isinstance(r, APIWebSocketRoute)]
     panel = {("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"),
              ("POST", "/api/incidents"), ("PATCH", "/api/incidents/{id}"), ("DELETE", "/api/incidents/{id}")}  # fmt: skip
-    assert panel <= set(routes) and {"/ws/twin", "/ws/drive"} == set(sockets), (routes, sockets)
+    assert panel <= set(routes) and {"/ws/twin", "/ws/drive", "/ws/walk"} == set(sockets), (routes, sockets)
     # A body each of them would take from its own page.
     bodies = {"/api/twin/goto": {"x": 4.0, "y": 3.0}, "/api/twin/teleport": {"x": 3.0, "y": 3.0, "yaw": 1.0}, "/api/incidents": {"type": "fire", "x": 2.0, "y": 2.0}, "/api/incidents/{id}": {"name": "taken over", "status": "false_alarm"}}
     driver, hub = made.state.driver, made.state.twin_hub

@@ -2,6 +2,7 @@
 
     uv run python -m medbot.nav.bench_walk                  # every case
     uv run python -m medbot.nav.bench_walk --case arrive stop
+    uv run python -m medbot.nav.bench_walk --serve 8011     # the same set-up, left running: open /panel and click
 
 Each case starts two processes on loopback only: scripts/fake-robot.py (the stand-in: it
 walks on the commands it gets and sends phone pose v1 in a saved place) and medbot itself,
@@ -190,6 +191,45 @@ async def run_case(name: str, yaml_file: Path, to_map, out: Path) -> dict:
     return numbers
 
 
+async def serve(port: int, out: Path, seconds: float, odom_scale: float = 1.0) -> None:
+    """The arrive case's set-up, left running for a person at the panel: http://127.0.0.1:PORT/panel."""
+    yaml_file, _ = place_map(out / "place")
+    case_dir = out / "serve"
+    case_dir.mkdir(parents=True, exist_ok=True)
+    truth, odom_file = case_dir / "truth.csv", case_dir / "odom.jsonl"
+    for f in (truth, odom_file):
+        f.unlink(missing_ok=True)
+    cmd_port, phone_port = free_port(), free_port()
+    fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
+                             "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
+                             "--phone-place", PLACE_FRAME, "--phone-front-free", "6"], stdout=subprocess.DEVNULL)  # fmt: skip
+    medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(port),
+                               "--map", str(yaml_file), "--data-dir", str(case_dir / "data"), "--phone-pose", f"127.0.0.1:{phone_port}",
+                               "--robot-odom", str(odom_file), "--allow-walk"], cwd=ROOT)  # fmt: skip
+    stop_feed = asyncio.Event()
+    feeder = asyncio.create_task(feed_odometry(truth, odom_file, odom_scale, stop_feed))
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5.0) as http:
+            for _ in range(150):
+                try:
+                    pose = (await http.get("/api/pose")).json()
+                    if pose["phone"] and pose["phone"]["placed_by"] and pose["robot"] and pose["robot"]["state"] == "fresh":
+                        break
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.1)
+            await http.post("/api/pose/robot/alignment/phone")
+        print(f"bench_walk: open http://127.0.0.1:{port}/panel (the stand-in robot, the odometry placed from the phone)", flush=True)
+        await asyncio.sleep(seconds)
+    finally:
+        stop_feed.set()
+        await feeder
+        medbot.terminate()
+        fake.terminate()
+        medbot.wait(10)
+        fake.wait(10)
+
+
 async def run(cases: list[str], out: Path) -> list[dict]:
     out.mkdir(parents=True, exist_ok=True)
     (out / ".gitignore").write_text("*\n")
@@ -203,7 +243,13 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Real walks through medbot's routes, against the stand-in robot, on loopback.")
     p.add_argument("--case", nargs="+", default=list(CASES), choices=list(CASES))
     p.add_argument("--out", type=Path, default=ROOT / "nav-local" / "bench-walk")
+    p.add_argument("--serve", type=int, metavar="PORT", help="set up the arrive case and leave it running for the browser")
+    p.add_argument("--seconds", type=float, default=1800, help="with --serve: how long")
+    p.add_argument("--odom-scale", type=float, default=1.0, help="with --serve: the odometry reads this much of the true distance")
     a = p.parse_args()
+    if a.serve:
+        asyncio.run(serve(a.serve, a.out, a.seconds, a.odom_scale))
+        return
     for r in asyncio.run(run(a.case, a.out)):
         print(f"{r['case']:8s} {str(r.get('outcome')):10s} {r.get('reason')}")
         if "true_m" in r:
