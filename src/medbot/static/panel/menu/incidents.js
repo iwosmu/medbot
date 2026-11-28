@@ -1,6 +1,7 @@
 // The incidents: the list, newest first, with a filter by type and by
 // status. A click selects one and turns the camera to it; the selected one
-// opens in place, and what is changed there is saved on leaving the field.
+// opens in place, and what is changed there is saved on leaving the field,
+// or as soon as anything else takes the pointer (a pin dragged, the floor).
 //
 // The list is kept, not rebuilt: every change in `state.incidents` comes
 // back here while the operator may be typing in a field, and a rebuilt
@@ -74,6 +75,7 @@ export function createIncidents() {
       row.form = makeForm(incident.id);
       row.li.append(row.form.node);
     } else if (!open && row.form) {
+      row.form.close(); // what was being typed is saved first
       row.form.node.remove();
       row.form = null;
     }
@@ -96,16 +98,29 @@ export function createIncidents() {
       if (e.key === "Escape") { e.target.value = (now() || {})[field] ?? ""; e.target.blur(); }
     };
 
-    const name = h("input", { type: "text", maxlength: "80", autocomplete: "off", spellcheck: "false", onkeydown: keys("name"),
-      onchange: () => {
-        const typed = name.value.trim();
-        if (typed) save("name", typed);
-        else name.value = (now() || {}).name ?? ""; // a tag without a name cannot be found again
-      } });
+    const saveName = () => {
+      const typed = name.value.trim();
+      if (typed) save("name", typed);
+      else name.value = (now() || {}).name ?? ""; // a tag without a name cannot be found again
+    };
+    const saveOutcome = () => save("outcome", outcome.value.trim());
+    const saveNote = () => save("note", note.value.trim());
+    const name = h("input", { type: "text", maxlength: "80", autocomplete: "off", spellcheck: "false", onkeydown: keys("name"), onchange: saveName });
     const type = h("select", { onchange: () => save("type", type.value) });
     const statuses = STATUSES.map(([value, text]) => h("button", { class: "choice", type: "button", role: "radio", text, onclick: () => save("status", value) }));
-    const outcome = h("input", { type: "text", maxlength: "200", autocomplete: "off", placeholder: "What came of it", onkeydown: keys("outcome"), onchange: () => save("outcome", outcome.value.trim()) });
-    const note = h("textarea", { rows: "2", maxlength: "2000", placeholder: "What you see", onkeydown: keys("note"), onchange: () => save("note", note.value.trim()) });
+    const outcome = h("input", { type: "text", maxlength: "200", autocomplete: "off", placeholder: "What came of it", onkeydown: keys("outcome"), onchange: saveOutcome });
+    const note = h("textarea", { rows: "2", maxlength: "2000", placeholder: "What you see", onkeydown: keys("note"), onchange: saveNote });
+
+    // A field is saved when it is left (`change`). But a pin dragged in the scene, a click on the
+    // floor or on another pin do not leave it: the scene takes the pointer and the cursor stays where
+    // it was. A note typed and then a pin moved was still only on this page. So a press anywhere but
+    // in the field saves what the fields hold, and so does the form going away, and the page.
+    const typed = [[name, saveName], [outcome, saveOutcome], [note, saveNote]];
+    const flush = (but = null) => { for (const [control, write] of typed) if (control !== but) write(); };
+    const life = new AbortController();
+    document.addEventListener("pointerdown", (e) => flush(e.target), { capture: true, signal: life.signal });
+    addEventListener("pagehide", () => flush(), { signal: life.signal });
+    const close = () => { flush(); life.abort(); };
     const facts = h("p", { class: "form__facts" });
 
     // Delete, with one confirming step in the same place: no browser dialog.
@@ -155,7 +170,7 @@ export function createIncidents() {
       put(facts, "at " + place(incident.x, incident.y) + " m · placed " + clock(incident.created_at));
       if (foot.contains(sure)) put(sure, "Delete " + incident.name + "?");
     }
-    return { node, show };
+    return { node, show, close };
   }
 
   // --- the list ------------------------------------------------------------------------
@@ -164,7 +179,7 @@ export function createIncidents() {
     const all = state.incidents;
     const wanted = all.filter(passes).reverse(); // state has them oldest first
     const ids = new Set(wanted.map((i) => i.id));
-    for (const [id, row] of rows) if (!ids.has(id)) { row.li.remove(); rows.delete(id); }
+    for (const [id, row] of rows) if (!ids.has(id)) { if (row.form) row.form.close(); row.li.remove(); rows.delete(id); }
     for (const incident of wanted) {
       if (!rows.has(incident.id)) rows.set(incident.id, makeRow(incident.id));
       showRow(rows.get(incident.id), incident);
