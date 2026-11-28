@@ -17,7 +17,6 @@ top row first):
 from __future__ import annotations
 
 import math
-from typing import Callable
 
 import numpy as np
 
@@ -47,14 +46,11 @@ class ExploreSim:
         resolution: float,
         origin: tuple[float, float],
         people: list[tuple[float, float, str]] | tuple = (),
-        *,
-        on_found: Callable[[float, float, str, float], None] | None = None,
     ):
         self._walls = np.asarray(walls, dtype=bool)
         self._resolution = float(resolution)
         self._origin = (float(origin[0]), float(origin[1]))
         self.people: list[tuple[float, float, str]] = [(float(x), float(y), str(name)) for x, y, name in people]
-        self._on_found = on_found
 
         self.world = World(self._walls, self._resolution, self._origin, [(x, y) for x, y, _ in self.people])
         self.grid_res = max(self._resolution, 0.1)
@@ -208,12 +204,9 @@ class ExploreSim:
                     self._spotted.add(idx)
                     rec = {"x": round(px, 2), "y": round(py, 2), "name": name, "t_s": round(sim_t, 1)}
                     self._found_records.append(rec)
+                    # A simulated find: kept here (the snapshot's "found") and in the log, marked "sim" as every
+                    # line of the twin is. Never an incident: those are the mission's, assess/ reads them.
                     twin._say("explore.found", rec)
-                    if self._on_found is not None:
-                        try:
-                            self._on_found(px, py, name, sim_t)
-                        except Exception:
-                            pass
 
         self._frontiers_sample = [
             [round(pt[0], 2), round(pt[1], 2)]

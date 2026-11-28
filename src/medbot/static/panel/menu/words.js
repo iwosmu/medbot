@@ -45,7 +45,8 @@ export function rejectedWords(reason, put = false) {
     unknown: cannot + ": it has not been seen.",
     unreachable: put ? cannot + ": it is too close to something." : cannot + ".",
     blocked: cannot + ": a Blocked path tag is in the way.",
-    recovery: "Link-loss recovery is active: answer it or press Stop first.",
+    recovery: "The simulated watchdog holds Cerber after a lost link: answer it first.",
+    link: "The simulated link is down: medbot does not drive without it.",
     out_of_map: "That place is off the map.",
     no_map: put ? "There is no map to stand on." : "There is no map to walk on.",
   }[reason] || cannot + ".";
@@ -57,11 +58,11 @@ export function stoppedWords(reason) {
   return {
     blocked: "The simulated Cerber stopped: the way is blocked.",
     silent: "The simulated Cerber stopped: no page was watching.",
-    link: "The simulated Cerber stopped: its simulated signal is too weak.",
+    link: "The simulated Cerber stopped: its simulated link is gone.",
   }[reason] || null;
 }
 
-const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: "stopped: nobody watching", link: "stopped: simulated signal too weak", map: "stopped: a new map came" };
+const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: "stopped: nobody watching", link: "stopped: simulated link gone", map: "stopped: a new map came" };
 const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
@@ -120,9 +121,10 @@ export function createTeller(labelOf = plain) {
       case "twin.replanned": return cerber + " goes another way: blocked path";
       case "twin.teleport": return cerber + " put at " + place(d.x, d.y);
       case "explore.started": return cerber + " started exploration (" + (d.strategy || "gain") + ", " + num(d.budget_s, 0) + " s)";
-      case "explore.found": return cerber + " found " + (d.name || "a person") + " at " + place(d.x, d.y);
+      case "explore.found": return cerber + " found " + (d.name || "a person") + " (not an incident) at " + place(d.x, d.y);
       case "explore.done": return cerber + " finished exploration" + (d.reason ? ": " + d.reason : "");
       case "explore.stopped": return cerber + " stopped exploration" + (d.reason ? ": " + d.reason : "");
+      case "recovery.bumped": return cerber + " walk back stopped by a wall at " + place(d.x, d.y);
       case "recovery.state": return cerber + " link-loss: " + plain(d.state) + (d.leg ? " (leg " + d.leg + ")" : "") + (d.reason ? " · " + d.reason : "");
       // A real walk (medbot --allow-walk): the robot itself moved. Each line says "source": "real".
       case "walk.planned": return "Real Cerber: walk planned to " + place(d.x, d.y) + ", " + num(d.length_m) + " m";

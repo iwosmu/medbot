@@ -20,19 +20,15 @@ signal model says the access point is heard.
 
 from __future__ import annotations
 
-import importlib.util
 import math
 import random
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from .lite3 import AUTO_MODE, HEARTBEAT, RELAY_PING, command, simple
+from .onboard import load_watchdog
 
-ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("medbot_watchdog", ROOT / "onboard" / "medbot_watchdog.py")
-wd = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(wd)
+wd = load_watchdog()
 
 if TYPE_CHECKING:
     from .space import Space

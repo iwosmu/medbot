@@ -274,6 +274,25 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   at 0.3 m/s. 1× to 8× makes simulated time faster. A click where it cannot
   stand is moved to the nearest free place within 0.75 m, or refused; the
   line at the foot of the menu says which.
+- **The simulation cards** (issues #11, #30, #32), all marked "simulated".
+  *Link-loss walk-back* runs the robot's own watchdog,
+  `onboard/medbot_watchdog.py` (with its own numbers, as `--walk-back` starts
+  it), on the twin's clock (`src/medbot/twin/recovery.py`). The twin's
+  follower is medbot sending velocities. They reach the watchdog only while
+  the link is up: not cut on the card, and the twin's signal above -88 dBm.
+  What the watchdog passes to the controller moves the twin, so the stop,
+  the pause, the legs, the listens, the question and the look are the
+  watchdog's, not a copy. The watchdog cannot see walls; the twin's body
+  stops at them. The panel's Stop is medbot's stop: with the link cut it
+  does not reach the robot, so a walk back goes on, as on Cerber. The twin
+  walks exactly what it is asked, so its walk back ends about a fifth short
+  of where it began: the watchdog divides each backward command by the gain
+  measured on Cerber. *Automated exploration* finds the space's hidden people
+  in simulation only: they stay on the card and in the log, never as
+  incidents. `uv run scripts/sim-live.py` starts all of it on space-v1 next
+  to a stand-in robot behind the real watchdog, for the drive page. This
+  wiring was written on 2026-11-28 and checked by reading the code only: it
+  has not been run in a browser or in a test yet.
 - **Tags.** Drag one from the menu onto the map and name it. A click on its
   pin opens it in the list: name, type, status, outcome, note. Drag the pin
   to move it. The Access point tag is where the signal comes from. A tag

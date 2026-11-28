@@ -23,7 +23,7 @@ from .body import Pose, moved, wrap
 from .explore import ExploreSim
 from .follower import Follower
 from .grid import Grid, Mask
-from .recovery import RecoverySim
+from .recovery import Recovery
 
 log = logging.getLogger("medbot.twin")
 
@@ -77,7 +77,6 @@ class Twin:
         start: tuple[float, float, float] | None = None,
         access_point_at: Point | None = None,
         people: Iterable[tuple[float, float, str]] = (),
-        on_person_found: Callable[[float, float, str, float], None] | None = None,
     ):
         """floor_map is what medbot.app.load_map returns, or None. `now` is the caller's clock, in seconds.
 
@@ -147,9 +146,10 @@ class Twin:
         self._link_armed = True  # a "link" stop is for a drop: after one, not again until the signal was good again
         self._ap = self._ap_default
         self._dbm, self._walls = signal.measure(self._walls_between, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
-        self.recovery = RecoverySim(enabled=False)
+        self.recovery = Recovery(self)  # the real watchdog on the twin's clock; off until the panel switches it on
+        # The space's hidden people, for the simulated exploration. What it finds stays in its own state: never an incident.
         self.explore: ExploreSim | None = (
-            ExploreSim(self.grid.cells != 1, self.grid.res, (self.grid.origin_x, self.grid.origin_y), list(people), on_found=on_person_found)
+            ExploreSim(self.grid.cells != 1, self.grid.res, (self.grid.origin_x, self.grid.origin_y), list(people))
             if self.grid is not None
             else None
         )
@@ -377,8 +377,9 @@ class Twin:
             id = self._own_ids
         if self.grid is None:
             return self._rejected("goto", id, x, y, "no_map", None)
-        if self.recovery.holds_motion():
-            return self._rejected("goto", id, x, y, "recovery", None)
+        refused = self.recovery.refuses()  # the watchdog walks or waits, or the simulated link is down
+        if refused:
+            return self._rejected("goto", id, x, y, refused, None)
         if not _internal and self.explore is not None and self.explore.active:
             self.explore.stop(self, "operator")
         self._find_blocked(walk=False)
@@ -417,10 +418,7 @@ class Twin:
         if reason == "operator":
             if self.explore is not None and self.explore.active:
                 self.explore.stop(self, "operator")
-            if self.recovery.holds_motion():
-                self.recovery.cut = False
-                self.recovery._to_drive(self, "operator stop")
-                self.recovery._flush(self)
+            self.recovery.operator_stop()  # medbot's stop to the watchdog: it reaches it only over the link, and never changes the link
         walking = self.follower is not None
         self.follower = self.goal = self.path_id = self.path = None
         self.v = self.w = 0.0
@@ -518,7 +516,9 @@ class Twin:
         """One step of simulated time."""
         dt = params.STEP_S
         self.v = self.w = 0.0
-        if not self.recovery.step(self, dt):
+        if self.recovery.enabled:  # the follower's velocities go through the real watchdog, which moves the body
+            self.recovery.step(dt)
+        else:
             if self.follower is not None:
                 v, w = self.follower.command(self.pose, dt)
                 to = moved(self.pose, v, w, dt)
@@ -531,7 +531,6 @@ class Twin:
                     self.mode = "walking" if v > 0 else "turning"
                     if self.follower.done(to):
                         self.stop("arrived")
-            self.recovery.record_step(self, dt)
         # The battery counts from the first page or command: a medbot left running with nobody at the
         # panel must not show a half-empty pack to the first one who opens it.
         if self._used:
@@ -553,11 +552,12 @@ class Twin:
         # The link is gone: stop, as #2 does to the real robot. Once for each drop: a walk the operator
         # starts from in there is let go on, else the twin could never be walked out again. The next
         # stop waits until the signal was good again, so one dead place stops a walk once.
+        # With the walk back switched on the watchdog does it instead (recovery.py), as on Cerber.
         if rssi > params.SIGNAL_LINK_REARM_DBM:
             self._link_armed = True
         elif rssi <= params.SIGNAL_STOP_DBM and self._link_armed:
             self._link_armed = False
-            if not self.recovery.on_signal_drop(self) and self.follower is not None:
+            if not self.recovery.enabled and self.follower is not None:
                 self.stop("link")
         if self.explore is not None and self.explore.active:
             self.explore.tick(self)

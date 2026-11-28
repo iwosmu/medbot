@@ -86,7 +86,9 @@ export function createExplore() {
     }
     put(status, PHASES[e.phase] || e.phase);
     const why = e.reason ? ` · ${e.reason}` : "";
-    put(detail, `${e.found.length}/${e.people_total} people found${why}`);
+    // Simulated people found in a simulated walk: shown here only, never pinned as incidents (the mission's record).
+    const names = e.found.length ? ": " + e.found.map((p) => p.name).join(", ") : "";
+    put(detail, `Simulated finds ${e.found.length}/${e.people_total}${names} (not incidents)${why}`);
     put(metrics, `Seen ${num(e.seen_m2, 1)} m² · Checked ${num(e.searched_m2, 1)} m² · Walked ${num(e.walked_m, 1)} m · ${num(e.time_s, 0)}/${num(e.budget_s, 0)} s`);
     const pct = e.budget_s > 0 ? Math.min(100, Math.round((e.time_s / e.budget_s) * 100)) : 0;
     bar.hidden = false;
