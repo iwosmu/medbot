@@ -50,8 +50,9 @@ Cerber on 2026-11-26.
   sending when the watchdog has not answered for 0.5 s, and `--events FILE`
   writes each loss and what the robot did, one JSON object a line.
   **Seen in simulation only** (below), in Chrome: not on Cerber. The
-  robot's own computer has no login for us, so the watchdog cannot run there
-  yet. `scripts/staged-link-loss.py` runs it on the laptop with the real robot
+  watchdog is not installed on the robot's own computer yet (we have its
+  login since 2026-11-28; the steps are Part B of the plan). Until then,
+  `scripts/staged-link-loss.py` runs it on the laptop with the real robot
   and stages the loss; a real wifi loss is not handled that way.
   The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
 - **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
