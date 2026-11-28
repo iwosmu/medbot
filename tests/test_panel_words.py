@@ -315,3 +315,17 @@ def test_a_line_with_a_point_in_a_room_says_the_room():
     assert [line["text"] for line in lines] == [
         "Injured person 1 placed · in Kitchen", "Place added: AED 1 (AED) · in Hall", "Place removed: AED 1", "Simulated Cerber sent to 3.2, −1.5",
     ]  # fmt: skip
+
+
+def test_the_log_says_the_odometry_scale_and_the_placement_after_a_walk():
+    """nav/walk.py after a real walk: the check block in walk.ended, the scale offered (never applied), the new placement."""
+    lines = tell([
+        {"kind": "walk.ended", "data": {"outcome": "arrived", "walked_m": 2.1, "check": {"phone_m": 2.09, "odom_m": 1.44}, "source": "real"}},
+        {"kind": "walk.odom_scale", "data": {"percent": 69, "phone_m": 2.09, "odom_m": 1.44, "scale": 1.0, "suggest": 1.45, "source": "real"}},
+        {"kind": "walk.odom_placed", "data": {"by": "phone", "gap_m": 0.66, "source": "real"}},
+        {"kind": "walk.odom_kept", "data": {"reason": "the check against the odometry stopped the walk: place the robot again", "source": "real"}},
+    ])  # fmt: skip
+    assert lines[0]["text"] == "Real Cerber arrived, walked 2.10 m (phone 2.09 m, odometry 1.44 m)"
+    assert lines[1]["text"] == "Real Cerber: the odometry reads 69 % of the phone over a straight 2.09 m (now --robot-odom-scale 1; 1.45 would match the phone; not applied)"
+    assert lines[2]["text"] == "Real Cerber: the odometry placed from the phone again after the walk (they were 0.66 m apart)"
+    assert lines[3]["text"].startswith("Real Cerber: the odometry not placed again: the check against the odometry stopped the walk")
