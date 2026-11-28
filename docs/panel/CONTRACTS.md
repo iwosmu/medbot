@@ -403,3 +403,18 @@ text above differ, this section holds.
     A teleport during a walk sends `stopped` with `operator`. An empty
     battery does not stop the twin. `eta_s` counts the turning; `ts` is
     simulated seconds. The 3 s of "nobody watching" are real seconds.
+16. **Integration, as built (T7).** `window.medbotPanel = { state, api, scene }`
+    is on the page, for the console and for browser checks. A click that
+    the twin moved to the nearest free place (`path.snapped`) is said in
+    the one line, by `main.js`. The page reads the mission log right after
+    anything it did or heard from the twin, and every 2 s; one pull at a
+    time. A new `/ws/twin` socket (`hello`) sets `state.path` to null: a
+    walk under way comes next as a `path` of its own, and a medbot that was
+    started again has none. An incident keeps its place among those with
+    the same `created_at` (whole seconds). The robot's model is made with
+    `createRobot({ breathe: false })`, so the scene rests. The wheel over a
+    pin is the camera's. Not on the page yet: `teleport` has no control
+    (`api.teleport` and the REST route work), and a tag does not change
+    where the twin may walk. The twin itself is not kept over a restart of
+    medbot: its place, battery and odometer start again; incidents and the
+    log are kept. Safety, as tests: `tests/test_panel_safety.py`.
