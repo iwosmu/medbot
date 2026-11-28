@@ -77,6 +77,10 @@ Cerber on 2026-11-26.
 - **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
   person in video and assesses their state with Gemini, or with a local model when there
   is no internet. See [assess/README.md](assess/README.md).
+- **The voice link (issue #6), bench only.** On the panel (`/panel`) a card shows Cerber's
+  camera, and the operator talks through it with the person at the robot, through the phone
+  fixed to it. See "The voice link" below. The phone app's own sound is not built: a second
+  browser tab stands in for it.
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
@@ -211,6 +215,100 @@ a restart of medbot. What the packages are built against:
 [mid-walk](docs/panel/img/panel-walk.jpg), [a tag open for editing](docs/panel/img/panel-tags.jpg),
 [from the top](docs/panel/img/panel-top.jpg).
 
+## The voice link (a card on the panel)
+
+Issue #6, the case with a connection: the operator switches the link on and
+talks with the person the robot has found. It is the card in the lower right
+corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
+
+```
+ the panel's card ──WebRTC──► medbot ──► MediaMTX  phone-speaker ──► the phone's loudspeaker
+                  ◄──WebRTC── medbot ◄── MediaMTX  phone-mic     ◄── the phone's microphone
+                  ◄──WebRTC── medbot ◄── MediaMTX  cam           ◄── Cerber's camera
+```
+
+- **The camera** starts with the page. With no picture its place is a quiet
+  grey with a camera on it and one line that says why ("No picture from the
+  camera. Trying again…"). "Larger" makes the card wide, "Hide" folds it to a
+  small button; the link goes on while it is folded.
+- **It is made of the panel's own parts:** the tokens, a section's head, the
+  menu's switch, links and lamp, the battery's bar. Talk is as tall as Stop
+  and light where Stop is dark; it is green while it is held.
+- **Talk with the person** starts the link. One sentence then says what the
+  link is doing: "Waiting for the phone on the robot", "You hear the person.
+  Hold Talk to speak", "The person hears you. Let go to listen".
+- **Hold to talk.** The operator's microphone is sent only while **Talk** or
+  the **T** key is held. For that time the person's sound is silent for the
+  operator: the phone's microphone hears its own loudspeaker, and the
+  operator would hear their own voice come back. Talk is let go when the page
+  loses focus. T does nothing while the operator types in a field. Space is
+  still Stop.
+- **Keep microphone open** sends it all the time and leaves the person's
+  sound on. It needs headphones at the laptop and an echo canceller on the
+  phone.
+- **One operator at a time.** A second panel still hears the person, and is
+  told "Another page has the line to the phone". It takes the line by itself
+  when the first one ends, or at once with **Talk from this page instead**,
+  which ends the first. That button is the way out when the first page died
+  without ending its link: MediaMTX keeps such a session for about half a
+  minute.
+- **It comes back by itself.** Each direction is its own connection and is
+  tried again every 3 s. Sound that brings no packet for 2.5 s is taken for
+  dead and asked for again; the browser itself needs ten seconds to say so.
+- **The card stays out of the map's way.** A click on it does not send the
+  twin walking, and while a tag is dragged from the menu it fades, so the tag
+  lands on the floor the operator sees.
+- **Sound never moves the robot.** `src/medbot/voice/` does not import the
+  drive code, and a test holds it to that.
+
+**This changes what the panel is.** It was a simulation and a viewer that
+showed no camera and opened no connection but the twin's, and
+`tests/test_panel_safety.py` held it to that. The card is now the one part
+of the page that opens WebRTC connections, for sound and for the camera's
+picture. The test says so: only the files in `static/panel/voice/` may, they
+name the voice routes only (`/voice/...`), and every ban on the drive page's
+addresses still holds for them. The panel still cannot move the robot.
+
+**The phone is a stand-in.** The app in `phone/` has no sound yet. Until it
+has, http://127.0.0.1:8000/voice/phone in a second tab is the phone: it
+sends this laptop's microphone and plays the operator. Wear headphones, or
+the two tabs howl.
+
+```bash
+uv run medbot --host 127.0.0.1 --map maps/room.yaml   # open /panel and /voice/phone; start the link in both
+```
+
+That shows no picture: there is no camera. For one, start medbot with
+`--camera rtsp://127.0.0.1:8554/fake` and run `uv run scripts/fake-robot.py`
+beside it (it needs ffmpeg). `--no-video` turns the card's picture and sound
+off: both need MediaMTX. `/panel?mock=1` shows the card and asks the server
+for nothing.
+
+Seen on 2026-11-28 in a headless Firefox with its test-tone microphone, the
+panel and the stand-in phone in two tabs of this laptop, on a generated room
+as the map. No loudspeaker played and no person spoke: "sound arrived" means
+a level bar moved. The card's bar showed the phone's tone 2.5 s after the
+phone started; with nobody talking the phone's bar stayed at zero; T held,
+and the button held, sent the operator's tone and muted the person's for
+that time; the phone's tab closed and opened again, and the card showed it
+again by itself after 3 s; a second panel was refused the line, the first
+kept it, and the second took it when the first ended. With the first page's
+browser killed, the second stayed refused for 33 s; "Talk from this page
+instead" gave it the line in 0.3 s, and the phone's bar showed its tone
+1.7 s after that. No packet lost. To an RTSP client, which the phone app
+will be, MediaMTX gives both sound paths as `opus/48000/2`: the phone must
+take the format from that answer, and send its own microphone under the same
+name. The camera was a drawn test picture, not Cerber's: Cerber's own
+picture in the card is not tried.
+
+Not tried: a person's voice through real loudspeakers, Chrome, Safari, the
+real phone, the robot's wifi, the delay over a real network, the robot's
+noise. The person's sound comes back 300 ms after Talk is let go; that
+number was only run on this laptop, and a real link's echo returns later.
+Not built: the answers as text and the saved transcript (the two boxes of
+issue #6), and the door for the real phone: MediaMTX listens on this laptop
+only, so the phone cannot reach the two paths yet.
+
 ## Not known yet
 
 From robot-bridge's first run, still open:
@@ -259,6 +357,8 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |
 | `onboard/medbot_reports.py` | A relay for the robot's own reports. Not installed. |
 | `assess/` | Find a person in video and assess their state. |
+| `src/medbot/voice/` | The voice link's routes: the card's WebRTC requests, passed on to MediaMTX's two sound paths and the camera. |
+| `src/medbot/static/panel/voice/` | The panel's call card (the robot's camera and the voice link) and the stand-in phone. |
 | `src/medbot/panel/` | The operator panel's wiring: the page at `/panel`, the point cloud's routes. |
 | `src/medbot/twin/` | The simulated Cerber of the panel: where it may stand, planner, follower, battery and signal models, `/ws/twin`. |
 | `src/medbot/incidents/` | Incidents, the mission log (a JSONL file under `--data-dir`), the laptop's wifi reading. |

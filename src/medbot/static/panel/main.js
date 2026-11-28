@@ -10,6 +10,7 @@ import { createMenu } from "./menu/index.js";
 import { pressClosedNameBox } from "./menu/tags.js";
 import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
+import { createVoice } from "./voice/index.js";
 
 const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
 
@@ -17,6 +18,8 @@ createMenu(document.getElementById("menu"));
 const scene = createScene(document.getElementById("scene"));
 // Still when it stands: a model that breathes would have the scene draw the whole space for ever.
 scene.setRobot(createRobot({ breathe: false }));
+// The call card in the corner of the stage: Cerber's camera, and the voice link to the person it has found (issue #6).
+createVoice(document.getElementById("stage"));
 
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {
