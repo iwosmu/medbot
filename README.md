@@ -40,6 +40,10 @@ Cerber on 2026-11-26.
   computer, medbot sends through it. It stops the robot when medbot goes
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
   Built and tested on the laptop; not yet on the robot.
+- **Map (`--map`).** `uv run medbot --map maps/room.yaml` shows a 2D floor map beside
+  the camera. `scripts/scan-to-map.py` makes the map from an iPhone LiDAR scan (PLY).
+  See [docs/mapping.md](docs/mapping.md). Seen in Chrome and WebKit with the first real
+  scan, 2026-11-28. The robot's position is not on the map yet.
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
@@ -53,7 +57,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 16 tests, no robot needed
+uv run pytest                 # 63 tests, no robot needed
 ```
 
 ## Run with Cerber
@@ -126,6 +130,8 @@ From robot-bridge's first run, still open:
   the robot got them.
 - The robot's wifi and SSH login still have the vendor's defaults. Anyone in
   range can join and send commands.
+- Whether the map's left and right match the real space. Compare one door or corner.
+- Which end of the scan is up is not detected; the positive end is taken (`--up` sets it).
 
 Not built: Safari was not tried with medbot (robot-bridge's Safari fix is
 copied in); the robot's own reports (who holds the pad) are not read.
@@ -142,6 +148,10 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
+| `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
+| `src/medbot/static/map.js` | The floor map on the page. |
+| `docs/mapping.md` | How to scan, make the map and show it. |
+| `tests/room.py` | A generated room as a point cloud, for the map tests. |
 | `onboard/` | The watchdog for the robot's own computer. |
 | `docs/PLAN.md` | The master plan. |
 

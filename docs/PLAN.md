@@ -58,25 +58,31 @@ Aikido, ClickHouse (#12).
 | Laptop-side stops (key release, focus loss, tab close, 300 ms dead-man, Ctrl-C) | built, tested | `tests/`, browser runs against `scripts/fake-robot.py` |
 | Refuse to send off the robot's network | built, tested | `tests/test_lite3.py` |
 | Watchdog on the robot's computer (#2) | built, tested on the laptop; **not installed on the robot** | `onboard/`, `kill -9` test in `tests/test_watchdog.py` |
-| LiDAR scan (#1) | first scan made with the iPhone; not yet processed | ask the user where the file is |
+| LiDAR map (#1) | **built; first real scan mapped and on the page** | `scripts/scan-to-map.py` on the 21.7 M point scan: 25 × 23 m, 211 m² of floor; seen on the page in Chrome and WebKit against the stand-in robot, 2026-11-28. Left/right not yet checked against the real space. No robot position on the map. The scan is a release asset (`scan-2026-11-28`) |
 | Everything else | not started | the issues below |
 
-Robot facts: on its wifi the robot is `192.168.2.1`. Camera
-`rtsp://192.168.2.1:8554/test`. Commands are UDP to port 43893 (format in
-`src/medbot/lite3.py`). The motion controller is `192.168.1.120` on the
-robot's internal network. The robot's wifi has no internet: the laptop
-switches networks to push code.
+Robot facts (read from Cerber over SSH, 2026-11-28; the full list is in
+issue #10): on its wifi the robot is `192.168.2.1`. That machine is the
+motion computer itself: a Rockchip RK3588 board, 4 GB memory, Ubuntu 20.04,
+Python 3.8, systemd, no PyTorch, no ROS. The vendor's controller runs on it
+and listens on UDP 43893 (format in `src/medbot/lite3.py`), so commands go
+straight in. Camera `rtsp://192.168.2.1:8554/test`, served by a MediaMTX on
+the robot. A second computer, an NVIDIA Jetson of unknown model, is at
+`192.168.5.100` on the robot's internal cable; we have no login for it, and
+the robot's own reports go there. `192.168.1.120` from the vendor's
+documents does not exist on this robot. The robot's wifi has no internet:
+the laptop needs a second link (a phone hotspot works) or switches networks.
 
 ## 3. The work
 
 | # | Work | Must-have | Needs the real robot | Can start now |
 |---|---|---|---|---|
-| [#1](https://github.com/iwosmu/medbot/issues/1) | iPhone LiDAR map → 2D floor map on the page | yes (**first**) | no | yes: the scan exists |
+| [#1](https://github.com/iwosmu/medbot/issues/1) | iPhone LiDAR map → 2D floor map on the page | yes (**first**) | no | yes: the scan exists. Owner: `iwosmu` (worker) |
 | [#2](https://github.com/iwosmu/medbot/issues/2) | Robot stops by itself when the link is lost | yes (safety) | yes, to install and test | the silence test, then install |
-| [#3](https://github.com/iwosmu/medbot/issues/3) | 2FA login before a mission | yes | only to change the robot's own credentials | yes |
+| [#3](https://github.com/iwosmu/medbot/issues/3) | 2FA login before a mission | yes | only to change the robot's own credentials | yes. Owner: `Kimoworwa` |
 | [#4](https://github.com/iwosmu/medbot/issues/4) | Talk to rescuers | yes | no | yes (people, not code) |
-| [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | yes: model and phone stream on the bench |
-| [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradio) | yes | no | yes |
+| [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | yes: model and phone stream on the bench. Owner: `iwosmu` (worker) |
+| [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradio) | yes | no | yes. Owner: `iwowojtakajtis` |
 | [#7](https://github.com/iwosmu/medbot/issues/7) | Autonomous walking next to teleop | no | yes | after #1 and #2 |
 | [#8](https://github.com/iwosmu/medbot/issues/8) | Emergency mode for passers-by (CITO) | it is the scenario now (section 1); check it with #4 | no | the limits of the passer-by's control, yes |
 | [#9](https://github.com/iwosmu/medbot/issues/9) | Speed slider barely changes speed | bug | yes | the fake-robot check, yes |
@@ -97,10 +103,13 @@ switches networks to push code.
 
 ### Split for parallel workers
 
-Bench work, no robot needed, one worker each: #1 map pipeline (`scripts/`,
-page view of the map), #6 interview app, #5 assessment model and phone
-stream, #3 login in medbot. Each has its own files; the shared file is the
-medbot page (`src/medbot/static/`): one owner at a time for it.
+Bench work, no robot needed. Workers of this checkout's coordinator: #1 map
+pipeline (`scripts/`, page view of the map) and #5 assessment model and
+phone stream (`assess/`). Teammates, on their own branches: #6 interview
+app (`iwowojtakajtis`), #3 login in medbot and #12 (`Kimoworwa`), #2 and
+#11 (`Pewciu6`). The shared file
+is the medbot page (`src/medbot/static/`): one owner at a time for it. #1
+is merged; #3 needs it next, so agree the hand-over with `Kimoworwa`.
 
 Also bench work: #11 in `onboard/` against the fake robot, #12 the database
 and the operator's screen.
@@ -139,12 +148,14 @@ install and tests, #9 on-robot check, #7, #11 on-robot tests.
 ## 6. Open questions
 
 - What does the robot do when commands just stop? (#2, `scripts/silence-test.py`)
-- Which machine is `192.168.2.1`, and how does port 43893 reach the controller? (#2)
+- ~~Which machine is `192.168.2.1`, and how does port 43893 reach the controller?~~ Answered 2026-11-28: it is the motion computer, the controller listens there. New: the controller listens on every interface, so the wifi can go around the watchdog. (#2)
+- Which Jetson is the second computer (`192.168.5.100`), and what is its login? (#5)
+- Is a speaker or a microphone connected to the robot's sound card? (#6)
 - Does medbot's hold-to-walk, which switches auto/manual mode on every key press, upset the robot? (#9)
 - 2FA or open emergency mode? Both, as of 2026-11-28: a passer-by drives with a limited control, an operator takes over with 2FA (section 1). Still ask the rescuers in #4. (#3, #8)
 - The operator sits somewhere else. medbot listens on 127.0.0.1 only today. How does the operator reach the robot and the database? (#3, #12)
 - What is the control on the wall: a phone, a tablet, a pad? What may a passer-by do with it, and what not? (#8)
 - Does a replay backwards really bring the Lite3 back the way it came? (#11)
 - Where does ClickHouse run, when the robot's wifi has no internet? (#12)
-- How do we put the robot's own position on the map? (#1, #7)
+- How do we put the robot's own position on the map? Plan (2026-11-28): an iPhone fixed to the robot runs our own ARKit app and sends its pose (`phone/`); the controller's leg odometry is the second source; printed tags seen by the robot's camera correct the drift. All in work on the bench, none tried on the robot. (#7)
 - Whiteboard words we could not read: "Migi" (#5), the GPS incident note (#8).
