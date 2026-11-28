@@ -5,8 +5,10 @@ import re
 import runpy
 import secrets
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 
 from medbot.fleet_auth import COOKIE
@@ -160,3 +162,70 @@ def test_sms_mode_uses_verify_after_password_and_again_for_selected_robot(
     assert len(issued) == 2 and len(calls) == 4
     output = capsys.readouterr().out
     assert all(value not in output for value in [*issued.values(), *credentials])
+
+
+@pytest.fixture
+def mac_key_prompt(monkeypatch):
+    preview = runpy.run_path(str(PREVIEW))
+    browser, prompt, clipboard = Mock(), Mock(return_value=""), Mock()
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("webbrowser.open_new_tab", browser)
+    monkeypatch.setattr("getpass.getpass", prompt)
+    monkeypatch.setattr("subprocess.run", clipboard)
+    return preview, browser, prompt, clipboard
+
+
+@pytest.mark.parametrize("typed", [False, True], ids=["clipboard", "manual"])
+def test_mac_sms_setup_with_saved_secret(mac_key_prompt, tmp_path, capsys, typed):
+    preview, browser, prompt, clipboard = mac_key_prompt
+    account = preview["sms_account"]
+    key = "manual-account-key" if typed else secrets.token_hex(4)
+    secret = secrets.token_urlsafe(18)
+    settings = tmp_path / ".env"
+    contents = f"MEDBOT_MEDIC_PHONE=+12025550142\nVONAGE_API_SECRET={secret}\n"
+    settings.write_text(contents)
+    prompt.return_value = key if typed else ""
+    clipboard.return_value.stdout = (key + "\n").encode()
+    provider = Mock()
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch.dict(account.__globals__, VonageVerify=provider),
+    ):
+        auth, _ = account(settings)
+        assert auth.configured and "VONAGE_API_KEY" not in os.environ
+    provider.assert_called_once_with(key, secret)
+    browser.assert_called_once()
+    url = urlsplit(browser.call_args.args[0])
+    assert url.scheme == "https" and url.hostname in {
+        "dashboard.vonage.com",
+        "dashboard.nexmo.com",
+    }
+    prompt.assert_called_once()
+    if typed:
+        clipboard.assert_not_called()
+    else:
+        clipboard.assert_called_once_with(
+            ["/usr/bin/pbpaste"], capture_output=True, check=True, timeout=3
+        )
+    assert settings.read_text() == contents
+    output = capsys.readouterr()
+    visible = output.out + output.err + str(prompt.call_args) + url.geturl()
+    assert key not in visible and secret not in visible
+
+
+@pytest.mark.parametrize(
+    "clipboard_value", ["clipboard note", "abcd\nefab", "saved secret"]
+)
+def test_mac_sms_setup_rejects_and_redacts_clipboard(
+    mac_key_prompt, capsys, clipboard_value
+):
+    preview, _, _, clipboard = mac_key_prompt
+    secret = secrets.token_hex(4)
+    candidate = secret if clipboard_value == "saved secret" else clipboard_value
+    clipboard.return_value.stdout = candidate.encode()
+    with pytest.raises(SystemExit) as error:
+        preview["mac_dashboard_key"](secret)
+    output = capsys.readouterr()
+    visible = output.out + output.err + str(error.value)
+    assert candidate not in visible and secret not in visible

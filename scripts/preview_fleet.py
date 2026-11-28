@@ -7,8 +7,10 @@ import errno
 import getpass
 import hmac
 import os
+import re
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -60,6 +62,40 @@ class TerminalInbox:
         return True
 
 
+def mac_dashboard_key(secret: str) -> str:
+    dashboard = "https://dashboard.vonage.com/"
+    print(
+        f"Open {dashboard} and sign in. Under Settings → API Settings, "
+        "copy the public API Key shown in the account dropdown."
+    )
+    webbrowser.open_new_tab(dashboard)
+    key = getpass.getpass(
+        "After copying the API Key, press Return to use your clipboard for this run, "
+        "or type the key here (hidden): "
+    ).strip()
+    if not key:
+        try:
+            copied = subprocess.run(
+                ["/usr/bin/pbpaste"], capture_output=True, check=True, timeout=3
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            raise SystemExit(
+                "Could not read the Mac clipboard. Restart --sms and enter the dashboard API Key."
+            ) from None
+        # Accept the usual key format from the clipboard. Other formats can be entered explicitly.
+        if not re.fullmatch(rb"[0-9a-fA-F]{8}", copied):
+            raise SystemExit(
+                "Clipboard did not contain a recognizable API Key. Restart --sms and "
+                "copy just the account key, or type it at the prompt."
+            )
+        key = copied.decode("ascii")
+    if key == secret:
+        raise SystemExit(
+            "Restart --sms and select the public API Key in the account dropdown."
+        )
+    return key
+
+
 def sms_account(env_path: Path):
     config = Config(env_path if env_path.is_file() else None, environ=os.environ)
     phone = config("MEDBOT_MEDIC_PHONE", default="")
@@ -75,12 +111,15 @@ def sms_account(env_path: Path):
             raise SystemExit(
                 "Set VONAGE_API_KEY and VONAGE_API_SECRET in .env or start --sms in Terminal."
             )
-        prompt = (
-            "Vonage API key (Return to use the saved key, or enter the dashboard key; hidden): "
-            if key
-            else "Vonage API key (hidden): "
-        )
-        key = getpass.getpass(prompt).strip() or key
+        if not key and secret and sys.platform == "darwin":
+            key = mac_dashboard_key(secret)
+        else:
+            prompt = (
+                "Vonage API key (Return to use the saved key, or enter the dashboard key; hidden): "
+                if key
+                else "Vonage API key (hidden): "
+            )
+            key = getpass.getpass(prompt).strip() or key
         if not secret:
             secret = getpass.getpass("Vonage API secret (hidden): ").strip()
         if not key or not secret:

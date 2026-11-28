@@ -10,13 +10,15 @@ The local preview runs three simulated robots, keeps mission data in a temporary
 
 ### Try live SMS with simulated robots
 
-On a Mac, run the launcher in SMS mode from this checkout.
+On a Mac, double-click [Open MedBot SMS.command](../Open%20MedBot%20SMS.command) in Finder. You can also run the launcher from this checkout in Terminal.
 
 ```sh
 "./Open MedBot Preview.command" --sms
 ```
 
-The launcher reads the medic’s enrolled phone and the Vonage settings from your private `.env`. Supply any missing Vonage credential in Terminal. Use the API key shown in the account dropdown and the matching API secret under **Settings → API Settings**. The launcher opens its own local URL. Enter the medic username and password, then enter the six-digit SMS code sent to the enrolled phone. Connecting to a robot sends a separate challenge. Both challenges use live Vonage Verify and consume account credit. The robots remain simulated. [Vonage API settings](https://developer.vonage.com/en/dashboard/control/api-settings)
+The launcher reads the medic’s enrolled phone and Vonage credentials from your private `.env`. If your secret is saved and the account key is missing, the Mac launcher opens the Vonage dashboard. Sign in, open **Settings → API Settings** and copy the public **API Key** from the account dropdown. Press **Return** in Terminal to let the launcher read it from the clipboard once for this run. You can also type the key at the hidden prompt. [Vonage API settings](https://developer.vonage.com/en/dashboard/control/api-settings)
+
+When MedBot opens in your browser, enter the medic username and password shown in Terminal, or use your enrolled password if you configured one. Successful password entry requests a six-digit SMS code for the enrolled phone. Connecting to a robot requests a separate code. Both challenges use live Vonage Verify and consume account credit. All three robots are simulated.
 
 ## 1. Enroll a medic
 
