@@ -354,6 +354,11 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
   grey with a camera on it and one line that says why ("No picture from the
   camera. Trying again…"). "Larger" makes the card wide, "Hide" folds it to a
   small button; the link goes on while it is folded.
+- **In the simulation** (the panel shows the twin, and the camera is the
+  stand-in's test picture on this laptop, or there is no video) the card
+  shows the **Simulated view**: the 3D space seen from the twin's place, at
+  about the camera's height (0.38 m) and width (70°), both guesses until the
+  lens and mount are measured. It says "Simulated view" on the picture.
 - **It is made of the panel's own parts:** the tokens, a section's head, the
   menu's switch, links and lamp, the battery's bar. Talk is as tall as Stop
   and light where Stop is dark; it is green while it is held.
