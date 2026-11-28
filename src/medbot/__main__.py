@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from .app import create_app, load_map
 from .incidents import InUse
 from .lite3 import FullStick, Lite3Link
 from .panel import load_cloud
+from .nav.odom import RobotOdom
+from .nav.phone import PhoneMount
 from .panel.mesh import load_mesh
 from .phonepose import PhonePose, listen
 
@@ -35,6 +38,9 @@ def main() -> None:
     # MEDBOT_DATA_DIR is for the tests (tests/conftest.py): one that forgets --data-dir must not write into the real log.
     p.add_argument("--data-dir", type=Path, default=Path(os.environ.get("MEDBOT_DATA_DIR") or "~/medbot-data/missions"), metavar="DIR",
                    help="where the panel keeps incidents and the mission log, in a folder for each map (default: ~/medbot-data/missions). One medbot at a time uses it")  # fmt: skip
+    p.add_argument("--robot-odom", metavar="SOURCE", help='the robot\'s leg odometry as JSON lines from onboard/jetson_odom_reader.py: a file being appended, "-" for stdin, or "cmd:COMMAND" to start your own SSH command (see docs/position.md)')
+    p.add_argument("--robot-odom-scale", type=float, default=1.0, metavar="K", help="multiply the odometry's x and y by this (default 1.0: the scale is not measured yet)")
+    p.add_argument("--phone-mount", default="0,0,0", metavar="FWD,LEFT,DEG", help='where the phone sits on the robot, for "From the phone": metres forward and left of the robot\'s centre, and its look in degrees (default 0,0,0)')
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
     a = p.parse_args()
     if a.map:
@@ -52,6 +58,14 @@ def main() -> None:
         except ValueError as e:
             p.error(str(e))
 
+    robot = None
+    if a.robot_odom:
+        try:
+            fwd, left, look = (float(v) for v in a.phone_mount.split(","))
+            robot = RobotOdom(a.robot_odom, scale=a.robot_odom_scale, mount=PhoneMount(fwd, left, math.radians(look)))
+        except ValueError as e:
+            p.error(f"--robot-odom: {e}")
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # the status poll, once a second
     if a.relay:
@@ -61,7 +75,7 @@ def main() -> None:
         target = (a.host, a.cmd_port)
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
-        app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone)
+        app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot)
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
@@ -70,6 +84,8 @@ def main() -> None:
         print(f"medbot: map {m['name']}, {m['width']} x {m['height']} cells of {m['resolution']} m", flush=True)
     if phone:
         print(f"medbot: listening for the phone's pose on UDP {phone.address}" + ("" if a.map else " (give --map to see it on the page)"), flush=True)
+    if robot:
+        print(f"medbot: reading the robot's odometry from {robot.kind}" + (f", scale {robot.scale}" if robot.scale != 1 else ""), flush=True)
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning", ws_max_size=4096)
 
 

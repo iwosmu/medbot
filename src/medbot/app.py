@@ -25,6 +25,7 @@ from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
 from .files import MB, checked, read_text
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
+from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .phonepose import PhonePose, add_routes as add_pose_routes
 from .video import SESSION_ID, Video
 
@@ -256,6 +257,7 @@ def create_app(
     link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
     data_dir: Path | None = None,
     phone: PhonePose | None = None,
+    robot: RobotOdom | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -283,6 +285,8 @@ def create_app(
             video.start()
         if phone:
             await phone.start()  # listens for the phone's pose; sends only the ack back to the phone
+        if robot:
+            await robot.start()  # reads the robot's odometry lines (--robot-odom); sends nothing
         try:
             for begin in ctx.startup:
                 await begin()
@@ -290,6 +294,8 @@ def create_app(
         finally:
             if phone:
                 phone.close()
+            if robot:
+                robot.close()
             await driver.close()  # a stop goes out if the robot was moving
             await video.close()
             for end in ctx.shutdown:  # after the robot's stop: the panel's code never delays it
@@ -357,7 +363,8 @@ def create_app(
         # Not under /static: these routes have the guard.
         return FileResponse(the_map(request)["file"], media_type="image/png", headers=private)
 
-    add_pose_routes(app, guard, phone, map_file)  # the phone's position on the map: /api/pose; by itself on a map from our app
+    add_pose_routes(app, guard, phone, map_file, robot)  # the phone's position on the map: /api/pose; by itself on a map from our app
+    add_robot_routes(app, guard, robot, phone)  # the robot's own odometry on the map: "The robot is here", "From the phone"
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:

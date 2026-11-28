@@ -159,7 +159,7 @@ async function refresh() {
       cam.ok ? (cam.streaming ? `camera streaming, ${cam.viewers} viewer(s)` : "camera not streaming") : `camera: ${cam.detail}`,
       a ? `sticks vx ${a[0].toFixed(2)} vy ${a[1].toFixed(2)} yaw ${a[2].toFixed(2)}` : "standing still",
       `dead-man ${s.deadman_ms} ms`,
-    ].join("  ·  ");
+    ].join("\n"); // one per line: the camera's rail (style.css .facts)
     if (!pc && cam.ok) watch();
   } catch {
     pill($("#link"), "server not answering", "bad");

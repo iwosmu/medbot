@@ -81,6 +81,8 @@ second socket and no second parser for the phone.
   its position changed under it.
 - A new session in the saved place keeps the walk going when the place is
   found again within 0.5 s. With the operator's place, a new session stops it.
+- The robot's own odometry (`--robot-odom`, below) is a second marker on the
+  page. The walk does not use it.
 - Nothing in the app starts a walk yet. Once something does, a pose is no
   longer only a marker: a spoofed pose from the wifi could steer a walk.
 
@@ -244,6 +246,75 @@ uv run scripts/fake-phone.py --place --find-place 10 --map maps/bench-place.yaml
 For 10 s the page says the phone has not found the saved place. Then the
 dot is on the map by itself. fake-phone.py prints where it should be
 ("marker should be at map x … y …").
+
+## The robot's own odometry (`--robot-odom`)
+
+The robot's Jetson publishes its leg odometry as ROS 2 topics: `/leg_odom2`
+(odom → base_link, about 80 a second), `/imu/data` and
+`/us_publisher/ultrasound_distance` (issue #10, docs/PLAN.md section 3a).
+`onboard/jetson_odom_reader.py` subscribes to them on the Jetson and prints
+one JSON line 10 times a second. medbot reads those lines and shows the
+robot as a second marker on the map: a violet pentagon with its own trail
+and its own status line. The phone stays a green drop.
+
+```bash
+# the reader over SSH, in your own script (no address or login goes in the repo):
+sh nav-local/odom.sh | uv run medbot --map maps/room.yaml --robot-odom -
+# or let medbot start it, and stop it when medbot stops:
+uv run medbot --map maps/room.yaml --robot-odom "cmd:sh nav-local/odom.sh"
+# or follow a file that another program appends to (read from its end on):
+uv run medbot --map maps/room.yaml --robot-odom ~/odom.jsonl
+```
+
+`onboard/README.md` has the SSH command for `odom.sh`. medbot does not start
+the command again when it ends: the reader stops by itself after 20
+minutes, and the status line says "The source ended (exit N)".
+
+- **Fresh or stale.** The reader prints a line every 0.1 s even when no
+  odometry came; then `n` (the count of odometry messages) stays the same.
+  Only a line whose `n` grew is fresh. No fresh odometry for 1 s and the
+  marker turns hollow and dashed. One gap of 1.4 s was seen in 10 minutes.
+  The time is the laptop's: the Jetson's clock is wrong (1970).
+- **Standing or lying.** Lying, x = y = z = 0. Standing, z is about 0.32 m.
+  Above 0.15 m counts as standing.
+- **Placing on the map.** The odom frame starts where the robot stood up,
+  so the robot must be placed once after each stand-up:
+  - **The robot is here**: click its place, then click (or drag) toward
+    where it faces.
+  - **From the phone**: when the phone is placed and fixed on the robot,
+    medbot takes the phone's pose at that moment. `--phone-mount FWD,LEFT,DEG`
+    says where the phone sits on the robot (default: at its centre,
+    looking forward).
+  medbot refuses both while the robot lies, while the odometry is stale,
+  and (From the phone) while the phone is stale, tracks with limits or is
+  not placed. The placement is dropped when the robot lies down, stands up
+  again or restarts. ASSUMED: only one stand-up was recorded.
+- **Scale.** The odometry read 10 to 20 % shorter than the ultrasound on
+  the one leg recorded, with no tape measure. `--robot-odom-scale K`
+  multiplies x and y (default 1.0).
+- **`/api/pose`** has a `robot` block (null without `--robot-odom`):
+  `state` (`none`, `fresh`, `stale`), `age`, `stale_after`, `rate` (odometry
+  messages a second on the robot), `standing`, `stand_ups`, `x`, `y`, `z`,
+  `yaw` in the odom frame, `us`, `scale`, `placed_by` (`operator`, `phone`
+  or null), `alignment`, `not_placed_why`, `dropped_why`, `pose` (x, y,
+  heading on the map, or null), the line counts and `ended`. The routes:
+  `POST /api/pose/robot/alignment` (`{"x","y","heading"}`),
+  `POST /api/pose/robot/alignment/phone`, `DELETE /api/pose/robot/alignment`.
+- **On the bench**, play the real recording at its own pace:
+  `--robot-odom "cmd:uv run python scripts/replay-odom.py REC.jsonl --from 380"`
+  (the robot stands up about 20 s later).
+- **The walk does not use it.** `nav.odom.PlacedOdom` is a pose source in
+  the same pattern as `PlacedPhone`, but it is not a fallback behind the
+  phone: the follower ends a walk when its source's frame changes, so a
+  switch mid-walk would end the walk anyway.
+- **This is not `nav/reports.py`.** That one decodes the motion
+  controller's own UDP reports, which nobody has seen from Cerber. This one
+  reads the Jetson's ROS topics, which were seen and recorded.
+
+Not checked on the robot: `onboard/jetson_odom_reader.py` as it is in the
+repo (the run of 2026-11-28 used the same code with the timeout outside
+it), the odometry's scale, what x and y do when the robot lies down after
+a walk and stands up again, and `--robot-odom` against the live robot.
 
 ## Limits
 

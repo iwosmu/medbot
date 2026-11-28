@@ -23,6 +23,7 @@ controller and none from a real phone has been seen yet. The page has no
 | `src/medbot/nav/reports.py` | Source 1. Decodes the controller's state reports. Listener for UDP 43897. |
 | `src/medbot/nav/phone.py` | Source 2. `PlacedPhone`: the phone's pose on the map, as medbot's one phone listener (`phonepose.py`) places it. `PhoneMount`: the phone on the robot. |
 | `src/medbot/nav/deadreckon.py` | Source 3. A guess from the velocities medbot sends. |
+| `src/medbot/nav/odom.py` | Source 4. `RobotOdom`: the leg odometry from the Jetson's ROS topics (`--robot-odom`), placed on the map by the operator or from the phone. `PlacedOdom` for the follower; no walk uses it yet (docs/position.md). |
 | `src/medbot/nav/floor.py`, `planner.py` | The map as a grid. `Planner.plan(floor, start, goal)`; `GridPlanner` is A*. |
 | `src/medbot/nav/follower.py` | Walks a path through the `Driver`. |
 | `src/medbot/nav/bench.py`, `draw.py`, `track.py` | The bench run, its pictures, and the phone-track picture. |

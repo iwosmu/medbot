@@ -58,3 +58,43 @@ Then:
 3. On the laptop: `uv run medbot --relay 192.168.2.1:43990`. The page must show "watchdog hears us".
 4. Robot on a stand: `uv run scripts/silence-test.py --relay 192.168.2.1:43990`. The legs must stop about 0.5 s after "SILENT NOW".
 5. Only then start it at boot (a systemd unit). Leave the vendor's services alone.
+
+# On the robot's Jetson: the odometry reader
+
+`jetson_odom_reader.py` runs on the robot's second computer (the Jetson,
+reached by SSH through the motion computer). It reads the robot's odometry
+for medbot `--robot-odom` (docs/position.md).
+
+- **It only subscribes**: `/leg_odom2`, `/imu/data` and
+  `/us_publisher/ultrasound_distance`. It publishes nothing, calls no
+  service, writes no file.
+- **It installs nothing.** It runs from stdin with the Python and ROS 2 of
+  a container that is already there. Nothing stays on the Jetson.
+- **It exits by itself**: after `--seconds` (default 1200), and at once when
+  nobody reads its output (the SSH pipe closed).
+- It prints one JSON line 10 times a second (`--rate`). Keys of a topic that
+  has sent nothing yet are left out.
+
+Run it from the laptop. Put the command in a script that stays on your
+laptop, for example `nav-local/odom.sh` (`nav-local/` is not in git), with
+your own logins and addresses:
+
+```sh
+ssh -J <user>@<motion computer> <user>@<jetson> \
+  "docker exec -i -e ROS_DOMAIN_ID=42 cerber-telemetry-bridge bash -c '. /opt/cerber_bridge/install/setup.bash; . /opt/cerber_receiver/install/setup.bash; exec timeout 1300 python3 -u - --seconds 1200'" \
+  < onboard/jetson_odom_reader.py
+```
+
+If the motion computer does not allow `-J`, SSH to it and run the second
+`ssh` from there. The container name, the domain id and the two setup files
+are what worked on 2026-11-28 (issue #10). The outer `timeout` is the limit
+that was proven on the robot; `--seconds` stops it from inside.
+
+Then `sh nav-local/odom.sh | uv run medbot --robot-odom -`, or
+`uv run medbot --robot-odom "cmd:sh nav-local/odom.sh"` (medbot stops it when
+it stops).
+
+Status: the same code ran on 2026-11-28 with the time limit outside it
+(`timeout 1200`). **This file as it is has not run on the robot.** Tests:
+`uv run pytest tests/test_jetson_odom_reader.py` drives it with a stand-in
+rclpy.
