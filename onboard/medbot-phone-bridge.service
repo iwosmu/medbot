@@ -1,0 +1,22 @@
+# medbot's phone bridge on the Jetson: the phone on the USB cable to the watchdog (docs/phone-robot-link.md).
+# Not installed by anyone yet. Install (on the Jetson):
+#   sudo install -D -m 755 phone_bridge.py /usr/local/lib/medbot/phone_bridge.py
+#   echo 'WATCHDOG=<motion computer's inner address>:43991' | sudo tee /etc/default/medbot-phone-bridge
+#   sudo install -m 644 medbot-phone-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now medbot-phone-bridge
+# Remove: sudo systemctl disable --now medbot-phone-bridge, then delete the three files.
+[Unit]
+Description=medbot phone bridge (the phone on the USB cable to the watchdog)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/default/medbot-phone-bridge
+ExecStart=/usr/bin/python3 /usr/local/lib/medbot/phone_bridge.py --phone usbmux:47810 --watchdog ${WATCHDOG}
+Restart=always
+RestartSec=2
+# It needs no rights: usbmuxd's socket is open to every user (usbmuxd sets it to 0666).
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target
