@@ -61,8 +61,11 @@ case "disk":
     let p = SIMD3<Float>(-0.1, -1.2 + Float(k) * 0.03, 0.5)
     if cloud.add(p) { coverage.add(p) }
   }
-  let picture = coverage.picture(floorY: nil)
-  say(String(format: "coverage %.2f %.2f %d %d", coverage.area(floorY: nil), coverage.area(floorY: -1.0), picture.floor.count, picture.walls.count))
+  // A speck of noise 30 cm under the floor must not move the floor.
+  coverage.add([0.3, -1.5, 0.3])
+  let picture = coverage.picture()
+  say(String(format: "coverage %.2f %.2f %d %d", coverage.area(), coverage.floor ?? .nan, picture.floor.count, picture.walls.count))
+  say("candidates " + Wire.candidates(typed: "192.168.1.10, laptop.local", recent: ["192.168.1.10", "100.101.2.3"], cable: ["172.20.10.2", "172.20.10.3"]).joined(separator: ","))
 
 case "send":
   // Points from the test as raw little-endian floats, written in pieces as the app does.

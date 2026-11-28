@@ -127,13 +127,13 @@ nonisolated final class ScanCollector: Sendable {
   }
 
   /// For the disk: the ended scans' last points, then the scan in hand's new
-  /// points (with its facts, even when no point is new). floorY: for the area.
-  func drain(floorY: Float?) -> [ScanPiece] {
+  /// points (with its facts, even when no point is new).
+  func drain() -> [ScanPiece] {
     state.withLock { state in
       var pieces = state.retired
       state.retired = []
       if state.cloud.count > 0 {
-        state.info.areaM2 = state.coverage.area(floorY: floorY)
+        state.info.areaM2 = state.coverage.area()
         state.info.savedAt = .now
         pieces.append(tail(&state))
       }

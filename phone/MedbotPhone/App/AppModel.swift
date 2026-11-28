@@ -69,8 +69,6 @@ final class AppModel {
   /// The scan in hand from above, for the coverage map; once a second.
   private(set) var coverage = Coverage.Picture()
   private(set) var floorArea = 0.0
-  /// Where the floor is for the picture (ARKit's, else the lowest point).
-  private(set) var coverageFloor: Float?
   /// The pose port in use, for the scan port (ScanWire.port).
   private var posePort: UInt16 = Wire.defaultPort
 
@@ -340,7 +338,7 @@ final class AppModel {
   @discardableResult
   private func writeScan() -> Task<Void, Never> {
     secondsSinceWrite = 0
-    let pieces = streamer.scan.drain(floorY: snapshot.floorY)
+    let pieces = streamer.scan.drain()
     let before = writing
     let disk = disk
     let task = Task { [weak self] in
@@ -634,9 +632,8 @@ final class AppModel {
     dropGuesses(new, now: now)
     if scan.points > 0 {
       let seen = streamer.scan.coverage
-      coverageFloor = seen.floor(new.floorY)
-      coverage = seen.picture(floorY: new.floorY)
-      floorArea = seen.area(floorY: new.floorY)
+      coverage = seen.picture()
+      floorArea = seen.area()
     } else if !coverage.isEmpty {
       coverage = Coverage.Picture()
       floorArea = 0

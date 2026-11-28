@@ -67,14 +67,18 @@ def test_a_scan_written_in_pieces_is_one_ply_medbot_takes(sample, tmp_path):
 
 def test_coverage_counts_the_floor_and_the_wall(sample, tmp_path):
     out = subprocess.run([str(sample), "disk", str(tmp_path)], check=True, capture_output=True, text=True).stdout.splitlines()
-    words = out[-1].split()
-    # 1 m x 1 m of floor in 20 cm cells: 25 cells, 1 m². The wall's cell over the floor's
-    # lowest point counts as floor too (its foot is on the floor): 26 cells.
+    words = out[-2].split()
+    # 1 m x 1 m of floor in 20 cm cells: 25 cells, 1 m². The wall's cell counts as floor
+    # too (its foot is on the floor): 26 cells. The speck under the floor is not the floor.
     assert words[0] == "coverage"
     assert float(words[1]) == pytest.approx(1.04)
-    # With ARKit's floor 20 cm higher than the points, the same cells are floor.
-    assert float(words[2]) == pytest.approx(1.04)
+    assert float(words[2]) == pytest.approx(-1.2, abs=0.05)
     assert (int(words[3]), int(words[4])) == (25, 1)
+
+
+def test_connect_tries_the_typed_then_the_used_then_the_cable_each_once(sample, tmp_path):
+    out = subprocess.run([str(sample), "disk", str(tmp_path)], check=True, capture_output=True, text=True).stdout.splitlines()
+    assert out[-1] == "candidates 192.168.1.10,laptop.local,100.101.2.3,172.20.10.2,172.20.10.3"
 
 
 def test_a_saved_scan_goes_to_medbot_and_makes_a_map(sample, tmp_path):

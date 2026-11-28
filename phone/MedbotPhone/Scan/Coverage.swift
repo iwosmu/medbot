@@ -22,8 +22,10 @@ nonisolated struct Coverage: Sendable {
   }
 
   private(set) var cells: [Key: Span] = [:]
-  /// The lowest point seen: the floor when ARKit has not named one.
+  /// Points in each 5 cm band of height, for the floor (floorHeight).
+  private var bands: [Int32: Int] = [:]
   private(set) var lowest: Float?
+  static let band: Float = 0.05
 
   mutating func add(_ point: SIMD3<Float>) {
     let key = Key(x: Int32((point.x / Self.cell).rounded(.down)), z: Int32((point.z / Self.cell).rounded(.down)))
@@ -35,14 +37,24 @@ nonisolated struct Coverage: Sendable {
       cells[key] = Span(low: point.y, high: point.y)
     }
     lowest = min(lowest ?? point.y, point.y)
+    bands[Int32((point.y / Self.band).rounded(.down)), default: 0] += 1
   }
 
-  /// The floor's height to use: ARKit's when it has one.
-  func floor(_ floorY: Float?) -> Float? { floorY ?? lowest }
+  /// The floor's height, from the points themselves: the fullest 5 cm band
+  /// in the lowest metre. Not ARKit's floor plane: that one is in the frame
+  /// of the session running now, which may not be the scan's yet.
+  var floor: Float? {
+    guard let lowest else { return nil }
+    let bottom = Int32((lowest / Self.band).rounded(.down))
+    let top = bottom + Int32((1 / Self.band).rounded())
+    guard let best = bands.filter({ $0.key <= top }).max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) })
+    else { return nil }
+    return Float(best.key) * Self.band
+  }
 
   /// Floor seen, in m²: the cells with a point near the floor.
-  func area(floorY: Float?) -> Double {
-    guard let floor = floor(floorY) else { return 0 }
+  func area() -> Double {
+    guard let floor else { return 0 }
     let n = cells.values.count { $0.low < floor + Self.floorBand }
     return Double(n) * Double(Self.cell * Self.cell)
   }
@@ -54,8 +66,8 @@ nonisolated struct Coverage: Sendable {
     var isEmpty: Bool { floor.isEmpty && walls.isEmpty }
   }
 
-  func picture(floorY: Float?) -> Picture {
-    guard let floor = floor(floorY) else { return Picture() }
+  func picture() -> Picture {
+    guard let floor else { return Picture() }
     var picture = Picture()
     for (key, span) in cells {
       if span.high > floor + Self.wallAbove {
