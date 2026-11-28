@@ -15,6 +15,8 @@ import { pressClosedNameBox } from "./menu/tags.js";
 import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
 import { createVoice } from "./voice/index.js";
+import { startPlaces, placeTakesClick } from "./places.js";
+import { pressClosedPlaceBox } from "./menu/places.js";
 
 const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
 
@@ -28,7 +30,8 @@ createVoice(document.getElementById("stage"), { eye: scene.setEye });
 
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {
-  if (pressClosedNameBox()) return; // that press said "never mind" to the name box: it is not a wish to walk there
+  if (pressClosedNameBox() || pressClosedPlaceBox()) return; // that press said "never mind" to the name box: it is not a wish to walk there
+  if (placeTakesClick(x, y)) return; // "Add place" or "Move": the click is the place's, nothing walks
   // "The robot is here": the first click is its place, the second where it faces.
   const p = state.placing;
   if (p) {
@@ -67,7 +70,7 @@ on("path", (path) => {
 window.medbotPanel = { state, api, scene };
 
 // The listeners are in place before anything loads, so none of them misses the first events.
-api.start().catch((e) => {
+api.start().then(startPlaces).catch((e) => {
   console.error(e);
   emit("say", { text: "The panel could not start: " + e.message, kind: "warn" });
 });

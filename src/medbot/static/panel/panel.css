@@ -724,3 +724,19 @@ button { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.fleet-panel-nav { display: grid; gap: 6px; margin-top: var(--space-3); }
+.fleet-panel-note { color: var(--text-2); font-size: 12px; line-height: 1.35; }
+.fleet-view-only .menu__scroll > .controls,
+.fleet-scan-only:not(.fleet-map-walk) .menu__scroll > :not(.layers),
+.fleet-map-walk .menu__scroll > :not(.layers):not(.controls):not(.readings),
+.fleet-scan-only .layers [hidden] { display: none; }
+
+@media (max-width: 650px) {
+  body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 49fr) minmax(0, 51fr); }
+  #stage { grid-row: 1; }
+  #menu { grid-row: 2; overflow: auto; border-right: 0; border-top: 1px solid var(--line); }
+  #menu .head { padding-top: var(--space-3); }
+  #menu .head__away { top: var(--space-3); }
+  #menu .menu__scroll { flex: none; overflow: visible; }
+}

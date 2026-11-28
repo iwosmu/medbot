@@ -390,3 +390,57 @@ def test_up_given_by_hand_wins_over_the_header_and_is_flagged(tmp_path, scan, ca
     out = capsys.readouterr().out
     assert "up axis    -y (given with --up)" in out and "will not place the phone by itself" in out
     assert yaml.safe_load((tmp_path / "s.yaml").read_text())["medbot_place"]["up"] == "-y"
+
+
+# --- a scan thinned to 4 cm cubes (the app since 2026-11-28) -------------------------------
+
+
+def thin(points: np.ndarray, voxel: float) -> np.ndarray:
+    """The app's rule (PointCloud.add): the first point in each cube, in the order seen."""
+    _, first = np.unique(np.floor(points / voxel).astype(np.int64), axis=0, return_index=True)
+    return points[np.sort(first)]
+
+
+def test_the_apps_cube_is_read_and_a_floor_cell_needs_fewer_points_in_bigger_cubes():
+    assert s2m.app_scan(APP_HEADER).voxel == 0.02
+    four = [c.replace("0.02 m cube", "0.04 m cube") for c in APP_HEADER]
+    assert s2m.app_scan(four).voxel == 0.04
+    assert s2m.app_scan(APP_HEADER[:4]).voxel is None  # an older header: no cube said
+    assert [s2m.floor_points(v) for v in (None, 0.01, 0.02, 0.03, 0.04, 0.05)] == [3, 3, 3, 1, 1, 1]
+    assert s2m.floor_points(0.04, wall_points=8) == 2
+
+
+def test_a_scan_in_4_cm_cubes_gives_the_map_of_one_in_2_cm_cubes(tmp_path, scan, capsys):
+    grids = {}
+    for voxel in (0.02, 0.04):
+        header = [c.replace("0.02 m cube", f"{voxel} m cube") for c in APP_HEADER]
+        app_ply(tmp_path / f"{voxel}.ply", thin(scan, voxel), header)
+        assert s2m.main([str(tmp_path / f"{voxel}.ply"), "-o", str(tmp_path / f"m{voxel}"), "--yaw", "-20"]) == 0
+        grids[voxel] = world_cells(tmp_path / f"m{voxel}")
+    out = capsys.readouterr().out
+    assert "a wall cell needs 3 points, a floor cell 1: the scan keeps one point in each 0.04 m cube" in out
+    two, four = grids[0.02], grids[0.04]
+    # 93 % here (the generated room's floor is thinner than a real one); the two real
+    # floor scans of 2026-11-28 gave 107 % and 108 % (docs/mapping.md, "4 cm cubes").
+    assert len(four[s2m.FREE]) >= 0.9 * len(two[s2m.FREE])
+    # Every wall cell of the 2 cm map has a wall cell on it or next to it in the 4 cm map.
+    near = {(x + dx, y + dy) for x, y in four[s2m.OCCUPIED] for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+    assert len(two[s2m.OCCUPIED] & near) >= 0.97 * len(two[s2m.OCCUPIED])
+    # Without the rule (3 points for the floor as for a wall), the 4 cm floor would fall apart.
+    app_ply(tmp_path / "strict.ply", thin(scan, 0.04), [c.replace("0.02 m cube", "0.04 m cube") for c in APP_HEADER])
+    assert s2m.main([str(tmp_path / "strict.ply"), "-o", str(tmp_path / "strict"), "--yaw", "-20", "--min-points", "3"]) == 0
+    assert len(world_cells(tmp_path / "strict")[s2m.FREE]) < 0.8 * len(two[s2m.FREE])
+
+
+def world_cells(stem: Path) -> dict[int, set[tuple[int, int]]]:
+    """The map's free and wall cells, each as (column, row) from the map frame's origin: two maps compare cell by cell."""
+    meta = yaml.safe_load(Path(f"{stem}.yaml").read_text())
+    g = read_png(Path(f"{stem}.png"))
+    r, (ox, oy) = meta["resolution"], meta["origin"][:2]
+    cells = {}
+    for value in (s2m.FREE, s2m.OCCUPIED):
+        rows, cols = np.nonzero(g == value)
+        x = np.floor(ox / r + 0.5).astype(int) + cols
+        y = np.floor(oy / r + 0.5).astype(int) + (g.shape[0] - 1 - rows)
+        cells[value] = set(zip(x.tolist(), y.tolist()))
+    return cells

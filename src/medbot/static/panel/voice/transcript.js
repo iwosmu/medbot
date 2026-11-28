@@ -1,16 +1,18 @@
 // The interview as text, in the call card: what the person says and what the operator says, as
 // it is said. The words are made on the server (src/medbot/voice/interview.py), from the two
 // sound paths themselves; this file only asks for them and shows them. A turn still being
-// spoken is shown too, in grey, and grows.
+// spoken is shown too, in grey, and grows. With the text comes what the robot's own side of the
+// conversation is doing (src/medbot/voice/robot.py), and the switch that hands it over is sent from here.
 
 import { h, put } from "../menu/dom.js";
 
 const ASK_MS = 700;
-const WHO = { scene: "The person", medic: "You" };
+const WHO = { scene: "The person", medic: "You", robot: "Cerber" };
 
 // `said(text)`: one line for the operator, on the panel's own line at the foot of the menu.
 // `interview(id)`: called once for each interview, when its id is known.
-export function createTranscript({ said, interview = () => {} }) {
+// `robot(r)`: called with what the server says about the robot's conversation, each time it is asked.
+export function createTranscript({ said, interview = () => {}, robot = () => {} }) {
   const note = h("p", { class: "call__quiet", id: "turns-note" });
   // Said while an interview is on, and only then: the server sends both sound paths to the service.
   const cloud = h("p", { class: "call__quiet", id: "turns-cloud", hidden: true,
@@ -20,14 +22,15 @@ export function createTranscript({ said, interview = () => {} }) {
   const rows = new Map(); // a turn's id -> its row
   let asking = 0, problem = null, known = null;
 
-  async function ask(on) {
-    const r = await fetch("/voice/operator/transcript", on === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
+  async function ask(on, route = "/voice/operator/transcript") {
+    const r = await fetch(route, on === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
     if (!r.ok) throw new Error(`the server answered ${r.status}`);
     return r.json();
   }
 
   function draw(s) {
     if (s.id && s.on && s.id !== known) { known = s.id; interview(s.id); }
+    if (s.robot) robot(s.robot);
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24; // the reader is at the end: stay there
     const seen = new Set();
     s.turns.forEach((turn, i) => {
@@ -65,6 +68,10 @@ export function createTranscript({ said, interview = () => {} }) {
       clearInterval(asking);
       try { draw(await ask(true)); } catch (e) { draw({ turns: [], problem: `No transcript: ${e.message}.` }); }
       asking = setInterval(() => ask().then(draw).catch(() => {}), ASK_MS);
+    },
+    // The switch: the robot talks with the person while the operator is silent, or stops.
+    async handover(on) {
+      try { draw(await ask(on, "/voice/operator/handover")); } catch (e) { said(`Cerber could not be ${on ? "started" : "stopped"}: ${e.message}.`, "warn"); }
     },
     // `mine`: this page had the line to the phone. Only then is the interview this page's to end;
     // a second page that only listened leaves it alone.

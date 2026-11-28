@@ -23,6 +23,12 @@ nonisolated struct ScanInfo: Codable, Sendable, Equatable, Identifiable {
   var device: String
   /// Set on a PLY made of several scans of one saved place: how many.
   var joined: Int?
+  /// The full scan this one goes on from (Start a new scan here, when a scan
+  /// is full): Send sends the two, and those before, as one map.
+  var follows: UUID?
+  /// Scan guide: cells of open edges the walker said they cannot reach ("I
+  /// cannot go there"). Shown grey, and not asked for again, in later scans of the same place.
+  var skipped: [Coverage.Spot]?
 
   /// The PLY header's comments. scripts/scan-to-map.py and medbot
   /// (phonescan.check_ply) read them: keep the words.
@@ -123,6 +129,55 @@ actor ScanDisk {
   private func onDisk(_ id: UUID) -> Int {
     let size = (try? FileManager.default.attributesOfItem(atPath: points(id).path))?[.size] as? Int
     return (size ?? 0) / Self.pointBytes
+  }
+
+  /// The body files of these scans and their points, for coverage(of:). A scan with no points is left out.
+  func bodies(_ ids: [UUID]) -> [(url: URL, points: Int)] {
+    ids.map { (points($0), onDisk($0)) }.filter { $0.points > 0 }
+  }
+
+  /// Points read at a time by coverage(of:): about 4 MB.
+  nonisolated static let readSlice = 349_525
+
+  /// What saved scans have seen from above (Coverage), read from their body
+  /// files a slice of about 4 MB at a time: never a whole file in memory.
+  /// The same cells as the collector made: every point in a file went into
+  /// its coverage when it was taken, in 2 cm cubes (before 2026-11-28) or
+  /// 4 cm cubes alike. progress gets 0 to 1 about every 5 %.
+  nonisolated static func coverage(of files: [(url: URL, points: Int)], progress: (Double) -> Void = { _ in }) throws -> Coverage {
+    var coverage = Coverage()
+    let total = max(1, files.reduce(0) { $0 + $1.points })
+    var done = 0, told = -1
+    for file in files {
+      let input = try FileHandle(forReadingFrom: file.url)
+      defer { try? input.close() }
+      var left = file.points
+      while left > 0 {
+        // Each slice is let go before the next is read (the pool), so a big file never piles up in memory.
+        let slice: Data? = try autoreleasepool { try input.read(upToCount: min(left, readSlice) * pointBytes) }
+        guard let slice, slice.count >= pointBytes else { break }
+        let count = slice.count / pointBytes
+        slice.withUnsafeBytes { raw in
+          for i in 0..<count {
+            // Little-endian floats, as ScanDisk.write wrote them.
+            let at = i * pointBytes
+            let p = SIMD3(
+              raw.loadUnaligned(fromByteOffset: at, as: Float.self),
+              raw.loadUnaligned(fromByteOffset: at + 4, as: Float.self),
+              raw.loadUnaligned(fromByteOffset: at + 8, as: Float.self))
+            if p.x.isFinite, p.y.isFinite, p.z.isFinite { coverage.add(p) }
+          }
+        }
+        left -= count
+        done += count
+        let step = done * 20 / total
+        if step != told {
+          told = step
+          progress(Double(done) / Double(total))
+        }
+      }
+    }
+    return coverage
   }
 
   func delete(_ id: UUID) throws {

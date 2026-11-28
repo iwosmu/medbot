@@ -379,11 +379,20 @@ export function setLayer(name, on)    export function select(id)    export funct
 export async function placeRobot(x, y, heading)    placeRobotFromPhone()   // the real robot's place on the map; nothing goes to the robot
 export async function planWalk(x, y)   forgetWalk()   // a real walk's plan (medbot --allow-walk); nothing moves
 export function goWalk(id)   stopWalk()               // starts that plan over /ws/walk, or stops the walk: the REAL robot moves
+export async function stopAll()                       // Stop and Space: the twin, the real walk, and POST /api/walk/stop (a stop to the REAL robot)
 ```
 
+Stop and Space call `stopAll` every time, in every mode: the twin's stop, the
+real walk's `stop` on `/ws/walk` when it is open, and `POST /api/walk/stop`.
+That route always sends the real robot a stop, with no walk too, and with
+`--fleet` it needs no sign-in (app's stop routes). So a stop never depends on
+what this page knows of a real walk, and the drive page's robot stops too: a
+stop too many costs nothing. It is the one thing the panel sends the robot
+outside a real walk; it can never make it move.
+
 With `--robot-odom` the model, the state block and a click on the floor are
-the real robot's, and Stop and the time scale are off (docs/position.md, "In
-the panel").
+the real robot's, and the time scale is off (docs/position.md, "In
+the panel"). Stop stays on: it sends the robot a stop.
 
 With `--allow-walk` too, a click on the floor plans a real walk and draws its
 path; "Walk here" starts it; Stop and Space stop it. api.js opens `/ws/walk`
@@ -562,3 +571,55 @@ text above differ, this section holds.
     where the twin may walk. The twin itself is not kept over a restart of
     medbot: its place, battery and odometer start again; incidents and the
     log are kept. Safety, as tests: `tests/test_panel_safety.py`.
+
+## 8. Places (issue #10)
+
+Exits, ways in and emergency equipment beside each map. What they are and
+how the panel shows them: `docs/places.md`. Others build on this (leading a
+person to the nearest exit): tell the coordinator before you change it.
+
+**The file.** `<map stem>.places.json` beside the map's YAML:
+`{"schema": "medbot.places/1", "places": [{"id", "kind", "name", "x", "y", "note", "source"}]}`.
+`x`, `y` in metres in the map frame. `source` is `operator`, `plan` or `scan`.
+No file is no places; a bad file is an error at the start.
+
+**Kinds.** `aed`, `bleeding_control_kit`, `exit`, `entry`,
+`assembly_point`, `stairs`, `elevator`, `first_aid_kit`, `stretcher`,
+`fire_extinguisher`, `fire_alarm`. The list and its order are `KINDS` in
+`src/medbot/places.py`: read them from `GET /api/places`, do not copy them.
+
+**Python** (`src/medbot/places.py`, imports nothing of the drive):
+
+- `Place`: a frozen dataclass with the file's fields.
+- `Places.load(map_yaml_path)`; `.all()`, `.get(id)`, `.of_kind(*kinds)`.
+- `.add(kind, x, y, name=None, note="", source="operator")`,
+  `.update(id, **changes)`, `.remove(id)`: each writes the file atomically.
+  With no name, `add` gives the label and the next free number ("AED 2").
+- `.nearest(kinds, x, y, path_length=callable | None)` → `(Place, metres)`
+  or `None`. `path_length(start, goal)` gives metres or `None` (no way).
+  Without it: the straight line.
+- `Routes.on(floor_map_dict)`: such a callable, on the walk planner
+  (`nav/planner.py`), for the robot's body with no extra margin.
+  `.route(start, goal)` gives `Route(length_m, points)` or `None`.
+
+**HTTP**, all behind the guard (Host and Origin, as every panel route):
+
+| Route | Answer |
+|---|---|
+| `GET /api/places` | `{places, kinds: [{kind, label, group}], groups: {way, equipment}, editable}`. `editable` is false without a map |
+| `POST /api/places` | `{kind, x, y, name?, note?, source?}` → 201 with the place |
+| `PATCH /api/places/{id}` | any of `kind, x, y, name, note, source` → 200 with the place. A move without `source` sets `source: "operator"`. `{"source": "operator"}` alone is the panel's "It is here" |
+| `DELETE /api/places/{id}` | 204 |
+| `GET /api/places/nearest?kinds=a,b&x=&y=` | `{place, path_m, path: [[x, y], …], by: "path" \| "straight", planned_on: "closed" \| "scanned", reason?}`. No place of the kinds, or none reachable: `place: null` and `reason` in words |
+
+Errors are 422 (a wrong field), 404 (no such place), 409 (no map). Nothing
+in these routes moves the robot.
+
+**Planning.** When the map has a space (`spaces/<name>/`, `medbot.space`),
+`nearest` plans on the space's closed map (`planned_on: "closed"`), else on
+the scanned map. A start or a place up to 1 m off the allowed floor is
+joined to it by a straight piece.
+
+**Mission log.** `place.added`, `place.changed`, `place.removed`, each
+with `{id, kind, label, name, x, y, source, by: "operator"}`.
+`place.changed` adds `changed` and `was` (only the fields that changed).

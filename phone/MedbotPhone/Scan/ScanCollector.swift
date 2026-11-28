@@ -23,6 +23,10 @@ nonisolated final class ScanCollector: Sendable {
     var seconds = 0.0
     /// The saved place the scan's points are in, if any.
     var place: UUID?
+    /// The full scan this one goes on from.
+    var follows: UUID?
+    /// Scan guide: cells of edges skipped in this scan ("I cannot go there").
+    var skipped: [Coverage.Spot] = []
   }
 
   private struct State {
@@ -58,17 +62,17 @@ nonisolated final class ScanCollector: Sendable {
     state = Mutex(State(info: Self.newInfo(app: app, device: device, session: nil, place: nil)))
   }
 
-  private static func newInfo(app: String, device: String, session: UUID?, place: UUID?) -> ScanInfo {
+  private static func newInfo(app: String, device: String, session: UUID?, place: UUID?, follows: UUID? = nil) -> ScanInfo {
     ScanInfo(
       id: UUID(), started: .now, savedAt: .now, points: 0, seconds: 0, areaM2: 0, session: session, place: place,
-      app: app, device: device)
+      app: app, device: device, follows: follows)
   }
 
   var status: Status {
     state.withLock {
       Status(
         isOn: $0.isOn, points: $0.cloud.count, isFull: $0.cloud.isFull, id: $0.info.id, seconds: $0.info.seconds,
-        place: $0.info.place)
+        place: $0.info.place, follows: $0.info.follows, skipped: $0.info.skipped ?? [])
     }
   }
 
@@ -93,6 +97,23 @@ nonisolated final class ScanCollector: Sendable {
     }
   }
 
+  /// "Go on from the saved scans of this place": what they saw is added to
+  /// the scan in hand's coverage, and the scan goes on from the newest of
+  /// them (Send joins them). false when the scan in hand changed meanwhile.
+  func goOn(with seen: Coverage, follows: UUID?, scan: UUID) -> Bool {
+    state.withLock { state in
+      guard state.info.id == scan else { return false }
+      state.coverage.merge(seen)
+      if state.info.follows == nil, let follows, follows != scan { state.info.follows = follows }
+      return true
+    }
+  }
+
+  /// Scan guide: the walker cannot go to these cells. Saved with the scan's facts.
+  func skip(_ spots: [Coverage.Spot]) {
+    state.withLock { $0.info.skipped = ($0.info.skipped ?? []) + spots }
+  }
+
   /// The session's world was just saved as a place: its frame is that place's from now on.
   func placeSaved(in session: UUID, id: UUID) {
     state.withLock { state in
@@ -102,20 +123,27 @@ nonisolated final class ScanCollector: Sendable {
   }
 
   /// "Clear scan": the scan in hand is retired (and so kept on the disk) and a new, empty one begins.
-  func startNew() {
+  /// continuing: the new scan goes on from the old one (it was full); Send joins them.
+  func startNew(continuing: Bool = false) {
     state.withLock { state in
       state.origin += 1
       state.lastTaken = 0
-      retire(&state, session: state.session, place: state.info.place)
+      let follows = continuing && state.cloud.count > 0 ? state.info.id : nil
+      retire(&state, session: state.session, place: state.info.place, follows: follows)
     }
   }
 
-  private func retire(_ state: inout State, session: UUID?, place: UUID?) {
+  private func retire(_ state: inout State, session: UUID?, place: UUID?, follows: UUID? = nil) {
     if state.cloud.count > 0 { state.retired.append(tail(&state)) }
     state.cloud = PointCloud()
-    state.coverage = Coverage()
+    // A scan that goes on from a full one keeps what was seen from above: the
+    // scan guide must not ask for the floor the full scan has.
+    if follows == nil { state.coverage = Coverage() }
     state.drained = 0
-    state.info = Self.newInfo(app: app, device: device, session: session, place: place)
+    let skipped = state.info.skipped
+    state.info = Self.newInfo(app: app, device: device, session: session, place: place, follows: follows)
+    // Skipped edges go on with the coverage, at once (the full scan's facts reach Saved scans only at the next write).
+    if follows != nil { state.info.skipped = skipped }
   }
 
   /// The points not handed out yet, and the scan's facts.

@@ -69,6 +69,7 @@ class Twin:
         floor_map: dict | None = None,
         *,
         now: float = 0.0,
+        preferred_start: Point | None = None,
         emit: Callable[[str, dict], None] | None = None,
         access_point: Callable[[], tuple[float, float] | None] | None = None,
         walls: signal.WallCount | None = None,
@@ -117,14 +118,17 @@ class Twin:
         if self.grid is not None:
             self.mask = self.grid.mask(params.ROBOT_RADIUS_M)
             self.grid.mask(params.COMFORT_CLEARANCE_M)  # made now, not at the first click
-            # The start: the allowed cell nearest to map (0, 0) in the largest area.
             self.area = self.mask.largest()
-            if start is None:
-                near = self._nearest(0.0, 0.0, self.area)
-            else:  # the space's start: in whatever area it is
+            near = None
+            if start is not None:  # the space's start: in whatever area it is
                 near = self._nearest(_number(start[0], "x"), _number(start[1], "y"), None)
                 if near is not None:
                     self.area = self.mask.area_at(*self.grid.cell(near[0], near[1]))
+            elif self.area and preferred_start and self.mask.area_at(*self.grid.cell(*preferred_start)) == self.area:
+                # A suggested training start (a fleet site, PR #38) must be inside the same navigable area as the default.
+                near = (float(preferred_start[0]), float(preferred_start[1]))
+            else:
+                near = self._nearest(0.0, 0.0, self.area)
             if near is not None:
                 yaw = params.START_YAW_RAD if start is None else math.radians(_number(start[2], "yaw"))
                 self.pose = Pose(near[0], near[1], yaw)

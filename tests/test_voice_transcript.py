@@ -20,7 +20,7 @@ from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.voice import interview as iv
 from medbot.voice import ogg, rtsp, stt
-from medbot.voice.interview import MEDIC, SCENE, Interview, Transcripts
+from medbot.voice.interview import MEDIC, ROBOT, SCENE, SILENCE, Interview, Transcripts
 
 HOST = {"host": "127.0.0.1:8000"}
 OPUS = bytes([0x78]) + b"\x01" * 40  # an Opus packet: one frame of 20 ms, 41 bytes
@@ -367,7 +367,7 @@ async def test_an_interview_from_the_first_packet_to_the_saved_file(tmp_path, pa
     assert json.loads(t.file.read_text())["ended"] is not None and list((tmp_path / "interviews").iterdir()) == [t.file]
     kinds = [kind for kind, _ in logged]
     assert kinds == ["voice.interview_started", "voice.interview_saved"]
-    assert logged[1][1] == {"interview_id": t.interview.id, "turns": 1, "scene_turns": 1, "medic_turns": 0, "chars": 13, "seconds": pytest.approx(0, abs=3), "saved": True}
+    assert logged[1][1] == {"interview_id": t.interview.id, "turns": 1, "scene_turns": 1, "medic_turns": 0, "robot_turns": 0, "chars": 13, "seconds": pytest.approx(0, abs=3), "saved": True}
     assert "leg" not in json.dumps(logged)  # the mission log says how much was said, never what
 
 
@@ -496,6 +496,61 @@ def test_the_language_comes_from_the_environment_and_only_one_the_service_has(tm
     assert Transcripts(tmp_path, lambda *_: None).language == "en"
 
 
+async def test_while_the_robot_speaks_the_phones_sound_is_silence_to_the_service(tmp_path, paths, service):
+    """The phone's microphone hears the phone's loudspeaker: the robot's own voice must not come back as the person's words."""
+    paths["phone-mic"] = asyncio.Queue()
+    t = Transcripts(tmp_path, lambda kind, data: None)
+    deaf = False
+    t.scene_deaf = lambda at: deaf  # robot.py sets this: true while its sound goes out, and a moment after
+    await t.start()
+    for i in range(4):
+        await paths["phone-mic"].put((960 * i, OPUS))
+    await until(lambda: service.sessions and len(service.sessions[0].pages()) == 2 + 4)
+    deaf = True
+    for i in range(4, 8):
+        await paths["phone-mic"].put((960 * i, OPUS))
+    await until(lambda: len(service.sessions[0].pages()) == 2 + 8)
+    deaf = False
+    for i in range(8, 12):
+        await paths["phone-mic"].put((960 * i, OPUS))
+    await until(lambda: len(service.sessions[0].pages()) == 2 + 12)
+    await t.stop()
+    sound = [page["packet"] for page in service.sessions[0].pages()[2:14]]
+    assert sound == [OPUS] * 4 + [SILENCE] * 4 + [OPUS] * 4  # the stream keeps its time: silence stands where the robot's voice was
+    assert [page["granule"] for page in service.sessions[0].pages()[2:14]] == [960 * (i + 1) for i in range(12)]
+
+
+async def test_the_medic_is_talking_when_their_page_sends_sound_and_not_when_it_sends_silence(tmp_path, paths, service):
+    paths["phone-speaker"] = asyncio.Queue()
+    t = Transcripts(tmp_path, lambda kind, data: None)
+    await t.start()
+    assert t.medic_at == 0.0
+    for i in range(5):
+        await paths["phone-speaker"].put((960 * i, SILENCE))  # Talk is not held: the page sends packets of silence
+    await until(lambda: service.sessions and len(service.sessions[0].pages()) >= 2 + 4)
+    assert t.medic_at == 0.0
+    await paths["phone-speaker"].put((960 * 5, OPUS))  # Talk is held
+    await until(lambda: t.medic_at > 0)
+    await t.stop()
+
+
+def test_what_the_robot_asked_is_a_question_in_the_file_as_what_the_medic_asked_is():
+    interview = Interview(1000.0, "en", "fake")
+    said(interview, ROBOT, 1.0, "Can", "you", "hear", "me?")
+    said(interview, SCENE, 3.0, "yes")
+    said(interview, MEDIC, 5.0, "What", "is", "your", "name?")
+    said(interview, SCENE, 7.0, "Anna")
+    said(interview, ROBOT, 9.0, "Where", "does", "it", "hurt?")
+    file = interview.as_file()
+    assert file["qa"] == [{"question": "Can you hear me?", "answer": "yes"}, {"question": "What is your name?", "answer": "Anna"}]
+    assert file["unanswered"] == ["Where does it hurt?"] and [turn["channel"] for turn in file["turns"]] == [ROBOT, SCENE, MEDIC, SCENE, ROBOT]
+    assert "robot is what the robot's own automatic voice said" in file["note"]
+    turn = interview.close(SCENE)
+    assert turn is None and not interview.speaking(ROBOT)
+    interview.word(ROBOT, "Hello", 20.0)
+    assert interview.speaking(ROBOT) and interview.close(ROBOT, 22.5)["ended"] == 22.5  # a line ends when its sound has gone out
+
+
 # --- the service's client, against a server on this laptop ----------------------------------------
 
 
@@ -611,7 +666,9 @@ def client(monkeypatch, tmp_path, paths):
 
 
 def test_the_card_starts_and_ends_the_interview_and_reads_it(client):
-    assert client.get("/voice/operator/transcript", headers=HOST).json() == {"on": False, "problem": None, "language": "en", "channels": {"scene": "off", "medic": "off"}, "id": None, "file": None, "turns": []}
+    first = client.get("/voice/operator/transcript", headers=HOST).json()
+    assert first.pop("robot")["on"] is False  # the robot's own side of the conversation: tests/test_voice_robot.py
+    assert first == {"on": False, "problem": None, "language": "en", "channels": {"scene": "off", "medic": "off"}, "id": None, "file": None, "turns": []}
     assert client.made == []  # medbot started, pages were served, the transcript was read: nobody asked for a key
     on = client.post("/voice/operator/transcript", json={"on": True}, headers=HOST).json()
     assert on["on"] is True and on["id"].startswith("iv_") and on["channels"] == {"scene": "waiting", "medic": "waiting"} and client.made == [1]

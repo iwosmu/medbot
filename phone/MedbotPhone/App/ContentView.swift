@@ -16,17 +16,48 @@ struct ContentView: View {
         // No picture while stopped: the AR session, and so the camera, is off.
         Color.black.opacity(0.75).ignoresSafeArea()
       }
-      HStack(alignment: .top, spacing: 0) {
-        GuidePanel(model: model)
-        Spacer(minLength: 8)
-        SidePanel(model: model)
+      VStack(spacing: 0) {
+        FullBanner(fill: model.scanFill)
+        HStack(alignment: .top, spacing: 0) {
+          GuidePanel(model: model)
+          Spacer(minLength: 8)
+          SidePanel(model: model)
+        }
+        .padding(.vertical, 8)
       }
-      .padding(.vertical, 8)
     }
     .preferredColorScheme(.dark)
+    // A scan that fills up must be felt, not only seen: the phone is in a hand, the eyes on the room.
+    .sensoryFeedback(trigger: model.scanFill) { _, fill in
+      switch fill {
+      case .full: .error
+      case .nearly: .warning
+      case .room: nil
+      }
+    }
     .onAppear { model.opened() }
     .onChange(of: scenePhase) { _, phase in
       model.scenePhaseChanged(to: phase)
+    }
+  }
+}
+
+/// Across the whole screen when the scan is nearly full (amber) or full (red):
+/// what to do, in words nobody can miss.
+private struct FullBanner: View {
+  let fill: AppModel.ScanFill
+
+  var body: some View {
+    if fill != .room {
+      Label(fill == .full ? AppModel.fullWords : AppModel.nearlyWords, systemImage: fill == .full ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+        .font(.title3.bold())
+        .foregroundStyle(fill == .full ? Color.white : .black)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(fill == .full ? Color.red : .orange)
+        .accessibilityAddTraits(.isHeader)
     }
   }
 }
@@ -151,6 +182,9 @@ private struct GuidePanel: View {
         Button("New place here…") { confirmNewPlace = true }
       case .savePlace where model.savedPlace != nil:
         Button("Load saved place") { model.loadPlace() }
+      case .continueScan:
+        Button("Send what is scanned") { model.sendScan() }
+          .disabled(!model.canSendScans)
       case .send, .scanMore, .sending:
         if next != .scanMore {
           Button("Scan more") { model.toggleScan() }
@@ -180,6 +214,7 @@ private struct GuidePanel: View {
     case .send: "Send scan to laptop"
     case .sending: "Sending…"
     case .scanMore: "Scan more"
+    case .continueScan: "Start a new scan here"
     }
   }
 
@@ -194,21 +229,21 @@ private struct GuidePanel: View {
     case .startScan: "viewfinder"
     case .stopScan: "stop.fill"
     case .send, .sending: "arrow.up.circle.fill"
-    case .scanMore: "plus.viewfinder"
+    case .scanMore, .continueScan: "plus.viewfinder"
     }
   }
 
   private var nextTint: Color {
     switch model.next {
     case .stopScan: .red
-    case .startScan, .start: .green
+    case .startScan, .start, .continueScan: .green
     default: .accentColor
     }
   }
 
   private var nextEnabled: Bool {
     switch model.next {
-    case .start, .startScan, .stopScan, .scanMore: true
+    case .start, .startScan, .stopScan, .scanMore, .continueScan: true
     case .savePlace(let can): can
     case .send(let can): can
     default: false
@@ -340,8 +375,8 @@ private struct ScanTips: View {
     "Go through each door slowly and straight; look back into the room from the door.",
     "Glass and mirrors fool the depth sensor: walk past them, do not scan into them.",
     "Lights on. Aim at walls with things on them, not at blank walls.",
-    "Watch the map on the right: fill the grey gaps before you leave a room.",
-    "One scan holds a floor of about 800 m² (6 M points); the app warns before it is full.",
+    "Follow the amber marks on the map: each is an open edge, where the scan stops. Go there until it goes. Stop only when the map says the floor is closed.",
+    "One scan holds a floor of about 4,000 m²; when it is full, Start a new scan here: Send joins them.",
   ]
 
   var body: some View {
@@ -371,15 +406,30 @@ private struct SidePanel: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
-        if model.scan.points > 0 || model.scan.isOn {
+        if model.scan.points > 0 || model.scan.isOn || !model.coverage.isEmpty {
           Text(model.scan.isOn ? "Scanned so far" : "This scan").font(.headline)
           CoverageMap(
             picture: model.coverage, cell: Coverage.cell,
             position: model.isStreaming ? model.snapshot.position : nil,
-            forward: model.isStreaming ? model.snapshot.forward : nil
+            forward: model.isStreaming ? model.snapshot.forward : nil,
+            guide: model.guide, skipped: model.skippedHere
           )
           .frame(height: 190)
           .background(Color.black.opacity(0.55), in: .rect(cornerRadius: 10))
+          if model.scan.isOn || model.goOnRead != nil, let words = model.guideWords {
+            GuideLine(words: words, isOpen: model.goOnRead != nil || model.guide.nearest != nil || !model.guide.small.isEmpty || model.guide.lowWalls)
+            if model.goOnRead == nil, model.guide.nearest != nil {
+              Button {
+                model.skipNearest()
+              } label: {
+                Label("I cannot go there", systemImage: "nosign")
+                  .frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.bordered)
+              .tint(.white)
+              .accessibilityHint("Skips the nearest open edge, such as a locked door or a glass wall")
+            }
+          }
           numbers
           ForEach(model.advice, id: \.self) { advice in
             Label(advice, systemImage: "exclamationmark.triangle.fill")
@@ -437,19 +487,38 @@ private struct SidePanel: View {
   }
 }
 
+/// Scan guide's line: where to scan next, or that the floor is closed.
+private struct GuideLine: View {
+  let words: String
+  let isOpen: Bool
+
+  var body: some View {
+    Label(words, systemImage: isOpen ? "arrow.triangle.turn.up.right.diamond.fill" : "checkmark.circle.fill")
+      .font(.subheadline.bold())
+      .foregroundStyle(isOpen ? CoverageMap.amber : .green)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
 /// The floor scanned so far, from above: the floor grey, walls and things
 /// white, the phone a dot with its look. Up is where the camera looked when the
-/// session began.
+/// session began. Scan guide: open edges amber (the nearest bigger, with its
+/// distance), skipped ones grey, and an arrow from the phone along the way to
+/// the nearest.
 private struct CoverageMap: View {
+  static let amber = Color(red: 1, green: 0.72, blue: 0.1)
   let picture: Coverage.Picture
   let cell: Float
   let position: SIMD3<Float>?
   let forward: SIMD2<Float>?
+  var guide = ScanGuide.Result()
+  var skipped: [Coverage.Spot] = []
 
   var body: some View {
     Canvas { context, size in
-      let keys = picture.floor + picture.walls
-      guard !keys.isEmpty else {
+      let skippedKeys = skipped.map { Coverage.key($0.x, $0.z) }
+      let keys = picture.floor + picture.walls + skippedKeys
+      guard !picture.isEmpty else {
         context.draw(Text("The map grows here as you scan").font(.footnote).foregroundStyle(.secondary), at: CGPoint(x: size.width / 2, y: size.height / 2))
         return
       }
@@ -473,6 +542,35 @@ private struct CoverageMap: View {
       var walls = Path()
       for key in picture.walls { walls.addRect(rect(key)) }
       context.fill(walls, with: .color(.white))
+      func point(_ spot: Coverage.Spot) -> CGPoint {
+        CGPoint(x: left + (CGFloat(spot.x / cell) - CGFloat(minX)) * side, y: top + (CGFloat(spot.z / cell) - CGFloat(minZ)) * side)
+      }
+      // Skipped: grey, under the open edges.
+      var grey = Path()
+      for key in skippedKeys + guide.skipped.flatMap(\.cells) { grey.addRect(rect(key).insetBy(dx: -0.5, dy: -0.5)) }
+      context.fill(grey, with: .color(Color(white: 0.62)))
+      // Small gaps: amber, faint, no dot.
+      var gaps = Path()
+      for key in guide.small.flatMap(\.cells) { gaps.addRect(rect(key)) }
+      context.fill(gaps, with: .color(Self.amber.opacity(0.55)))
+      // Open edges: amber cells and a dot; the nearest one bigger, with its distance.
+      for (n, edge) in guide.open.enumerated().reversed() {
+        let grow: CGFloat = n == 0 ? 1.5 : 0.5
+        var line = Path()
+        for key in edge.cells { line.addRect(rect(key).insetBy(dx: -grow, dy: -grow)) }
+        context.fill(line, with: .color(Self.amber))
+        let dot = point(edge.middle), r: CGFloat = n == 0 ? 6 : 3.5
+        context.fill(Path(ellipseIn: CGRect(x: dot.x - r, y: dot.y - r, width: 2 * r, height: 2 * r)), with: .color(Self.amber))
+        if n == 0, let metres = edge.distance ?? edge.straight {
+          let label = Text("\(max(1, Int(metres.rounded()))) m").font(.caption.bold()).foregroundStyle(.black)
+          let resolved = context.resolve(label)
+          let box = resolved.measure(in: size)
+          let at = CGPoint(x: min(max(dot.x, box.width / 2 + 2), size.width - box.width / 2 - 2), y: max(dot.y - 15, box.height / 2 + 2))
+          let back = CGRect(x: at.x - box.width / 2 - 4, y: at.y - box.height / 2 - 1, width: box.width + 8, height: box.height + 2)
+          context.fill(Path(roundedRect: back, cornerRadius: 4), with: .color(Self.amber))
+          context.draw(resolved, at: at)
+        }
+      }
       if let position {
         let x = left + (CGFloat(position.x / cell) - CGFloat(minX)) * side
         let y = top + (CGFloat(position.z / cell) - CGFloat(minZ)) * side
@@ -485,10 +583,25 @@ private struct CoverageMap: View {
           look.closeSubpath()
           context.fill(look, with: .color(.cyan.opacity(0.45)))
         }
+        // The arrow to the nearest open edge, along the way there.
+        if let toward = guide.toward {
+          let to = point(toward)
+          let angle = atan2(to.y - y, to.x - x)
+          let length: CGFloat = 30
+          let tip = CGPoint(x: x + cos(angle) * length, y: y + sin(angle) * length)
+          var arrow = Path()
+          arrow.move(to: CGPoint(x: x, y: y))
+          arrow.addLine(to: tip)
+          arrow.move(to: CGPoint(x: tip.x - cos(angle - 0.5) * 9, y: tip.y - sin(angle - 0.5) * 9))
+          arrow.addLine(to: tip)
+          arrow.addLine(to: CGPoint(x: tip.x - cos(angle + 0.5) * 9, y: tip.y - sin(angle + 0.5) * 9))
+          context.stroke(arrow, with: .color(.black.opacity(0.6)), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+          context.stroke(arrow, with: .color(Self.amber), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+        }
         context.fill(Path(ellipseIn: CGRect(x: x - 5, y: y - 5, width: 10, height: 10)), with: .color(.cyan))
       }
     }
-    .accessibilityLabel("Map of the floor scanned so far, from above")
+    .accessibilityLabel("Map of the floor scanned so far, from above" + (guide.words.map { ". \($0)" } ?? ""))
   }
 }
 
@@ -530,6 +643,20 @@ private struct SavedScans: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
+          if scan.id != model.scan.id, scan.place != nil {
+            let why = model.whyNotGoOn(from: scan)
+            Button {
+              model.goOn(fromSaved: scan.id)
+            } label: {
+              Label("Go on from this scan", systemImage: "arrow.triangle.branch")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(why != nil)
+            if let why {
+              Text(why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+          }
         }
         .padding(.vertical, 4)
       }
@@ -563,7 +690,8 @@ private struct SavedScans: View {
   static func facts(_ scan: ScanInfo) -> String {
     let minutes = Int((scan.seconds / 60).rounded())
     let mb = Double(scan.points * ScanDisk.pointBytes) / 1_000_000
-    return "\(Int(scan.areaM2.rounded())) m² of floor, \(minutes) min, \(scan.points.formatted()) points, "
+    // A scan that goes on from others counts their floor too (its coverage holds theirs).
+    return "\(Int(scan.areaM2.rounded())) m² of floor\(scan.follows != nil ? " with the scans it goes on from" : ""), \(minutes) min, \(scan.points.formatted()) points, "
       + String(format: "%.0f MB", mb) + ". "
       + (scan.place != nil ? "In the saved place." : "Not in a saved place: the robot's pose will not match it.")
   }
@@ -627,7 +755,7 @@ private struct StatusRows: View {
     let scan = model.scan
     if scan.points == 0 { return scan.isOn ? "On. No points yet: it needs good tracking." : "Off" }
     var words = "\(scan.points.formatted()) points" + (scan.isOn ? ", collecting" : "")
-    if scan.isFull { words += ". Full: Stop scan, send it, then Clear scan for the next part." }
+    if scan.isFull { words += ". " + AppModel.fullWords }
     if scan.place == nil {
       words += ". Press Save this place, or the map and the robot's pose will not share a frame."
     }

@@ -13,6 +13,11 @@
 // Stop does. The card builds itself, brings its own look (style.js), and is wired by one line of
 // main.js. It sends the robot nothing: sound and picture only (link.js, camera.js).
 //
+// When the operator has to stop talking, a switch hands the conversation to Cerber itself: the
+// server then asks the person the interview's questions in an automatic voice
+// (src/medbot/voice/robot.py). The card shows what it is doing; holding Talk takes the
+// conversation back at once.
+//
 // A conversation also puts an "Injured person" tag on the map where the robot stands (pin.js).
 // For that, and only for that, the card reads the panel's state (where the robot is, the tags)
 // and uses two of api.js's functions, the ones that make and change a tag. api.js can also plan
@@ -31,6 +36,11 @@ import { STYLE } from "./style.js";
 
 // /panel?mock=1 asks the server for nothing (api.js): the card is shown, and stays still.
 const MOCK = new URLSearchParams(location.search).has("mock");
+// What Cerber's side of the conversation is doing, in the words of the card's line for it.
+const ROBOT = {
+  starting: ["getting its voice ready…", ""], "no phone": ["waits for the phone's microphone", "bad"], waits: ["waits while you talk", ""],
+  listens: ["listening to the person", "ok"], thinks: ["thinking…", "ok"], speaks: ["talking to the person", "ok"], off: ["off", ""],
+};
 const LEVELS_MS = 80; // how often the two bars are drawn while the link is on; nothing is drawn while it is off
 const SOURCE_WAIT_MS = 2000; // how long the camera waits for the first word on whose picture it is, before it just watches
 // The simulated view's size in pixels, small and large: 16:9 as the camera's picture. Scaled to the card by CSS.
@@ -64,6 +74,8 @@ export function createVoice(stage, { eye = null } = {}) {
   let interviewId = null;
   let origin = "";     // a tag this card made says so in its note: who placed it, from which position
   let levels = 0;
+  let robot = null;    // what the server says Cerber's own side of the conversation is doing; null: nothing known
+  let told = "";       // the last thing about it that was said on the panel's line
 
   // --- the head and the picture ---------------------------------------------------------
   // A title and two quiet links, as the menu's sections have. Nothing is laid over the picture but the
@@ -90,9 +102,10 @@ export function createVoice(stage, { eye = null } = {}) {
     const level = h("div", { class: "call__level", id: id + "-level", "aria-hidden": "true" }, h("i"));
     return { state, level, row: h("div", { class: "call__line" }, h("span", { text: name }), state, level) };
   };
-  const person = line("The person", "in"), you = line("You", "out");
+  const person = line("The person", "in"), you = line("You", "out"), cerber = line("Cerber", "robot");
   // What both say, as text (issue #6: "their answer appears as text on the operator's screen").
-  const transcript = createTranscript({ said: (text, kind) => emit("say", { text, kind }), interview: (id) => { interviewId = id; noteTheInterview(); } });
+  const transcript = createTranscript({ said: (text, kind) => emit("say", { text, kind }), interview: (id) => { interviewId = id; noteTheInterview(); },
+    robot: (r) => { robot = r; link.hearRobot(r.on); tellAbout(r); show(); } });
 
   const talkLabel = h("span", { id: "talk-label", text: "Hold to talk" });
   const talk = h("button", { class: "call__talk", id: "talk", type: "button", "aria-keyshortcuts": "T" }, talkLabel, h("kbd", { text: "T" }));
@@ -102,11 +115,15 @@ export function createVoice(stage, { eye = null } = {}) {
 
   const open = h("button", { class: "switch", id: "open", type: "button", role: "switch", "aria-checked": "false", title: "Both of you can talk at once. Wear headphones.",
     onclick: () => link.setOpen(!link.open) }, h("span", { text: "Keep microphone open" }), h("i"));
+  // The second switch hands the conversation over. Talk still works: holding it stops Cerber in the middle of its word.
+  const hand = h("button", { class: "switch", id: "handover", type: "button", role: "switch", "aria-checked": "false",
+    title: "When you stop talking, Cerber asks the person the interview's questions in an automatic voice. Hold Talk at any moment to take the conversation back.",
+    onclick: (e) => { e.currentTarget.blur(); transcript.handover(!(robot && robot.on)); } }, h("span", { text: "Let Cerber talk" }), h("i"));
   const facts = h("p", { class: "call__facts", id: "facts", hidden: true });
   const more = h("button", { class: "link", type: "button", text: "Details", onclick: () => { facts.hidden = !facts.hidden; } });
   const end = h("button", { class: "link link--bad", id: "end", type: "button", text: "End the voice link", onclick: finish });
 
-  const live = h("div", { class: "call__live", hidden: true }, person.row, you.row, transcript.node, take, talk, hint, open,
+  const live = h("div", { class: "call__live", hidden: true }, person.row, you.row, cerber.row, transcript.node, take, talk, hint, open, hand,
     h("div", { class: "call__foot" }, more, end), facts);
   const card = h("section", { class: "call", id: "call", "aria-label": "Cerber's camera and the voice link" },
     h("style", { text: STYLE }), head, view, h("div", { class: "call__body" }, now, start, live));
@@ -194,18 +211,36 @@ export function createVoice(stage, { eye = null } = {}) {
     if (note !== (tag.note || "")) updateIncident(tag.id, { note });
   }
 
+  // --- Cerber's own side of the conversation ------------------------------------------------
+  // What the operator must not miss is said once on the panel's line: that the person needs them,
+  // that Cerber stopped by itself, that something does not work.
+  function tellAbout(r) {
+    const words = r.wants_medic ? "The person needs you: Cerber asks you back to the conversation." : r.ended || r.problem || "";
+    if (words && words !== told) emit("say", { text: words, kind: "warn" });
+    told = words;
+  }
+  // The line for Cerber in the card: what it is doing now.
+  function cerberNow() {
+    if (link.open && robot.state !== "starting") return ["silent while your microphone is open", ""];
+    if (link.holding) return ROBOT.waits; // at once, not when the server is next asked
+    if (robot.state === "waits" && !link.holding && robot.in_s) return [`takes over in ${robot.in_s} s`, ""];
+    return ROBOT[robot.state] || ROBOT.off;
+  }
+
   // --- start, end, Talk -------------------------------------------------------------------
   function begin(e) {
     e.currentTarget.blur(); // Space is Stop on this page: a button that kept the focus would take it as a press
     startedAt = Date.now();
     spoken = false;
     pinned = false; tagId = null; interviewId = null; origin = "";
+    robot = null; told = "";
     link.start();
     transcript.start();
   }
   function finish() {
     if (Date.now() - startedAt <= 800) return; // sooner is the second half of a double click on Start
     transcript.stop(link.heard === "on");
+    robot = null;
     link.end();
   }
 
@@ -233,6 +268,11 @@ export function createVoice(stage, { eye = null } = {}) {
     if (link.heard === "taken" && hears) return ["You hear the person. Another page has the line to the phone.", "warn"];
     if (!hears && !heard && link.heard !== "taken") return ["Connecting…", ""];
     if (!hears) return [link.hears === "waiting" ? "Waiting for the phone on the robot. Its microphone is not on yet." : "The sound from the phone is lost. Trying again…", "warn"];
+    if (robot && robot.on && !link.holding && !link.open) {
+      const back = link.mic && heard ? " Hold Talk to take over." : "";
+      if (robot.wants_medic) return [`The person needs you.${link.mic && heard ? " Hold Talk to speak to them." : ""}`, "warn"];
+      if (["speaks", "thinks", "listens"].includes(robot.state)) return [`Cerber is talking with the person.${back}`, "ok"];
+    }
     if (!link.mic) return ["You hear the person. They cannot hear you: this page has no microphone.", "warn"];
     if (!heard) return ["You hear the person. Your microphone is still connecting…", "warn"];
     if (link.open) return ["The line is open both ways.", "ok"];
@@ -268,19 +308,24 @@ export function createVoice(stage, { eye = null } = {}) {
       put(talkLabel, link.open && link.mic ? "Your microphone is open" : link.holding ? "Talking… let go to listen" : "Hold to talk");
       hint.hidden = spoken || link.open;
       open.setAttribute("aria-checked", String(link.open));
+      const talks = !!(robot && robot.on);
+      hand.setAttribute("aria-checked", String(talks));
+      cerber.row.hidden = !talks;
+      if (talks) { const [text, kind] = cerberNow(); put(cerber.state, text); cerber.state.dataset.kind = kind; }
       put(facts, link.numbers || "No numbers yet.");
     }
     pillLamp.className = lamp.className && live_ ? lamp.className : "lamp";
-    put(pillText, live_ ? "Voice link on · hold T to talk" : "Camera and voice");
+    put(pillText, !live_ ? "Camera and voice" : robot && robot.on ? "Cerber talks · hold T to take over" : "Voice link on · hold T to talk");
     // The two bars are drawn only while the link is on: a page that stands still draws nothing.
     if (live_ && !levels) levels = setInterval(drawLevels, LEVELS_MS);
-    if (!live_ && levels) { clearInterval(levels); levels = 0; setLevel(person.level, 0); setLevel(you.level, 0); }
+    if (!live_ && levels) { clearInterval(levels); levels = 0; setLevel(person.level, 0); setLevel(you.level, 0); setLevel(cerber.level, 0); }
   }
   const setLevel = (bar, value) => { bar.firstElementChild.style.width = `${Math.round(value * 100)}%`; };
   function drawLevels() {
     const l = link.levels();
     setLevel(person.level, l.in);
     setLevel(you.level, l.out);
+    setLevel(cerber.level, l.robot);
   }
 
   stage.append(card, pill);

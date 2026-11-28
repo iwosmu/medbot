@@ -71,6 +71,21 @@ final class AppModel {
   /// The scan in hand from above, for the coverage map; once a second.
   private(set) var coverage = Coverage.Picture()
   private(set) var floorArea = 0.0
+  /// Scan guide (ScanGuide): where more scanning is needed. Worked out once
+  /// a second, off the main thread, from the coverage.
+  private(set) var guide = ScanGuide.Result()
+  private var guideBusy = false
+  /// Goes up at each skip: a result worked out before it is not shown.
+  private var guideGeneration = 0
+  /// Where the phone has been in the scan in hand, a spot each half metre:
+  /// the floor the walker can reach is found from there.
+  private var walked: [Coverage.Spot] = []
+  private var walkedScan: UUID?
+  /// "Go on from the saved scans of this place": how far the read of the
+  /// earlier scans is, 0 to 1; nil when none is being read.
+  private(set) var goOnRead: Double?
+  /// The saved scans whose coverage the scan in hand has (read, or kept from a full scan it goes on from).
+  private var goneOn: (scan: UUID, ids: Set<UUID>)?
   /// The pose port in use, for the scan port (ScanWire.port).
   private var posePort: UInt16 = Wire.defaultPort
 
@@ -95,7 +110,11 @@ final class AppModel {
   private let defaults = UserDefaults.standard
 
   init() {
-    host = defaults.string(forKey: Key.host) ?? ""
+    // A link-local address (the cable's, 169.254.x.x) changes at every replug:
+    // one left in the box or in the list from before is dead. Not kept.
+    let savedHost = defaults.string(forKey: Key.host) ?? ""
+    let liveHosts = Wire.addresses(savedHost).filter { !Routes.isLinkLocal($0) }
+    host = liveHosts.count == Wire.addresses(savedHost).count ? savedHost : liveHosts.joined(separator: ", ")
     let savedPort = defaults.integer(forKey: Key.port)
     port = String(savedPort == 0 ? Int(Wire.defaultPort) : savedPort)
     let savedRate = defaults.integer(forKey: Key.rate)
@@ -107,7 +126,7 @@ final class AppModel {
     let savedHeight = defaults.integer(forKey: Key.phoneHeight)
     phoneHeightCm = Self.phoneHeightRange.contains(savedHeight) ? savedHeight : 40
     findsLaptop = defaults.bool(forKey: Key.findsLaptop)
-    recentHosts = defaults.stringArray(forKey: Key.recentHosts) ?? []
+    recentHosts = (defaults.stringArray(forKey: Key.recentHosts) ?? []).filter { !Routes.isLinkLocal($0) }
     sendsVideo = defaults.bool(forKey: Key.sendsVideo)
     let savedVideoPort = defaults.integer(forKey: Key.videoPort)
     videoPort = String(savedVideoPort == 0 ? Int(VideoStreamer.defaultPort) : savedVideoPort)
@@ -141,7 +160,7 @@ final class AppModel {
 
   /// inSavedPlace: load the saved map, so the pose is in the saved place's frame.
   @discardableResult
-  func start(inSavedPlace: Bool = false, found: (endpoint: NWEndpoint, name: String)? = nil) -> Bool {
+  func start(inSavedPlace: Bool = false, found: (endpoints: [NWEndpoint], name: String)? = nil) -> Bool {
     guard !isStreaming else { return true }
     guard canTrack else { return false }
     findingSince = nil
@@ -179,11 +198,13 @@ final class AppModel {
     defaults.set(sendsVideo, forKey: Key.sendsVideo)
     defaults.set(typed.joined(separator: ", "), forKey: Key.host)
     guessed = findsLaptop ? [] : Set(addresses).subtracting(typed)
-    tried = addresses + (found.map { [$0.name] } ?? [])
+    let foundNames = found?.endpoints.map(UDPLink.name(of:)) ?? []
+    tried = addresses + foundNames
+    guessed.formUnion(foundNames)  // one link for each interface medbot was seen on: the others close once one answers
     if !findsLaptop {
-      finder.start { [weak self] endpoint, name, scanPort in
-        self?.foundScanPorts[name] = scanPort
-        self?.foundLaptop(endpoint, name: name)
+      finder.start { [weak self] endpoints, name, words in
+        self?.foundWords[name] = words
+        self?.foundLaptop(endpoints, name: name)
       }
     }
     defaults.set(Int(number), forKey: Key.port)
@@ -219,7 +240,7 @@ final class AppModel {
     let endpoints: [NWEndpoint] =
       findsLaptop
       ? [.service(name: Wire.bonjourName, type: Wire.bonjourType, domain: "local.", interface: nil)]
-      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) } + (found.map { [$0.endpoint] } ?? [])
+      : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) } + (found?.endpoints ?? [])
     streamer.start(
       to: endpoints, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
       rate: rate, corridor: corridor, savedPlace: place?.id)
@@ -229,7 +250,7 @@ final class AppModel {
     sessionBegan = ProcessInfo.processInfo.systemUptime
     scan = streamer.scan.status
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
-    log("interfaces \(interfaceList()) cable=\(cableAddresses().count)")
+    log("interfaces \(interfaceList()) cable=\(cableInterfaces().joined(separator: ",")) hotspot=\(cableAddresses().isEmpty ? "off" : "on") tailnet=\(phoneHasTailnet())")
     log("start target=\(findsLaptop ? "bonjour\(defaults.bool(forKey: Key.peerToPeerOnly) ? "-awdl-only" : "")" : "\(addresses.joined(separator: ",")):\(number)") rate=\(rate) savedPlace=\(place != nil)")
     target = findsLaptop ? "the laptop it found" : addresses.count > 3 ? "\(addresses.count) addresses" : addresses.joined(separator: " or ")
     usesPeerToPeer = findsLaptop
@@ -338,6 +359,16 @@ final class AppModel {
 
   func toggleScan() {
     guard isStreaming else { return }
+    if !scan.isOn, scan.isFull {
+      // "Start a new scan here": the full scan is kept and the new one goes on
+      // from it, in the same place; Send joins them into one map.
+      let full = scan.id
+      streamer.scan.startNew(continuing: true)
+      // The new scan keeps the full one's coverage, and so what that one had read.
+      let had = goneOn?.scan == full ? goneOn?.ids ?? [] : []
+      goneOn = (streamer.scan.status.id, had.union([full]))
+      log("scan full: a new scan goes on from it")
+    }
     streamer.scan.setOn(!scan.isOn)
     scan = streamer.scan.status
     if !scan.isOn {
@@ -457,8 +488,191 @@ final class AppModel {
   /// The laptop makes the map and says its size. The scan stays here, and
   /// can be sent again, as often as needed. nil: the scan in hand.
   func sendScan(_ id: UUID? = nil) {
-    sendScans([id ?? scan.id])
+    sendScans(chain(of: id ?? scan.id))
   }
+
+  /// The scan and the full scans it goes on from, the oldest first: one map
+  /// of the whole floor. Only scans of one saved place (one frame) are joined.
+  func chain(of id: UUID) -> [UUID] {
+    var ids = [id]
+    let first: (follows: UUID?, place: UUID?)? =
+      id == scan.id ? (scan.follows, scan.place) : savedScans.first { $0.id == id }.map { ($0.follows, $0.place) }
+    guard let place = first?.place else { return ids }
+    var follows = first?.follows
+    while let before = follows, !ids.contains(before), let info = savedScans.first(where: { $0.id == before }), info.place == place {
+      ids.insert(before, at: 0)
+      follows = info.follows
+    }
+    return ids
+  }
+
+  /// Scan guide: finds the open edges once a second on a background task.
+  /// One at a time: a second that comes while one runs is skipped.
+  private func updateGuide(_ seen: Coverage, _ new: StreamSnapshot) {
+    if walkedScan != scan.id {
+      // A scan that goes on from a full one keeps the full one's coverage, and its walk.
+      if scan.follows == nil || scan.follows != walkedScan { walked = [] }
+      walkedScan = scan.id
+    }
+    // The phone's position only when it can be trusted: before the saved place is found it is in another frame.
+    let trusted = isStreaming && new.track == .normal && !new.lookingForPlace
+    if scan.isOn, trusted, let p = new.position {
+      let spot = Coverage.Spot(x: p.x, z: p.z)
+      if walked.last.map({ hypot($0.x - spot.x, $0.z - spot.z) >= 0.5 }) ?? true { walked.append(spot) }
+    }
+    guard !guideBusy else { return }
+    guideBusy = true
+    let phone = trusted ? new.position.map { ScanGuide.Phone(position: $0, forward: new.forward) } : nil
+    let walked = walked
+    let skipped = skippedHere
+    let generation = guideGeneration
+    Task.detached(priority: .utility) { [weak self] in
+      let result = ScanGuide.find(seen, phone: phone, walked: walked, skipped: skipped)
+      await self?.guideFound(result, generation: generation)
+    }
+  }
+
+  private func guideFound(_ result: ScanGuide.Result, generation: Int) {
+    guideBusy = false
+    guard !coverage.isEmpty, generation == guideGeneration else { return }
+    guide = result
+  }
+
+  /// The scan guide's line: the read of the earlier scans, the saved place
+  /// not found yet, or what the guide says.
+  var guideWords: String? {
+    if let read = goOnRead { return "Reading the earlier scan: \(Int((read * 100).rounded())) %" }
+    if scan.isOn, snapshot.lookingForPlace, let place = scan.place, savedScans.contains(where: { $0.place == place && $0.id != scan.id }) {
+      return "The phone has not found the saved place yet: walk to where you saved it and look around."
+    }
+    return guide.words
+  }
+
+  /// Saved scans of the place the phone has found again whose coverage the
+  /// scan in hand does not have yet. Empty unless the pose is in that place's frame.
+  private var earlierScans: [ScanInfo] {
+    guard let place = scan.place, snapshot.map == .relocalized, snapshot.place == place else { return [] }
+    let done = goneOn?.scan == scan.id ? goneOn?.ids ?? [] : []
+    return savedScans.filter { $0.place == place && $0.id != scan.id && !done.contains($0.id) }
+  }
+
+  /// A scan that starts in a found saved place goes on from the saved scans of that place by itself.
+  private func considerGoingOn() {
+    guard scan.isOn, goOnRead == nil else { return }
+    let earlier = earlierScans
+    if !earlier.isEmpty { goOn(from: earlier) }
+  }
+
+  /// Why "Go on from this scan" cannot be pressed for this saved scan; nil: it can.
+  func whyNotGoOn(from info: ScanInfo) -> String? {
+    if info.id == scan.id { return "This is the scan in hand." }
+    guard info.place != nil else { return "Made without a saved place: its frame cannot be found again." }
+    guard isStreaming, snapshot.map == .relocalized, snapshot.place == info.place, scan.place == info.place else {
+      return "Load this scan's saved place, and let the phone find it first."
+    }
+    if goOnRead != nil { return "Reading an earlier scan now." }
+    if goneOn?.scan == scan.id, goneOn?.ids.contains(info.id) == true { return "The scan in hand already goes on from it." }
+    return nil
+  }
+
+  /// "Go on from this scan": the scan in hand takes what this one (and the full scans it goes on from) saw.
+  func goOn(fromSaved id: UUID) {
+    guard let info = savedScans.first(where: { $0.id == id }), whyNotGoOn(from: info) == nil else { return }
+    let ids = Set(chain(of: id))
+    goOn(from: savedScans.filter { ids.contains($0.id) })
+  }
+
+  /// Reads the saved scans' points from the disk on a background task, a
+  /// slice at a time, and adds what they saw to the scan in hand's coverage.
+  /// The scan in hand then goes on from the newest of them.
+  private func goOn(from scans: [ScanInfo]) {
+    guard goOnRead == nil, let newest = scans.max(by: { $0.started < $1.started }) else { return }
+    let target = scan.id
+    let ids = Set(scans.map(\.id))
+    goOnRead = 0
+    let disk = disk
+    log("go on from \(scans.count) saved scans of the place: reading")
+    Task { [weak self] in
+      let files = await disk.bodies(Array(ids))
+      let began = ProcessInfo.processInfo.systemUptime
+      let read: Result<Coverage, Error> = await Task.detached(priority: .utility) {
+        Result {
+          try ScanDisk.coverage(of: files) { done in
+            Task { @MainActor in if self?.goOnRead != nil { self?.goOnRead = done } }
+          }
+        }
+      }.value
+      guard let self else { return }
+      self.goOnRead = nil
+      let seconds = ProcessInfo.processInfo.systemUptime - began
+      // Marked done even when the read failed: it is not tried again for this scan.
+      let before = self.goneOn?.scan == target ? self.goneOn?.ids ?? [] : []
+      self.goneOn = (target, before.union(ids))
+      switch read {
+      case .success(let seen):
+        guard self.streamer.scan.goOn(with: seen, follows: newest.id, scan: target) else {
+          self.log("go on: the scan in hand changed during the read; not added")
+          return
+        }
+        self.scan = self.streamer.scan.status
+        self.log("go on: read \(files.reduce(0) { $0 + $1.points }) points of \(files.count) scans in \(String(format: "%.1f", seconds)) s, \(seen.cells.count) cells")
+        // The guide at once, not a second later: the arrow to the old scan's nearest open edge.
+        let merged = self.streamer.scan.coverage
+        self.coverage = merged.picture()
+        self.floorArea = merged.area()
+        self.guideBusy = false
+        self.guideGeneration += 1
+        self.updateGuide(merged, self.snapshot)
+      case .failure(let error):
+        self.notice = "The earlier scan could not be read: \(error.localizedDescription)"
+        self.log("go on failed: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Cells skipped ("I cannot go there") in the scan in hand, in the full
+  /// scans it goes on from, and in every saved scan of the same place.
+  var skippedHere: [Coverage.Spot] {
+    var spots = scan.skipped
+    var seen: Set<UUID> = [scan.id]
+    var before = scan.follows
+    while let id = before, !seen.contains(id), let info = savedScans.first(where: { $0.id == id }) {
+      spots += info.skipped ?? []
+      seen.insert(id)
+      before = info.follows
+    }
+    if let place = scan.place {
+      for info in savedScans where info.place == place && !seen.contains(info.id) { spots += info.skipped ?? [] }
+    }
+    return spots
+  }
+
+  /// "I cannot go there" (a locked door, a glass wall): the nearest open edge
+  /// is skipped, saved with the scan, and the guide moves to the next.
+  func skipNearest() {
+    guard let edge = guide.nearest else { return }
+    streamer.scan.skip(edge.cells.map(Coverage.middle))
+    scan = streamer.scan.status
+    guideGeneration += 1
+    guide.open.removeFirst()
+    guide.skipped.append(edge)
+    // The arrow pointed at the edge just skipped: none until the next second.
+    guide.toward = nil
+    guide.way = nil
+    log("guide skipped an edge of \(String(format: "%.1f", edge.length)) m")
+    writeScan()
+  }
+
+  /// How full the scan in hand is, for the banner and the haptic.
+  enum ScanFill: Equatable { case room, nearly, full }
+
+  var scanFill: ScanFill {
+    if scan.isFull { return .full }
+    return scan.points > PointCloud.maxPoints * 85 / 100 ? .nearly : .room
+  }
+
+  static let fullWords = "This scan is full. Press Stop scan, then Start a new scan here: the two are joined."
+  static let nearlyWords = "This scan is 85 % full. When it is full, press Stop scan, then Start a new scan here: the two are joined."
 
   /// Several saved scans of one saved place, joined into one PLY on the way:
   /// one map of all of them (ScanDisk.upload refuses scans in different frames).
@@ -466,79 +680,146 @@ final class AppModel {
     guard let id = ids.first else { return }
     guard canSendScans, let session = snapshot.session else { return }
     if ids.contains(scan.id), scan.isOn { streamer.scan.setOn(false); scan = streamer.scan.status }
-    let links = snapshot.links
-    // A link to a Bonjour name goes by the address it resolved to.
-    let heard = links.filter { $0.isHeard(session: session) }.map { $0.remote ?? $0.address }
-    var hosts = heard + links.map { $0.remote ?? $0.address }.filter { !heard.contains($0) && Wire.addresses($0) == [$0] }
-    let saved = defaults.integer(forKey: Key.scanPort)
-    var port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
-    // A medbot found by its announcement says its own scan port: to it, on that port.
-    if let found = links.first(where: { $0.isHeard(session: session) && foundScanPorts[$0.address] != nil }),
-      let remote = found.remote, let announced = foundScanPorts[found.address]
-    {
-      hosts = [remote]
-      port = announced
-    }
     let started = ProcessInfo.processInfo.systemUptime
     scanSend = ScanSend(kind: .working, words: ids.count > 1 ? "Joining \(ids.count) scans…" : "Saving the scan on this phone…", scan: id)
+    scanVia = nil
     let written = writeScan()
     let disk = disk
     Task { [weak self] in
       await written.value
       let upload: ScanDisk.Upload
       do { upload = try await disk.upload(ids) } catch {
-        self?.scanSent(.unreadable(error.localizedDescription), started: started)
+        self?.scanSent(.unreadable(error.localizedDescription), tried: [], started: started)
         return
       }
       // medbot takes at most 300 MB (phonescan.MAX_BYTES).
       guard upload.bytes <= Self.maxUploadBytes else {
-        self?.scanSent(.unreadable(String(format: "%.0f MB is more than the %.0f MB medbot takes; send fewer scans together", Double(upload.bytes) / 1e6, Double(Self.maxUploadBytes) / 1e6)), started: started)
+        self?.scanSent(.unreadable(String(format: "%.0f MB is more than the %.0f MB medbot takes; send fewer scans together", Double(upload.bytes) / 1e6, Double(Self.maxUploadBytes) / 1e6)), tried: [], started: started)
         return
       }
-      self?.scanSend?.words = "Connecting to the laptop…"
-      self?.log("scan send points=\(upload.points) bytes=\(upload.bytes) addresses=\(hosts.count) heard=\(heard.count) port=\(port)")
-      let outcome = await ScanUpload.send(upload, session: session, to: hosts, port: port) { event in
+      guard let self else { return }
+      self.scanSend?.words = "Looking for the laptop on the cable and the wifi…"
+      let (routes, interfaces) = await self.scanRoutes(session: session)
+      self.log("scan send points=\(upload.points) bytes=\(upload.bytes) routes=\(routes.map(Self.logWords).joined(separator: ","))")
+      let outcome = await ScanUpload.send(upload, session: session, to: routes, interfaces: interfaces) { [weak self] event in
         Task { @MainActor in self?.scanProgress(event, started: started) }
       }
-      self?.scanSent(outcome, started: started)
+      self.scanSent(outcome, tried: routes, started: started)
     }
   }
+
+  /// "cable:169.254.1.2:47851%en2", for the log.
+  private static func logWords(_ route: Route) -> String {
+    "\(route.via):\(route.address):\(route.port)" + (route.interface.map { "%" + $0 } ?? "")
+  }
+
+  /// Every way to the laptop for a scan, best first, looked up now: a replug
+  /// gives the laptop a new address on the cable. medbot takes a scan only
+  /// from an address that sends it poses, so each route not heard yet gets a
+  /// pose link too, and the best one a moment to answer.
+  private func scanRoutes(session: UUID) async -> ([Route], [String: NWInterface]) {
+    let found = await Announced.look(within: 2)
+    log("scan send found " + (found.isEmpty ? "nothing" : found.map { "\($0.name)@\($0.interface.name)=\($0.address)" }.joined(separator: " ")))
+    let saved = defaults.integer(forKey: Key.scanPort)
+    let port = (1...65535).contains(saved) ? UInt16(saved) : ScanWire.port(posePort: posePort)
+    var interfaces: [String: NWInterface] = [:]
+    var announced: [Route] = []
+    var poseEndpoints: [String: NWEndpoint] = [:]
+    for one in found {
+      interfaces[one.interface.name] = one.interface
+      let scanPort = one.words.scanPort ?? ScanWire.port(posePort: one.posePort)
+      announced.append(Route(address: one.address, port: scanPort, interface: one.interface.name))
+      poseEndpoints[one.address] = poseEndpoints[one.address] ?? one.endpoint
+    }
+    // The laptop's cable addresses it announced (medbot --announce says them
+    // again after a replug), when this phone has a cable.
+    if let cable = cableInterfaces().first {
+      // What the announcement says now; what Connect heard only when it is not seen now.
+      let said = found.isEmpty ? Array(foundWords.values) : found.map(\.words)
+      var cableRoutes: [Route] = []
+      defer { announced = cableRoutes + announced }
+      for words in said {
+        for address in words.cable {
+          cableRoutes.append(Route(address: address, port: words.scanPort ?? port, interface: cable))
+          if let pose = words.posePort.flatMap({ NWEndpoint.Port(rawValue: $0) }) {
+            poseEndpoints[address] = .hostPort(host: NWEndpoint.Host(address), port: pose)
+          }
+        }
+      }
+    }
+    let links = snapshot.links
+    let heard = links.filter { $0.isHeard(session: session) }
+    // A pose link that answers over the cable now: its address, on its interface.
+    for link in heard {
+      let address = link.remote ?? link.address
+      if Routes.isLinkLocal(address), let name = link.interface {
+        announced.append(Route(address: address, port: foundWords.values.first?.scanPort ?? port, interface: name))
+      }
+    }
+    let tailnets = found.compactMap(\.words.tailnet) + foundWords.values.compactMap(\.tailnet)
+    let known = heard.map { $0.remote ?? $0.address } + Wire.addresses(host) + recentHosts.filter(Wire.isTailnet) + tailnets
+    let routes = Routes.order(found: announced, known: known, port: foundWords.values.first?.scanPort ?? port, phoneHasTailnet: phoneHasTailnet())
+    let heardAddresses = Set(heard.map { $0.remote ?? $0.address })
+    let missing = routes.filter { !heardAddresses.contains($0.address) }
+    if !missing.isEmpty, let posePort = NWEndpoint.Port(rawValue: posePort) {
+      streamer.addLinks(missing.map { poseEndpoints[$0.address] ?? .hostPort(host: NWEndpoint.Host($0.address), port: posePort) })
+      scanSend?.words = "Opening the way to the laptop over \(missing.map(\.words).joined(separator: ", "))…"
+      let until = ProcessInfo.processInfo.systemUptime + Self.routeWait
+      while ProcessInfo.processInfo.systemUptime < until {
+        try? await Task.sleep(for: .milliseconds(200))
+        let now = Set(streamer.snapshot.links.filter { $0.isHeard(session: session) }.map { $0.remote ?? $0.address })
+        if let best = routes.first, now.contains(best.address) { break }
+      }
+    }
+    return (routes, interfaces)
+  }
+
+  /// Seconds a new pose link gets to be heard before the scan is sent.
+  static let routeWait: TimeInterval = 3
+  /// The route the scan went by, for the screen.
+  private(set) var scanVia: String?
 
   private func scanProgress(_ event: ScanUpload.Event, started: TimeInterval) {
     guard scanSend?.busy == true else { return }
     switch event {
-    case .connecting(let host):
-      scanSend?.words = "Connecting to \(host)…"
+    case .connecting(let route):
+      scanSend?.words = "Trying \(route)…"
+    case .using(let route):
+      scanVia = route
+      scanSend?.words = "Sending over \(route)…"
+      log("scan send via \(route)")
     case .sending(let sent, let total):
       let mb = { (bytes: Int) in String(format: "%.1f", Double(bytes) / 1_000_000) }
-      scanSend?.words = "Sending: \(sent * 100 / max(total, 1)) % (\(mb(sent)) of \(mb(total)) MB)"
+      scanSend?.words = "Sending over \(scanVia ?? "the network"): \(sent * 100 / max(total, 1)) % (\(mb(sent)) of \(mb(total)) MB)"
     case .received(let points):
       scanSend?.words = "The laptop has the scan (\(points.formatted()) points) and makes the map…"
       log("scan send received points=\(points) secs=\(String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started))")
     }
   }
 
-  private func scanSent(_ outcome: ScanUpload.Outcome, started: TimeInterval) {
+  private func scanSent(_ outcome: ScanUpload.Outcome, tried: [Route], started: TimeInterval) {
     let secs = String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started)
     let id = scanSend?.scan ?? scan.id
     let kept = " The scan is kept on this phone: send it again from Saved scans."
+    let via = scanVia.map { " Sent over \($0)." } ?? ""
     switch outcome {
     case .done(let map):
-      var words = "Map made: \(ScanWire.size(map)) (\(map.name)). The laptop's page shows it."
+      var words = "Map made: \(ScanWire.size(map)) (\(map.name)). The laptop's page shows it." + via
       if let note = map.note { words += " Note: \(note)" }
       scanSend = ScanSend(kind: .done, words: words, scan: id)
       log("scan send done map=\(map.name) size=\(ScanWire.size(map)) version=\(map.version) secs=\(secs)")
     case .failed(let why):
-      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why).", scan: id)
+      scanSend = ScanSend(kind: .problem, words: "The laptop has the scan but made no map: \(why)." + via, scan: id)
       log("scan send failed secs=\(secs) why=\(why)")
     case .refused(let why):
-      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)." + kept, scan: id)
+      scanSend = ScanSend(kind: .problem, words: "The laptop refused the scan: \(why)." + via + kept, scan: id)
       log("scan send refused secs=\(secs) why=\(why)")
     case .unreachable(let why):
+      // First line: what to do. Then what was tried.
       scanSend = ScanSend(
         kind: .problem,
-        words: "Not sent: \(why)." + kept
-          + " Is the laptop's address still right (it changes when the laptop changes networks)? Does medbot run with --phone-scan? Stop, type the address, Start, and send again.",
+        words: (scanVia == nil ? "Not sent. " + Routes.advice(tried: tried) : "Sending stopped. Press Send again.")
+          + "\nTried: \(why).\n" + kept.trimmingCharacters(in: .whitespaces),
         scan: id)
       log("scan send unreachable secs=\(secs) why=\(why)")
     case .unreadable(let why):
@@ -669,13 +950,16 @@ final class AppModel {
     guard everySecond else { return }
     rememberHeard(new)
     dropGuesses(new, now: now)
-    if scan.points > 0 {
-      let seen = streamer.scan.coverage
+    considerGoingOn()
+    let seen = streamer.scan.coverage
+    if !seen.cells.isEmpty {
       coverage = seen.picture()
       floorArea = seen.area()
+      updateGuide(seen, new)
     } else if !coverage.isEmpty {
       coverage = Coverage.Picture()
       floorArea = 0
+      guide = ScanGuide.Result()
     }
     secondsSinceWrite += 1
     if secondsSinceWrite >= Self.writeEvery { writeScan() }
@@ -690,6 +974,7 @@ final class AppModel {
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null")\(new.front != nil && !new.frontIsObstacle ? "clear" : "") floor=\(new.floorY.map { String(format: "%.2f", $0) } ?? "setting")"
         + " hearing=\(headline.hearing) links=[\(links.joined(separator: " "))]"
         + " interrupted=\(new.interrupted)"
+        + " guide=\(guide.open.count)open/\(guide.skipped.count)skipped/\(String(format: "%.0f", guide.milliseconds))ms"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s to \(videoHost ?? "-") enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
   }
@@ -737,12 +1022,14 @@ final class AppModel {
     case send(can: Bool)
     case sending
     case scanMore
+    /// The scan is full: a new one goes on from it.
+    case continueScan
 
     var step: Step {
       switch self {
       case .cannotTrack, .typeAddress, .finding, .start: .connect
       case .lookingForPlace, .savePlace, .savingPlace: .place
-      case .startScan, .stopScan: .scan
+      case .startScan, .stopScan, .continueScan: .scan
       case .send, .sending, .scanMore: .send
       }
     }
@@ -754,6 +1041,7 @@ final class AppModel {
     if scan.isOn { return .stopScan }
     if scanSend?.busy == true { return .sending }
     if scan.points > 0 {
+      if scan.isFull { return .continueScan }
       if scanSend?.kind == .done, scanSend?.scan == scan.id { return .scanMore }
       return .send(can: canSendScans && headline.hearing == .heard)
     }
@@ -773,7 +1061,7 @@ final class AppModel {
     case .savePlace(true): savePlace()
     case .startScan, .stopScan: toggleScan()
     case .send(true): sendScan()
-    case .scanMore: toggleScan()
+    case .scanMore, .continueScan: toggleScan()
     default: break
     }
   }
@@ -813,6 +1101,7 @@ final class AppModel {
     case .send: return (.good, "Scan stopped and saved on this phone. Press Send to make the map on the laptop.")
     case .sending: return (.working, scanSend?.words ?? "Sending…")
     case .scanMore: return (.good, scanSend?.words ?? "Map made.")
+    case .continueScan: return (.problem, Self.fullWords)
     default: return (.good, headline.words)
     }
   }
@@ -853,10 +1142,10 @@ final class AppModel {
     if snapshot.speed > Self.fastWalk { words.append("Walk slower: half your normal pace.") }
     if snapshot.turn > Self.fastTurn { words.append("Turn slower: the map smears when you swing the phone.") }
     if let light = snapshot.light, light < Self.darkLight { words.append("Too dark: switch the lights on.") }
-    if scan.isFull {
-      words.append("The scan is full. Press Stop scan and Send; then Clear scan for the next part.")
-    } else if scan.points > PointCloud.maxPoints * 85 / 100 {
-      words.append("The scan is nearly full. Finish this part soon: Stop scan, Send, then Clear scan.")
+    switch scanFill {
+    case .full: words.insert(Self.fullWords, at: 0)  // the most urgent: nothing more is added
+    case .nearly: words.append(Self.nearlyWords)
+    case .room: break
     }
     return words
   }
@@ -869,17 +1158,21 @@ final class AppModel {
   private func rememberHeard(_ new: StreamSnapshot) {
     guard !usesPeerToPeer else { return }
     let heard = new.links.filter { $0.isHeard(session: new.session) }.map { $0.remote ?? $0.address }
-    guard let first = heard.first, Wire.addresses(first) == [first], recentHosts.first != first else { return }
+    // Not a link-local address: the cable's changes at every replug.
+    guard let first = heard.first, Wire.addresses(first) == [first], !Routes.isLinkLocal(first), recentHosts.first != first
+    else { return }
     recentHosts = Array(([first] + recentHosts.filter { $0 != first }).prefix(4))
     defaults.set(recentHosts, forKey: Key.recentHosts)
   }
 
   /// When Connect began looking for medbot's announcement, with nothing else to try.
   private(set) var findingSince: TimeInterval?
-  /// The scan port each announced medbot gave (its TXT "scan").
-  private var foundScanPorts: [String: UInt16] = [:]
+  /// What each announced medbot said (its TXT: the scan port, its Tailscale address).
+  private var foundWords: [String: Announced.Words] = [:]
   private var findingInSavedPlace = false
   static let findFor: TimeInterval = 15
+  /// Seconds after Start the cable's link may take to answer before another path wins.
+  static let cableGrace: TimeInterval = 3
 
   private func lookForLaptop(inSavedPlace: Bool) {
     notice = nil
@@ -887,11 +1180,11 @@ final class AppModel {
     let began = ProcessInfo.processInfo.systemUptime
     findingSince = began
     log("looking for medbot's announcement")
-    finder.start { [weak self] endpoint, name, scanPort in
+    finder.start { [weak self] endpoints, name, words in
       guard let self, self.findingSince == began else { return }
-      self.foundScanPorts[name] = scanPort
-      self.log("found \(name) by its announcement")
-      self.start(inSavedPlace: self.findingInSavedPlace, found: (endpoint, name))
+      self.foundWords[name] = words
+      self.log("found \(name) by its announcement on \(endpoints.map(UDPLink.name(of:)).joined(separator: ", "))")
+      self.start(inSavedPlace: self.findingInSavedPlace, found: (endpoints, name))
     }
     Task { [weak self] in
       try? await Task.sleep(for: .seconds(Self.findFor))
@@ -903,13 +1196,25 @@ final class AppModel {
   }
 
   /// medbot announced itself: send to it too, unless a laptop already answers.
-  private func foundLaptop(_ endpoint: NWEndpoint, name: String) {
-    guard isStreaming, !usesPeerToPeer, !tried.contains(name) else { return }
+  private func foundLaptop(_ endpoints: [NWEndpoint], name: String) {
+    guard isStreaming, !usesPeerToPeer else { return }
     if snapshot.links.contains(where: { $0.isHeard(session: snapshot.session) }) { return }
-    tried.append(name)
-    guessed.insert(name)
-    streamer.addLinks([endpoint])
-    log("found \(name) by its announcement")
+    let new = endpoints.filter { !tried.contains(UDPLink.name(of: $0)) }
+    guard !new.isEmpty else { return }
+    let names = new.map(UDPLink.name(of:))
+    tried += names
+    guessed.formUnion(names)
+    streamer.addLinks(new)
+    log("found \(name) by its announcement on \(names.joined(separator: ", "))")
+  }
+
+  /// A link over the USB cable: medbot found on the cable's interface, or a
+  /// link-local or hotspot address.
+  private static func onCable(_ link: UDPLink.Status) -> Bool {
+    if let interface = link.address.split(separator: " ").last, link.address.contains(" on ") {
+      return Routes.rank(interface: String(interface)) == 0
+    }
+    return Routes.via(link.remote ?? link.address) == .cable
   }
 
   /// One address answered: close the guessed ones that did not, and show the
@@ -918,11 +1223,15 @@ final class AppModel {
     guard !guessed.isEmpty, !usesPeerToPeer else { return }
     let heard = new.links.filter { $0.isHeard(session: new.session, now: now) }.map(\.address)
     guard let winner = heard.first else { return }
+    // The cable first: when it is tried too, give it a moment to answer.
+    let cableHeard = new.links.contains { $0.isHeard(session: new.session, now: now) && Self.onCable($0) }
+    let cableTried = new.links.contains { guessed.contains($0.address) && Self.onCable($0) && !$0.state.hasPrefix("failed") }
+    if !cableHeard, cableTried, now - sessionBegan < Self.cableGrace { return }
     let typed = Wire.addresses(host)
     streamer.keepLinks(Set(new.links.map(\.address)).subtracting(guessed).union(heard))
     guessed = []
     let address = new.links.first { $0.address == winner }?.remote ?? winner
-    if !heard.contains(where: typed.contains), Wire.addresses(address) == [address] {
+    if !heard.contains(where: typed.contains), Wire.addresses(address) == [address], !Routes.isLinkLocal(address) {
       host = address
       defaults.set(address, forKey: Key.host)
     }

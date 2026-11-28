@@ -1,0 +1,157 @@
+/* The places of the map (src/medbot/places.py, docs/places.md): exits, ways in, stairs, the elevator,
+   assembly points, AEDs, first aid kits, stretchers, fire extinguishers, fire alarms.
+
+   A sign is a rounded square with a white glyph, in the tone of the building's own safety signs:
+   green for a way out, the AED and first aid, red for fire equipment and the Stop the bleed kit,
+   dark for stairs and the elevator.
+   The square sets a place apart from an incident, whose pin is a disc. Shared by the panel
+   (/panel) and the drive page's small map. The glyphs are drawn in places-icons.js. */
+
+:root {
+  --place-safe: #00804A;       /* 5.0 : 1 under white: the glyph reads */
+  --place-red: #C8102E;        /* 6.0 : 1; darker than --fire, so a fire extinguisher is not read as a fire */
+  --place-plain: #3A3A3C;
+  /* The dashed ways to the nearest of each: one colour each, the same in the menu's swatch. */
+  --place-route-aed: #00804A;
+  --place-route-bleed: #C8102E;
+  --place-route-exit: #1D1D1F;
+}
+
+.place-sign {
+  --tone: var(--place-plain);
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--tone);
+  color: #FFFFFF;
+}
+.place-sign svg { width: 15px; height: 15px; }
+.place-sign--safe { --tone: var(--place-safe); }
+.place-sign--red { --tone: var(--place-red); }
+.place-sign--plain { --tone: var(--place-plain); }
+
+/* --- in the scene: the element's centre is the place, as a pin's is ----------------------------- */
+
+.place {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 22px;
+  height: 22px;
+  color: var(--text);
+  font: 600 12px/1 var(--font, system-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.place .place-sign {
+  box-shadow: 0 0 0 2px var(--surface, #FFFFFF), 0 2px 6px rgb(0 0 0 / .3);
+  transition: scale var(--fast, 160ms) var(--ease, ease), box-shadow var(--fast, 160ms) var(--ease, ease);
+}
+/* The name, under the pointer and on the selected one only: a map with every door named is hard to read. */
+.place__name {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  translate: 0 -50%;
+  display: none;
+  padding: 5px 9px;
+  border-radius: 99px;
+  background: var(--surface, #FFFFFF);
+  box-shadow: 0 0 0 .5px rgb(0 0 0 / .1), 0 1px 4px rgb(0 0 0 / .14);
+}
+.place:hover { z-index: 3; }
+.place:hover .place__name, .place.is-selected .place__name { display: block; }
+.place:hover .place-sign { scale: 1.1; }
+.place.is-selected { z-index: 2; }
+.place.is-selected .place-sign { scale: 1.18; box-shadow: 0 0 0 2px var(--surface, #FFFFFF), 0 0 0 4.5px var(--tone), 0 4px 12px rgb(0 0 0 / .3); }
+.place.is-selected .place__name { background: var(--text); color: #FFFFFF; }
+:root[data-places="off"] .place { display: none !important; } /* CSS2DRenderer writes display itself: this wins */
+/* While the next click is a place's, the floor says so. The scene writes its own cursor: this wins. */
+:root[data-placing-place] #scene canvas { cursor: crosshair !important; }
+
+/* --- in the menu ------------------------------------------------------------------------------ */
+
+.places__head { display: flex; align-items: baseline; gap: var(--space-3); }
+.place-add { margin-bottom: var(--space-3); }
+.place-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.place-chip { cursor: pointer; touch-action: manipulation; padding-left: 6px; }
+.place-chip .place-sign { width: 22px; height: 22px; }
+.place-chip span { overflow: hidden; text-overflow: ellipsis; }
+.place-chip[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+.place-ask__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-top: var(--space-2); }
+.place-ask { color: var(--text-2); font-size: 12px; line-height: 1.4; }
+:root[data-placing-place] .place-ask { color: var(--text); font-weight: 600; }
+
+.place-group + .place-group { margin-top: var(--space-3); }
+.place-group__name { margin: 0 0 4px; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.incidents.places { margin-top: 0; }
+.place-row .place-sign { width: 22px; height: 22px; }
+.place-row__names { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.place-row__names .incident__name { flex: none; }
+/* From the plan or a scan, not yet seen by the operator: a quiet line, an orange dot (a fill) before it. */
+.place-row__unchecked { display: flex; align-items: center; gap: 5px; color: var(--text-2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.place-row__unchecked::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn, #E07800); }
+.place-row__unchecked[hidden] { display: none; }
+.place-row .form__foot { justify-content: flex-start; gap: var(--space-2, 8px); }
+.place-row .form__foot > .link--bad { margin-left: auto; }
+
+.nearest { margin: 0 0 var(--space-3); padding: 10px 12px; border-radius: 12px; background: var(--surface-2); }
+.nearest__from { margin-bottom: 4px; color: var(--text-2); font-size: 12px; }
+.nearest__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 30px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+.nearest__row:disabled { color: var(--text-2); font-weight: 500; }
+.nearest__row:not(:disabled):hover .nearest__text { text-decoration: underline; }
+.nearest__text { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+/* A short piece of the dashed line the scene draws, in its colour. */
+.nearest__swatch { flex: none; width: 18px; height: 4px; border-radius: 2px; background: repeating-linear-gradient(90deg, var(--swatch) 0 7px, transparent 7px 11px); }
+.nearest__swatch--aed { --swatch: var(--place-route-aed); }
+.nearest__swatch--bleed { --swatch: var(--place-route-bleed); }
+.nearest__swatch--exit { --swatch: var(--place-route-exit); }
+.nearest__row[aria-pressed="true"] .nearest__swatch { height: 6px; }
+.nearest__row--add { color: var(--accent-strong); }
+.nearest__row--add .nearest__swatch { background: none; border: 1.5px dashed var(--text-3); height: 0; }
+
+/* The sign of the name box stands on the very place, as the tags' dot does. */
+.namebox__sign { position: absolute; left: -11px; top: -11px; box-shadow: 0 0 0 2px var(--surface), 0 2px 6px rgb(0 0 0 / .3); }
+
+/* --- the drive page's small map: smaller signs, the name under the pointer ----------------------- */
+
+.map-places { position: absolute; inset: 0; pointer-events: none; }
+.map-place { position: absolute; left: 0; top: 0; width: 18px; height: 18px; margin: -9px 0 0 -9px; pointer-events: auto; cursor: default; }
+.map-place .place-sign { width: 18px; height: 18px; border-radius: 5px; box-shadow: 0 0 0 1.5px var(--surface, #FFFFFF), 0 1px 3px rgb(0 0 0 / .3); }
+.map-place .place-sign svg { width: 12px; height: 12px; }
+.map-place .place__name {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 50%;
+  translate: 0 -50%;
+  display: none;
+  padding: 4px 8px;
+  border-radius: 99px;
+  background: var(--text);
+  color: #FFFFFF;
+  font: 600 11px/1 var(--font, system-ui);
+  white-space: nowrap;
+  z-index: 2;
+}
+.map-place:hover, .map-place:focus-visible { z-index: 2; }
+.map-place:hover .place__name, .map-place:focus-visible .place__name { display: block; }
+.map-places[hidden] { display: none; }
+.key .place-key { width: 10px; height: 10px; border: 0; border-radius: 3px; background: var(--place-safe); }

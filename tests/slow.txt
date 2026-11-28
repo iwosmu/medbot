@@ -53,6 +53,7 @@ tests/test_phonepose.py::test_one_session_on_two_paths_gets_acks_and_counts_on_e
 tests/test_place_chain.py::test_the_bench_chain_end_to_end_over_udp
 tests/test_pose_page.py::test_fake_phone_hears_medbots_acks
 tests/test_recovery.py::test_link_events_are_written
+tests/test_recovery.py::test_pings_come_fast_in_a_listen
 tests/test_recovery.py::test_pings_come_fast_while_the_watchdog_is_silent
 tests/test_relay_hostile.py::test_a_stranger_cannot_take_the_reports_from_a_subscribed_laptop
 tests/test_twin_api.py::test_the_state_comes_ten_times_a_second
