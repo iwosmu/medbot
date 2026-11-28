@@ -37,6 +37,8 @@ from typing import Callable
 import yaml
 from fastapi import FastAPI, HTTPException, Request
 
+from .files import MB, read_text
+
 DEFAULT_PORT = 47800
 EVERY_INTERFACE = "0.0.0.0"  # the phone is another device on the wifi (docs/security.md)  # nosec B104
 VERSION = 1
@@ -303,8 +305,8 @@ def read_place_frame(path: Path | None) -> PlaceFrame | None:
     if path is None:
         return None
     try:
-        return place_frame(yaml.safe_load(Path(path).read_text()))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return place_frame(yaml.safe_load(read_text(path, (".yaml", ".yml"), MB)))  # the same checked read as the map loader
+    except (OSError, ValueError, UnicodeDecodeError, yaml.YAMLError):
         return None
 
 
