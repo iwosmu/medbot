@@ -10,7 +10,9 @@ docs/panel/CONTRACTS.md §4 is what this package is built against.
   battery.py   the battery model          signal.py   the signal model
   sim.py       the twin itself: commands in, simulated time on, messages out
   recovery.py  a lost link: the robot's own watchdog (onboard/) on the twin's clock, between follower and body
-  explore.py   simulated exploration; what it finds stays in its own state, never an incident
+  search.py    the simulated search, one mission with two starts: Search this room (a sweep) and
+               Explore the building (explore.py: frontiers); a find becomes a simulated Injured person
+  explore.py   where Explore the building walks next: the growing map and its frontiers
   api.py       the only file with sockets and a clock: the 20 Hz ticker, /ws/twin, the REST routes
 
 The twin never moves the real robot: nothing here imports medbot.drive or

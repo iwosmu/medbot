@@ -5,7 +5,8 @@ back is written here. The twin runs onboard/medbot_watchdog.py, the file that ru
 Cerber (loaded by medbot.onboard, as medbot.sim loads it), with the watchdog's own
 defaults, as `--walk-back` starts it. This file only connects it to the twin:
 
-  * The laptop. The twin's follower gives the velocity medbot would send. It reaches the
+  * The laptop. The twin's follower gives the velocity medbot would send, and so does a turn
+    on the spot of the simulated search (it looks round). It reaches the
     watchdog only while the link is up: not cut, and the twin's signal above
     params.SIGNAL_STOP_DBM. In DRIVE it is sent as medbot sends it (heartbeat, auto mode,
     the three axes). Otherwise, and while the twin stands, only medbot's ping goes out.
@@ -15,6 +16,10 @@ defaults, as `--walk-back` starts it. This file only connects it to the twin:
     connection. A step to a place where the robot may not stand (Twin.may_stand) is not
     made: the body stops at the wall, and may still turn there. The watchdog cannot see
     walls, so it goes on along its record as it would on Cerber.
+
+A search (twin/search.py, either start) is medbot's mission here: when the link goes, the
+watchdog wins. The twin's walk stops, the search pauses, and it goes on or goes back to report
+once the person answered and the link is up (search.py says which).
 
 Off by default: the twin then walks as docs/panel/CONTRACTS.md §4 says and stops with
 "link" by itself. When it is on, the body moves only by what the watchdog passes on. The
@@ -210,8 +215,10 @@ class Recovery:
         v = w = 0.0
         if twin.follower is not None:
             v, w = twin.follower.command(twin.pose, dt)
+        elif twin.spinning:  # the search turns on the spot: no faster than the follower turns, and not past the angle
+            w = math.copysign(min(params.W_MAX_RADPS, abs(twin._spin) / dt), twin._spin)
         if self._linked:
-            if dog.state == wd.DRIVE and (twin.follower is not None or dog.moving):
+            if dog.state == wd.DRIVE and (twin.follower is not None or w != 0.0 or dog.moving):
                 self._beat += 1
                 frames = wd.drive_frames(self._beat, v, 0.0, -w)  # the wire's yaw is to the right
             else:
@@ -226,16 +233,16 @@ class Recovery:
         self._said()
 
     def _check_link(self) -> None:
-        """With no link medbot gives up its walk, and when the link just went, its exploration. The robot hears nothing of that."""
+        """With no link medbot gives up its walk, and when the link just went its search pauses. The robot hears nothing of that."""
         linked = self.linked()
         twin = self.twin
         if not linked and twin.follower is not None:
-            twin.stop("link")
+            twin.stop("link")  # a search under way pauses there (Twin.stop)
         if linked == self._linked:
             return
         self._linked = linked
-        if not linked and twin.explore is not None and twin.explore.active:
-            twin.explore.stop(twin, "link lost")
+        if not linked and twin.search is not None and twin.search.active:
+            twin.search.pause("link")  # also when it stood: it looked round, or waited at its report point
 
     def _move(self, dt: float) -> None:
         twin = self.twin

@@ -1,17 +1,24 @@
-"""Simulated automated exploration inside the twin (issue #30 + #32).
+"""Where "Explore the building" walks next: frontier exploration (issue #30) for the twin's search.
 
-Pure and clockless: driven by Twin._step() on simulated time, never touches
-sockets, threads, or the real robot. Uses nav.explore.GrowingMap and Mission
-against the unified closed map (Space.closed() / Twin.grid) and hidden test
-people (Space.people).
+The simulated search (search.py) has two starts, and this is the second one. "Search this room" walks
+the viewpoints of a sweep of the map it knows (search/sweep.py). "Explore the building" starts from
+nothing known and walks to frontiers: nav.explore.Mission grows a map of what the simulated LiDAR has
+seen and picks the next edge of the unknown, the one that shows the most for each second of walking.
 
-Cell encoding for GET /api/twin/explore/grid (one byte per GrowingMap cell,
-top row first):
-  0  unknown (not yet seen by Cerber)
-  1  LiDAR-seen floor (mapped for walking, not yet camera-searched)
-  2  camera-searched floor (checked within detect_range)
-  3  discovered wall
-  4  active frontier cell
+Seeing people is not done here. The search looks with its camera model for both starts (search.py:
+field of view, line of sight, sightings with noise, locate.py), and a find goes the same way from
+either. This file only says where to look from, and marks on its growing map the floor the simulated
+camera has looked over: the rays inside the camera's field of view, as far as the search counts on
+seeing a person (sweep.SEE_M). The LiDAR maps all round, so the robot knows where it can walk; only the
+camera's look makes floor "searched", so a frontier is also floor mapped but not looked at yet. At each
+frontier the search turns once on the spot (as at a viewpoint), which is what Mission's gain counts on.
+
+Cell values of GET /api/twin/search/grid (one byte for each cell of the growing map, top row first):
+  0  not seen yet          1  seen by the LiDAR, not looked at by the camera yet
+  2  looked at by the camera    3  a wall it found    4  a frontier
+
+Pure and clockless, as the twin: the search passes the twin's time in. A simulation; nothing here
+knows where the real robot is.
 """
 
 from __future__ import annotations
@@ -20,295 +27,129 @@ import math
 
 import numpy as np
 
-from ..nav.explore import FLOOR, UNKNOWN, WALL, GrowingMap, Mission, Phase
+from ..nav.explore import FLOOR as SEEN_FLOOR
+from ..nav.explore import WALL, Mission, Phase, Scan
 from ..nav.explore_sim import World
 from ..nav.planner import GridPlanner
 from ..nav.pose import Pose2D
 from . import params
+from .grid import FLOOR
 
-SCAN_EVERY_M = 0.30
-REPLAN_EVERY_M = 1.50
-MAX_REJECT_TRIES = 8
+LIDAR_M = 4.0  # the simulated LiDAR's reach, as the exploration had it
+LIDAR_EVERY_M = 0.30  # a LiDAR scan each time the robot moved this far
+LOOK_MOVED_M, LOOK_TURNED_RAD = 0.15, math.radians(5)  # the camera's look is marked again after this much
+REPLAN_EVERY_M = 1.50  # while walking, the next frontier is chosen again after this far: the map grew
+STRATEGIES = ("gain", "nearest")
+BUDGET_S = (10.0, 3600.0)
 
-CELL_UNKNOWN = 0
-CELL_SEEN = 1
-CELL_SEARCHED = 2
-CELL_WALL = 3
-CELL_FRONTIER = 4
+CELL_UNKNOWN, CELL_SEEN, CELL_SEARCHED, CELL_WALL, CELL_FRONTIER = 0, 1, 2, 3, 4
 
 
-class ExploreSim:
-    """Runs one nav.explore.Mission inside Twin, on the same closed map."""
+def check(strategy, budget_s) -> tuple[str, float]:
+    """The start's choices. Raises ValueError: the caller answers 422, or "invalid" on the socket."""
+    if strategy not in STRATEGIES:
+        raise ValueError("'strategy' must be 'gain' or 'nearest'")
+    if isinstance(budget_s, bool) or not isinstance(budget_s, (int, float)) or not BUDGET_S[0] <= budget_s <= BUDGET_S[1]:
+        raise ValueError(f"'budget_s' must be a number of seconds from {BUDGET_S[0]:.0f} to {BUDGET_S[1]:.0f}")
+    return strategy, float(budget_s)
 
-    def __init__(
-        self,
-        walls: np.ndarray,
-        resolution: float,
-        origin: tuple[float, float],
-        people: list[tuple[float, float, str]] | tuple = (),
-    ):
-        self._walls = np.asarray(walls, dtype=bool)
-        self._resolution = float(resolution)
-        self._origin = (float(origin[0]), float(origin[1]))
-        self.people: list[tuple[float, float, str]] = [(float(x), float(y), str(name)) for x, y, name in people]
 
-        self.world = World(self._walls, self._resolution, self._origin, [(x, y) for x, y, _ in self.people])
-        self.grid_res = max(self._resolution, 0.1)
-        self.mission: Mission | None = None
-        self.active = False
-        self.phase = "idle"
-        self.reason = ""
-        self.strategy = "gain"
-        self.rev = 0
-        self._t0 = 0.0
-        self._last_scan_pose: tuple[float, float] | None = None
-        self._last_plan_pose: tuple[float, float] | None = None
-        self._spotted: set[int] = set()
-        self._found_records: list[dict] = []
-        self._goal: tuple[float, float] | None = None
-        self._grid_cache: tuple[int, bytes] | None = None
-        self._frontiers_sample: list[list[float]] = []
+class Frontiers:
+    """One exploration's growing map and its Mission, on the twin's true map (its closed space)."""
 
-    def start(
-        self,
-        twin,
-        *,
-        strategy: str = "gain",
-        budget_s: float = 300.0,
-        return_when_found: bool = True,
-        sensor_range: float = 4.0,
-        detect_range: float = 3.0,
-    ) -> dict:
-        if strategy not in ("gain", "nearest"):
-            raise ValueError("strategy must be 'gain' or 'nearest'")
-        if isinstance(budget_s, bool) or not isinstance(budget_s, (int, float)) or not 10.0 <= budget_s <= 3600.0:
-            raise ValueError("budget_s must be between 10 and 3600")
-        if isinstance(sensor_range, bool) or not isinstance(sensor_range, (int, float)) or not 1.0 <= sensor_range <= 12.0:
-            raise ValueError("sensor_range must be between 1 and 12")
-        if detect_range is not None and (isinstance(detect_range, bool) or not isinstance(detect_range, (int, float)) or not 0.5 <= detect_range <= 12.0):
-            raise ValueError("detect_range must be between 0.5 and 12")
-
-        grid = self.world.empty_grid(resolution=self.grid_res)
-        planner = GridPlanner(radius_m=params.ROBOT_RADIUS_M, margin_m=0.05)
+    def __init__(self, twin, *, strategy: str, budget_s: float, see_m: float, hfov_deg: float, look_s: float):
+        g = twin.grid
+        self.strategy, self.budget_s = strategy, budget_s
+        self.see_m, self.half_fov = see_m, math.radians(hfov_deg) / 2
+        self.world = World(g.cells != FLOOR, g.res, (g.origin_x, g.origin_y))
         self.mission = Mission(
-            grid,
+            self.world.empty_grid(resolution=max(g.res, 0.1)),
             (twin.pose.x, twin.pose.y),
-            planner=planner,
-            budget_s=float(budget_s),
+            planner=GridPlanner(radius_m=params.ROBOT_RADIUS_M, margin_m=0.05),
+            budget_s=budget_s,
             speed=params.V_MAX_MPS,
-            sensor_range=float(sensor_range),
-            detect_range=None if detect_range is None else float(detect_range),
-            return_when_found=bool(return_when_found),
-            nearest_first=(strategy == "nearest"),
+            sensor_range=LIDAR_M,
+            detect_range=see_m,
+            return_when_found=True,
+            nearest_first=strategy == "nearest",
+            stop_s=look_s,  # each stop is a look round on the spot
         )
-        self.strategy = strategy
-        self.active = True
-        self.phase = Phase.EXPLORE.value
-        self.reason = ""
-        self._t0 = twin.time
-        self._last_scan_pose = None
-        self._last_plan_pose = None
-        self._spotted = set()
-        self._found_records = []
-        self._goal = None
-        self._grid_cache = None
+        self.rev = 0
+        self._lidar_at: tuple[float, float] | None = None
+        self._look_at: tuple[float, float, float] | None = None
+        self._sample: tuple[int, list] = (-1, [])
 
-        self._look(twin)
-        twin._say(
-            "explore.started",
-            {
-                "strategy": strategy,
-                "budget_s": float(budget_s),
-                "return_when_found": bool(return_when_found),
-                "people_total": len(self.people),
-            },
-        )
-        self._advance_goal(twin)
-        snap = self.snapshot()
-        twin.outbox.append({"t": "explore"} | snap)
-        return snap
+    @property
+    def reason(self) -> str:
+        return self.mission.reason
 
-    def stop(self, twin, reason: str = "operator") -> dict:
-        was_active = self.active
-        self.active = False
-        self._goal = None
-        if self.mission is not None and self.phase not in ("done", "idle"):
-            self.phase = "stopped"
-            self.reason = reason
-        if was_active:
-            twin._say("explore.stopped", {"reason": reason, "walked_m": round(self.mission.walked_m, 2) if self.mission else 0.0})
-            snap = self.snapshot()
-            twin.outbox.append({"t": "explore"} | snap)
-            return snap
-        return self.snapshot()
+    # --- what the robot senses ---
 
-    def reset(self, twin) -> dict:
-        self.active = False
-        self.mission = None
-        self.phase = "idle"
-        self.reason = ""
-        self._last_scan_pose = None
-        self._last_plan_pose = None
-        self._spotted = set()
-        self._found_records = []
-        self._goal = None
-        self._frontiers_sample = []
-        self._grid_cache = None
-        self.rev += 1
-        snap = self.snapshot()
-        twin.outbox.append({"t": "explore"} | snap)
-        return snap
+    def sense(self, x: float, y: float, yaw: float, t: float) -> None:
+        """After each step of the search: a LiDAR scan when it moved far enough, the camera's look when it moved or turned."""
+        pose = Pose2D(x, y, yaw)
+        m = self.mission
+        if self._lidar_at is None or math.dist((x, y), self._lidar_at) >= LIDAR_EVERY_M:
+            self._lidar_at = (x, y)
+            m.detect_range = 0.0  # the LiDAR maps the floor; only the camera's look (below) makes it searched
+            try:
+                m.sense(pose, self.world.scan(pose, max_range=LIDAR_M), t)
+            finally:
+                m.detect_range = self.see_m  # Mission's gain counts what the camera sees from a stop
+            self.rev += 1
+        at = self._look_at
+        if at is None or math.dist((x, y), at[:2]) >= LOOK_MOVED_M or abs(math.remainder(yaw - at[2], math.tau)) >= LOOK_TURNED_RAD:
+            self._look_at = (x, y, yaw)
+            scan = self.world.scan(pose, max_range=LIDAR_M)
+            ahead = np.abs(scan.angles) <= self.half_fov
+            m.grid.integrate(pose, Scan(scan.angles[ahead], scan.ranges[ahead], scan.max_range), look_range=self.see_m)
+            self.rev += 1
 
-    def tick(self, twin) -> None:
-        if not self.active or self.mission is None:
-            return
-        if twin.recovery is not None and twin.recovery.holds_motion():
-            return  # link-loss recovery owns motion until resolved
+    def found(self, x: float, y: float, t: float) -> None:
+        """The search's find, for the exploration's own report (GET /api/twin/search)."""
+        self.mission.person_seen(x, y, 1.0, t)
 
-        here = (twin.pose.x, twin.pose.y)
-        changed = False
-        if self._last_scan_pose is None or math.dist(here, self._last_scan_pose) >= SCAN_EVERY_M:
-            before_found = len(self._spotted)
-            self._look(twin)
-            changed = True
-            if len(self._spotted) > before_found and self.mission.return_when_found and self.mission.phase == Phase.EXPLORE:
-                self._advance_goal(twin)
-                twin.outbox.append({"t": "explore"} | self.snapshot())
-                return
+    # --- where to go ---
 
-        need_plan = twin.follower is None or (
-            self.mission.phase == Phase.EXPLORE
-            and self._last_plan_pose is not None
-            and math.dist(here, self._last_plan_pose) >= REPLAN_EVERY_M
-        )
-        if need_plan:
-            self._advance_goal(twin)
-            changed = True
+    def next_goal(self, x: float, y: float, yaw: float, t: float) -> tuple[float, float] | None:
+        """The place to look from next, or None: nothing left worth a walk, or only the time for the way back."""
+        goal = self.mission.step(Pose2D(x, y, yaw), t)
+        if goal is None or self.mission.phase != Phase.EXPLORE:
+            return None
+        return float(goal[0]), float(goal[1])
 
-        if changed:
-            twin.outbox.append({"t": "explore"} | self.snapshot())
+    def cannot_reach(self, goal: tuple[float, float]) -> None:
+        self.mission.cannot_reach(goal)
 
-    def _look(self, twin) -> None:
-        assert self.mission is not None
-        sim_t = max(0.0, twin.time - self._t0)
-        pose = Pose2D(twin.pose.x, twin.pose.y, twin.pose.yaw)
-        scan = self.world.scan(pose, max_range=self.mission.sensor_range)
-        self.mission.sense(pose, scan, sim_t)
-        self._last_scan_pose = (pose.x, pose.y)
-
-        cam_range = self.mission.detect_range if self.mission.detect_range is not None else self.mission.sensor_range
-        for idx, (px, py, name) in enumerate(self.people):
-            if self.world.sees(pose, px, py, cam_range):
-                self.mission.person_seen(px, py, 1.0, sim_t)
-                if idx not in self._spotted:
-                    self._spotted.add(idx)
-                    rec = {"x": round(px, 2), "y": round(py, 2), "name": name, "t_s": round(sim_t, 1)}
-                    self._found_records.append(rec)
-                    # A simulated find: kept here (the snapshot's "found") and in the log, marked "sim" as every
-                    # line of the twin is. Never an incident: those are the mission's, assess/ reads them.
-                    twin._say("explore.found", rec)
-
-        self._frontiers_sample = [
-            [round(pt[0], 2), round(pt[1], 2)]
-            for group in self.mission.grid.frontiers()
-            for pt in group[:: max(1, int(0.5 / self.mission.grid.resolution))]
-        ][:120]
-        self.rev += 1
-        self._grid_cache = None
-
-    def _advance_goal(self, twin) -> None:
-        assert self.mission is not None
-        sim_t = max(0.0, twin.time - self._t0)
-        pose = Pose2D(twin.pose.x, twin.pose.y, twin.pose.yaw)
-        for _ in range(MAX_REJECT_TRIES):
-            goal = self.mission.step(pose, sim_t)
-            self.phase = self.mission.phase.value
-            self.reason = self.mission.reason
-            if goal is None:
-                self.active = False
-                self._goal = None
-                if twin.follower is not None:
-                    twin.stop("arrived")
-                twin._say(
-                    "explore.done",
-                    {
-                        "reason": self.reason,
-                        "found": len(self._found_records),
-                        "walked_m": round(self.mission.walked_m, 2),
-                        "seen_m2": round(self.mission.grid.seen_m2, 2),
-                        "searched_m2": round(self.mission.grid.searched_m2, 2),
-                        "time_s": round(self.mission.time_s, 1),
-                    },
-                )
-                return
-            answer = twin.goto(goal[0], goal[1], own=True)
-            if answer["t"] == "path":
-                self._goal = goal
-                self._last_plan_pose = (pose.x, pose.y)
-                return
-            self.mission.cannot_reach(goal)
-            if self.mission.phase == Phase.DONE:
-                self.active = False
-                self.phase = self.mission.phase.value
-                self.reason = self.mission.reason
-                return
+    # --- what the page gets ---
 
     def grid_bytes(self) -> bytes:
-        if self.mission is None:
-            return b""
-        if self._grid_cache is not None and self._grid_cache[0] == self.rev:
-            return self._grid_cache[1]
-        g: GrowingMap = self.mission.grid
+        g = self.mission.grid
         out = np.zeros(g.cells.shape, dtype=np.uint8)
-        out[g.cells == FLOOR] = CELL_SEEN
-        out[(g.cells == FLOOR) & g.searched] = CELL_SEARCHED
+        out[g.cells == SEEN_FLOOR] = CELL_SEEN
+        out[(g.cells == SEEN_FLOOR) & g.searched] = CELL_SEARCHED
         out[g.cells == WALL] = CELL_WALL
         out[g.frontier_cells()] = CELL_FRONTIER
-        raw = out.tobytes()
-        self._grid_cache = (self.rev, raw)
-        return raw
+        return out.tobytes()
 
-    def grid_meta(self) -> dict | None:
-        if self.mission is None:
-            return None
-        g = self.mission.grid
+    def _frontiers(self) -> list[list[float]]:
+        """Some of the frontier, one point in each half metre: the scene marks where the unknown starts."""
+        if self._sample[0] != self.rev:
+            g = self.mission.grid
+            points = [[round(px, 2), round(py, 2)] for group in g.frontiers() for px, py in group[:: max(1, int(0.5 / g.resolution))]]
+            self._sample = (self.rev, points[:120])
+        return self._sample[1]
+
+    def report(self) -> dict:
+        """The exploration's part of the search's report: in each "state" message."""
+        m, g = self.mission, self.mission.grid
         return {
-            "width": int(g.cells.shape[1]),
-            "height": int(g.cells.shape[0]),
-            "resolution": g.resolution,
-            "origin": [g.origin[0], g.origin[1]],
-            "rev": self.rev,
-        }
+            "strategy": self.strategy, "budget_s": round(self.budget_s, 1), "time_s": round(m.time_s, 1), "walked_m": round(m.walked_m, 2),
+            "seen_m2": round(g.seen_m2, 2), "searched_m2": round(g.searched_m2, 2), "seen_fraction": round(g.seen_fraction, 3),
+            "frontiers": self._frontiers(), "not_reached": [[round(px, 2), round(py, 2)] for px, py in m.not_reached[:20]],
+            "grid": {"width": int(g.cells.shape[1]), "height": int(g.cells.shape[0]), "resolution": g.resolution, "origin": [g.origin[0], g.origin[1]], "rev": self.rev},
+        }  # fmt: skip
 
-    def report(self) -> dict | None:
-        if self.mission is None:
-            return None
-        return self.mission.report() | {
-            "strategy": self.strategy,
-            "people_named": list(self._found_records),
-            "people_total": len(self.people),
-            "source": "sim",
-        }
-
-    def snapshot(self) -> dict:
-        m = self.mission
-        return {
-            "active": self.active,
-            "phase": self.phase,
-            "reason": self.reason,
-            "strategy": self.strategy,
-            "rev": self.rev,
-            "time_s": round(m.time_s, 1) if m else 0.0,
-            "budget_s": round(m.budget_s, 1) if m else 300.0,
-            "walked_m": round(m.walked_m, 2) if m else 0.0,
-            "seen_m2": round(m.grid.seen_m2, 2) if m else 0.0,
-            "searched_m2": round(m.grid.searched_m2, 2) if m else 0.0,
-            "seen_fraction": round(m.grid.seen_fraction, 3) if m else 0.0,
-            "found": list(self._found_records),
-            "people_total": len(self.people),
-            "hidden_people": [{"x": round(x, 2), "y": round(y, 2), "name": name, "found": i in self._spotted} for i, (x, y, name) in enumerate(self.people)],
-            "frontiers": list(self._frontiers_sample),
-            "not_reached": [[round(p[0], 2), round(p[1], 2)] for p in (m.not_reached[:20] if m else [])],
-            "grid": self.grid_meta(),
-            "source": "sim",
-        }
+    def full_report(self) -> dict:
+        """nav.explore.Mission's own report (the track, the map's size, the people it was told of): for the download."""
+        return self.mission.report() | {"strategy": self.strategy, "source": "sim"}
