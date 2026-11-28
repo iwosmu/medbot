@@ -111,6 +111,12 @@ is seen with a person at the pad.
   "Fire drill (simulation)" card plays a made-up fire: smoke, detectors, sprinkler heads, the
   alarm, and the exit path planned round thick smoke. Made-up layouts, not a fire plan; it sends
   nothing. See [docs/drill.md](docs/drill.md). Seen in headless Chrome on a copy of a real floor.
+- **Rooms, and the floor from the plan.** A map beside a space shows the floor known
+  only from the building plan as a pale hatched layer, with "Scanned: N m² of about
+  M m²". `<map stem>.areas.json` names the rooms: the panel's Rooms layer draws them,
+  and a person tag, the robot, each place and the mission log say which room a point
+  is in. Information only. See [docs/places.md](docs/places.md). Seen in the laptop
+  browser on a scratch copy; not on Cerber.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
