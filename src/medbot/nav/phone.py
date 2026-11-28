@@ -156,7 +156,7 @@ class PhoneListener(asyncio.DatagramProtocol):
         self._clock = clock
         self._transport: asyncio.DatagramTransport | None = None
 
-    async def start(self, bind: str = "0.0.0.0", port: int = PORT) -> int:  # nosec B104 - listen-only; the phone sends from the wifi
+    async def start(self, bind: str = "0.0.0.0", port: int = PORT) -> int:  # listen-only; the phone sends from the wifi  # nosec B104
         loop = asyncio.get_running_loop()
         self._transport, _ = await loop.create_datagram_endpoint(lambda: self, local_addr=(bind, port))
         return self._transport.get_extra_info("sockname")[1]

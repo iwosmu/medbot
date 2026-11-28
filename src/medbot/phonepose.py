@@ -32,6 +32,7 @@ from typing import Callable
 from fastapi import FastAPI, HTTPException, Request
 
 DEFAULT_PORT = 47800
+EVERY_INTERFACE = "0.0.0.0"  # the phone is another device on the wifi (docs/security.md)  # nosec B104
 VERSION = 1
 TRACK_STATES = frozenset(
     {"normal", "limited:initializing", "limited:excessive_motion", "limited:insufficient_features", "limited:relocalizing", "not_available"}
@@ -344,10 +345,10 @@ def listen(spec: str) -> socket.socket:
         raise ValueError(f"--phone-pose {spec}: give [HOST:]PORT, for example {DEFAULT_PORT}") from None
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        sock.bind((host or "0.0.0.0", number))  # nosec B104 - the phone is another device on the wifi (docs/security.md)
+        sock.bind((host or EVERY_INTERFACE, number))
     except OSError as e:
         sock.close()
-        raise ValueError(f"--phone-pose {spec}: cannot listen on UDP {host or '0.0.0.0'}:{number}: {e.strerror or e}") from None  # nosec B104 - an error message
+        raise ValueError(f"--phone-pose {spec}: cannot listen on UDP {host or EVERY_INTERFACE}:{number}: {e.strerror or e}") from None
     sock.setblocking(False)
     return sock
 
