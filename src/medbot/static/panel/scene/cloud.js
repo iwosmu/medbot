@@ -81,8 +81,8 @@ export function createCloud() {
       uSize: { value: 0.05 }, uScale: { value: 1000 }, uMinPx: { value: MIN_PX }, uMaxPx: { value: MAX_PX },
       uCut: { value: -1e9 }, uTop: { value: 2.2 }, uScan: { value: 1 },
       // Without the scan's colours: one soft grey, darker with height, so the tops of the walls draw the plan.
-      uLow: { value: mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text-3", "#A1A1A6"), 0.3) },
-      uHigh: { value: mix(rgbOf("--text-3", "#A1A1A6"), rgbOf("--text-2", "#6E6E73"), 0.55) },
+      uLow: { value: mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text", "#1D1D1F"), 0.1) },
+      uHigh: { value: mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text", "#1D1D1F"), 0.45) },
     },
   });
   const object = new Points(new BufferGeometry(), material);

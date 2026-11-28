@@ -28,6 +28,7 @@ import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
 const JUMP_M = 0.75;     // a pose this far from the last one is a teleport: shown at once, not glided to
 const STALE_MS = 500;    // no `twin` event for this long: the robot is not known to move any more
 const SLOW_MS = 22;      // frames slower than this while the robot walks: draw the thinner cloud until it stops
+const SETTLE_MS = 1500;  // after the robot stopped its model gets this long to put its feet down; then the scene rests
 
 export function createScene(container) {
   const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), { className, ...props });
@@ -55,9 +56,10 @@ export function createScene(container) {
 
   const scene = new Scene();
   // Soft light from above for the blocks and the robot's model. The cloud, the floor and the marks carry their own colours.
+  // The same two lights the robot package shows its model under (robot/demo.html).
   const sun = new DirectionalLight(0xffffff, 1.5);
   sun.position.set(-0.45, 1, 0.3);
-  scene.add(new HemisphereLight(0xffffff, 0xdcdce2, 2.3), sun);
+  scene.add(new HemisphereLight(0xffffff, 0xd7dbe2, 1.7), sun);
 
   const cloud = createCloud();
   const floor = createFloor(renderer.capabilities.getMaxAnisotropy());
@@ -182,6 +184,7 @@ export function createScene(container) {
   let robot = null;
   let shown = null, from = null, to = null, glideStart = 0, glideSpan = 100;
   let lastTwin = 0, lastV = 0, lastW = 0;
+  let lastWalk = 0; // the last frame in which the robot moved over the floor
 
   function onTwin(t) {
     if (t.walkable_rev !== walkableRev) {
@@ -224,6 +227,8 @@ export function createScene(container) {
       else gliding = true;
     }
     const fresh = now - lastTwin < STALE_MS;
+    const walking = gliding || (fresh && (t.v !== 0 || t.w !== 0));
+    if (walking) lastWalk = now;
     marks.setRobot(shown, state.robot ? state.robot.radius : 0.4);
     let alive = false;
     if (robot) {
@@ -231,7 +236,9 @@ export function createScene(container) {
       robot.setMotion(fresh ? t.v : 0, fresh ? t.w : 0);
       alive = !!robot.update(dt);
     }
-    return gliding || alive || (fresh && (t.v !== 0 || t.w !== 0));
+    // A model that breathes says "something still moves" for ever. A standing robot is no reason to draw
+    // the whole cloud 60 times a second: after the walk it gets the time to settle, then the scene rests.
+    return walking || (alive && now - lastWalk < SETTLE_MS);
   }
 
   // --- drawing -------------------------------------------------------------------------
@@ -321,8 +328,7 @@ export function createScene(container) {
     on("path", showPath),
     on("layers", () => {
       floor.setTint(state.layers.walkable);
-      pins.setLabels(state.layers.labels);
-      showPath();
+      showPath(); // the cloud's layers are read at each picture; the labels layer is the menu's and panel.css's
     }),
     on("fly-to", ({ x, y }) => rig.flyTo(x, y)),
   ];
@@ -332,7 +338,6 @@ export function createScene(container) {
   if (state.map) loadMap();
   if (state.cloud) loadCloud();
   if (state.twin) onTwin(state.twin);
-  pins.setLabels(state.layers.labels);
   showPath();
 
   return {
@@ -343,6 +348,7 @@ export function createScene(container) {
       if (robot) scene.remove(robot.object);
       robot = next;
       if (robot) scene.add(robot.object);
+      lastWalk = performance.now(); // a new model may settle too
       requestRender();
     },
 

@@ -27,7 +27,7 @@ export function createFloor(maxAnisotropy = 1) {
     unseen: rgbOf("--stage", "#FAFAFA"),
     floor: rgbOf("--surface", "#FFFFFF"),
     area: rgbOf("--accent-soft", "#E6F5EC"),
-    wall: mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text-3", "#A1A1A6"), 0.3),
+    wall: mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text", "#1D1D1F"), 0.1), // a soft grey
   };
 
   function draw() {
@@ -63,11 +63,14 @@ export function createFloor(maxAnisotropy = 1) {
     }
     const made = new InstancedMesh(
       new BoxGeometry(1, 1, 1).translate(0, 0.5, 0), // stands on the floor
-      new MeshLambertMaterial({ color: 0xffffff }), // a soft grey, set below: under the scene's light the tops come out lighter than the sides
+      new MeshLambertMaterial(),
       Math.max(1, runs.length),
     );
     made.count = runs.length;
-    made.material.color.setRGB(...mix(rgbOf("--surface-2", "#F5F5F7"), rgbOf("--text-3", "#A1A1A6"), 0.75), SRGBColorSpace);
+    // Half of the grey is the block's own, half comes from the light: the tops are that grey, the sides a little darker, none of them dark.
+    const grey = mix(rgbOf("--line", "#E3E3E8"), rgbOf("--text", "#1D1D1F"), 0.08);
+    made.material.color.setRGB(...grey, SRGBColorSpace).multiplyScalar(0.5);
+    made.material.emissive.setRGB(...grey, SRGBColorSpace).multiplyScalar(0.5);
     const at = new Matrix4();
     runs.forEach(([c0, c1, r], i) => {
       // A hair larger than its cells: two blocks side by side leave no crack for the floor to show through.

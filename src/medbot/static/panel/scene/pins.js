@@ -3,9 +3,11 @@
 //
 //   <div class="pin pin--fire" data-id="k3f9"><i></i><span>Fire 1</span></div>
 //
-// panel.css styles them (the menu package). The classes set here:
-// `is-selected`, `is-dragging`, and `pin--ghost` for the pin shown while a
-// chip is dragged from the menu. The dot's centre is the place (§7.12).
+// panel.css styles them (the menu package), and hides their names when the
+// Labels layer is off. The classes set here: `is-selected`, `is-dragging`,
+// and `pin--ghost` for the pin shown while a chip is dragged from the menu.
+// The dot's centre is the place (§7.12). The scene moves a pin with
+// `transform` only, and sets nothing on its <i>.
 //
 // A press and release in one place is `pin-click`. A drag moves the pin
 // along the floor and ends as `pin-move`. Moving a pin draws no new 3D
@@ -33,7 +35,6 @@ export function createPins({ pickFloor, placeLabels }) {
   const object = new Group();
   const pins = new Map();   // id -> { el, at (the CSS2DObject), incident, held }
   let ghost = null;         // { el, at, type } while a chip is dragged over the floor
-  let labels = true;
 
   const put = (at, x, y, z = 0) => at.position.set(x, z, -y);
 
@@ -57,11 +58,15 @@ export function createPins({ pickFloor, placeLabels }) {
       const end = () => {
         drag.abort();
         el.classList.remove("is-dragging");
+        show(pin);
       };
       el.addEventListener("pointermove", (e) => {
         if (!dragging && !far(e)) return;
-        dragging = true;
-        el.classList.add("is-dragging");
+        if (!dragging) {
+          dragging = true;
+          el.classList.add("is-dragging");
+          show(pin);
+        }
         const at = pickFloor(e.clientX - dx, e.clientY - dy);
         if (!at) return;
         pin.held = at;
@@ -98,7 +103,8 @@ export function createPins({ pickFloor, placeLabels }) {
     el.className = classOf(incident.type) + (incident.id === state.selected ? " is-selected" : "") + (dragging ? " is-dragging" : "");
     const span = el.lastElementChild;
     if (span.textContent !== incident.name) span.textContent = incident.name;
-    span.style.display = labels ? "" : "none";
+    // CSS2DRenderer writes each pin's z-index itself, nearest on top. This puts the one in the hand over the selected one over the rest.
+    pin.at.renderOrder = dragging ? 3 : incident.id === state.selected ? 2 : 0;
   }
 
   // The incidents changed: keep the elements that stay, so a drag under way goes on.
@@ -143,6 +149,7 @@ export function createPins({ pickFloor, placeLabels }) {
           el.classList.add("pin--ghost");
           el.style.pointerEvents = "none";
           ghost = { el, at: new CSS2DObject(el), type };
+          ghost.at.renderOrder = 4;
           object.add(ghost.at);
         }
         put(ghost.at, at.x, at.y);
@@ -155,11 +162,6 @@ export function createPins({ pickFloor, placeLabels }) {
 
   return {
     object,
-    // The labels layer: off hides the names, the dots stay.
-    setLabels(shown) {
-      labels = !!shown;
-      for (const pin of pins.values()) show(pin);
-    },
     dispose() {
       off.forEach((stop) => stop());
       dropGhost();

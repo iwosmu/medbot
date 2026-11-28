@@ -53,11 +53,24 @@ export function createRig(dom, { onChange, onRest }) {
     camera.lookAt(controls.target);
   }
 
+  let settling = false;
   function changed() {
+    if (settling) return;
     moving = true;
     clearTimeout(restTimer);
-    restTimer = setTimeout(() => { moving = false; onRest(); }, REST_MS);
+    restTimer = setTimeout(rest, REST_MS);
     onChange();
+  }
+  // The camera rests. What the damping still holds is too small to see, but it would wake the camera
+  // again and again for a second: one update without damping takes it all at once.
+  function rest() {
+    settling = true;
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
+    settling = false;
+    moving = false;
+    onRest();
   }
   controls.addEventListener("change", changed);
   // The operator takes the camera: a glide under way ends where it is.
