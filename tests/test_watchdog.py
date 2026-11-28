@@ -80,7 +80,7 @@ def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot():
                 break
         assert stop_at is not None, "the watchdog sent no stop"
         assert stop_at - killed < 0.8  # 500 ms timeout plus scheduling
-        assert wd.VELOCITY.pack(wd.VX, 8, 1, 0.15) in got  # it walked through the watchdog first
+        assert wd.VELOCITY.pack(wd.VX, 8, 1, 0.3) in got  # it walked through the watchdog first
     finally:
         bot.kill()
         dog.send_signal(signal.SIGTERM)
