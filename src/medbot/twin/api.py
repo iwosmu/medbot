@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
+from ..mapfile import load_map
 from ..space import find_space
 from . import params
 from .sim import Twin
@@ -256,8 +257,6 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         ap = None if space is None else space.access_point
         world = ctx.floor_map
         if space is not None and space.closed_map is not None:
-            from ..app import load_map  # here: medbot.app imports the panel, which imports this module
-
             world = load_map(space.closed_map)
             if (world["width"], world["height"], world["resolution"], world["origin"][:2]) != (ctx.floor_map["width"], ctx.floor_map["height"], ctx.floor_map["resolution"], ctx.floor_map["origin"][:2]):
                 raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")

@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .files import MB, checked
+from .mapfile import load_map
 
 if TYPE_CHECKING:
     from .twin.sim import Twin
@@ -113,8 +114,6 @@ class Space:
 
     def closed(self) -> Closed:
         """The closed map as arrays. With no closed map: every cell the scan did not see as floor is wall."""
-        from .app import load_map  # here: medbot.app imports the panel, which imports this module
-
         source = self.closed_map or self.scanned_map
         m = load_map(source)
         cells = np.frombuffer(m["cells"], dtype=np.uint8).reshape(m["height"], m["width"])
@@ -285,7 +284,6 @@ def write_closed_map(map_file: Path, model_file: Path | None = None) -> tuple[Pa
     `model_file`: the clean model's JSON; by default '<stem>.model.json' if it is there. With none, nothing is guessed:
     every cell not seen is wall. Returns the closed map's YAML, the guessed cells' PNG, and square metres of each kind.
     """
-    from .app import load_map
 
     m = load_map(map_file)
     h, w, res = m["height"], m["width"], float(m["resolution"])
