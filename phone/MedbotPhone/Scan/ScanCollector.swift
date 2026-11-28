@@ -25,6 +25,8 @@ nonisolated final class ScanCollector: Sendable {
     var place: UUID?
     /// The full scan this one goes on from.
     var follows: UUID?
+    /// Scan guide: cells of edges skipped in this scan ("I cannot go there").
+    var skipped: [Coverage.Spot] = []
   }
 
   private struct State {
@@ -70,7 +72,7 @@ nonisolated final class ScanCollector: Sendable {
     state.withLock {
       Status(
         isOn: $0.isOn, points: $0.cloud.count, isFull: $0.cloud.isFull, id: $0.info.id, seconds: $0.info.seconds,
-        place: $0.info.place, follows: $0.info.follows)
+        place: $0.info.place, follows: $0.info.follows, skipped: $0.info.skipped ?? [])
     }
   }
 
@@ -95,6 +97,11 @@ nonisolated final class ScanCollector: Sendable {
     }
   }
 
+  /// Scan guide: the walker cannot go to these cells. Saved with the scan's facts.
+  func skip(_ spots: [Coverage.Spot]) {
+    state.withLock { $0.info.skipped = ($0.info.skipped ?? []) + spots }
+  }
+
   /// The session's world was just saved as a place: its frame is that place's from now on.
   func placeSaved(in session: UUID, id: UUID) {
     state.withLock { state in
@@ -117,7 +124,9 @@ nonisolated final class ScanCollector: Sendable {
   private func retire(_ state: inout State, session: UUID?, place: UUID?, follows: UUID? = nil) {
     if state.cloud.count > 0 { state.retired.append(tail(&state)) }
     state.cloud = PointCloud()
-    state.coverage = Coverage()
+    // A scan that goes on from a full one keeps what was seen from above: the
+    // scan guide must not ask for the floor the full scan has.
+    if follows == nil { state.coverage = Coverage() }
     state.drained = 0
     state.info = Self.newInfo(app: app, device: device, session: session, place: place, follows: follows)
   }

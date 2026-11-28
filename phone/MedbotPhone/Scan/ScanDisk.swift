@@ -26,6 +26,9 @@ nonisolated struct ScanInfo: Codable, Sendable, Equatable, Identifiable {
   /// The full scan this one goes on from (Start a new scan here, when a scan
   /// is full): Send sends the two, and those before, as one map.
   var follows: UUID?
+  /// Scan guide: cells of open edges the walker said they cannot reach ("I
+  /// cannot go there"). Shown grey, and not asked for again, in later scans of the same place.
+  var skipped: [Coverage.Spot]?
 
   /// The PLY header's comments. scripts/scan-to-map.py and medbot
   /// (phonescan.check_ply) read them: keep the words.

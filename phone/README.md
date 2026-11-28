@@ -189,6 +189,17 @@ that keeps the full one's id (`follows` in its facts); Send sends them as
 one map. Until 2026-11-28: 2 cm cubes and 6 M points, about 800 m², which a
 whole-floor walk filled in 448 s (docs/mapping.md, "What one scan holds").
 
+**Scan guide.** While a scan is on, the map from above shows where to scan
+more: each open edge (floor that touches cells nobody has seen, with no wall
+between) is an amber line with a dot, the nearest one bigger with its
+distance; an arrow at the phone's dot points along the way to it; one line
+says "Scan more: 6 open edges. Nearest: 7 m, to your left.", "Walls here are
+only seen low: tilt up." or "No open edge left: this floor is closed. Press
+Stop scan." **I cannot go there** skips the nearest edge (grey), saves it in
+the scan's facts (`skipped`) and shows it in later scans of the same saved
+place. It runs on the phone alone, at most once a second on a background task.
+The rules, the numbers and the cost: docs/mapping.md, "Scan guide".
+
 **Saved scans.** Every 5 s, and at every stop, the scan's new points are
 appended to `Documents/Scans/<id>.xyz` (raw little-endian floats) and its
 facts to `<id>.json` (`ScanDisk`). A PLY is made from the two when the scan
@@ -780,7 +791,8 @@ robot.
 | `MedbotPhone/Tracking/PoseStreamer.swift` | ARKit frames in, datagrams out. Sessions, rate, reset. |
 | `MedbotPhone/Tracking/CameraPreview.swift` | The camera picture on the screen. |
 | `MedbotPhone/Scan/PointCloud.swift` | Thinned points. Foundation only. |
-| `MedbotPhone/Scan/Coverage.swift` | The scan from above in 20 cm cells: the map on the screen, the floor area. Foundation only. |
+| `MedbotPhone/Scan/Coverage.swift` | The scan from above in 20 cm cells, with 10 cm bands of height: the map on the screen, the floor area. Foundation only. |
+| `MedbotPhone/Scan/ScanGuide.swift` | Scan guide: the open edges, the nearest, the way there, walls seen low. Foundation only. |
 | `MedbotPhone/Scan/ScanDisk.swift` | Saved scans on the phone's disk, and the PLY made from them. Foundation only. |
 | `MedbotPhone/Scan/ScanCollector.swift` | LiDAR depth to points in the world frame; retires a scan, never drops it. |
 | `MedbotPhone/Video/RTP.swift` | H.264 to RTP packets, and the SDP. Foundation only. |
@@ -793,6 +805,7 @@ robot.
 | `MedbotPhone/App/` | The app, its state, the one screen. |
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
 | `Tests/ScanSample/` | Saved scans, the coverage and a real upload, run on the Mac (`tests/test_phone_scandisk.py`). |
+| `Tests/GuideSample/` | The scan guide on floors drawn in characters, run on the Mac (`tests/test_phone_guide.py`). |
 | `Tests/VideoSample/` | Runs the video path on the Mac against a MediaMTX. |
 | `mediamtx-phone.yml` | A MediaMTX config that takes the phone's picture. |
 | `mac-bridge/` | The laptop's end of the Bonjour link: a Swift command-line tool. |

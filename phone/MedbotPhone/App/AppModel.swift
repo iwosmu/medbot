@@ -71,6 +71,16 @@ final class AppModel {
   /// The scan in hand from above, for the coverage map; once a second.
   private(set) var coverage = Coverage.Picture()
   private(set) var floorArea = 0.0
+  /// Scan guide (ScanGuide): where more scanning is needed. Worked out once
+  /// a second, off the main thread, from the coverage.
+  private(set) var guide = ScanGuide.Result()
+  private var guideBusy = false
+  /// Goes up at each skip: a result worked out before it is not shown.
+  private var guideGeneration = 0
+  /// Where the phone has been in the scan in hand, a spot each half metre:
+  /// the floor the walker can reach is found from there.
+  private var walked: [Coverage.Spot] = []
+  private var walkedScan: UUID?
   /// The pose port in use, for the scan port (ScanWire.port).
   private var posePort: UInt16 = Wire.defaultPort
 
@@ -487,6 +497,69 @@ final class AppModel {
     return ids
   }
 
+  /// Scan guide: finds the open edges once a second on a background task.
+  /// One at a time: a second that comes while one runs is skipped.
+  private func updateGuide(_ seen: Coverage, _ new: StreamSnapshot) {
+    if walkedScan != scan.id {
+      // A scan that goes on from a full one keeps the full one's coverage, and its walk.
+      if scan.follows == nil || scan.follows != walkedScan { walked = [] }
+      walkedScan = scan.id
+    }
+    if scan.isOn, isStreaming, new.track == .normal, let p = new.position {
+      let spot = Coverage.Spot(x: p.x, z: p.z)
+      if walked.last.map({ hypot($0.x - spot.x, $0.z - spot.z) >= 0.5 }) ?? true { walked.append(spot) }
+    }
+    guard !guideBusy else { return }
+    guideBusy = true
+    let phone = isStreaming ? new.position.map { ScanGuide.Phone(position: $0, forward: new.forward) } : nil
+    let walked = walked
+    let skipped = skippedHere
+    let generation = guideGeneration
+    Task.detached(priority: .utility) { [weak self] in
+      let result = ScanGuide.find(seen, phone: phone, walked: walked, skipped: skipped)
+      await self?.guideFound(result, generation: generation)
+    }
+  }
+
+  private func guideFound(_ result: ScanGuide.Result, generation: Int) {
+    guideBusy = false
+    guard scan.points > 0, generation == guideGeneration else { return }
+    guide = result
+  }
+
+  /// Cells skipped ("I cannot go there") in the scan in hand, in the full
+  /// scans it goes on from, and in every saved scan of the same place.
+  var skippedHere: [Coverage.Spot] {
+    var spots = scan.skipped
+    var seen: Set<UUID> = [scan.id]
+    var before = scan.follows
+    while let id = before, !seen.contains(id), let info = savedScans.first(where: { $0.id == id }) {
+      spots += info.skipped ?? []
+      seen.insert(id)
+      before = info.follows
+    }
+    if let place = scan.place {
+      for info in savedScans where info.place == place && !seen.contains(info.id) { spots += info.skipped ?? [] }
+    }
+    return spots
+  }
+
+  /// "I cannot go there" (a locked door, a glass wall): the nearest open edge
+  /// is skipped, saved with the scan, and the guide moves to the next.
+  func skipNearest() {
+    guard let edge = guide.nearest else { return }
+    streamer.scan.skip(edge.cells.map(Coverage.middle))
+    scan = streamer.scan.status
+    guideGeneration += 1
+    guide.open.removeFirst()
+    guide.skipped.append(edge)
+    // The arrow pointed at the edge just skipped: none until the next second.
+    guide.toward = nil
+    guide.way = nil
+    log("guide skipped an edge of \(String(format: "%.1f", edge.length)) m")
+    writeScan()
+  }
+
   /// How full the scan in hand is, for the banner and the haptic.
   enum ScanFill: Equatable { case room, nearly, full }
 
@@ -778,9 +851,11 @@ final class AppModel {
       let seen = streamer.scan.coverage
       coverage = seen.picture()
       floorArea = seen.area()
+      updateGuide(seen, new)
     } else if !coverage.isEmpty {
       coverage = Coverage.Picture()
       floorArea = 0
+      guide = ScanGuide.Result()
     }
     secondsSinceWrite += 1
     if secondsSinceWrite >= Self.writeEvery { writeScan() }
@@ -795,6 +870,7 @@ final class AppModel {
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null")\(new.front != nil && !new.frontIsObstacle ? "clear" : "") floor=\(new.floorY.map { String(format: "%.2f", $0) } ?? "setting")"
         + " hearing=\(headline.hearing) links=[\(links.joined(separator: " "))]"
         + " interrupted=\(new.interrupted)"
+        + " guide=\(guide.open.count)open/\(guide.skipped.count)skipped/\(String(format: "%.0f", guide.milliseconds))ms"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s to \(videoHost ?? "-") enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
         + " scan=\(scan.isOn ? "on" : "off"):\(scan.points)")
   }
