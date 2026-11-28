@@ -23,6 +23,9 @@ nonisolated struct ScanInfo: Codable, Sendable, Equatable, Identifiable {
   var device: String
   /// Set on a PLY made of several scans of one saved place: how many.
   var joined: Int?
+  /// The full scan this one goes on from (Start a new scan here, when a scan
+  /// is full): Send sends the two, and those before, as one map.
+  var follows: UUID?
 
   /// The PLY header's comments. scripts/scan-to-map.py and medbot
   /// (phonescan.check_ply) read them: keep the words.
