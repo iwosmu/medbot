@@ -31,9 +31,15 @@ POSTURE_PAUSE_S = 8.0
 
 
 def _stick(v) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ValueError("not a number")
-    return max(-1.0, min(1.0, float(v)))
+    try:
+        f = float(v)
+    except OverflowError:  # an int of hundreds of digits
+        raise ValueError("not a number") from None
+    if not math.isfinite(f):
+        raise ValueError("not a number")
+    return max(-1.0, min(1.0, f))
 
 
 class Driver:
