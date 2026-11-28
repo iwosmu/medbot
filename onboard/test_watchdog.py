@@ -119,5 +119,93 @@ class WatchdogTest(unittest.TestCase):
             other.close()
 
 
+# --- with a fake clock and a fake socket: no waiting, no network ---------------------
+
+CLIENT, CONTROLLER = ("10.0.0.2", 5000), ("10.0.0.9", 43893)
+
+
+class FakeSock:
+    def __init__(self):
+        self.sent = []  # (frame, address)
+
+    def sendto(self, frame, address):
+        self.sent.append((frame, address))
+
+    def getsockname(self):
+        return ("127.0.0.1", 43990)
+
+    def close(self):
+        pass
+
+
+class Clock:
+    t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def triples(frames):
+    """The (vx, vy, yaw) of each velocity set among these frames."""
+    v = [wd.VELOCITY.unpack(f)[3] for f in frames if len(f) == wd.VELOCITY.size]
+    return list(zip(v[0::3], v[1::3], v[2::3]))
+
+
+class Rig(unittest.TestCase):
+    options = {"walk_back": True, "pause_s": 1.0}  # 1 s here keeps the timings below short; the default is 2 s
+
+    def setUp(self):
+        self.sock, self.clock = FakeSock(), Clock()
+        self.dog = wd.Watchdog(None, CONTROLLER, clock=self.clock, sock=self.sock, **self.options)
+
+    def step(self, *frames, sender=CLIENT):
+        """0.1 s: these datagrams arrive, then time passes."""
+        for f in frames:
+            self.dog.on_datagram(f, sender)
+        for _ in range(5):
+            self.clock.t += 0.02
+            self.dog.tick()
+
+    def walk(self, seconds, vx=0.0, vy=0.0, yaw=0.0):
+        for _ in range(int(round(seconds * 10))):
+            self.step(vel(wd.VX, vx), vel(wd.VY, vy), vel(wd.YAW, yaw))
+
+    def silence(self, seconds):
+        for _ in range(int(round(seconds * 10))):
+            self.step()
+
+    def pings(self, n, sender=CLIENT):
+        for _ in range(n):
+            self.step(wd.PING, sender=sender)
+
+    def out(self):
+        """What reached the controller since the last call."""
+        got = [f for f, a in self.sock.sent if a == CONTROLLER]
+        self.sock.sent = []
+        return got
+
+
+class RecordTest(Rig):
+    def test_records_movement_only(self):
+        self.walk(1.0, vx=0.2)
+        self.walk(1.0)  # zeros: standing still
+        self.assertEqual(list(self.dog.record), [(0.2, 0.0, 0.0)] * 10)
+
+    def test_keeps_the_last_10_s(self):
+        self.walk(3.0, vx=0.1)
+        self.walk(10.0, vx=0.2)
+        self.assertEqual(list(self.dog.record), [(0.2, 0.0, 0.0)] * 100)
+
+
+class OffByDefaultTest(Rig):
+    options = {}
+
+    def test_without_walk_back_it_only_stops(self):
+        self.walk(1.0, vx=0.2)
+        self.out()
+        self.silence(5.0)
+        self.assertEqual(self.out(), wd.stop_frames())
+
+
 if __name__ == "__main__":
     unittest.main()

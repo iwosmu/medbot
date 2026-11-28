@@ -26,6 +26,7 @@ The command format is described in medbot's src/medbot/lite3.py.
 """
 
 import argparse
+import collections
 import math
 import select
 import signal
@@ -43,6 +44,9 @@ MANUAL_MODE = 0x21010C02
 HEARTBEAT = 0x21040001
 PASS_SIMPLE = (HEARTBEAT, AUTO_MODE, MANUAL_MODE, STAND_SIT)
 ZERO_REPEATS = 3
+
+# The record of movement: one sample of the three velocities every this long.
+RECORD_STEP_S = 0.1
 
 # medbot -> watchdog: "are you there", answered but not passed on.
 PING = b"MBWDping"
@@ -67,15 +71,25 @@ def log(*parts):
 
 
 class Watchdog:
-    def __init__(self, listen, controller, timeout_s=0.5, limits=(0.6, 0.3, 1.0), client_hold_s=2.0, clock=time.monotonic):
+    def __init__(self, listen, controller, timeout_s=0.5, limits=(0.6, 0.3, 1.0), client_hold_s=2.0, clock=time.monotonic,
+                 sock=None, walk_back=False, record_s=10.0, pause_s=2.0, link_back=(3, 1.0), probe_max_s=10.0):
         self.controller = controller
         self.timeout_s = timeout_s
         self.limits = {VX: limits[0], VY: limits[1], YAW: limits[2]}
         self.client_hold_s = client_hold_s
         self.clock = clock
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(listen)
+        self.walk_back = walk_back
+        self.pause_s = pause_s
+        self.link_back = link_back
+        self.probe_max_s = probe_max_s
+        if sock is None:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.bind(listen)
+        self.sock = sock  # given: a test's or a simulation's stand-in
         self.address = self.sock.getsockname()
+        # The last record_s of movement, oldest first: (vx, vy, yaw) as passed on.
+        self.record = collections.deque(maxlen=int(round(record_s / RECORD_STEP_S)))
+        self.sampled_at = None
         self.client = None
         self.heard_at = None  # last datagram from the client
         self.axes = {VX: 0.0, VY: 0.0, YAW: 0.0}  # the velocities last passed on
@@ -145,8 +159,18 @@ class Watchdog:
             pass  # the client is gone; the timeout handles it
 
     def tick(self):
-        if self.moving and self.heard_at is not None and self.clock() - self.heard_at > self.timeout_s:
-            self.stop("nothing from %s for %.0f ms while walking" % (self.client, (self.clock() - self.heard_at) * 1000))
+        now = self.clock()
+        if self.moving and self.heard_at is not None and now - self.heard_at > self.timeout_s:
+            self.stop("nothing from %s for %.0f ms while walking" % (self.client, (now - self.heard_at) * 1000))
+        self._sample(now)
+
+    def _sample(self, now):
+        """Add what the robot does now to the record. Standing still is not recorded."""
+        if not self.moving:
+            self.sampled_at = None
+        elif self.sampled_at is None or now - self.sampled_at >= RECORD_STEP_S - 1e-6:
+            self.sampled_at = now
+            self.record.append((self.axes[VX], self.axes[VY], self.axes[YAW]))
 
     def serve(self, should_run=lambda: True):
         log("listening on %s:%d, controller %s:%d, timeout %.0f ms" % (self.address + self.controller + (self.timeout_s * 1000,)))
