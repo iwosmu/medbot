@@ -440,7 +440,7 @@ final class AppModel {
     }
     log(
       "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) place=\(new.place?.uuidString ?? "-") mapping=\(new.mapping) frames=\(new.frames)"
-        + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null")\(new.frontIsObstacle ? "" : "clear") floor=\(new.floorY.map { String(format: "%.2f", $0) } ?? "setting")"
+        + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null")\(new.front != nil && !new.frontIsObstacle ? "clear" : "") floor=\(new.floorY.map { String(format: "%.2f", $0) } ?? "setting")"
         + " hearing=\(headline.hearing) links=[\(links.joined(separator: " "))]"
         + " interrupted=\(new.interrupted)"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s to \(videoHost ?? "-") enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"

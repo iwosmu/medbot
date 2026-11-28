@@ -544,9 +544,36 @@ Seen later the same day:
 - **Starting by itself:** launched from the laptop with no button pressed,
   it streamed; back from the background it started again by itself.
 
-Not seen yet: the pose over a measured distance, Save this place and Load
-saved place, a scan exported from the app, the delay of the camera picture
-from lens to browser, a long run (heat, battery), anything on the robot.
+Seen in the afternoon (same phone, same building, by hand; medbot from
+`main` with acks; laptop addresses: Tailscale and the plain wifi address):
+
+- **Scan, save, map:** a scan of 1,104,083 points (13 MB PLY, `saved_place
+  yes`) went through `scripts/scan-to-map.py` with no options, and medbot
+  placed the phone on that map by itself ("placed by itself from the saved
+  place").
+- **Same frame after a restart:** the app came back from the background,
+  loaded the saved place by itself and found it 47 s after its start
+  (`"map":"relocalized"`, with its `place` id). The phone at the desk: map
+  position (4.63, 7.00) before and (4.70, 6.83) after, about 0.2 m apart; the
+  phone was put back by hand, not on a marked spot. The first try failed: the
+  app ran 2 min with the phone flat on the desk, facing something close, and
+  did not find the place.
+- **Two paths:** every pose went to both addresses; both were heard (ack age
+  -14 to +12 ms, so the two clocks agree within about 10 ms). medbot took
+  most first copies from the wifi path. 3 lost in 3 min.
+- **Wifi off for about 20 s (Control Center):** 23 s of poses lost. The app
+  sent into the Tailscale tunnel (`utun`) the whole time without an error,
+  but Tailscale delivered nothing: `tailscale ping` from the laptop timed out
+  for the whole gap and came back over the wifi. So Tailscale had no working
+  path over mobile data. Not yet known: whether mobile data was off for
+  Tailscale, or Tailscale needs longer than 20 s to come up over it.
+- **`front` with the corridor:** about 5 to 7 m "clear" in open space; walking
+  to a wall it read 4.30, 3.73, 3.27, 2.27, then 0.86 m. Not compared with a
+  tape measure.
+
+Not seen yet: the pose over a measured distance, the delay of the camera
+picture from lens to browser, a long run (heat, battery), anything on the
+robot.
 
 ## Known limits
 
@@ -562,7 +589,9 @@ from lens to browser, a long run (heat, battery), anything on the robot.
 - **Drift.** ARKit's position drifts over distance, more in dark, smoky or
   featureless places, and on a walking robot that shakes the phone. How much
   on Cerber is not measured.
-- **Wifi only.** The app refuses the mobile network on purpose.
+- **Wifi only, except Tailscale.** The app refuses the mobile network on
+  purpose for a plain address. A Tailscale address can use mobile data only
+  through Tailscale, and only when Tailscale itself has a path (see above).
 - **UDP.** Datagrams can be lost or come out of order. Nothing is sent again.
 - **At most 60 poses a second**, ARKit's frame rate. Rates that do not divide
   60 are met on average, with uneven spacing.
