@@ -41,6 +41,9 @@ paired, with Developer Mode on. The app needs iOS 26 or later.
    ```
    `--console` keeps the command attached and prints one state line a second
    while the app streams (`medbot-phone state track=... rate=... link=...`).
+   **An app started with `--console` stops when the cable is pulled** (seen
+   on the real phone). To carry the phone or put it on the robot, open the
+   app from its icon on the phone, or launch it without `--console`.
 
 If the install says the device is locked, unlock it and run the command again.
 If iOS says the developer is not trusted, open Settings > General > VPN &
