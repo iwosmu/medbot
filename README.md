@@ -172,7 +172,7 @@ link on its far side.
 Seen on 2026-11-28 in headless Chrome, with `--edge 0.5`: W held across the
 edge, the robot stopped 7 cm past it, walked back 15 cm and stood inside; the
 question appeared; W, still held, did nothing; "Stay in teleop" gave the pad
-back; "Look for connection, Forward" walked 0.5 m into the dead zone, came
+back; "Look for connection, Forward" walked to 0.45 m past the edge, came
 back and asked again; Space during a look inside the coverage ended it at
 once. **STOP cannot end a look once the robot is outside the coverage**: no
 stop reaches it there. The look ends by time, or when the link is found.
