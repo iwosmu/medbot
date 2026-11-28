@@ -9,8 +9,9 @@ becomes a person box. Run it on a machine with a strong GPU.
     uv run --group spotter scripts/train-spotter.py PATH/TO/PST900_RGBT_Dataset --out PATH/TO/runs --model yolo26m.pt
 
 PST900 is split by recording: 27 recordings in train/, 5 others in test/.
-Here the last recordings of train/ (--hold, 5 by default) are held back to
-pick the best epoch, and test/ is not touched at all: measure the result on
+Here four recordings of train/ (--hold) are held back to pick the best
+epoch: about a quarter of the survivors, and one recording with nobody.
+test/ is not touched at all: measure the result on
 it with `scripts/eval-spotter.py --set pst900 --split test DATA WEIGHTS`.
 
 The result is OUT/NAME/weights/best.pt. Give it to the spotter with
@@ -38,14 +39,21 @@ def recording(picture: Path) -> str:
     return picture.name.split("_rect_")[0]  # 31_bag1a_rect_rgb_frame0000000007.png -> 31_bag1a
 
 
-def prepare(data: Path, out: Path, hold: int) -> Path:
+def prepare(data: Path, out: Path, hold: list[str]) -> Path:
     """Write PST900's train/ half in the layout ultralytics reads; return the dataset's YAML file."""
     import cv2
 
     pictures = sorted((data / "train" / "rgb").glob("*.png"))
     if not pictures:
         sys.exit(f"no pictures in {data}/train/rgb")
-    held = set(sorted({recording(p) for p in pictures})[-hold:])
+    held = set(hold)
+    unknown = held - {recording(p) for p in pictures}
+    if unknown:
+        sys.exit(f"--hold names recordings that train/ does not have: {', '.join(sorted(unknown))}")
+    for old in (out / "images").glob("*/*"):  # a run with another --hold left its pictures here
+        old.unlink()
+    for old in (out / "labels").glob("*/*.txt"):
+        old.unlink()
     count = {"train": [0, 0], "val": [0, 0]}
     for p in pictures:
         part = "val" if recording(p) in held else "train"
@@ -77,13 +85,13 @@ def main() -> None:
     p.add_argument("--epochs", type=int, default=60)
     p.add_argument("--size", type=int, default=960, help="the picture's longer side while training")
     p.add_argument("--batch", type=int, default=16)
-    p.add_argument("--hold", type=int, default=5, help="how many of the last recordings to hold back for picking the best epoch")
+    p.add_argument("--hold", default="35_bag5a,39_bag8,40_bag8a,55_bag18", help="the recordings of train/ to hold back for picking the best epoch, with commas")
     p.add_argument("--device", default="0")
     a = p.parse_args()
 
     from ultralytics import YOLO
 
-    yaml = prepare(a.data, a.out / "pst900-yolo", a.hold)
+    yaml = prepare(a.data, a.out / "pst900-yolo", a.hold.split(","))
     path = Path(a.model)
     if not path.exists() and path.parent == Path("."):
         path = ROOT / ".tools" / a.model
