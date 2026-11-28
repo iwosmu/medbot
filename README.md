@@ -70,7 +70,9 @@ Cerber on 2026-11-26.
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
   seen by the camera. `uv run python -m medbot.nav.bench` walks the stand-in robot on a
-  map. Nothing on the page starts a walk. With the phone, the walk uses one position: the
+  map. The panel (`/panel`) plans and starts a walk to a clicked point only when medbot
+  runs with `--allow-walk` (off by default; `uv run python -m medbot.nav.bench_walk` is its
+  bench). No real walk has been made with it. With the phone, the walk uses one position: the
   phone's pose on the map as `--phone-pose` places it and the page shows it (by itself from
   the saved place, or by the operator). medbot has one listener and one parser for the
   phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
@@ -90,7 +92,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 727 tests, about 3 minutes, no robot needed
+uv run pytest                 # 897 tests, about 3 minutes, no robot needed
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -170,10 +172,13 @@ and edits them, and walks a Cerber through the space by clicking on the
 floor. The page shows battery use and signal strength and keeps a mission
 log.
 
-**It is a simulation.** The Cerber on this page is a twin inside medbot.
-Nothing here knows where the real robot is (#7) and nothing here can move
-it: the page never opens the drive socket, and a whole session of twin
-commands sends the robot no datagram (`tests/test_panel_safety.py`). The
+**It is a simulation**, unless you start medbot with the real robot's
+options. The Cerber on this page is a twin inside medbot. With
+`--robot-odom` the page shows the real robot's measured pose instead. Only
+with `--allow-walk` can it move the real robot: a click, then "Walk here"
+(docs/autonomy.md). Without that option nothing here moves it: the page
+never opens the drive socket, and a whole session of twin commands sends
+the robot no datagram (`tests/test_panel_safety.py`). The
 battery and the signal are models, each marked "simulated"; only the
 laptop's own wifi reading says "measured". Stop and Space on this page stop
 the twin, not Cerber: the robot's STOP is on the drive page.
@@ -253,7 +258,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/nav/odom.py`, `src/medbot/static/robot.js` | The robot's own odometry (`--robot-odom`): the reader of its lines, its place on the map, its marker. |
 | `onboard/jetson_odom_reader.py` | Runs on the robot's Jetson: subscribes to the odometry topics and prints JSON lines. |
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
-| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run. |
+| `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`). |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |

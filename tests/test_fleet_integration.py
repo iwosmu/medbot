@@ -17,6 +17,8 @@ from medbot.app import create_app
 from medbot.fleet import PRIMARY
 from medbot.fleet_events import FleetRecorder
 from medbot.fleet_sites import SITES, SimulatedLink
+from medbot.nav.walk import WalkRules
+from test_nav_walk import Phone, room
 
 BASE = "http://127.0.0.1:8000"
 SOCKET = "ws://127.0.0.1:8000"
@@ -72,6 +74,60 @@ def denied_socket(client, path):
     ):
         ws.receive_json()
     assert refused.value.code == 4403
+
+
+def test_station_walk_and_alignment_require_the_station_grant(enrolled_medic, tmp_path):
+    routes = [
+        ("GET", "/api/walk"),
+        ("POST", "/api/walk/plan"),
+        ("DELETE", "/api/walk/plan"),
+        ("POST", "/api/walk/stop"),
+        ("POST", "/api/pose/robot/alignment"),
+        ("POST", "/api/pose/robot/alignment/phone"),
+        ("DELETE", "/api/pose/robot/alignment"),
+    ]
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (_app, client, link):
+        def refused(status):
+            for method, path in routes:
+                assert client.request(method, path, json={"x": 1, "y": 1}).status_code == status, path
+            denied_socket(client, "/ws/walk")
+            assert not link.commands and not link.stopped.is_set()
+
+        refused(401)
+        enrolled_medic.login(client)
+        refused(403)
+        enrolled_medic.connect(client, SIM)
+        refused(403)
+        enrolled_medic.connect(client, PRIMARY)
+        state = client.get("/api/walk")
+        assert state.is_success and state.json()["walk"]["allowed"] is False
+        assert client.post("/api/walk/plan", json={"x": 1, "y": 1}).status_code == 409
+        assert not link.commands and not link.stopped.is_set()
+
+
+@pytest.mark.parametrize("revoke", ["disconnect", "logout"])
+def test_active_station_walk_stops_on_revocation_without_another_message(enrolled_medic, tmp_path, revoke):
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (app, client, link):
+        # An in-memory floor, stationary test phone and recording link exercise the real follower.
+        walk = app.state.walk
+        walk.floor, walk.source, walk.rules = room(), Phone(walk.clock), WalkRules(allowed=True)
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, PRIMARY)
+        plan = client.post("/api/walk/plan", json={"x": 2, "y": 1})
+        assert plan.is_success
+        with client.websocket_connect(SOCKET + "/ws/walk") as ws:
+            assert ws.receive_json()["t"] == "walk"
+            ws.send_json({"t": "go", "id": plan.json()["walk"]["plan"]["id"]})
+            assert link.command_received.wait(2)
+            path = "/api/auth/logout" if revoke == "logout" else f"/api/auth/robots/{PRIMARY}/disconnect"
+            assert client.post(path).is_success
+            with pytest.raises(WebSocketDisconnect) as closed:
+                for _ in range(10):
+                    assert ws.receive_json()["t"] == "walk"
+            assert closed.value.code == 4403
+            assert link.stopped.wait(2)
+        denied_socket(client, "/ws/walk")
+        assert link.commands[-1] == (0, 0, 0)
 
 
 def test_login_and_robot_gate_cover_native_and_fleet_entry_points(

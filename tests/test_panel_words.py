@@ -85,3 +85,23 @@ def test_why_the_twin_stopped_or_refused_in_the_one_line():
         "go": "Cerber cannot reach that place: something is in the way.", "put": "Cerber cannot stand there: something is in the way.",
         "tag": "Cerber cannot reach that place: a Blocked path tag is in the way.", "new_one": "Cerber cannot stand there.",
     }  # fmt: skip
+
+
+def test_the_log_says_a_real_walk_in_its_own_words_and_marks_what_went_wrong():
+    real = {"source": "real"}
+    lines = tell([
+        {"kind": "walk.planned", "data": {"id": 1, "x": 3.0, "y": 2.0, "length_m": 2.24} | real},
+        {"kind": "walk.started", "data": {"id": 1, "length_m": 2.24, "checked_by_odometry": True} | real},
+        {"kind": "walk.ended", "data": {"id": 1, "outcome": "arrived", "reason": "0.12 m from the goal, as believed", "walked_m": 2.1} | real},
+        {"kind": "walk.ended", "data": {"id": 2, "outcome": "lost pose", "reason": "the phone and the odometry disagree by 0.51 m", "walked_m": 0.8} | real},
+        {"kind": "walk.refused", "data": {"x": 9.0, "y": 9.0, "reason": "goal off the map"} | real},
+        {"kind": "walk.started", "data": {"id": 3, "length_m": 1.0, "checked_by_odometry": False} | real},
+    ])  # fmt: skip
+    assert [(line["text"], line["warn"], line["sim"]) for line in lines] == [
+        ("Real Cerber: walk planned to 3.0, 2.0, 2.2 m", False, False),
+        ("Real Cerber started walking, 2.2 m", False, False),
+        ("Real Cerber arrived, walked 2.10 m", False, False),
+        ("Real Cerber stopped, position lost: the phone and the odometry disagree by 0.51 m, walked 0.80 m", True, False),
+        ("Real Cerber: walk refused: goal off the map", True, False),
+        ("Real Cerber started walking, 1.0 m, no odometry to check against", False, False),
+    ]  # fmt: skip

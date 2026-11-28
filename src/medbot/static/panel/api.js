@@ -13,6 +13,18 @@
 // (the browser unpacks the server's gzip; the mock's are blob: addresses).
 // `state.robot` has no event of its own: it is there before the first `twin`.
 //
+// The real robot. When medbot runs with --robot-odom, /api/pose has a "robot" block: the
+// robot's own leg odometry, placed on the map. Then `state.odom` is that block, asked for
+// about 7 times a second; without the option it stays null and nothing is asked again.
+// placeRobot and placeRobotFromPhone place it on the map. They only tell medbot where the
+// robot stands: nothing goes to the robot.
+//
+// Real walks (medbot --allow-walk, src/medbot/nav/walk.py). `state.walk` is /api/walk's
+// "walk", then each message of /ws/walk. planWalk asks for a plan (nothing moves); goWalk
+// starts that plan over /ws/walk, and this page must stay connected while it walks: the
+// socket pings once a second, and medbot stops the walk when it closes. stopWalk stops it.
+// This file opens /ws/walk only when medbot allows real walks, and never /ws/drive.
+//
 // This is a simulation and a viewer. This file never opens /ws/drive: one
 // tab drives the real robot at a time, and the panel would lock teleop out.
 
@@ -147,6 +159,46 @@ function real(site) {
     }
   }
 
+  // The real robot's odometry (--robot-odom). One question at a time; a failed one sets the same block
+  // again, so the page sees its age grow (odom.js) and draws it as stale.
+  const POSE_MS = 150;
+  let phone = false;
+  function takePose(j) {
+    phone = !!(j.phone && j.phone.state && j.phone.state !== "waiting"); // a phone pose came: "From the phone" can be tried
+    if (j.robot) set("odom", { ...j.robot, heard_at: performance.now(), phone });
+  }
+  async function pullPose() {
+    try { takePose(await ask("GET", "/api/pose")); } catch { if (state.odom) set("odom", state.odom); }
+    setTimeout(pullPose, POSE_MS);
+  }
+  // Real walks: the socket opens only when medbot allows them (--allow-walk).
+  let walkWs = null;
+  function note(text) { state.walkNote = text; emit("walk", state.walk); }
+  function connectWalk() {
+    walkWs = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` + "/ws/walk");
+    walkWs.onmessage = (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === "walk") { const { t, ...walk } = m; set("walk", walk); }
+      else if (m.t === "refused") { note(m.reason); say("Could not start the walk: " + m.reason, "warn"); pullSoon(); }
+    };
+    walkWs.onclose = (e) => {
+      walkWs = null;
+      if (e.code === 4403) say("The server refused this page's walk socket: open it at 127.0.0.1 and medbot's port.", "warn");
+      else setTimeout(connectWalk, 2000);
+    };
+  }
+  function tellWalk(msg) {
+    if (walkWs && walkWs.readyState === WebSocket.OPEN) { walkWs.send(JSON.stringify(msg)); return true; }
+    return false;
+  }
+
+  async function placed(what, path, body) {
+    const answer = await change(what, "POST", path, body);
+    if (answer && answer.robot) set("odom", { ...answer.robot, heard_at: performance.now(), phone });
+    return !!answer;
+  }
+
   return {
     async start() {
       const { map } = await ask("GET", "/api/map");
@@ -155,13 +207,27 @@ function real(site) {
         return;
       }
       set("map", map && { ...map, walkable: "/api/twin/walkable" });
+      let pose = null, walk = null;
       await Promise.all([
+        ask("GET", "/api/walk").then((j) => { walk = j.walk; }, () => {}),
+        ask("GET", "/api/pose").then((j) => { pose = j; }, () => {}),
         load("cloud", "/api/map/cloud", (j) => j.cloud),
         load("types", "/api/incident-types", (j) => j),
         load("wifi", "/api/wifi", (j) => j.wifi),
         loadIncidents(),
         pullEvents(),
       ]);
+      if (pose && pose.robot) {
+        takePose(pose);
+        setTimeout(pullPose, POSE_MS);
+      }
+      if (walk) {
+        set("walk", { ...walk, allowed: walk.allowed && canMove() });
+        if (state.walk.allowed) {
+          connectWalk();
+          setInterval(() => tellWalk({ t: "ping" }), 1000); // medbot ends a walk whose page says nothing for 3 s
+        }
+      }
       connect();
       // Pings only keep a proxy from closing a quiet socket. The twin does not count them: it stops
       // a walk 3 s after the last socket closed, and a hidden tab, which sends them late, stops nothing.
@@ -169,6 +235,30 @@ function real(site) {
       setInterval(pullEvents, 2000);
       setInterval(async () => { try { set("wifi", (await ask("GET", "/api/wifi")).wifi); } catch { /* keep the last one */ } }, 10000);
     },
+    async planWalk(x, y) {
+      note(null);
+      try {
+        const answer = await ask("POST", "/api/walk/plan", { x, y });
+        set("walk", answer.walk);
+      } catch (e) {
+        note(e.message);
+      }
+      pullSoon();
+    },
+    goWalk(id) {
+      note(null);
+      if (!tellWalk({ t: "go", id })) note("the walk socket is closed: wait a moment and try again");
+    },
+    async stopWalk() {
+      if (tellWalk({ t: "stop" })) return;
+      try { await ask("POST", "/api/walk/stop"); } catch (e) { say("Could not stop the walk: " + e.message, "warn"); }
+    },
+    async forgetWalk() {
+      note(null);
+      try { set("walk", (await ask("DELETE", "/api/walk/plan")).walk); } catch { /* the next message says how it is */ }
+    },
+    placeRobot: (x, y, heading) => placed("place the robot", "/api/pose/robot/alignment", { x, y, heading }),
+    placeRobotFromPhone: () => placed("place the robot from the phone", "/api/pose/robot/alignment/phone"),
     goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
     stop: () => tell({ t: "stop" }),
     teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
@@ -442,6 +532,13 @@ function mock() {
     setScale(value) {
       if ([1, 2, 4, 8].includes(value)) twin.scale = value;
     },
+    // The mock has a twin only: state.odom stays null, so nothing calls these.
+    async placeRobot() { say("The mock has no real robot.", "warn"); return false; },
+    async planWalk() { say("The mock has no real robot.", "warn"); },
+    goWalk() {},
+    async stopWalk() {},
+    async forgetWalk() {},
+    async placeRobotFromPhone() { say("The mock has no real robot.", "warn"); return false; },
     async createIncident({ type, x, y, name }) {
       // Only one access point: a second one moves the first.
       const first = type === "access_point" && state.incidents.find((i) => i.type === type);
@@ -511,6 +608,17 @@ export function stop() { if (mayMove()) backend.stop(); }
 export function teleport(x, y, yaw) { if (mayMove()) backend.teleport?.(x, y, yaw); }
 export function setScale(v) { if (mayMove()) backend.setScale(v); }
 
+// The real robot (medbot --robot-odom): where it stands on the map, now. Each resolves to true,
+// or to false after a `say` with the server's reason. Nothing goes to the robot itself.
+export async function placeRobot(x, y, heading) { return mayMove() && (backend.placeRobot?.(x, y, heading) ?? false); }
+export async function placeRobotFromPhone() { return mayMove() && (backend.placeRobotFromPhone?.() ?? false); }
+
+// A real walk (medbot --allow-walk): plan to a point (nothing moves), then go on that plan, or stop.
+export async function planWalk(x, y) { if (mayMove()) return backend.planWalk?.(x, y); }
+export function goWalk(id) { if (mayMove()) backend.goWalk?.(id); }
+export async function stopWalk() { if (mayMove()) return backend.stopWalk?.(); }
+export async function forgetWalk() { if (mayMove()) return backend.forgetWalk?.(); }
+
 // Incidents. Each resolves to the incident (deleteIncident: to true), or to
 // null or false after a `say` that tells the operator why not. They do not throw.
 export async function createIncident({ type, x, y, name }) { if (!backend || !canEdit()) return null; return backend.createIncident({ type, x, y, name }); }
@@ -520,3 +628,4 @@ export async function deleteIncident(id) { if (!backend || !canEdit()) return fa
 // Only in the page: nothing goes to the server.
 export function setLayer(name, on) { set("layers", { ...state.layers, [name]: !!on }); }
 export function select(id) { set("selected", id ?? null); }
+export function setPlacing(p) { set("placing", p ?? null); }

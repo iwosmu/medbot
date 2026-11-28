@@ -112,6 +112,7 @@ class Follower:
             self._s.append(self._s[-1] + math.dist(a, b))
         self._token: object | None = None
         self._cancelled: str | None = None
+        self._halt: tuple[Outcome, str] | None = None  # asked from outside (nav.walk's checks): end at the next tick
         self._result: Result | None = None
         self._last = None  # the last good sample
         self._progress = 0.0  # how far along the path the robot has come
@@ -138,6 +139,12 @@ class Follower:
         if self._token is None:
             return self._end(Outcome.CANCELLED, "refused: teleop is moving the robot, or another goal is under way", stop=False)
         return None
+
+    def halt(self, reason: str, outcome: Outcome = Outcome.CANCELLED) -> None:
+        """End the goal at the next tick, with the normal stop. For checks the follower cannot make itself
+        (nav.walk: the page that started the walk left, the phone and the odometry disagree). The first reason stays."""
+        if self._halt is None and self._result is None:
+            self._halt = (outcome, reason)
 
     def _on_cancel(self, why: str) -> None:
         self._cancelled = why  # called by the Driver, in the middle of teleop's own call
@@ -169,6 +176,8 @@ class Follower:
         """One control tick: check, then send one command. A Result when the goal is over."""
         if self._result is not None:
             return self._result
+        if self._halt is not None:  # before a cancel: the halt's reason is why the Driver's stop went out
+            return self._end(*self._halt, stop=True)
         if self._cancelled is not None:
             return self._end(Outcome.CANCELLED, self._cancelled, stop=False)
         now = self._clock()

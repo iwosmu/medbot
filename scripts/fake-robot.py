@@ -98,7 +98,7 @@ class StandIn:
         self, *, start=(0.0, 0.0, 0.0), odom_start=(0.0, 0.0, 0.0), drift_scale=1.0, drift_yaw=0.0, noise=0.0,
         cmd_timeout_s=0.5, response_s=0.15, require_auto=True, seed=0,
         phone_scale=1.0, phone_drift_yaw=0.0, phone_loss=None, phone_reset_at=None,
-        phone_mount=(0.0, 0.0, 0.0), phone_height=0.45, phone_tilt=0.0, phone_obstacle=None,
+        phone_mount=(0.0, 0.0, 0.0), phone_height=0.45, phone_tilt=0.0, phone_obstacle=None, phone_front_free=None, phone_front_cut=None,
         phone_place=None, phone_place_id=None,
     ):  # fmt: skip
         from medbot.nav.pose import Pose2D  # only in pose mode: the plain stand-in needs nothing from medbot
@@ -131,6 +131,8 @@ class StandIn:
         self.phone_frozen = None
         # (after, distance, length): something appears `distance` m ahead `after` s into the walk, for `length` s (0: it stays)
         self.phone_obstacle = phone_obstacle
+        self.phone_front_free = phone_front_free  # "front" when nothing is in the way; None: the key is left out
+        self.phone_front_cut = phone_front_cut  # "front" goes null this long after the first movement
         self._obstacle_from: float | None = None  # metres walked when it appeared
 
     def _new_session(self) -> None:
@@ -220,15 +222,17 @@ class StandIn:
             self.phone_frozen = self.phone_frozen or self.phone  # tracking limited: the pose stands still
         elif self.phone_frozen is not None:
             self.phone_frozen = None
-        front = ...  # the key is left out unless an obstacle is asked for
+        front = ... if self.phone_front_free is None else self.phone_front_free  # the key is left out unless asked for
+        since_move = None if self.moved_at is None else now - self.moved_at
         if self.phone_obstacle is not None:
             after, distance, length = self.phone_obstacle
-            since_move = None if self.moved_at is None else now - self.moved_at
-            front = None
+            front = None if self.phone_front_free is None else self.phone_front_free
             if since_move is not None and since_move >= after and (length <= 0 or since_move < after + length):
                 if self._obstacle_from is None:
                     self._obstacle_from = self.walked
                 front = round(max(0.05, distance - (self.walked - self._obstacle_from)), 3)  # it gets closer as the robot walks on
+        if self.phone_front_cut is not None and since_move is not None and since_move >= self.phone_front_cut:
+            front = None  # the depth reading is gone: the key says null
         cam = (self.phone_frozen or self.phone).then(self.mount)
         if self.place is not None:  # from the true world (the room) into the saved place's frame
             fx, fy = self.place.floor(cam.x, cam.y)
@@ -369,6 +373,8 @@ def main() -> None:
     g.add_argument("--phone-tilt", type=float, default=0.0, metavar="DEG", help="the camera looks up by this much")
     g.add_argument("--phone-obstacle", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="AFTER,DISTANCE,LENGTH",
                    help="the phone's 'front' key: something DISTANCE m ahead, AFTER s into the walk, for LENGTH s (0: it stays)")  # fmt: skip
+    g.add_argument("--phone-front-free", type=float, metavar="M", help="the phone's 'front' key when nothing is in the way, e.g. 6 (default: the key is left out)")
+    g.add_argument("--phone-front-cut-after", type=float, metavar="S", help="'front' becomes null this long after the first movement: the depth reading is lost")
     g.add_argument("--phone-place", metavar="TURN,X,Y", help="in a saved place: relocalized poses in the place's frame, as fake-phone.py --place-frame lays it")
     g.add_argument("--phone-place-id", metavar="UUID", help='with --phone-place: send "place" with the poses')
     g.add_argument("--truth-log", metavar="FILE", help="write the TRUE pose here, 20 times a second (it is never sent)")
@@ -382,7 +388,7 @@ def main() -> None:
             start=a.start, odom_start=a.odom_start, drift_scale=a.drift_scale, drift_yaw=math.radians(a.drift_yaw), noise=a.noise,
             cmd_timeout_s=a.cmd_timeout, response_s=a.response, seed=a.seed, phone_scale=a.phone_scale,
             phone_drift_yaw=math.radians(a.phone_drift_yaw), phone_loss=a.phone_loss, phone_reset_at=a.phone_reset_at,
-            phone_mount=a.phone_mount, phone_tilt=math.radians(a.phone_tilt), phone_obstacle=a.phone_obstacle,
+            phone_mount=a.phone_mount, phone_tilt=math.radians(a.phone_tilt), phone_obstacle=a.phone_obstacle, phone_front_free=a.phone_front_free, phone_front_cut=a.phone_front_cut_after,
             phone_place=a.phone_place, phone_place_id=a.phone_place_id,
         )  # fmt: skip
         runner = Runner(robot, port=a.port, reports_to=a.reports_to, report_hz=a.report_hz, phone_to=a.phone_to, phone_hz=a.phone_hz,

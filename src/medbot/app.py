@@ -1,8 +1,7 @@
 """The web server: the page, the drive socket, stop, stand/sit, and the video session.
 
-It listens on 127.0.0.1 only and has no login. Because of that it checks
-Host and Origin on every request that can move the robot: without that
-check, any web page open in this browser could drive it.
+It listens on loopback. The medic signs in to view the fleet, then verifies access
+to each robot before issuing commands. Routes also check Host and Origin.
 """
 
 from __future__ import annotations
@@ -32,7 +31,9 @@ from .files import MB, checked, read_text
 from .lite3 import Lite3Link
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
-from .phonepose import PhonePose, add_routes as add_pose_routes
+from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
+from .nav.phone import PhoneMount
+from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
 from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
@@ -273,6 +274,7 @@ def create_app(
     phone: PhonePose | None = None,
     robot: RobotOdom | None = None,
     auth=None, recorder=None, maps_dir: Path | None = None,
+    walk_rules: WalkRules | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s)
     floor_map = load_map(map_file) if map_file else None
@@ -315,9 +317,12 @@ def create_app(
                 await begin()
             yield
         finally:
-            # Stop the hardware before waiting on media and telemetry cleanup.
+            # A walk must release its driver before shutdown of media and telemetry.
             try:
-                await driver.close()
+                try:
+                    await walk.close()
+                finally:
+                    await driver.close()
             finally:
                 if phone:
                     phone.close()
@@ -427,6 +432,27 @@ def create_app(
 
     add_pose_routes(app, guard, phone, map_file, robot)  # the phone's position on the map: /api/pose; by itself on a map from our app
     add_robot_routes(app, guard, robot, phone)  # the robot's own odometry on the map: "The robot is here", "From the phone"
+    # A real walk to a clicked point (nav/walk.py): off unless walk_rules.allowed (--allow-walk).
+    walk_floor, walk_floor_why = None, None
+    if map_file is not None and (walk_rules or WalkRules()).allowed:
+        try:
+            from .nav.floor import FloorMap
+
+            walk_floor = FloorMap.load(map_file)
+        except ValueError as e:
+            walk_floor_why = f"the map cannot be planned on: {e}"
+    walk_place = read_place_frame(map_file) if walk_floor is not None else None
+    walk = RealWalk(driver, walk_floor, phone, robot, walk_rules or WalkRules(), emit=lambda kind, data: ctx.emit(kind, data),
+                    mount=robot.mount if robot else PhoneMount(), floor_why=walk_floor_why, map_file=map_file,
+                    map_place=walk_place.place if walk_place else None)  # fmt: skip
+    def primary_grant(connection) -> str:
+        fleet.require_app(connection)
+        grant = fleet.auth.robot_grant(connection, PRIMARY)
+        if grant is None:
+            raise HTTPException(403, "Verify access to this robot")
+        return grant
+
+    add_walk_routes(app, primary_grant, walk)
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:

@@ -61,6 +61,7 @@ export function stoppedWords(reason) {
 }
 
 const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: "stopped: nobody watching", link: "stopped: simulated signal too weak" };
+const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
 const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low"]);
@@ -116,6 +117,11 @@ export function createTeller(labelOf = plain) {
       case "twin.blocked": return cerber + (d.by === "tag" ? " stopped at a blocked path: no way round" : " is blocked");
       case "twin.replanned": return cerber + " goes another way: blocked path";
       case "twin.teleport": return cerber + " put at " + place(d.x, d.y);
+      // A real walk (medbot --allow-walk): the robot itself moved. Each line says "source": "real".
+      case "walk.planned": return "Real Cerber: walk planned to " + place(d.x, d.y) + ", " + num(d.length_m) + " m";
+      case "walk.refused": return "Real Cerber: walk refused" + (d.reason ? ": " + d.reason : "");
+      case "walk.started": return "Real Cerber started walking, " + num(d.length_m) + " m" + (d.checked_by_odometry ? "" : ", no odometry to check against");
+      case "walk.ended": return "Real Cerber " + (WALK_ENDED[d.outcome] || "stopped") + (d.outcome !== "arrived" && d.reason ? ": " + d.reason : "") + (typeof d.walked_m === "number" ? ", walked " + num(d.walked_m, 2) + " m" : "");
       case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
       case "signal.low": return (sim ? "Simulated signal" : "Signal") + " is weak";
       default: return capital(plain(kind)) || "Something happened";
@@ -132,7 +138,8 @@ export function createTeller(labelOf = plain) {
       const renamed = changedIn(d).name || (isObject(d.changed) && d.name);
       if (renamed) names.set(d.id, renamed);
     }
-    const warn = WARN.has(event.kind) || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason));
+    const warn = WARN.has(event.kind) || (event.kind === "twin.stopped" && ["blocked", "silent", "link"].includes(d.reason))
+      || event.kind === "walk.refused" || (event.kind === "walk.ended" && d.outcome !== "arrived");
     return { seq: event.seq, time: clock(event.ts), text, warn, sim: isSimulated(event.kind, d) };
   };
 }

@@ -3,7 +3,10 @@
 The panel is a simulation and a viewer (docs/panel/CONTRACTS.md). Four
 things must hold whatever is built on it later:
 
-  1. the page never opens /ws/drive: everything the page loads is read here;
+  1. the page never opens /ws/drive: everything the page loads is read here.
+     Its one way to move the real robot is /ws/walk, a walk to a clicked point,
+     and medbot takes it only when started with --allow-walk (docs/autonomy.md;
+     tests/test_nav_walk.py holds that walk's rules);
   2. a whole session of twin commands sends the robot no datagram;
   3. the drive page (/console) still drives with the panel open in another tab;
   4. every route that changes anything refuses a wrong Origin, and a wrong Host.
@@ -25,6 +28,7 @@ from fastapi.testclient import TestClient
 from medic_gateway import create_enrolled_app, medic_client
 from starlette.websockets import WebSocketDisconnect
 
+from medbot.fleet_sites import SimulatedLink
 from medbot.lite3 import FullStick, Lite3Link
 
 from test_twin_proof import house, write_map
@@ -35,8 +39,21 @@ HOST = {"Host": "127.0.0.1:8000"}  # the test client's sockets do not take it fr
 EVIL = ({"Origin": "https://evil.example"}, {"Host": "evil.example"})  # another page in this browser; DNS rebinding
 CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 # What the panel's page may ask the server for. Nothing of the drive page's is here.
-PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin")
+# /api/pose: the real robot's odometry and its place on the map (--robot-odom). It tells medbot where the robot stands, nothing goes to the robot.
+# /api/walk, /ws/walk: a real walk to a clicked point; medbot refuses it without --allow-walk (tests/test_nav_walk.py).
+PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk")
 DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/whep")
+# Dynamic site-scoped addresses in the panel, including the exact permitted suffix.
+SITE_ADDRESSES = {
+    "api.js": ('"/api/fleet/" + encodeURIComponent(site.robot_id) + "/encounters"',),
+    "fleet-panel.js": ('"/api/auth/robots/" + encodeURIComponent(id) + "/disconnect"',),
+    "site-scan.js": ('"/api/fleet/" + encodeURIComponent(id) + "/scan"',),
+    "site-walk.js": (
+        '"/ws/fleet/" + id + "/twin"',
+        '"/api/fleet/" + id + "/twin/walkable"',
+        '"/api/fleet/" + id + "/scan/cells"',
+    ),
+}
 
 
 def fake_robot_decode():
@@ -128,8 +145,9 @@ def everything_the_page_loads(client: TestClient) -> dict[str, str]:
     return seen
 
 
-def test_the_page_never_opens_the_drive_socket(made):
-    with medic_client(made, base_url=BASE) as client:
+def test_the_page_never_opens_the_drive_socket(tmp_path):
+    app = create_enrolled_app(SimulatedLink(), "", 8000, spawn_video=False, data_dir=tmp_path)
+    with medic_client(app, base_url=BASE) as client:
         loaded = everything_the_page_loads(client)
     # The whole page was read: the menu, the scene, the robot and three.js are all reached from main.js.
     for part in ("main.js", "api.js", "state.js", "menu/index.js", "scene/index.js", "robot/index.js", "vendor/three/three.module.js"):
@@ -140,15 +158,9 @@ def test_the_page_never_opens_the_drive_socket(made):
         for never in DRIVE_ADDRESSES:
             assert never not in code, f"{address} names {never}"
         assert "/vendor/" in address or not re.search(r"https?://", code), f"{address} names the network"
-        # Site selection can read fleet/session state and release a departing site's grant.
-        # Replace only that exact dynamic URL; any other /api/auth/robots/ use is still checked.
         panel_code = code
-        if address == "/static/panel/fleet-panel.js":
-            panel_code = re.sub(
-                r'"/api/auth/robots/"\s*\+\s*encodeURIComponent\(id\)\s*\+\s*"/disconnect"',
-                '"disconnect"',
-                code,
-            )
+        for expression in SITE_ADDRESSES.get(address.removeprefix("/static/panel/"), ()):
+            panel_code = panel_code.replace(expression, '"site endpoint"')
         for named in re.findall(r"""["'`](/(?:api|ws|whep)\b[^"'`?]*)""", panel_code):
             if address == "/static/panel/fleet-panel.js" and named in {"/api/fleet", "/api/auth/status"}:
                 continue
@@ -157,8 +169,11 @@ def test_the_page_never_opens_the_drive_socket(made):
         for way in ("EventSource", "sendBeacon", "RTCPeerConnection", "XMLHttpRequest"):
             assert way + "(" not in code, f"{address} uses {way}"
         sockets += [(address, line.strip()) for line in code.splitlines() if "new WebSocket" in line]
-    # One socket in the whole page, and it is the twin's.
-    assert len(sockets) == 1 and sockets[0][0] == "/static/panel/api.js" and '"/ws/twin"' in sockets[0][1], sockets
+    native = [line for address, line in sockets if address == "/static/panel/api.js"]
+    assert sorted(re.search(r'"(/ws/\w+)"', line).group(1) for line in native) == ["/ws/twin", "/ws/walk"]
+    other = [(address, line) for address, line in sockets if address != "/static/panel/api.js"]
+    assert other == [("/static/panel/site-walk.js", "const ws = socket = new WebSocket(address);")]
+    assert 'const address = new URL("/ws/fleet/" + id + "/twin", location.href);' in loaded[other[0][0]]
 
 
 # --- 2. a session of twin commands --------------------------------------------------------
@@ -279,7 +294,8 @@ def test_every_changing_route_refuses_a_wrong_origin(made, robot):
     sockets = [r.path for r in made.routes if isinstance(r, APIWebSocketRoute)]
     panel = {("POST", "/api/twin/goto"), ("POST", "/api/twin/stop"), ("POST", "/api/twin/teleport"),
              ("POST", "/api/incidents"), ("PATCH", "/api/incidents/{id}"), ("DELETE", "/api/incidents/{id}")}  # fmt: skip
-    assert panel <= set(routes) and {"/ws/twin", "/ws/drive"} <= set(sockets), (routes, sockets)
+    assert panel <= set(routes)
+    assert {"/ws/twin", "/ws/drive", "/ws/walk", "/ws/fleet/{robot_id}/twin", "/ws/fleet/{robot_id}/drive"} <= set(sockets)
     # A body each of them would take from its own page.
     bodies = {"/api/twin/goto": {"x": 4.0, "y": 3.0}, "/api/twin/teleport": {"x": 3.0, "y": 3.0, "yaw": 1.0}, "/api/incidents": {"type": "fire", "x": 2.0, "y": 2.0}, "/api/incidents/{id}": {"name": "taken over", "status": "false_alarm"}}
     driver, hub = made.state.driver, made.state.twin_hub

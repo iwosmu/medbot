@@ -98,3 +98,37 @@ Status: the same code ran on 2026-11-28 with the time limit outside it
 (`timeout 1200`). **This file as it is has not run on the robot.** Tests:
 `uv run pytest tests/test_jetson_odom_reader.py` drives it with a stand-in
 rclpy.
+
+# On the motion computer: the camera stream stays up
+
+The vendor's `rtsp_stream/push_video.sh` sends the USB camera to the RTSP
+server on port 8554. It runs once at boot. The USB camera drops for a moment
+when the robot starts and when it stands up; the sender then dies and nothing
+starts it again, so medbot shows no picture (seen three times on 2026-11-28).
+
+`medbot-camera.service` runs the same pipeline in a loop: when the sender
+ends, it starts again after 2 s. While the vendor's own sender still holds the
+camera, the loop's attempt fails and waits; it takes over when that one dies.
+It needs root, as the vendor's script does (the hardware encoder).
+
+Install, on the motion computer:
+
+```sh
+sudo cp medbot-camera.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now medbot-camera.service
+```
+
+Remove:
+
+```sh
+sudo systemctl disable --now medbot-camera.service
+sudo rm /etc/systemd/system/medbot-camera.service
+sudo systemctl daemon-reload
+```
+
+It changes nothing else on the robot and leaves the vendor's files alone.
+
+Status: the same loop was run by hand three times on 2026-11-28 and brought
+the picture back each time. The install as a service was started and the
+robot's battery died during it: **the service is not confirmed installed.**
