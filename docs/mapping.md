@@ -928,6 +928,73 @@ A scan that reaches 1.4 m still gives a model: walls are read lower and
 the panel says so. But things taller than the reach (a cabinet, a shelf,
 a door leaf) then look like short walls. Only a high scan tells them apart.
 
+## 8. One space for every simulation (issue #32)
+
+Every simulation (the panel's twin, explore and find a human, the walk
+back, the nav bench) starts from the same space: one folder made from one
+scan by one command.
+
+```bash
+uv run scripts/make-space.py scans/scan.ply --out spaces/space-v1   # about 1.5 min with the mesh; --no-mesh: 20 s
+uv run medbot --host 127.0.0.1 --no-video --map spaces/space-v1/space-v1.yaml   # the panel shows it; the twin walks in it
+```
+
+The folder, every file named after it:
+
+| File | What |
+|---|---|
+| `space-v1.yaml` + `.png` | the map as scanned (sections 2 and 3), cut 0.08 to 0.60 m above the floor (`--z-min`, `--z-max`). What the operator sees and what a real walk plans on |
+| `.cloud.json` + `.points.bin`, `.mesh.json` + `.mesh.glb`, `.model.json` | the 3D panel's pieces (sections 5 to 7) |
+| `space-v1.closed.yaml` + `.png` | **the true world for simulations**: floor or wall, nothing unknown |
+| `space-v1.guessed.png` | which floor of the closed map the scan did not see (white): guessed, not scanned |
+| `space-v1.space.json` | the rest, below |
+
+**The closed map.** What the scan saw as floor is floor, what it saw in the
+way is wall. What it did not see is floor when it lies inside the clean
+model's floor outline (section 7) and under none of its walls, and wall
+everywhere else. So a simulated robot cannot leave through an open corridor
+end, and a strip the scan missed between two rooms does not cut one off.
+The guessed cells stay apart in their own file: a simulation may treat them
+as it likes, and the panel may draw them apart. Without a clean model
+nothing is guessed: every cell not seen as floor is wall.
+
+**`space-v1.space.json`** (`medbot.space`):
+
+| Key | What | Default |
+|---|---|---|
+| `scanned_map`, `closed_map`, `guessed_map` | the three files above, inside the folder | |
+| `start` | where Cerber stands at the start: x, y, yaw in degrees | the cell the twin starts on in the closed map without one: the allowed cell nearest to map (0, 0), where the phone began the scan. `--start x,y,yaw` |
+| `access_point` | where the wifi is: the twin's signal model starts from it until an Access point tag on the panel says another place | the start. `--access-point x,y` |
+| `people` | test people, for the explore simulation (#30) | 3, spread as far apart as can be on seen floor the robot reaches from the start, 1.5 m from anything the scan missed (`--keep-off`). `--people N`, or `--person x,y` as often as wanted |
+| `made_from` | the scan's name and SHA-256, when, the commit, the cut | |
+| `checked_against_building` | false until a person compared one door and one corner with the real building and set it by hand | false |
+
+**In code.** A simulation reads a space with
+`medbot.space.load_space(folder)` (also the space's JSON, or the YAML of
+its scanned or closed map) and gets a `Space`: `scanned_map`,
+`closed_map`, `guessed_map`, `start`, `access_point`, `people`,
+`made_from`, `checked_against_building`. `space.closed()` gives the true
+world as arrays of the map's shape, row 0 at the top: `walls`, `guessed`,
+`resolution`, `origin`.
+
+**In medbot.** With `--map` on a space's scanned map, the twin walks in the
+closed map, starts at `start` and takes `access_point`. The page still
+draws the map as scanned. `GET /api/map/space` gives the space, or
+`{"space": null}`. A bad space file, or a closed map of another size than
+the scanned one, stops medbot at the start, as a bad map does. A map with
+no space file works as before.
+
+`spaces/` is not in git: a space shows a real place. Share it as a release
+asset, as the scan is.
+
+**The first space, `space-v1`**, from `scan-2026-11-28`: 204 m² of floor
+seen, 27 m² guessed inside the building. The robot (0.40 m around its
+centre) reaches 80 m² of it from the start: the cross-shaped corridor and
+its arms. Most of the big furnished room on the left stays out of reach:
+not for a hole in the scan any more, but because the gaps between its
+furniture are narrower than the robot (with the cut at 0.20 to 0.50 m it
+reaches 91 m²). Not checked against the building.
+
 ## Limits
 
 - **A real walk from the panel (`--allow-walk`) refuses after a scan**, and

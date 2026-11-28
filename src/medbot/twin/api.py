@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
+from ..space import find_space
 from . import params
 from .sim import Twin
 
@@ -206,8 +207,29 @@ class Hub:
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
+    # The space beside the map (medbot.space): the twin walks in its closed map (the true world: no open corridor
+    # ends, no strip the scan missed between rooms), starts at its start, and takes its access point. The page still
+    # draws the map as scanned. A bad space file stops medbot here, as a bad map does.
+    space = find_space(ctx.map_file) if ctx.map_file and ctx.floor_map else None
+    start = None if space is None else space.start.as_tuple()
+    ap = None if space is None else space.access_point
+    world = ctx.floor_map
+    if space is not None and space.closed_map is not None:
+        from ..app import load_map  # here: medbot.app imports the panel, which imports this module
+
+        world = load_map(space.closed_map)
+        if (world["width"], world["height"], world["resolution"], world["origin"][:2]) != (ctx.floor_map["width"], ctx.floor_map["height"], ctx.floor_map["resolution"], ctx.floor_map["origin"][:2]):
+            raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")
     # ctx.emit, ctx.access_point and ctx.blocked are looked up at each call: incidents may set them after this.
-    twin = Twin(ctx.floor_map, now=time.monotonic(), emit=lambda kind, data: ctx.emit(kind, data), access_point=lambda: ctx.access_point(), blocked=lambda: ctx.blocked())
+    twin = Twin(
+        world,
+        now=time.monotonic(),
+        emit=lambda kind, data: ctx.emit(kind, data),
+        access_point=lambda: ctx.access_point(),
+        blocked=lambda: ctx.blocked(),
+        start=start,
+        access_point_at=ap,
+    )
     hub = Hub(twin)
     hub.map = {"map": ctx.map_version, "model": ctx.model_rev}
     app.state.twin_hub = hub
@@ -270,6 +292,12 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
         return answer or state()
+
+    @app.get("/api/map/space")
+    async def map_space(request: Request) -> Response:
+        """{"space": <'<map stem>.space.json' as medbot.space reads it>} or {"space": null}."""
+        ctx.guard(request)
+        return Response(json.dumps({"space": None if space is None else space.to_dict()}), media_type="application/json", headers=PRIVATE)
 
     @app.get("/api/twin/walkable")
     async def twin_walkable(request: Request) -> Response:
