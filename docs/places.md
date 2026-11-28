@@ -158,6 +158,11 @@ atrium, zone, other (`KINDS` in `src/medbot/areas.py`: one line each).
   an obstacle. Names, notes and facts come from a file: the panel puts them
   in as text, never as HTML.
 
+## Try it
+
+`examples/demo-floor/` is a made-up floor with a plan floor, 45 rooms and six
+places (its README says how to start it). Nothing in it is a real building.
+
 ## What is not done
 
 - Seen in the laptop browser against the stand-in robot and in tests only.

@@ -1,0 +1,1 @@
+{"schema": "medbot.cloud/1", "points": "demo-floor.points.bin", "count": 281056, "min": [6.3326, -20.4596, -0.3454], "max": [51.5193, 35.9292, 3.2145], "voxel": 0.037, "ceiling_z": 2.2, "ranges": {"coarse": 121139, "medium": 237178, "below_ceiling": 277384}, "source": "made-up demo floor"}
