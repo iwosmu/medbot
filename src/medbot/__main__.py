@@ -11,6 +11,7 @@ from pathlib import Path
 import uvicorn
 
 from .app import create_app, load_map
+from .events import Events
 from .incidents import InUse
 from .lite3 import FullStick, Lite3Link
 from .panel import load_cloud
@@ -36,6 +37,7 @@ def main() -> None:
     p.add_argument("--no-auto-mode", action="store_true", help="do not switch the robot to auto mode; do it in the vendor's app")
     p.add_argument("--deadman-ms", type=int, default=300, help="no command for this long and the robot gets a stop")
     p.add_argument("--no-video", action="store_true", help="do not start MediaMTX")
+    p.add_argument("--events", type=Path, metavar="FILE", help="with --relay: append link events here, one JSON object a line (lost, back, what the robot did)")
     p.add_argument("--map", type=Path, metavar="FILE.yaml", help="a floor map to show next to the camera (made by scripts/scan-to-map.py, see docs/mapping.md)")
     # MEDBOT_DATA_DIR is for the tests (tests/conftest.py): one that forgets --data-dir must not write into the real log.
     p.add_argument("--data-dir", type=Path, default=Path(os.environ.get("MEDBOT_DATA_DIR") or "~/medbot-data/missions"), metavar="DIR",
@@ -94,7 +96,8 @@ def main() -> None:
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
-                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m))
+                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m),
+                         events=Events(a.events))  # fmt: skip
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan

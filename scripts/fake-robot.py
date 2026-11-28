@@ -11,6 +11,14 @@ It does two things:
 
 The test picture goes into medbot's MediaMTX, so it appears once medbot runs.
 
+With --floor it is also the robot's computer: it runs the real watchdog, with
+the walk back on (issue #11), and a simulated robot on a floor where the link
+ends --edge metres ahead. Walk out of the coverage from the medbot page and
+watch what the robot does, on http://127.0.0.1:8001.
+
+    uv run scripts/fake-robot.py --floor                                                          # terminal 1
+    uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
+
 With --reports-to or --phone-to it is also a robot with a pose (off by
 default; docs/autonomy.md). It turns the velocity commands into movement the
 way the real one does as far as we know: only in auto mode, only while
@@ -379,10 +387,23 @@ def main() -> None:
     g.add_argument("--phone-place-id", metavar="UUID", help='with --phone-place: send "place" with the poses')
     g.add_argument("--truth-log", metavar="FILE", help="write the TRUE pose here, 20 times a second (it is never sent)")
     g.add_argument("--seed", type=int, default=0)
+    f = p.add_argument_group("a floor with a coverage edge, to watch the walk back after a lost link (off unless --floor)")
+    f.add_argument("--floor", action="store_true", help="run the watchdog here, with a simulated robot behind it; medbot goes to --relay 127.0.0.1:43990")
+    f.add_argument("--edge", type=float, default=2.0, metavar="M", help="the link ends this far ahead of the start")
+    f.add_argument("--strip", type=float, default=0.0, metavar="M", help="only a strip this wide is dead, coverage again behind it")
+    f.add_argument("--pause-ms", type=int, default=2000, help="silence after the stop before the walk back")
     a = p.parse_args()
 
     if not a.no_camera:
         threading.Thread(target=camera, daemon=True).start()
+    if a.floor:
+        from medbot.floor import run_floor
+
+        t0 = time.monotonic()
+        print("fake Cerber on a floor: start medbot with --relay 127.0.0.1:43990", flush=True)
+        run_floor(("127.0.0.1", 43990), a.edge, a.strip, pause_s=a.pause_ms / 1000,
+                  on_frame=None if a.quiet else lambda d: print(f"{time.monotonic() - t0:8.3f}  {decode(d)}", flush=True))  # fmt: skip
+        return
     if a.reports_to or a.phone_to:
         robot = StandIn(
             start=a.start, odom_start=a.odom_start, drift_scale=a.drift_scale, drift_yaw=math.radians(a.drift_yaw), noise=a.noise,
