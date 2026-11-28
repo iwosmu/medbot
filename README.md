@@ -93,6 +93,16 @@ Cerber on 2026-11-26.
   phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
   older than 0.5 s, the tracking is not normal, or the place ids differ. See [docs/autonomy.md](docs/autonomy.md) and
   [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
+- **Search a room for a person.** The panel's **Search this room** walks the simulated
+  Cerber to viewpoints that together see the floor, looks round at each, finds a
+  "Person (simulation)" tag in view, turns to it for a depth reading, then walks to a
+  place with a good simulated signal and reports an Injured person with an error radius.
+  `src/medbot/detect/` is a person detector that runs offline on the laptop (YOLOX-s on
+  OpenCV's DNN; `scripts/get-person-model.sh`). The real robot's search is wired behind
+  `--allow-search` (needs `--allow-walk`; `--search-leg-m`, `--search-camera`): legs of
+  at most 2 m, each a real walk with all its rules. Off by default. **No real mission was
+  run**; the bench (`uv run python -m medbot.nav.bench_walk --case search search-empty`)
+  is its proof. See [docs/search.md](docs/search.md).
 - **Explore and find a human (issue #30), simulation only.** `src/medbot/nav/explore.py`
   (no network) builds a growing 2D floor map, picks frontiers by unseen floor per second,
   keeps time to walk back to the start, and outputs a JSON report and `nav/draw.py` picture.
@@ -121,8 +131,8 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest -m "not slow"   # the fast run while you work: 1099 tests, about 1 minute, no robot needed
-uv run pytest                 # all 1163 tests, about 4 minutes: before a merge into main (CI runs this)
+uv run pytest -m "not slow"   # the fast run while you work: 1139 tests, about 1 minute, no robot needed
+uv run pytest                 # all 1203 tests, about 4 minutes: before a merge into main (CI runs this)
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -267,6 +277,11 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   pin opens it in the list: name, type, status, outcome, note. Drag the pin
   to move it. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
+- **Search this room.** Drag **Person (simulation)** onto the map, then press
+  **Search this room**. The twin walks its viewpoints, looks round, finds the
+  person, and reports from a place with a good simulated signal. The find is
+  an Injured person with a radius ring. Stop and Space end it
+  ([docs/search.md](docs/search.md)).
 - **What is kept.** Incidents and the mission log are files under
   `--data-dir` (default `~/medbot-data/missions`): they are there after a
   reload and after a restart of medbot. The twin starts again with medbot:
@@ -564,6 +579,9 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
 | `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`); `explore.py`, `explore_sim.py`, `explore_bench.py`: exploration and human search in simulation (issue #30). |
 | `scripts/explore-compare.py`, `scripts/explore-show.py` | Benchmark and animate simulated exploration (issue #30; laptop + simulated sensor, not Cerber). |
+| `src/medbot/search/` | The search: viewpoints (`sweep.py`), where a person is (`locate.py`), where to report from (`ret.py`), the real robot's search (`real.py`, `--allow-search`). |
+| `src/medbot/detect/` | The offline person detector and its evaluation on `tests/fixtures/people/`. |
+| `docs/search.md` | The search: design, laptop vs Jetson, numbers, what is not checked. |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |

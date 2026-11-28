@@ -34,12 +34,15 @@ TYPES = [
     {"type": "blocked", "label": "Blocked path", "plural": "Blocked paths"},
     {"type": "access_point", "label": "Access point", "plural": "Access points"},
     {"type": "note", "label": "Note", "plural": "Notes"},
+    # A person for the simulated search to find (twin/search.py): the operator drops one where the search should look.
+    {"type": "sim_person", "label": "Person (simulation)", "plural": "People (simulation)"},
 ]
 LABELS = {t["type"]: t["label"] for t in TYPES}
 STATUSES = ("open", "confirmed", "resolved", "false_alarm")
 FIELDS = ("name", "type", "note", "x", "y", "z", "status", "outcome")  # what an update may change
 ONLY_ONE = "access_point"  # the twin's signal model starts from it: there is one place, not two
 BLOCKS = "blocked"  # the twin keeps away from these
+SIM_PERSON = "sim_person"  # the simulated search looks for these
 IN_FORCE = ("open", "confirmed")  # a Blocked path tag that is resolved, or was a false alarm, blocks nothing
 ID_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -187,8 +190,10 @@ class Store:
         with self._lock:
             return sorted((dict(i) for i in self._incidents.values()), key=lambda i: str(i.get("created_at", "")))
 
-    def create(self, type: str, x: float, y: float, z: float | None = None, name: str = "", note: str = "") -> dict:
+    def create(self, type: str, x: float, y: float, z: float | None = None, name: str = "", note: str = "", radius: float | None = None) -> dict:
         """Make an incident and return it. With no name it is the label and the next number.
+
+        `radius`: metres; a place found by a search is only this sure (search/locate.py). Not a field the page sends.
 
         A second access point is not made: the first one moves there (and
         takes the name or note, when given), and that one is returned.
@@ -202,7 +207,7 @@ class Store:
             incident = {
                 "id": self._new_id(), "type": type, "name": name or self._next_name(type), "note": note,
                 "x": x, "y": y, "z": 0.0 if z is None else z, "status": "open", "outcome": "", "created_at": ts, "updated_at": ts,
-            }  # fmt: skip
+            } | ({} if radius is None else {"radius": round(float(radius), 2)})  # fmt: skip
             self._write("incident.created", incident, ts)
             return dict(self._incidents[incident["id"]])
 
@@ -255,12 +260,19 @@ class Store:
             except (KeyError, TypeError, ValueError):  # a hand-edited file
                 return None
 
+    def sim_people(self) -> list[tuple[float, float]]:
+        """Where the Person (simulation) tags in force are, for the simulated search: those open or confirmed."""
+        return self._places(SIM_PERSON)
+
     def blocked(self) -> list[tuple[float, float]]:
         """Where the Blocked path tags in force are, for the twin's planner: those open or confirmed."""
+        return self._places(BLOCKS)
+
+    def _places(self, type: str) -> list[tuple[float, float]]:
         with self._lock:
             places = []
             for incident in self._incidents.values():
-                if incident.get("type") != BLOCKS or incident.get("status") not in IN_FORCE:
+                if incident.get("type") != type or incident.get("status") not in IN_FORCE:
                     continue
                 try:
                     places.append((float(incident["x"]), float(incident["y"])))

@@ -34,6 +34,7 @@
   --hazard: #BF5AF2;
   --blocked: #8E8E93;
   --access-point: #0A84FF;
+  --sim-person: #5E5CE6; /* a made-up person for the simulated search: not one of the six, and not a find */
   --note: #1D1D1F;
 
   --warn: #E07800;     /* was #FF9F0A, for the same reason */

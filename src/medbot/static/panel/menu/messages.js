@@ -4,7 +4,7 @@
 
 import { on } from "../state.js";
 import { h } from "./dom.js";
-import { rejectedWords, stoppedWords } from "./words.js";
+import { rejectedWords, searchRefusedWords, stoppedWords } from "./words.js";
 
 const STAYS_MS = { info: 6000, warn: 12000 };
 
@@ -32,7 +32,7 @@ export function createMessages() {
   line.addEventListener("click", hide);
 
   on("say", (m) => show(m && m.text, m && m.kind));
-  on("rejected", (m) => show(rejectedWords(m && m.reason), "warn"));
+  on("rejected", (m) => show(m && m.what === "search" ? searchRefusedWords(m.reason) : rejectedWords(m && m.reason), "warn"));
   on("stopped", (m) => show(stoppedWords(m && m.reason), "warn"));
   return line;
 }

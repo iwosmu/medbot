@@ -255,6 +255,25 @@ button { cursor: pointer; }
 .walk__line { line-height: 1.45; }
 .walk__line.is-warn { color: var(--bad-strong); }
 .walk__bar { margin-top: var(--space-2); }
+/* Search this room (menu/search.js): with the simulation only. A dot before the mode: searching, found, or still. */
+.search { padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.search .mode { margin-top: 4px; }
+.mode[data-mode^="search-"]::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+  vertical-align: 1px;
+}
+.mode[data-mode="search-live"]::before { background: var(--accent); }
+.mode[data-mode="search-warn"]::before { background: var(--casualty); }
+.mode[data-mode="search-done"]::before { background: var(--accent); }
+.search__line, .search__find, .search__report { line-height: 1.45; }
+.search__find { margin-top: 4px; color: var(--text); font-weight: 500; }
+.search__bar { margin-top: var(--space-2); }
 .controls__why { flex-basis: 100%; color: var(--text-2); font-size: 12px; line-height: 1.45; }
 
 .seg { display: flex; height: 44px; padding: 3px; border-radius: var(--radius); background: var(--surface-2); }
@@ -331,6 +350,7 @@ button { cursor: pointer; }
 .glyph--blocked { --glyph: var(--blocked); }
 .glyph--access-point { --glyph: var(--access-point); }
 .glyph--note { --glyph: var(--note); }
+.glyph--sim-person { --glyph: var(--sim-person); }
 
 /* --- tags: the chips ----------------------------------------------------------------- */
 
@@ -614,6 +634,7 @@ button { cursor: pointer; }
 .pin--blocked { --pin: var(--blocked); --pin-icon: var(--icon-blocked); }
 .pin--access-point, .pin--access_point { --pin: var(--access-point); --pin-icon: var(--icon-access-point); } /* the second: a scene that kept the type's own spelling */
 .pin--note { --pin: var(--note); --pin-icon: var(--icon-note); }
+.pin--sim-person, .pin--sim_person { --pin: var(--sim-person); --pin-icon: var(--icon-sim-person); }
 
 /* The dot: the type's colour, a white edge so it reads on any point cloud, the type's glyph in white. */
 .pin i, .namebox__dot {
