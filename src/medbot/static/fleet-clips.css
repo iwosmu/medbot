@@ -1,0 +1,12 @@
+:host { display:block; margin: .8rem 0; font:inherit; color:inherit; }
+section { padding:.85rem 1rem; border:1px solid #49525f; border-radius:.5rem; }
+h2 { margin:0 0 .5rem; font-size:1rem; }
+label { display:flex; align-items:center; gap:.4rem; }
+.buttons { display:flex; flex-wrap:wrap; gap:.5rem; margin:.6rem 0; }
+button { cursor:pointer; font:inherit; padding:.4rem .65rem; border-radius:.35rem; }
+button:disabled { cursor:default; }
+p { margin:.3rem 0; font-size:.92rem; }
+ul { display:grid; gap:.35rem; list-style:none; padding:0; }
+ul:empty { margin:0; }
+video { width:100%; max-height:16rem; background:#111; }
+[hidden] { display:none !important; }

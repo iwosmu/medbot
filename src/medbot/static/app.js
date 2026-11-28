@@ -44,9 +44,17 @@ function connect() {
   mine.onclose = (e) => {
     if (ws !== mine) return;
     ws = null;
+    window.dispatchEvent(new Event("medbot:grant-revoked"));
     clearHeld();
-    pill($("#session"), e.code === 4409 ? "another tab drives" : "not connected", "bad");
+    pill($("#session"), e.code === 4409 ? "another tab drives" : e.code === 4403 ? "robot access ended" : "not connected", "bad");
     draw();
+    if (e.code === 4403 && location.pathname === "/console") {
+      // medbot --fleet (PR #38): the verification of Cerber 01 ended or was released. The server stopped the robot
+      // if it moved. No reconnect: it is refused until the medic verifies the robot again.
+      fullStick = null;
+      accessEnded();
+      return;
+    }
     setTimeout(connect, 2000);
   };
 }
@@ -174,9 +182,25 @@ for (const b of document.querySelectorAll("#asked [data-look]")) {
   });
 }
 
+// With medbot --fleet the drive page is /console, and the fleet workspace is where the robot is verified.
+if (location.pathname === "/console") $("#fleet-link").hidden = false;
+else document.querySelector("fleet-clips")?.remove(); // drill clips are the fleet's (fleet-clips.js); not on the plain drive page
+
+// medbot --fleet only: the page says that the robot's verification ended, and where to verify it again.
+function accessEnded() {
+  say("Robot access ended: the verification expired or was released, and the robot was stopped. "
+    + "Open the fleet workspace (link above), verify Cerber 01 again, then open this console again.", true);
+}
+
 async function refresh() {
   try {
-    const s = await (await fetch("/api/status")).json();
+    const answer = await fetch("/api/status");
+    if ((answer.status === 401 || answer.status === 403) && location.pathname === "/console") {
+      pill($("#link"), answer.status === 401 ? "signed out" : "robot access ended", "bad");
+      accessEnded();
+      return;
+    }
+    const s = await answer.json();
     $("#robot").textContent = `${s.robot.host}:${s.robot.port}`;
     const was = recovery;
     recovery = s.robot.relay ? s.recovery.state : null;
@@ -201,7 +225,8 @@ async function refresh() {
       cam.ok ? (cam.streaming ? `camera streaming, ${cam.viewers} viewer(s)` : "camera not streaming") : `camera: ${cam.detail}`,
       a ? `sticks vx ${a[0].toFixed(2)} vy ${a[1].toFixed(2)} yaw ${a[2].toFixed(2)}` : "standing still",
       `dead-man ${s.deadman_ms} ms`,
-    ].join("\n"); // one per line: the camera's rail (style.css .facts)
+      cameraSampleLabel,
+    ].filter(Boolean).join("\n");
     if (!pc && cam.ok) watch();
   } catch {
     pill($("#link"), "server not answering", "bad");
@@ -211,6 +236,39 @@ async function refresh() {
 // --- live video (WHEP) ---------------------------------------------------------------
 
 let pc = null, session = null, retryAt = 0;
+
+let previousVideoStat = null, cameraSampleLabel = "", measuringCamera = false;
+async function sampleCamera() {
+  if (location.pathname !== "/console") return; // the fleet's camera metrics (medbot --fleet) only
+  const conn = pc;
+  if (!conn?.getStats || conn.connectionState !== "connected" || measuringCamera || document.hidden) return;
+  measuringCamera = true;
+  try {
+    const reports = await conn.getStats();
+    if (pc !== conn) return;
+    let stat = null;
+    reports.forEach(item => {
+      if (item.type === "inbound-rtp" && (item.kind === "video" || item.mediaType === "video")
+          && Number.isSafeInteger(item.framesDecoded)) stat = item;
+    });
+    if (!stat) return;
+    const before = previousVideoStat;
+    previousVideoStat = {connection: conn, id: stat.id, frames: stat.framesDecoded, at: stat.timestamp};
+    if (before?.connection !== conn || before.id !== stat.id) return;
+    const ms = Math.round(stat.timestamp - before.at), frames = stat.framesDecoded - before.frames;
+    if (ms < 100 || ms > 30000 || frames < 0 || frames > 10000) return;
+    const sample = {duration_ms: ms, frame_count: frames};
+    if (stat.frameWidth > 0) sample.width = stat.frameWidth;
+    if (stat.frameHeight > 0) sample.height = stat.frameHeight;
+    cameraSampleLabel = (sample.width && sample.height ? sample.width + "×" + sample.height + " · " : "")
+      + (frames * 1000 / ms).toFixed(1) + " decoded fps";
+    await fetch("/api/fleet/cerber/camera/metrics", {method: "POST", credentials: "same-origin",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(sample),
+      signal: AbortSignal.timeout(3000)});
+  } catch { /* Camera telemetry is optional; keep the receiver running. */ }
+  finally { measuringCamera = false; }
+}
+setInterval(sampleCamera, 4000);
 
 function gathered(conn) {
   if (conn.iceGatheringState === "complete") return Promise.resolve();
@@ -256,6 +314,7 @@ async function watch() {
 function stopWatching(message) {
   if (!pc) return;
   pc.close(); pc = null;
+  previousVideoStat = null; cameraSampleLabel = "";
   if (session) fetch(session, { method: "DELETE" }).catch(() => {});
   session = null;
   $("#preview video")?.remove();

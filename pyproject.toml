@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=2.5.5",
     "pillow>=13.0.0",
     "mcp>=2.3",
+    "websockets>=17.4",
 ]
 
 [project.scripts]
@@ -33,7 +34,6 @@ drive = "medbot.hub.builtin.declared:drive"
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
-    "websockets>=17.4",
 ]
 # scripts/scan-to-map.py only. medbot itself does not need it.
 map = [

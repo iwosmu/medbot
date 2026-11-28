@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 
 from .. import incidents, twin
@@ -86,6 +86,8 @@ class PanelContext:
                 hook()
             except Exception:  # noqa: BLE001  one part that cannot take the new map must not keep the others from it
                 log.exception("the panel could not take the new %s (%s)", what, getattr(hook, "__qualname__", hook))
+    session_allowed: Callable[[WebSocket], bool] | None = None
+    control_allowed: Callable[[WebSocket], bool] | None = None
 
 
 def scratch_data_dir() -> Path:
