@@ -1,0 +1,19 @@
+/* The way ahead (ahead.js): the fan, the red warning, a person. On the Drive page and in the panel. */
+.ahead { display: grid; gap: var(--space-2); }
+.ahead__fan { width: 100%; max-width: 200px; height: auto; justify-self: center; display: block; }
+.ahead__body { fill: var(--text); }
+.ahead__wedge { stroke: var(--surface); stroke-width: 1; }
+.ahead__wedge.is-green { fill: var(--accent); opacity: .28; }
+.ahead__wedge.is-amber { fill: var(--warn); opacity: .45; }
+.ahead__wedge.is-red { fill: var(--bad); opacity: .6; }
+.ahead__wedge.is-grey { fill: var(--line); }
+.ahead__edge { fill: none; stroke-width: 3; stroke-linecap: round; }
+.ahead__edge.is-green { stroke: var(--accent-strong); }
+.ahead__edge.is-amber { stroke: var(--warn); }
+.ahead__edge.is-red { stroke: var(--bad-strong); }
+.ahead__fan.is-unseen .ahead__wedge { fill: var(--line); opacity: 1; }
+.ahead__fan.is-unseen .ahead__edge { display: none; }
+.ahead__warn { background: var(--bad); color: #FFFFFF; font-weight: 600; font-size: 15px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-s); }
+.ahead__person { color: var(--bad-strong); font-weight: 600; }
+.ahead__line { color: var(--text-2); }
+.ahead__note { color: var(--text-3); font-size: 12px; }

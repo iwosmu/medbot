@@ -31,6 +31,10 @@ commands keep coming. It sends:
     would, with its own drift (--phone-scale, --phone-drift-yaw), short
     tracking losses (--phone-loss), a session reset (--phone-reset-at) and
     something in the way ahead (--phone-obstacle, the optional "front" key).
+    With --phone-sectors the poses also carry the app's "ahead" report: 9
+    sectors, made 10 times a second from the things in the true world
+    (--phone-thing X,Y,R) and a person who steps in from the side
+    (--phone-person AFTER,AHEAD,SIDE,SPEED). The room's walls are not in it.
     With --phone-place TURN,X,Y it is the app after "Load saved place": the
     poses say "map":"relocalized" and are in the saved place's frame, laid in
     the true world as scripts/fake-phone.py lays it (--place-frame there).
@@ -107,7 +111,7 @@ class StandIn:
         cmd_timeout_s=0.5, response_s=0.15, require_auto=True, seed=0,
         phone_scale=1.0, phone_drift_yaw=0.0, phone_loss=None, phone_reset_at=None,
         phone_mount=(0.0, 0.0, 0.0), phone_height=0.45, phone_tilt=0.0, phone_obstacle=None, phone_front_free=None, phone_front_cut=None,
-        phone_place=None, phone_place_id=None,
+        phone_place=None, phone_place_id=None, phone_sectors=False, phone_things=(), phone_person=None,
     ):  # fmt: skip
         from medbot.nav.pose import Pose2D  # only in pose mode: the plain stand-in needs nothing from medbot
 
@@ -142,6 +146,15 @@ class StandIn:
         self.phone_front_free = phone_front_free  # "front" when nothing is in the way; None: the key is left out
         self.phone_front_cut = phone_front_cut  # "front" goes null this long after the first movement
         self._obstacle_from: float | None = None  # metres walked when it appeared
+        # The app's "ahead" report (phone/README.md), from the true world: things are circles (x, y, radius) on the map.
+        self.phone_sectors = phone_sectors
+        self.phone_things = [tuple(t) for t in phone_things]
+        # (after, ahead, side, speed): AFTER s into the walk a person stands AHEAD m in front of the robot and SIDE m to
+        # its left (right if negative), and walks across at SPEED m/s until they stand on the robot's line.
+        self.phone_person = phone_person
+        self.person: list[float] | None = None  # [x, y, to_x, to_y] on the map
+        self.person_at: float | None = None
+        self._ahead: tuple[float, dict] | None = None  # (made at, report)
 
     def _new_session(self) -> None:
         import uuid
@@ -219,6 +232,62 @@ class StandIn:
         imu = reports.IMU.pack(reports.IMU_CODE, 40, 1, self.frames, 0.0, 0.0, math.degrees(self.odom.yaw), 0.0, 0.0, self.vel[2], 0.0, 0.0, 9.81)
         return [imu, reports.HANDLE.pack(reports.HANDLE_CODE, 48, 1, 0.0, 0.0, 0.0, *self.vel), reports.JOINT.pack(reports.JOINT_CODE, 96, 1, *([0.0] * 12))]
 
+    # The app's sectors: as phone/MedbotPhone/Wire/AheadSectors.swift makes them, from circles instead of depth.
+    SECTORS, SPAN_DEG, REACH_M, PERSON_R = 9, 32.6, 5.0, 0.2
+    AHEAD_EVERY_S, PICTURE_S = 0.1, 0.05  # a report each 0.1 s; the depth picture is 0.05 s old when it is made
+
+    def _move_person(self, now: float, since_move: float | None) -> None:
+        if self.phone_person is None or since_move is None:
+            return
+        after, ahead, side, speed = self.phone_person
+        if self.person is None:
+            if since_move < after:
+                return
+            t = self.true  # the robot's line now: the person crosses it AHEAD m in front
+            c, s = math.cos(t.yaw), math.sin(t.yaw)
+            self.person = [t.x + c * ahead - s * side, t.y + s * ahead + c * side, t.x + c * ahead, t.y + s * ahead]
+            self.person_at = now
+            print(f"person steps in: from {self.person[0]:.2f},{self.person[1]:.2f} to {self.person[2]:.2f},{self.person[3]:.2f}"
+                  f" (true frame), the robot at {t.x:.2f},{t.y:.2f}", flush=True)  # fmt: skip
+            return
+        x, y, tx, ty = self.person
+        step = speed * (now - self.person_at)
+        self.person_at = now
+        d = math.hypot(tx - x, ty - y)
+        if d > 1e-9:
+            k = min(1.0, step / d)
+            self.person[0], self.person[1] = x + (tx - x) * k, y + (ty - y) * k
+
+    def things(self) -> list[tuple[float, float, float]]:
+        out = list(self.phone_things)
+        if self.person is not None:
+            out.append((self.person[0], self.person[1], self.PERSON_R))
+        return out
+
+    def sectors(self) -> dict:
+        """The "ahead" report for the camera's true pose now."""
+        cam = self.true.then(self.mount)
+        n, half = self.SECTORS, math.radians(self.SPAN_DEG)
+        step = 2 * half / n
+        d: list[float | None] = [None] * n
+        for x, y, r in self.things():
+            dx, dy = x - cam.x, y - cam.y
+            c, s = math.cos(-cam.yaw), math.sin(-cam.yaw)
+            fx, fy = c * dx - s * dy, s * dx + c * dy  # in the camera's frame: forward, left
+            dist = math.hypot(fx, fy)
+            if fx <= 0 or dist - r > self.REACH_M:
+                continue
+            b = math.atan2(fy, fx)
+            w = math.asin(min(1.0, r / dist)) if dist > r else math.pi / 2
+            for i in range(n):
+                hi = half - i * step
+                lo = hi - step
+                if b - w <= hi and b + w >= lo:  # the circle is in this sector
+                    near = max(0.05, dist - r)
+                    d[i] = near if d[i] is None else min(d[i], near)
+        return {"v": 1, "span": [self.SPAN_DEG, -self.SPAN_DEG], "d": [None if v is None else round(v, 2) for v in d],
+                "seen": [round(v, 2) if v is not None else self.REACH_M for v in d], "c": [0.9] * n, "ok": True, "why": None}  # fmt: skip
+
     def phone_frame(self, now: float, since_start: float) -> bytes:
         from medbot.nav import phone
 
@@ -254,8 +323,17 @@ class StandIn:
         height = self.phone_height - (_fake_phone().EYE if self.place is not None else 0.0)
         relocalized = self.phone_map == "relocalized"
         track = "limited:insufficient_features" if lost else "normal" if (relocalized or self.place is None) else "limited:relocalizing"
+        ahead = None
+        if self.phone_sectors:
+            self._move_person(now, since_move)
+            if self._ahead is None or now - self._ahead[0] >= self.AHEAD_EVERY_S:
+                self._ahead = (now, self.sectors())
+            made, report = self._ahead
+            ahead = {**report, "age": round(self.PICTURE_S + now - made, 3)}
+            if lost:
+                ahead = {**ahead, "ok": False, "why": "tracking", "d": [None] * self.SECTORS}
         frame = phone.encode(self.seq, self.session, since_start, (cam.x, height, -cam.y), q, track, self.phone_map, wall=time.time(), front=front,
-                             place=self.phone_place_id if relocalized else None)  # fmt: skip
+                             place=self.phone_place_id if relocalized else None, ahead=ahead)  # fmt: skip
         self.seq += 1
         return frame
 
@@ -383,6 +461,11 @@ def main() -> None:
                    help="the phone's 'front' key: something DISTANCE m ahead, AFTER s into the walk, for LENGTH s (0: it stays)")  # fmt: skip
     g.add_argument("--phone-front-free", type=float, metavar="M", help="the phone's 'front' key when nothing is in the way, e.g. 6 (default: the key is left out)")
     g.add_argument("--phone-front-cut-after", type=float, metavar="S", help="'front' becomes null this long after the first movement: the depth reading is lost")
+    g.add_argument("--phone-sectors", action="store_true", help="the poses carry the app's 'ahead' report (9 sectors), 10 a second, from --phone-thing and --phone-person")
+    g.add_argument("--phone-thing", action="append", default=[], type=lambda t: tuple(float(v) for v in t.split(",")), metavar="X,Y,R",
+                   help="with --phone-sectors: a round thing on the map, centre X,Y and radius R in metres; again for more")  # fmt: skip
+    g.add_argument("--phone-person", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="AFTER,AHEAD,SIDE,SPEED",
+                   help="with --phone-sectors: AFTER s into the walk a person (0.2 m radius) stands AHEAD m in front and SIDE m to the left, and walks onto the robot's line at SPEED m/s")  # fmt: skip
     g.add_argument("--phone-place", metavar="TURN,X,Y", help="in a saved place: relocalized poses in the place's frame, as fake-phone.py --place-frame lays it")
     g.add_argument("--phone-place-id", metavar="UUID", help='with --phone-place: send "place" with the poses')
     g.add_argument("--truth-log", metavar="FILE", help="write the TRUE pose here, 20 times a second (it is never sent)")
@@ -411,6 +494,7 @@ def main() -> None:
             phone_drift_yaw=math.radians(a.phone_drift_yaw), phone_loss=a.phone_loss, phone_reset_at=a.phone_reset_at,
             phone_mount=a.phone_mount, phone_tilt=math.radians(a.phone_tilt), phone_obstacle=a.phone_obstacle, phone_front_free=a.phone_front_free, phone_front_cut=a.phone_front_cut_after,
             phone_place=a.phone_place, phone_place_id=a.phone_place_id,
+            phone_sectors=a.phone_sectors, phone_things=a.phone_thing, phone_person=a.phone_person,
         )  # fmt: skip
         runner = Runner(robot, port=a.port, reports_to=a.reports_to, report_hz=a.report_hz, phone_to=a.phone_to, phone_hz=a.phone_hz,
                         truth_log=a.truth_log, reports_cut_after=a.reports_cut_after, phone_cut_after=a.phone_cut_after, quiet=a.quiet)  # fmt: skip

@@ -88,6 +88,8 @@ class Driver:
         self._task: asyncio.Task | None = None
         self._auto: tuple[object, object] | None = None  # (token, on_cancel) of the autopilot that drives
         self.stops = 0  # how many stops went out: a real search (search/real.py) sees one that came between two legs
+        # --teleop-guard (nav.watch.AheadWatch.teleop_filter): (vx, vy, yaw, full stick) -> sticks. None: teleop as it is.
+        self.teleop_filter = None
 
     @property
     def auto(self) -> bool:
@@ -195,6 +197,8 @@ class Driver:
                 self.stop()  # it may still reach the robot
             self.link.last_error = refused
             return False
+        if self.teleop_filter is not None:
+            sticks = tuple(_stick(v) for v in self.teleop_filter(*sticks, self.link.full_stick))
         self.link_ok = self.link.send(*sticks)
         self.applied = sticks if self.link_ok else None
         self._last_cmd = time.monotonic()

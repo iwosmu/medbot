@@ -30,13 +30,17 @@ from .pose import MapAnchor, Pose2D, PoseSample
 PORT = phonepose.DEFAULT_PORT
 
 
-def encode(seq: int, session: str, ts: float, p, q, track: str = "normal", map_state: str = "none", wall: float = 0.0, front=..., place=None) -> bytes:
-    """A v1 pose datagram. For the stand-in robot and tests. `front`: metres, None for null, left out by default. `place`: the saved place's id."""
+def encode(seq: int, session: str, ts: float, p, q, track: str = "normal", map_state: str = "none", wall: float = 0.0, front=..., place=None,
+           ahead: dict | None = None) -> bytes:  # fmt: skip
+    """A v1 pose datagram. For the stand-in robot and tests. `front`: metres, None for null, left out by default. `place`: the saved place's id.
+    `ahead`: the sectors ahead as the app sends them (phone/README.md), left out by default."""
     m = {"v": 1, "t": "pose", "seq": seq, "session": session, "ts": ts, "wall": wall, "p": list(p), "q": list(q), "track": track, "map": map_state}
     if front is not ...:
         m["front"] = front
     if place is not None:
         m["place"] = place
+    if ahead is not None:
+        m["ahead"] = ahead
     return json.dumps(m, separators=(",", ":")).encode()
 
 

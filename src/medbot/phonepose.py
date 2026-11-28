@@ -548,6 +548,8 @@ class Tracker:
             "stale_after": STALE_S,
             "track": pose.track if pose else None,
             "front": pose.front if pose else None,
+            # The nearest thing in the "ahead" sectors (nav/guard.py checks them all), when the report is good.
+            "ahead_m": min((d for d in pose.ahead.d if d is not None), default=None) if pose and pose.ahead and pose.ahead.ok else None,
             "session": self.session,
             "seq": pose.seq if pose else None,
             "rate": self.rate(now),

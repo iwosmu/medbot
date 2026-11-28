@@ -53,7 +53,7 @@ CASES = {
     "stale": (["--phone-cut-after", "4"], 1.0, None, "the phone goes silent 4 s into the walk"),
     "diverge": ([], 1.35, None, "the odometry reads 35 % long: the two positions grow apart"),
     "depth": (["--phone-front-cut-after", "4"], 1.0, None, "the phone's depth reading becomes null 4 s into the walk"),
-    "passer": (["--phone-obstacle", "4,0.9,4"], 1.0, None, "something 0.9 m ahead for 4 s, then the way is free"),
+    "passer": (["--phone-obstacle", "4,1.3,3"], 1.0, None, "something 1.3 m ahead for 3 s, then the way is free"),
     "far": ([], 1.0, None, "a goal near the far corner: the margin for the positions' scale refuses it"),
     "off": ([], 1.0, None, "medbot without --allow-walk: the plan is refused and says how to switch it on"),
     # A real search (search/real.py): legs of real walks, the person detector on a recorded camera picture (--search-camera).

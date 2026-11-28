@@ -8,9 +8,8 @@ again by itself:
                 the stop route, a closed socket, medbot shutting down, the
                 dead-man), or the link to the robot failed
     blocked     the robot does not get closer although it is told to, it is
-                too far off the path, or the pose source sees something
-                ahead (`front_m`) closer than `front_stop_m` for longer
-                than `front_wait_s`
+                too far off the path, or the corridor check (nav.guard)
+                held it still for longer than `front_wait_s` (3 s)
     lost pose   the pose source went stale, jumped, changed its frame, said
                 it cannot be trusted, or was a guess for too long
 
@@ -25,10 +24,14 @@ Safety, in the order it is checked every tick:
   * Every command passes the Driver, so the 300 ms dead-man covers it.
   * It never sends stand/sit.
 
-When the pose source gives a distance ahead (the phone's LiDAR), the
-follower slows down below `front_slow_m` and stands still below
-`front_stop_m`. With no such reading it cannot see an obstacle that is not
-on the map. It can never see its pose source drift. See docs/autonomy.md.
+Every command passes the corridor check (nav.guard.Guard) before it is
+sent: the robot's body, grown by a margin, swept along the command, against
+what the phone sees ahead (its sectors, or the old single "front"), the
+front ultrasound and the people the camera sees. The follower multiplies
+its speeds by the check's scale. A guard that requires a reading (every real
+walk) stands the robot still without one. Without a guard the follower uses
+one that does not require a reading (the bench's odometry-only cases). It
+can never see its pose source drift. See docs/autonomy.md.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from ..drive import Driver
+from .guard import Guard, Verdict
 from .pose import MapAnchor, Pose2D, PoseSource, wrap
 
 
@@ -90,11 +94,12 @@ class Follower:
         off_path_m: float = 0.60,
         stall_s: float = 5.0,
         guess_limit_m: float = 2.0,
-        front_slow_m: float = 1.0,
-        front_stop_m: float = 0.5,
         front_wait_s: float = 3.0,
         tick_s: float = 0.05,
         clock=time.monotonic,
+        guard: Guard | None = None,
+        ultrasound=None,
+        people=None,
     ):
         if len(path) < 1:
             raise ValueError("an empty path")
@@ -103,8 +108,12 @@ class Follower:
         self.max_age_s, self.jump_m, self.jump_rad = max_age_s, jump_m, jump_rad
         self.tolerance_m, self.lookahead_m, self.off_path_m = tolerance_m, lookahead_m, off_path_m
         self.stall_s, self.guess_limit_m, self.tick_s = stall_s, guess_limit_m, tick_s
-        self.front_slow_m, self.front_stop_m, self.front_wait_s = front_slow_m, front_stop_m, front_wait_s
-        self._front_since: float | None = None  # since when something is too close ahead
+        self.front_wait_s = front_wait_s  # held still by the guard this long: blocked
+        self.guard = guard if guard is not None else Guard(require=False)
+        self.ultrasound = ultrasound  # () -> (metres, when) or None: the robot's front ultrasound
+        self.people = people  # () -> [(bearing in the robot's frame, when)]: people the camera sees
+        self.verdict: Verdict | None = None  # the guard's last word, for the pages
+        self._front_since: float | None = None  # since when the guard holds the robot still
         self._clock = clock
         # distance along the path at each point
         self._s = [0.0]
@@ -220,27 +229,26 @@ class Follower:
         along, off = self._nearest(pose)
         if off > self.off_path_m:
             return self._end(Outcome.BLOCKED, f"{off:.2f} m off the path (limit {self.off_path_m:.2f} m)", stop=True)
-        # Something ahead? Only a fresh sample's reading counts: an old one says nothing about now.
-        front = sample.front_m if sample is not None and sample.ok and now - sample.at <= self.max_age_s else None
-        slow = 1.0
-        if front is not None and front < self.front_stop_m:
+        want = self._control(pose, along, to_goal)
+        # The corridor check: the body swept along this command against what is seen. Only a fresh report counts.
+        verdict = self.verdict = self.guard.check(
+            *want, sample, now, us=self.ultrasound() if self.ultrasound else None, people=self.people() if self.people else None)
+        slow = verdict.scale
+        if slow == 0.0:
             if self._front_since is None:
                 self._front_since = now
             if now - self._front_since > self.front_wait_s:
-                return self._end(Outcome.BLOCKED, f"something is {front:.2f} m ahead and stayed there for {self.front_wait_s:.0f} s", stop=True)
-            slow = 0.0
+                return self._end(Outcome.BLOCKED, f"{verdict.why or 'held still'}, for {self.front_wait_s:.0f} s", stop=True)
             self._progress_at = now  # waiting for it to go is not a stall
         else:
             self._front_since = None
-            if front is not None and front < self.front_slow_m:
-                slow = max(0.25, (front - self.front_stop_m) / (self.front_slow_m - self.front_stop_m))
 
         if along > self._progress + 0.05:
             self._progress, self._progress_at = along, now
         elif now - self._progress_at > self.stall_s:
             return self._end(Outcome.BLOCKED, f"no progress along the path for {self.stall_s:.0f} s", stop=True)
 
-        vx, vy, w = (v * slow for v in self._control(pose, along, to_goal))
+        vx, vy, w = (v * slow for v in want)
         if vx == 0.0 and vy == 0.0 and w != 0.0:
             # Turning on the spot toward the path: the heading changing is the progress.
             if self._turn_from is None or abs(wrap(pose.yaw - self._turn_from)) > 0.15:

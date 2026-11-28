@@ -10,6 +10,7 @@ import pytest
 from medbot.drive import Driver, Moving
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.nav.deadreckon import DeadReckoning
+from medbot.nav.guard import GuardRules
 from medbot.nav.follower import Follower, Limits, Outcome
 from medbot import phonepose
 from medbot.nav.phone import PlacedPhone
@@ -427,7 +428,10 @@ async def test_something_ahead_slows_it_then_stops_it_then_blocked():
         assert result.outcome is Outcome.BLOCKED and "ahead" in result.reason
         await asyncio.sleep(0.3)
         walked = r.robot.true.y - START.y
-        assert 0.15 + 0.85 < walked < 0.15 + 1.4 - 0.3  # it stopped about 0.5 m short of the thing, not in it
+        # The stand-in's phone sits at the body's centre; the guard stops 0.5 m before the body grown by
+        # 0.1 m (0.405 m from the centre): when "front" reads under 0.905 m.
+        stop_front = GuardRules().stop_m + GuardRules().length_m / 2 + GuardRules().margin_m
+        assert 0.15 + 1.4 - stop_front - 0.05 < walked < 0.15 + 1.4 - stop_front + 0.15  # it stopped short of the thing, not in it
         forward = [v for c, v in velocities(r.runner.received) if c == VX]
         assert max(forward) > 0.25 and any(0.05 < v < 0.2 for v in forward)  # full speed first, then slower
         assert velocities(r.runner.received)[-3:] == [(VX, 0.0), (VY, 0.0), (YAW, 0.0)]

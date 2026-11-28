@@ -169,7 +169,7 @@ def test_off_by_default_and_says_how_to_switch_it_on():
         (lambda w, c: setattr(w.source, "placed", False), "not placed"),
         (lambda w, c: setattr(w.source, "at", c.now - 0.8), "0.8 s old"),
         (lambda w, c: (setattr(w.source, "ok", False), setattr(w.source, "quality", "limited:insufficient_features")), "tracking is limited"),
-        (lambda w, c: setattr(w.source, "front", None), "no depth reading"),
+        (lambda w, c: setattr(w.source, "front", None), "no reading ahead from the phone"),
         (lambda w, c: setattr(w, "odom", Odom(c, (1.0, 1.7))), "disagree by 0.70 m"),
     ],
 )
@@ -226,7 +226,7 @@ def test_a_plan_says_where_and_how_far_and_is_logged_as_real():
         (lambda w, c: setattr(c, "now", c.now + 61), "s old: click the goal again"),
         (lambda w, c: setattr(w.source, "pose", Pose2D(1.4, 1.0, 0.0)), "0.40 m from where the plan starts"),
         (lambda w, c: setattr(w.driver, "moving", True), "Drive page"),
-        (lambda w, c: setattr(w.source, "front", None), "no depth reading"),
+        (lambda w, c: setattr(w.source, "front", None), "no reading ahead from the phone"),
     ],
 )
 def test_a_start_is_refused_with_the_reason(spoil, says):
@@ -269,7 +269,7 @@ def test_a_missing_depth_reading_for_a_second_stops_the_walk():
     assert w.check() is None
     clock.now += 0.2
     why, outcome = w.check()
-    assert "no depth reading" in why and outcome == Outcome.BLOCKED
+    assert "no reading ahead from the phone, for 1 s" in why and outcome == Outcome.BLOCKED
 
 
 def test_the_odometry_stopping_mid_walk_stops_the_walk():
