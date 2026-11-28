@@ -81,13 +81,14 @@ your own logins and addresses:
 
 ```sh
 ssh -J <user>@<motion computer> <user>@<jetson> \
-  "docker exec -i -e ROS_DOMAIN_ID=42 cerber-telemetry-bridge bash -c '. /opt/cerber_bridge/install/setup.bash; . /opt/cerber_receiver/install/setup.bash; exec python3 -u - --seconds 1200'" \
+  "docker exec -i -e ROS_DOMAIN_ID=42 cerber-telemetry-bridge bash -c '. /opt/cerber_bridge/install/setup.bash; . /opt/cerber_receiver/install/setup.bash; exec timeout 1300 python3 -u - --seconds 1200'" \
   < onboard/jetson_odom_reader.py
 ```
 
 If the motion computer does not allow `-J`, SSH to it and run the second
 `ssh` from there. The container name, the domain id and the two setup files
-are what worked on 2026-11-28 (issue #10).
+are what worked on 2026-11-28 (issue #10). The outer `timeout` is the limit
+that was proven on the robot; `--seconds` stops it from inside.
 
 Then `sh nav-local/odom.sh | uv run medbot --robot-odom -`, or
 `uv run medbot --robot-odom "cmd:sh nav-local/odom.sh"` (medbot stops it when

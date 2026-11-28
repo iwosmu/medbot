@@ -371,6 +371,7 @@ class RobotOdom:
         return take
 
     async def _from_command(self, cmd: str) -> None:
+        # A shell on purpose: the operator's own command from medbot's command line (--robot-odom), never from a route.
         self._proc = proc = await asyncio.create_subprocess_shell(
             cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, start_new_session=True
         )  # stderr: medbot's own, so the operator sees what SSH says

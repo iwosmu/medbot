@@ -10,6 +10,7 @@ import asyncio
 import json
 import math
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -353,7 +354,7 @@ async def test_a_file_is_followed_from_its_end(tmp_path):
 
 
 async def test_a_command_is_read_and_its_end_is_said():
-    o = od.RobotOdom(f"cmd:cat {FIXTURE}")
+    o = od.RobotOdom(f"cmd:cat {shlex.quote(str(FIXTURE))}")
     await o.start()
     assert await wait_for(lambda: o.ended is not None)
     assert o.ended == "the source ended (exit 0)" and o.lines == 300 and o.noise == 1 and o.stand_ups == 1
@@ -365,7 +366,7 @@ async def test_a_command_is_read_and_its_end_is_said():
 
 async def test_closing_stops_the_command_and_what_it_started(tmp_path):
     pidfile = tmp_path / "pid"
-    o = od.RobotOdom(f"cmd:sh -c 'sleep 30 & echo $! > {pidfile}; wait'")
+    o = od.RobotOdom("cmd:sh -c " + shlex.quote(f"sleep 30 & echo $! > {shlex.quote(str(pidfile))}; wait"))
     await o.start()
     assert await wait_for(lambda: pidfile.exists() and pidfile.read_text().strip())
     child = int(pidfile.read_text())
