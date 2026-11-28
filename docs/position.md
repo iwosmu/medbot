@@ -65,6 +65,30 @@ You need: the floor map of the place (docs/mapping.md), the app on the phone
 When the marker is in the wrong place, do steps 5 and 6 again. You can do
 them at any time.
 
+## Which position the walk uses
+
+The walk by itself (`src/medbot/nav/`, bench only) uses the same position
+as the page: the phone's pose on the map, as this listener places it.
+`nav.phone.PlacedPhone` reads it from the listener's `Tracker`. There is no
+second socket and no second parser for the phone.
+
+- Placed by itself from the saved place, or by the operator: the walk can start.
+- Not placed, the place not found yet, or another place than the map's: the
+  walk does not start, and its reason says why, in the page's words.
+- Tracking not `normal`, or no pose for more than 0.5 s: the walk stops.
+- `front` from the same pose: slow below 1 m, stand still below 0.5 m.
+- The operator places the phone again during a walk: the walk stops, because
+  its position changed under it.
+- A new session in the saved place keeps the walk going when the place is
+  found again within 0.5 s. With the operator's place, a new session stops it.
+- Nothing in the app starts a walk yet. Once something does, a pose is no
+  longer only a marker: a spoofed pose from the wifi could steer a walk.
+
+The bench proof: `tests/test_nav_placed.py`, and
+`uv run python -m medbot.nav.bench --case phone-place`. Both make a map from
+`fake-phone.py`'s scan in a saved place, and the stand-in robot walks a
+planned path on the placed pose alone. Nobody presses "The phone is here".
+
 ## What the page shows
 
 | Marker | Status line | What it means |

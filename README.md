@@ -60,7 +60,11 @@ Cerber on 2026-11-26.
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
   seen by the camera. `uv run python -m medbot.nav.bench` walks the stand-in robot on a
-  map. Nothing on the page starts a walk. See [docs/autonomy.md](docs/autonomy.md) and
+  map. Nothing on the page starts a walk. With the phone, the walk uses one position: the
+  phone's pose on the map as `--phone-pose` places it and the page shows it (by itself from
+  the saved place, or by the operator). medbot has one listener and one parser for the
+  phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
+  older than 0.5 s, the tracking is not normal, or the place ids differ. See [docs/autonomy.md](docs/autonomy.md) and
   [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
 - **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
   person in video and assesses their state with Gemini, or with a local model when there
@@ -78,7 +82,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 373 tests, about 2 minutes, no robot needed
+uv run pytest                 # 576 tests, about 3 minutes, no robot needed
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:

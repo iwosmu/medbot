@@ -77,9 +77,11 @@ motion computer itself: a Rockchip RK3588 board, 4 GB memory, Ubuntu 20.04,
 Python 3.8, systemd, no PyTorch, no ROS. The vendor's controller runs on it
 and listens on UDP 43893 (format in `src/medbot/lite3.py`), so commands go
 straight in. Camera `rtsp://192.168.2.1:8554/test`, served by a MediaMTX on
-the robot. A second computer, an NVIDIA Jetson of unknown model, is at
-`192.168.5.100` on the robot's internal cable; we have no login for it, and
-the robot's own reports go there. `192.168.1.120` from the vendor's
+the robot. A second computer is at `192.168.5.100` on the robot's internal
+cable: an NVIDIA Jetson Orin Nano Super (8 GB, CUDA, Docker, Ubuntu 24.04).
+The team has its login since 2026-11-28. The robot's own reports go there,
+and a service of the robot's owner publishes them as ROS 2 topics (leg
+odometry and joints at 79 Hz, IMU at 158 Hz, the front ultrasound). `192.168.1.120` from the vendor's
 documents does not exist on this robot. The robot's wifi has no internet:
 the laptop needs a second link (a phone hotspot works) or switches networks.
 
@@ -92,7 +94,7 @@ the laptop needs a second link (a phone hotspot works) or switches networks.
 | [#3](https://github.com/iwosmu/medbot/issues/3) | 2FA login before a mission | yes | only to change the robot's own credentials | yes. Owner: `Kimoworwa` |
 | [#4](https://github.com/iwosmu/medbot/issues/4) | Talk to rescuers | yes | no | yes (people, not code) |
 | [#5](https://github.com/iwosmu/medbot/issues/5) | Find a person, assess their state (phone on the robot + model) | yes | partly | **bench module done** (`assess/`), Gemini included (#12). Left: the phone's camera from our app as its input (#7), the result on the page, the join with #6's transcript. Owner: `iwosmu` |
-| [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradium speech API) | yes | no | yes. Owner: `iwowojtakajtis` |
+| [#6](https://github.com/iwosmu/medbot/issues/6) | Rescue interview by voice (Gradium) | yes | no | yes. Owner: `iwowojtakajtis` |
 | [#7](https://github.com/iwosmu/medbot/issues/7) | Autonomous walking next to teleop, with the iPhone as the robot's eyes | **the main effort now** (2026-11-28) | yes, to test | in work on the bench: section 3a. Owner: `iwosmu` (workers) |
 | [#8](https://github.com/iwosmu/medbot/issues/8) | Emergency mode for passers-by (CITO) | it is the scenario now (section 1); check it with #4 | no | the limits of the passer-by's control, yes |
 | [#9](https://github.com/iwosmu/medbot/issues/9) | Speed slider barely changes speed | bug | yes, for the last check | **bench part done**, on `main`. Left: the on-robot check. Owner: `iwosmu` |
@@ -132,9 +134,10 @@ install and tests, #9 on-robot check, #7, #11 on-robot tests.
 
 ## 3a. Walking by itself: the iPhone is the robot's eyes (decided 2026-11-28)
 
-The robot has no lidar, and its second computer (a Jetson) cannot be
-logged in to. So the Jetson is not used. Do not reflash it: that wipes the
-vendor's software on it.
+The robot has no lidar. When this was decided, its second computer (a
+Jetson) could not be logged in to, so the plan does not depend on it. Since
+2026-11-28 the team has the login and reads it; nothing on it is changed.
+Do not reflash it: that wipes the software of the robot's owner on it.
 
 - **Position.** An iPhone 16 Pro Max is fixed to the robot: rigid,
   landscape, looking forward. Our own app (`phone/`) tracks it with ARKit
@@ -146,10 +149,14 @@ vendor's software on it.
   position share one frame; the phone's camera on the medbot page (#5);
   voice (#6).
 - **Second source.** The controller's own reports (leg odometry, IMU). They
-  go to the Jetson today. A relay on the motion computer
-  (`onboard/medbot_reports.py`) copies them to the laptop. It needs one line
-  changed in the controller's `network.toml`: the user's go-ahead and a
-  person at the robot.
+  go to the Jetson, and the Jetson already publishes them as ROS 2 topics
+  (`/leg_odom2`, `/imu/data`, `/joint_states`,
+  `/us_publisher/ultrasound_distance`; Humble, domain 42). Reading them
+  changes nothing on the robot. Open: the way from the Jetson to the laptop,
+  and how good the leg odometry is while the robot walks (not measured).
+  The older way, a relay on the motion computer
+  (`onboard/medbot_reports.py`) with one line changed in the controller's
+  `network.toml`, is not needed if the topics are enough.
 - **Drift.** Printed tags at known places, seen by the robot's camera,
   correct the position (`src/medbot/localize/`).
 - **Last resort.** A guess from the commands sent, for 2 m at most.
@@ -200,7 +207,9 @@ vendor's software on it.
 
 - What does the robot do when commands just stop? (#2, `scripts/silence-test.py`)
 - ~~Which machine is `192.168.2.1`, and how does port 43893 reach the controller?~~ Answered 2026-11-28: it is the motion computer, the controller listens there. New: the controller listens on every interface, so the wifi can go around the watchdog. (#2)
-- ~~Which Jetson is the second computer (`192.168.5.100`), and what is its login?~~ Decided 2026-11-28: we do not need it (section 3a). The logins we tried were refused.
+- ~~Which Jetson is the second computer (`192.168.5.100`), and what is its login?~~ Answered 2026-11-28: a Jetson Orin Nano Super, 8 GB; the team has the login. The facts are in issue #10.
+- How do the Jetson's topics get to the laptop, and does the leg odometry hold while the robot walks? (#7)
+- Does the watchdog go on the Jetson (sudo without a password, reaches the controller) and not on the motion computer? (#2)
 - Does ARKit on a phone fixed to the walking robot hold its position? (#7)
 - Do two clients on the robot's wifi reach each other (the phone and the laptop)? (#7)
 - Is a speaker or a microphone connected to the robot's sound card? (#6)

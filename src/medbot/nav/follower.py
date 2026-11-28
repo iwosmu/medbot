@@ -189,6 +189,8 @@ class Follower:
             why = "no pose yet" if good is None else f"the newest good pose is {now - good.at:.2f} s old (limit {self.max_age_s:.2f} s)"
             if sample is not None and not sample.ok:
                 why += f"; the source says: {sample.quality}"
+            elif sample is None and getattr(self.source, "why_not", None):
+                why += f"; {self.source.why_not}"  # e.g. the phone is not placed on the map
             return self._end(Outcome.LOST_POSE, why, stop=True)
         if good.guess_m is not None:
             if self._guess_from is None:
