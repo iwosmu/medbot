@@ -104,8 +104,10 @@ def place_map(out: Path, frame: str = PLACE_FRAME) -> tuple[Path, object]:
     return yaml_file, to_map
 
 
-def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+def free_port(kind: int = socket.SOCK_DGRAM) -> int:
+    """A port free on 127.0.0.1 for this kind of socket: UDP by default, socket.SOCK_STREAM for a TCP listener.
+    A free UDP port says nothing about TCP: on Linux both come from the range outgoing connections use too."""
+    with socket.socket(socket.AF_INET, kind) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 

@@ -29,6 +29,7 @@ import argparse
 import asyncio
 import json
 import math
+import socket
 import subprocess
 import sys
 import time
@@ -89,6 +90,28 @@ async def feed_odometry(truth: Path, out: Path, scale: float, stop: asyncio.Even
             await asyncio.sleep(0.1)
 
 
+async def ready(http: httpx.AsyncClient, medbot: subprocess.Popen, log_file: Path | None, seconds: float = 15.0) -> str | None:
+    """None when medbot answers, the phone is placed by itself and the odometry is fresh. Else why not, in words:
+    a medbot that exited says so at once, with the last line of its log (a taken port, say)."""
+    why, end = "medbot did not answer", time.monotonic() + seconds
+    while time.monotonic() < end:
+        if medbot.poll() is not None:
+            lines = log_file.read_text(errors="replace").strip().splitlines() if log_file is not None and log_file.exists() else []
+            return f"medbot exited with code {medbot.returncode}" + (f": {lines[-1]}" if lines else "")
+        try:
+            pose = (await http.get("/api/pose")).json()
+            if not (pose["phone"] and pose["phone"]["placed_by"]):
+                why = "the phone did not place itself"
+            elif not (pose["robot"] and pose["robot"]["state"] == "fresh"):
+                why = "the odometry is not fresh"
+            else:
+                return None
+        except httpx.HTTPError:
+            pass
+        await asyncio.sleep(0.1)
+    return f"{why} after {seconds:.0f} s"
+
+
 async def run_case(name: str, yaml_file: Path, to_map, out: Path, picture: Path | None = None) -> dict:
     if name.startswith("lead"):
         return await run_lead_case(name, yaml_file, to_map, out, PICTURES[name])
@@ -101,7 +124,7 @@ async def run_case(name: str, yaml_file: Path, to_map, out: Path, picture: Path 
     truth, odom_file = case_dir / "truth.csv", case_dir / "odom.jsonl"
     for f in (truth, odom_file):
         f.unlink(missing_ok=True)
-    cmd_port, phone_port, http_port = free_port(), free_port(), free_port()
+    cmd_port, phone_port, http_port = free_port(), free_port(), free_port(socket.SOCK_STREAM)  # the page is TCP
     fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
                              "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
                              "--phone-place", PLACE_FRAME, "--phone-front-free", "6", *options], stdout=subprocess.DEVNULL)  # fmt: skip
@@ -115,16 +138,9 @@ async def run_case(name: str, yaml_file: Path, to_map, out: Path, picture: Path 
     states: list[dict] = []
     try:
         async with httpx.AsyncClient(base_url=base, timeout=5.0) as http:
-            for _ in range(150):  # medbot up, the phone placed by itself, the odometry fresh
-                try:
-                    pose = (await http.get("/api/pose")).json()
-                    if pose["phone"] and pose["phone"]["placed_by"] and pose["robot"] and pose["robot"]["state"] == "fresh":
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.1)
-            else:
-                return {**numbers, "outcome": "not ready", "reason": "medbot, the phone or the odometry did not come up"}
+            why = await ready(http, medbot, case_dir / "medbot.log")
+            if why:
+                return {**numbers, "outcome": "not ready", "reason": why}
             r = await http.post("/api/pose/robot/alignment/phone")
             numbers["odometry_placed"] = r.status_code == 200
             goal = to_map(*(FAR_GOAL if name == "far" else GOAL))
@@ -223,29 +239,22 @@ async def run_search_case(name: str, yaml_file: Path, to_map, out: Path, picture
     truth, odom_file = case_dir / "truth.csv", case_dir / "odom.jsonl"
     for f in (truth, odom_file):
         f.unlink(missing_ok=True)
-    cmd_port, phone_port, http_port = free_port(), free_port(), free_port()
+    cmd_port, phone_port, http_port = free_port(), free_port(), free_port(socket.SOCK_STREAM)  # the page is TCP
     fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
                              "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
                              "--phone-place", PLACE_FRAME, "--phone-front-free", "6"], stdout=subprocess.DEVNULL)  # fmt: skip
     medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
                                "--map", str(yaml_file), "--data-dir", str(case_dir / "data"), "--phone-pose", f"127.0.0.1:{phone_port}",
                                "--robot-odom", str(odom_file), "--allow-walk", "--allow-search", "--search-camera", str(picture)],
-                              cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+                              cwd=ROOT, stdout=subprocess.DEVNULL, stderr=open(case_dir / "medbot.log", "w"))  # fmt: skip
     stop_feed = asyncio.Event()
     feeder = asyncio.create_task(feed_odometry(truth, odom_file, 1.0, stop_feed))
     plan, result, log = None, None, []
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{http_port}", timeout=30.0) as http:
-            for _ in range(150):
-                try:
-                    pose = (await http.get("/api/pose")).json()
-                    if pose["phone"] and pose["phone"]["placed_by"] and pose["robot"] and pose["robot"]["state"] == "fresh":
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.1)
-            else:
-                return {**numbers, "outcome": "not ready", "reason": "medbot, the phone or the odometry did not come up"}
+            why = await ready(http, medbot, case_dir / "medbot.log")
+            if why:
+                return {**numbers, "outcome": "not ready", "reason": why}
             numbers["odometry_placed"] = (await http.post("/api/pose/robot/alignment/phone")).status_code == 200
             r = await http.post("/api/search/plan")
             if r.status_code != 200:
@@ -336,7 +345,7 @@ async def run_lead_case(name: str, yaml_file: Path, to_map, out: Path, picture: 
     places = yaml_file.with_name(yaml_file.stem + ".places.json")
     places.write_text(json.dumps({"schema": "medbot.places/1", "places": [
         {"id": "bench-exit", "kind": "exit", "name": "Bench exit", "x": EXIT[0], "y": EXIT[1], "note": "the bench's stand-in exit", "source": "bench"}]}))  # fmt: skip
-    cmd_port, phone_port, http_port = free_port(), free_port(), free_port()
+    cmd_port, phone_port, http_port = free_port(), free_port(), free_port(socket.SOCK_STREAM)  # the page is TCP
     fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
                              "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
                              "--phone-place", PLACE_FRAME, "--phone-front-free", "3"], stdout=subprocess.DEVNULL)  # fmt: skip
@@ -350,16 +359,9 @@ async def run_lead_case(name: str, yaml_file: Path, to_map, out: Path, picture: 
     plan, result, log, states, pressed = None, None, [], [], []
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{http_port}", timeout=30.0) as http:
-            for _ in range(150):
-                try:
-                    pose = (await http.get("/api/pose")).json()
-                    if pose["phone"] and pose["phone"]["placed_by"] and pose["robot"] and pose["robot"]["state"] == "fresh":
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.1)
-            else:
-                return {**numbers, "outcome": "not ready", "reason": "medbot, the phone or the odometry did not come up"}
+            why = await ready(http, medbot, case_dir / "medbot.log")
+            if why:
+                return {**numbers, "outcome": "not ready", "reason": why}
             numbers["odometry_placed"] = (await http.post("/api/pose/robot/alignment/phone")).status_code == 200
             r = await http.post("/api/lead/plan")
             if r.status_code != 200:
@@ -459,14 +461,9 @@ async def serve(port: int, out: Path, seconds: float, odom_scale: float = 1.0, l
     feeder = asyncio.create_task(feed_odometry(truth, odom_file, odom_scale, stop_feed))
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5.0) as http:
-            for _ in range(150):
-                try:
-                    pose = (await http.get("/api/pose")).json()
-                    if pose["phone"] and pose["phone"]["placed_by"] and pose["robot"] and pose["robot"]["state"] == "fresh":
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.1)
+            why = await ready(http, medbot, None)
+        if why:
+            print(f"bench_walk: not ready: {why}", flush=True)
             await http.post("/api/pose/robot/alignment/phone")
         print(f"bench_walk: open http://127.0.0.1:{port}/panel (the stand-in robot, the odometry placed from the phone)", flush=True)
         await asyncio.sleep(seconds)

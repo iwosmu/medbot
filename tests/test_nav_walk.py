@@ -360,6 +360,31 @@ def test_the_bench_walks_the_stand_in_through_the_routes(tmp_path):
     assert results["off"]["outcome"] == "refused" and "--allow-walk" in results["off"]["reason"]
 
 
+def test_the_bench_says_why_it_is_not_ready_and_takes_a_tcp_port_for_the_page(tmp_path):
+    """CI once had "not ready" with no reason. A medbot that exits (a taken port, say) is named at once, with its log."""
+    import socket
+    import subprocess
+    import sys
+
+    import httpx
+
+    from medbot.nav import bench, bench_walk
+
+    log_file = tmp_path / "medbot.log"
+    with log_file.open("w") as log:
+        gone = subprocess.Popen([sys.executable, "-c", "import sys; print('ERROR: [Errno 98] address already in use', file=sys.stderr); sys.exit(1)"], stderr=log)
+        gone.wait(10)
+
+    async def go():
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{bench.free_port(socket.SOCK_STREAM)}", timeout=0.5) as http:
+            return await bench_walk.ready(http, gone, log_file, seconds=5)
+
+    assert asyncio.run(go()) == "medbot exited with code 1: ERROR: [Errno 98] address already in use"
+    port = bench.free_port(socket.SOCK_STREAM)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", port))  # free for a TCP listener, which is what the page needs
+
+
 # --- a new map from the phone, another saved place ----------------------------------------
 
 
