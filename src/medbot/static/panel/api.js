@@ -195,9 +195,10 @@ function real() {
   // The real robot's odometry (--robot-odom). One question at a time; a failed one sets the same block
   // again, so the page sees its age grow (odom.js) and draws it as stale.
   const POSE_MS = 150;
-  let phone = false;
+  let phone = false, phonePose = null;
   function takePose(j) {
     phone = !!(j.phone && j.phone.state && j.phone.state !== "waiting"); // a phone pose came: "From the phone" can be tried
+    phonePose = j.phone || null;
     if (j.robot) set("odom", { ...j.robot, heard_at: performance.now(), phone });
   }
   async function pullPose() {
@@ -296,7 +297,22 @@ function real() {
       note(null);
       try { set("walk", (await ask("DELETE", "/api/walk/plan")).walk); } catch { /* the next message says how it is */ }
     },
-    placeRobot: (x, y, heading) => placed("place the robot", "/api/pose/robot/alignment", { x, y, heading }),
+    // "The robot is here". A real walk steers by the pose of the phone fixed on the robot, so the same click places
+    // that phone too when it sends a pose and did not place itself from a saved place: one step, not a second page.
+    // ASSUMED: the phone sits at the robot's centre and looks forward (--phone-mount 0,0,0, the default).
+    async placeRobot(x, y, heading) {
+      const ok = await placed("place the robot", "/api/pose/robot/alignment", { x, y, heading });
+      const p = phonePose;
+      if (ok && p && (p.state === "ok" || p.state === "limited") && p.placed_by !== "place") {
+        try {
+          await ask("POST", "/api/pose/alignment", { x, y, heading, session: p.session });
+          say("The phone on the robot is placed there too.");
+        } catch (e) {
+          say("The robot is placed. Could not place the phone: " + e.message, "warn");
+        }
+      }
+      return ok;
+    },
     placeRobotFromPhone: () => placed("place the robot from the phone", "/api/pose/robot/alignment/phone"),
     // Lead to safety (docs/lead.md). The simulated Cerber: POST /api/twin/lead. The real one (--allow-lead): the plan
     // over REST, the confirm over /ws/walk (this page then owns every leg, as for a walk), the buttons over REST.

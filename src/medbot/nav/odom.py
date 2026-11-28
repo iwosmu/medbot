@@ -306,7 +306,7 @@ class RobotOdom:
             raise NotNow(f"the phone's tracking is {pose.track}")
         alignment, _, why = tracker.placed()
         if alignment is None:
-            raise NotNow("the phone is not placed on the map" + (f" ({why})" if why else ""))
+            raise NotNow('the phone is not placed on the map yet: press "The robot is here" and click where it stands, that places the phone too' + (f" ({why})" if why else ""))
         robot, level = self.mount.floor_pose(pose.p, pose.q)
         if not level:
             raise NotNow("the phone looks too far up or down to give a heading")
