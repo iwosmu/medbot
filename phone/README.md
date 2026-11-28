@@ -60,7 +60,7 @@ account the app stops opening after 7 days: build and install again.
    Without Local Network iOS lets nothing out, and Network shows "waiting".
 4. Move the phone slowly until Tracking says "Tracking well".
 5. **Reset origin here** makes the place and heading of the phone at that
-   moment the new origin (a new `session`).
+   moment the new origin (a new `session`). It also leaves the saved place.
 6. **Stop** ends the AR session and the sending.
 
 The screen shows: the tracking state in plain words, the poses really sent
@@ -80,6 +80,32 @@ camera picture, and the distance to the nearest thing ahead. The screen stays aw
 - `--save FILE` appends every raw datagram (receive time, tab, text). The
   file must be outside the repo or in `phone/captures/` (ignored by git).
 - `--port`, `--bind`, `--seconds`: see `--help`.
+
+### The same frame on every run: save and load a place
+
+Without this, every Start has its own origin, and a start mark on the floor
+would be needed. With it, the pose is in one frame on every run.
+
+1. **Once:** press Start and walk the phone slowly through the place. Look at
+   the floor, the lower walls and things with detail. When Place says the map
+   is good to save, press **Save this place**. The app writes ARKit's world
+   map (an `ARWorldMap`) to the phone. There is one saved place; saving again
+   replaces it. From that moment this session sends `"map":"relocalized"`:
+   its frame is the saved place's frame.
+2. **Every later run:** press **Load saved place** (it also starts the
+   stream). Show the phone what it saw when you saved. Until ARKit has found
+   the place, every pose goes out with `"track":"limited:relocalizing"` and
+   `"map":"none"`: such a pose is in no agreed frame, do not use it. Once
+   ARKit has found the place the app sends `"map":"relocalized"`, and the
+   pose is in the saved frame.
+
+Rules for a receiver: use a pose on the map only when `map` is
+`"relocalized"` and `track` is `"normal"`. `session` still changes at
+every run; with `"map":"relocalized"` the origin is the saved place's all
+the same.
+
+After an interruption (a call, Control Centre) in a saved place, ARKit looks
+for the place again by itself and reports `limited:relocalizing` meanwhile.
 
 ### What the app does when something goes wrong
 
@@ -150,7 +176,8 @@ A receiver must not rely on more than the format above.
   moment of sending.
 - `p` and `q` are 32-bit floats printed in full. `q` is a unit quaternion
   to about 1e-6. `q` and `-q` are the same rotation; the sign can flip.
-- `map` is always `"none"` in this version.
+- `map` is `"relocalized"` only in a saved place (see "The same frame on
+  every run"); otherwise `"none"`.
 - `mount` is always `"landscape_right"`: the app is locked to that
   orientation. See the next section.
 - A limited reason that a later iOS adds and v1 has no word for goes out as
@@ -186,9 +213,12 @@ receiver must add the offset of the mount.
 
 ## Known limits
 
-- **A new origin at every Start and reset.** The pose of one run cannot be
-  compared with the pose of another. Saving an ARWorldMap and relocalising in
-  it is planned, not built.
+- **A new origin at every Start and reset**, unless a saved place is loaded.
+- **Finding a saved place again can fail** when the place looks different
+  (light, moved furniture, smoke) or the phone looks from another height or
+  angle than when it was saved. The robot carries the phone low: save the
+  place from that height. Then press Reset origin here to go on without it.
+- **One saved place**, on this phone only. It is not sent anywhere.
 - **Drift.** ARKit's position drifts over distance, more in dark, smoky or
   featureless places, and on a walking robot that shakes the phone. How much
   on Cerber is not measured.
@@ -215,6 +245,7 @@ receiver must add the offset of the mount.
 | `MedbotPhone/Tracking/FrontDistance.swift` | Feeds an ARFrame's depth to `FrontWindow`. |
 | `MedbotPhone/Net/UDPLink.swift` | UDP sending that never blocks the caller. |
 | `MedbotPhone/Tracking/Tracking.swift` | The ARKit configuration; tracking state to words. |
+| `MedbotPhone/Tracking/PlaceStore.swift` | The saved place (ARWorldMap) on the phone's disk. |
 | `MedbotPhone/Tracking/PoseStreamer.swift` | ARKit frames in, datagrams out. Sessions, rate, reset. |
 | `MedbotPhone/Tracking/CameraPreview.swift` | The camera picture on the screen. |
 | `MedbotPhone/App/` | The app, its state, the one screen. |
@@ -226,9 +257,6 @@ Room for what comes later (none of it is built):
 - **Camera picture to MediaMTX (issue #5):** a second consumer of the same
   `ARSession`, next to `PoseStreamer`, that encodes `ARFrame.capturedImage`.
   It needs its own type in `Net/`; `UDPLink` is for small datagrams only.
-- **ARWorldMap, same frame after a restart:** load it in
-  `Tracking.makeConfiguration()` (`initialWorldMap`), and send
-  `"map":"relocalized"` from `PoseStreamer` once ARKit has found its place.
 - **Scanned points as the floor map's source:** scene depth and the mesh are
   already on in the configuration. The export reads the session's mesh
   anchors in the same world frame.

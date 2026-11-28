@@ -87,6 +87,24 @@ private struct ControlPanel: View {
         }
         .controlSize(.large)
 
+        HStack(spacing: 8) {
+          Button {
+            model.savePlace()
+          } label: {
+            Text(model.isSavingPlace ? "Saving…" : "Save this place").frame(maxWidth: .infinity)
+          }
+          .disabled(!model.isStreaming || model.isSavingPlace || !model.snapshot.mapping.canSave)
+
+          Button {
+            typing = false
+            model.loadPlace()
+          } label: {
+            Text("Load saved place").frame(maxWidth: .infinity)
+          }
+          .disabled(model.savedPlace == nil || !model.canTrack)
+        }
+        .buttonStyle(.bordered)
+
         if let notice = model.notice {
           Label(notice, systemImage: "exclamationmark.triangle.fill")
             .foregroundStyle(.yellow)
@@ -96,6 +114,7 @@ private struct ControlPanel: View {
         Divider()
 
         Row("Tracking", tracking)
+        Row("Place", place)
         Row("Nearest thing ahead", front)
         Row("Sent", sent)
         Row("Last send error", sendError)
@@ -116,6 +135,20 @@ private struct ControlPanel: View {
     guard model.isStreaming else { return "Not running" }
     if model.snapshot.interrupted { return "The camera is interrupted. No pose." }
     return model.snapshot.track?.plainWords ?? "Waiting for the camera"
+  }
+
+  private var place: String {
+    let saved =
+      model.savedPlace.map {
+        "Saved \($0.savedAt.formatted(date: .abbreviated, time: .shortened)), "
+          + $0.bytes.formatted(.byteCount(style: .file))
+      } ?? "No place saved"
+    guard model.isStreaming else { return saved }
+    if model.snapshot.lookingForPlace {
+      return "Looking for the saved place. Show the phone what it saw when you saved it."
+    }
+    if model.snapshot.map == .relocalized { return "In the saved place: the pose is in its frame" }
+    return "New origin, not the saved place. Map: \(model.snapshot.mapping.plainWords). \(saved)."
   }
 
   private var front: String {

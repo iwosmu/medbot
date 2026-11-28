@@ -1,12 +1,14 @@
 import ARKit
 
-/// The ARKit set-up used for every run. One place, so a later ARWorldMap
-/// (initialWorldMap) is added here and nowhere else.
+/// The ARKit set-up used for every run.
 nonisolated enum Tracking {
   static var isSupported: Bool { ARWorldTrackingConfiguration.isSupported }
 
-  static func makeConfiguration() -> ARWorldTrackingConfiguration {
+  /// place: a saved map (PlaceStore). ARKit then looks for that place, and
+  /// once it has found it the world frame is the saved one.
+  static func makeConfiguration(place: ARWorldMap? = nil) -> ARWorldTrackingConfiguration {
     let configuration = ARWorldTrackingConfiguration()
+    configuration.initialWorldMap = place
     // y up along gravity; origin and heading where the session started.
     configuration.worldAlignment = .gravity
     // Depth and the mesh are not sent in v1. They are on because the LiDAR

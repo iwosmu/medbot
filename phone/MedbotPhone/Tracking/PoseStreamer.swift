@@ -11,6 +11,11 @@ nonisolated struct StreamSnapshot: Sendable {
   var position: SIMD3<Float>?
   /// Metres to the nearest thing ahead in the last pose sent; nil = no reading.
   var front: Float?
+  /// "relocalized": the pose is in the saved place's frame.
+  var map = MapState.none
+  /// A saved place is loaded and ARKit has not found it yet.
+  var lookingForPlace = false
+  var mapping = MappingQuality.nothing
   var failure: String?
   var interrupted = false
   var link: UDPLink.Status?
@@ -23,8 +28,7 @@ nonisolated struct StreamSnapshot: Sendable {
 ///
 /// Later work plugs in next to this type, not into it: the camera picture
 /// (issue #5) and the audio (issue #6) are other consumers of the session,
-/// and a saved ARWorldMap changes only Tracking.makeConfiguration() and the
-/// "map" value sent here.
+/// and the scan export reads the session's mesh, not this stream.
 nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   private struct State {
     var link: UDPLink?
@@ -35,7 +39,18 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     var rate = Wire.defaultRate
     var nextDue: TimeInterval = 0
     var window = FrontWindow()
+    var place = Place.none
     var snapshot = StreamSnapshot()
+  }
+
+  private enum Place {
+    /// A fresh origin. "map":"none".
+    case none
+    /// A saved map is loaded; ARKit has not found the place yet. The pose is
+    /// not in the saved frame: "map":"none", track "limited:relocalizing".
+    case looking
+    /// The world frame is the saved place's. "map":"relocalized".
+    case found
   }
 
   let delegateQueue = DispatchQueue(label: "medbot.phone.arkit", qos: .userInteractive)
@@ -59,13 +74,14 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   }
 
   /// Call just before ARSession.run with Tracking.freshStart.
-  func start(host: NWEndpoint.Host, port: NWEndpoint.Port, rate: Int, window: FrontWindow) {
+  /// inSavedPlace: that run loads the saved map.
+  func start(host: NWEndpoint.Host, port: NWEndpoint.Port, rate: Int, window: FrontWindow, inSavedPlace: Bool) {
     let old = state.withLock { state in
       defer { state.link = UDPLink(host: host, port: port) }
       state.rate = rate
       state.window = window
       state.snapshot = StreamSnapshot()
-      Self.newSession(&state)
+      Self.newSession(&state, place: inSavedPlace ? .looking : .none)
       return state.link
     }
     old?.close()
@@ -84,7 +100,24 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   /// A new origin: new session id, seq from 0. Call just before
   /// ARSession.run with Tracking.freshStart.
   func resetOrigin() {
-    state.withLock { Self.newSession(&$0) }
+    state.withLock { Self.newSession(&$0, place: .none) }
+  }
+
+  /// A new session that looks for the saved place. Call just before
+  /// ARSession.run with the saved map and Tracking.freshStart.
+  func lookForSavedPlace() {
+    state.withLock { Self.newSession(&$0, place: .looking) }
+  }
+
+  /// This session's map was just saved, so its frame is now the saved
+  /// place's frame. Not when the origin changed while the map was written.
+  func placeSaved(in session: UUID) {
+    state.withLock { state in
+      guard state.link != nil, state.session == session else { return }
+      state.place = .found
+      state.snapshot.map = .relocalized
+      state.snapshot.lookingForPlace = false
+    }
   }
 
   /// Once a second, from anywhere.
@@ -98,7 +131,11 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     if let (link, data) = out { link.send(data, counted: false) }
   }
 
-  private static func newSession(_ state: inout State) {
+  private static func newSession(_ state: inout State, place: Place) {
+    state.place = place
+    state.snapshot.map = .none
+    state.snapshot.lookingForPlace = place == .looking
+    state.snapshot.mapping = .nothing
     state.session = UUID()
     state.seq = 0
     state.nextDue = 0
@@ -120,22 +157,37 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     // Copy what is needed. The frame itself is not stored or passed on.
     let ts = frame.timestamp
     let transform = frame.camera.transform
-    let track = TrackState(frame.camera.trackingState)
+    let seen = TrackState(frame.camera.trackingState)
+    let mapping = MappingQuality(frame.worldMappingStatus)
     let age = ProcessInfo.processInfo.systemUptime - ts
     let wall = Date().timeIntervalSince1970 - age  // the phone's clock when the frame was taken
 
     let position = SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
 
     // 1. Is a pose due for this frame? ARKit gives 60 frames a second.
-    let due: (session: UUID, window: FrontWindow)? = state.withLock { state in
+    let due: (session: UUID, window: FrontWindow, track: TrackState, map: MapState)? = state.withLock { state in
       guard state.link != nil, ts > state.notBefore else { return nil }
+      var track = seen
+      if state.place == .looking {
+        if seen == .normal {
+          // With a saved map loaded, ARKit says "normal" only after it has found the place.
+          state.place = .found
+        } else if seen != .notAvailable {
+          // Until then the pose is in no agreed frame. Say so in one way.
+          track = .limitedRelocalizing
+        }
+      }
+      let map = state.place == .found ? MapState.relocalized : .none
       state.snapshot.frames += 1
       state.snapshot.track = track
+      state.snapshot.map = map
+      state.snapshot.lookingForPlace = state.place == .looking
+      state.snapshot.mapping = mapping
       state.snapshot.position = position
       let interval = 1.0 / Double(state.rate)
       guard ts + 0.004 >= state.nextDue else { return nil }
       state.nextDue = ts - state.nextDue > interval ? ts + interval : state.nextDue + interval
-      return (state.session, state.window)
+      return (state.session, state.window, track, map)
     }
     guard let due else { return }
 
@@ -148,7 +200,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.snapshot.front = front
       let message = PoseMessage(
         seq: state.seq, session: state.session, ts: ts, wall: wall, p: position,
-        q: simd_normalize(simd_quatf(transform).vector), track: track, front: front)
+        q: simd_normalize(simd_quatf(transform).vector), track: due.track, map: due.map, front: front)
       guard let data = message.encoded() else {
         state.snapshot.notFinite += 1
         return nil
@@ -179,16 +231,21 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   }
 
   func sessionInterruptionEnded(_ session: ARSession) {
-    // The phone may have moved while the camera was away. Do not pretend the
+    // The phone may have moved while the camera was away. With a saved place
+    // ARKit finds its place again by itself (see below) and says
+    // "limited:relocalizing" until it has. Without one, do not pretend the
     // old origin still holds: start a new one.
-    let streaming = state.withLock { state in
-      guard state.link != nil else { return false }
-      Self.newSession(&state)
+    let startAgain = state.withLock { state in
+      state.snapshot.interrupted = false
+      guard state.link != nil, state.place == .none else { return false }
+      Self.newSession(&state, place: .none)
       return true
     }
-    if streaming { session.run(Tracking.makeConfiguration(), options: Tracking.freshStart) }
+    if startAgain { session.run(Tracking.makeConfiguration(), options: Tracking.freshStart) }
   }
 
-  /// ARKit asks this after an interruption. No: see sessionInterruptionEnded.
-  func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { false }
+  /// ARKit asks this after an interruption. Only a saved place is worth finding again.
+  func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool {
+    state.withLock { $0.place != .none }
+  }
 }

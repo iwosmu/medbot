@@ -21,6 +21,9 @@ final class AppModel {
   /// Pose datagrams the system really took, per second, over the last second.
   private(set) var sentPerSecond = 0.0
   private(set) var secondsSinceSendError: Int?
+  /// The saved place on this phone's disk, if there is one.
+  private(set) var savedPlace = PlaceStore.info
+  private(set) var isSavingPlace = false
 
   let session = ARSession()
   private let streamer: PoseStreamer
@@ -46,7 +49,8 @@ final class AppModel {
     }
   }
 
-  func start() {
+  /// inSavedPlace: load the saved map, so the pose is in the saved place's frame.
+  func start(inSavedPlace: Bool = false) {
     guard !isStreaming else { return }
     guard canTrack else { return }
     let address = host.trimmingCharacters(in: .whitespaces)
@@ -69,13 +73,23 @@ final class AppModel {
     window.widthShare = Double(frontWidthPercent) / 100
     window.heightShare = Double(frontHeightPercent) / 100
 
+    var place: ARWorldMap?
+    if inSavedPlace {
+      do { place = try PlaceStore.load() } catch {
+        notice = error.localizedDescription
+        return
+      }
+    }
+
     notice = nil
     history = []
-    streamer.start(host: NWEndpoint.Host(address), port: endpointPort, rate: rate, window: window)
-    session.run(Tracking.makeConfiguration(), options: Tracking.freshStart)
+    streamer.start(
+      host: NWEndpoint.Host(address), port: endpointPort, rate: rate, window: window,
+      inSavedPlace: place != nil)
+    session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
     isStreaming = true
     UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
-    log("start target=\(address):\(number) rate=\(rate)")
+    log("start target=\(address):\(number) rate=\(rate) savedPlace=\(place != nil)")
     poll = Task { [weak self] in
       var tick = 0
       while !Task.isCancelled {
@@ -108,6 +122,48 @@ final class AppModel {
     log("reset origin")
   }
 
+  /// Writes the map of what this session has seen. From then on this
+  /// session's frame is the saved place's frame.
+  func savePlace() {
+    guard isStreaming, !isSavingPlace, let id = snapshot.session else { return }
+    isSavingPlace = true
+    PlaceStore.save(from: session) { result in
+      Task { @MainActor in self.placeSaved(result, in: id) }
+    }
+  }
+
+  private func placeSaved(_ result: Result<PlaceStore.Info, PlaceStore.Failure>, in id: UUID) {
+    isSavingPlace = false
+    switch result {
+    case .success(let info):
+      savedPlace = info
+      streamer.placeSaved(in: id)
+      notice = nil
+      log("place saved bytes=\(info.bytes)")
+    case .failure(let failure):
+      notice = failure.localizedDescription
+      log("place not saved: \(failure.localizedDescription)")
+    }
+  }
+
+  /// Start, or start again, in the saved place. ARKit must then see the
+  /// place again before the pose is in its frame.
+  func loadPlace() {
+    guard isStreaming else {
+      start(inSavedPlace: true)
+      return
+    }
+    do {
+      let place = try PlaceStore.load()
+      streamer.lookForSavedPlace()
+      session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
+      notice = nil
+      log("load saved place")
+    } catch {
+      notice = error.localizedDescription
+    }
+  }
+
   func scenePhaseChanged(to phase: ScenePhase) {
     // In the background iOS takes the camera away, so there is no pose.
     // Stop for real and say so, in place of going quiet behind the person's back.
@@ -136,7 +192,7 @@ final class AppModel {
     streamer.sendHello()
     let link = new.link
     log(
-      "state track=\(new.track?.rawValue ?? "-") frames=\(new.frames) sent=\(link?.sent ?? 0)"
+      "state track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
         + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
         + " link=\(link?.state ?? "-") lastError=\(link?.lastError ?? "none")"
         + " interrupted=\(new.interrupted)")
