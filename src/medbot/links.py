@@ -32,6 +32,7 @@ import time
 from typing import Callable
 
 from .lite3 import ACK_FRESH_S, Lite3Link, source_for
+from .video import camera_source
 
 STATES = ("up", "stale", "down", "off", "unknown")
 WORDS = {"up": "connected", "stale": "late", "down": "not connected", "off": "not set up", "unknown": "no answer expected"}
@@ -218,6 +219,16 @@ class Links:
                     todo="Check that the watchdog still runs on the robot, and the robot's wifi.")  # fmt: skip
 
     async def camera(self) -> dict:
+        """The camera's link, with "source": whose picture it is ("robot", "stand-in", or "none" without video).
+
+        The panel's camera card reads "source" from this answer (it asks for nothing itself): on the
+        simulated twin, a stand-in's test picture or no video at all gives way to the twin's own view.
+        """
+        url = getattr(self.video, "camera_url", None)
+        source = "none" if not self.video_on else camera_source(url) if url else "robot"
+        return {**await self._camera(), "source": source}
+
+    async def _camera(self) -> dict:
         if not self.video_on:
             return link("camera", "Camera", "robot", "off", detail="medbot was started with --no-video: no MediaMTX.",
                         todo="Start medbot without --no-video.")  # fmt: skip

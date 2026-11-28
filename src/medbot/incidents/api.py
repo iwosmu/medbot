@@ -30,7 +30,7 @@ MAX_LIMIT = 1000
 NEW = ("type", "x", "y", "z", "name", "note")  # what POST takes
 # The kinds the simulated Cerber writes (twin/sim.py). Each line of them says "source": "sim" since
 # 2026-11-28; the export says it for the older ones too, so no file taken away reads as a measurement.
-SIMULATED = ("twin.", "battery.low", "signal.low", "search.")
+SIMULATED = ("twin.", "battery.low", "signal.low", "search.", "explore.", "recovery.")  # explore.: the old exploration's lines, before it became a start of the search
 ABOUT = 'Events whose data has "source": "sim" are of the simulated Cerber (the twin): where it walked, its battery and its signal are a model. Nothing in them was measured on the robot.'
 CHANGE = ("name", "type", "note", "x", "y", "z", "status", "outcome")  # what PATCH takes
 
@@ -133,9 +133,12 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     ctx.sim_people = store.sim_people
 
     def report_find(find: dict) -> dict | None:
-        """A search's find as an Injured person incident, with its error radius. None when the log cannot be written."""
+        """A search's find as an Injured person incident, with its error radius, and "source" (the simulated search's is "sim").
+        None when the log cannot be written."""
         try:
-            return store.create("casualty", float(find["x"]), float(find["y"]), note=str(find.get("note", ""))[:MAX_TEXT], radius=find.get("radius"))
+            source = find.get("source")
+            return store.create("casualty", float(find["x"]), float(find["y"]), note=str(find.get("note", ""))[:MAX_TEXT], radius=find.get("radius"),
+                                source=source if source in ("sim", "real") else None)  # fmt: skip
         except (OSError, TypeError, ValueError, KeyError) as e:
             log.error("the search's find was not kept: %s", e)
             return None

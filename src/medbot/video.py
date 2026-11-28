@@ -9,6 +9,7 @@ talks to one origin only.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -46,6 +47,22 @@ def public_url(url: str) -> str:
     if port:
         host += f":{port}"
     return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def camera_source(url: str) -> str:
+    """Whose picture the camera address gives: "stand-in" on this laptop, else "robot".
+
+    Nothing on this laptop is Cerber's camera: an address on the loopback is the stand-in's
+    test picture (scripts/fake-robot.py publishes rtsp://127.0.0.1:8554/fake). Any other
+    address is taken as the robot's. The panel shows the twin's view in place of a stand-in.
+    """
+    host = (urlsplit(url).hostname or "").lower()
+    if host == "localhost":
+        return "stand-in"
+    try:
+        return "stand-in" if ipaddress.ip_address(host).is_loopback else "robot"
+    except ValueError:
+        return "robot"
 
 
 class Video:

@@ -27,6 +27,7 @@ from medbot.nav.explore import FLOOR, WALL, Mission, draw_mission
 from medbot.nav.explore_sim import World, run
 from medbot.nav.floor import FloorMap
 from medbot.nav.pose import Pose2D
+from medbot.space import load_space
 
 RES, PX = 0.1, 5  # metres a cell, pixels a cell
 HERE = Path(__file__).resolve().parent
@@ -37,10 +38,11 @@ _spec.loader.exec_module(_compare)
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--space", type=Path, default=None, help="a unified space folder (e.g. spaces/space-v1)")
     p.add_argument("--map", type=Path, default=None, help="a map_server YAML file as the hidden world")
     p.add_argument("--start", default=None, metavar="X,Y", help="start position in metres (required with --map)")
     p.add_argument("--res", type=float, default=RES, help="growing map cell size in metres")
-    p.add_argument("--person", default="17.5,10.5", help="x,y of the person in metres; 'none' for nobody")
+    p.add_argument("--person", default=None, help="x,y of the person in metres; 'none' for nobody (default: space.people or 17.5,10.5)")
     p.add_argument("--nearest-first", action="store_true", help="the baseline: always the nearest frontier")
     p.add_argument("--range", type=float, default=4.0, help="the range sensor's reach, m")
     p.add_argument("--detect-range", type=float, default=3.0, help="the camera's person-detection reach, m")
@@ -48,14 +50,20 @@ def main() -> None:
     p.add_argument("--out", type=Path, default=Path("nav-local/explore/explore.gif"))
     a = p.parse_args()
 
-    people = [] if a.person == "none" else [tuple(float(v) for v in a.person.split(","))]
-    if a.map is not None:
+    if a.space is not None:
+        sp = load_space(a.space)
+        home = tuple(float(v) for v in a.start.split(",")) if a.start else (sp.start.x, sp.start.y)
+        people = [] if a.person == "none" else ([(p_.x, p_.y) for p_ in sp.people] if a.person is None else [tuple(float(v) for v in a.person.split(","))])
+        world = World.from_space(sp, people=people)
+    elif a.map is not None:
         if a.start is None:
             p.error("--start X,Y is required with --map")
         home = tuple(float(v) for v in a.start.split(","))
+        people = [] if a.person == "none" else ([tuple(float(v) for v in (a.person or "17.5,10.5").split(","))])
         world = World.from_floor_map(FloorMap.load(a.map), people=people)
     else:
         home = tuple(float(v) for v in a.start.split(",")) if a.start else (1.5, 6.0)
+        people = [] if a.person == "none" else ([tuple(float(v) for v in (a.person or "17.5,10.5").split(","))])
         world = World(_compare.building(), RES, people=people)
 
     start = Pose2D(home[0], home[1], 0.0)

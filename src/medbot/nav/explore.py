@@ -204,7 +204,11 @@ def distances(allowed: np.ndarray, start: tuple[int, int], resolution: float) ->
             continue
         for dr, dc, cost in steps:
             nr, nc = r + dr, c + dc
-            if 0 <= nr < allowed.shape[0] and 0 <= nc < allowed.shape[1] and allowed[nr, nc] and d + cost < out[nr, nc]:
+            if not (0 <= nr < allowed.shape[0] and 0 <= nc < allowed.shape[1]) or not allowed[nr, nc]:
+                continue
+            if dr and dc and not (allowed[r, nc] and allowed[nr, c]):
+                continue  # match GridPlanner._search: no cutting a corner
+            if d + cost < out[nr, nc]:
                 out[nr, nc] = d + cost
                 heapq.heappush(heap, (d + cost, (nr, nc)))
     return out
@@ -313,11 +317,22 @@ class Mission:
                     return goal
                 self._go_home("nothing left to explore")
         if self.phase == Phase.RETURN:
-            if math.dist((pose.x, pose.y), self.home) < 0.3:
+            target = self._home_target()
+            if math.dist((pose.x, pose.y), self.home) < 0.3 or math.dist((pose.x, pose.y), target) < 0.25:
                 self._finish(self.reason)
                 return None
-            return self.home
+            return target
         return None
+
+    def _home_target(self) -> Point:
+        """`self.home` when the planner allows it, else the nearest allowed cell within 0.5 m."""
+        allowed, _ = self.planner.allowed(self.grid.floor_map())
+        cell = self.grid.cell(*self.home)
+        if 0 <= cell[0] < allowed.shape[0] and 0 <= cell[1] < allowed.shape[1] and allowed[cell]:
+            return self.home
+        reach = max(3, int(math.ceil(0.5 / self.grid.resolution)))
+        near = self._onto_allowed(allowed, cell, reach=reach)
+        return self.grid.point(*near) if near is not None else self.home
 
     def _go_home(self, why: str) -> None:
         self.phase, self.reason = Phase.RETURN, why
@@ -326,7 +341,7 @@ class Mission:
         self.phase, self.reason = Phase.DONE, why
 
     def _seconds_home(self, pose: Pose2D) -> float:
-        plan = self.planner.plan(self.grid.floor_map(), (pose.x, pose.y), self.home)
+        plan = self.planner.plan(self.grid.floor_map(), (pose.x, pose.y), self._home_target())
         metres = plan.length_m if plan.ok else math.dist((pose.x, pose.y), self.home) * 1.5
         return metres / self.speed
 
@@ -334,7 +349,8 @@ class Mission:
         """The frontier to look at next, as the point to stand on. None when none is worth a walk."""
         grid = self.grid
         allowed, _ = self.planner.allowed(grid.floor_map())
-        snap = max(5, int(math.ceil(0.5 / grid.resolution)))
+        snap_m = self.planner.start_snap_m if isinstance(self.planner, GridPlanner) else 0.5
+        snap = max(1, int(snap_m / grid.resolution))
         start = self._onto_allowed(allowed, grid.cell(pose.x, pose.y), reach=snap)
         dist = distances(allowed, start, grid.resolution) if start else np.full(allowed.shape, np.inf)
         reach = int(math.ceil(self.reach_m / grid.resolution))
@@ -349,6 +365,8 @@ class Mission:
                     not_reached.append((fx, fy))
                     continue
                 x, y = grid.point(*stand)
+                if any(math.dist((x, y), g) < 0.5 for g in self._given_up):
+                    continue  # cannot_reach records the stand point; skip frontiers that map back to it
                 if math.dist((x, y), (pose.x, pose.y)) < 0.25:
                     self._given_up.append((fx, fy))  # it stands there and still cannot see past this edge
                     continue

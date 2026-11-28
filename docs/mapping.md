@@ -1128,7 +1128,7 @@ nothing is guessed: every cell not seen as floor is wall.
 | `scanned_map`, `closed_map`, `guessed_map` | the three files above, inside the folder | |
 | `start` | where Cerber stands at the start: x, y, yaw in degrees | the cell the twin starts on in the closed map without one: the allowed cell nearest to map (0, 0), where the phone began the scan. `--start x,y,yaw` |
 | `access_point` | where the wifi is: the twin's signal model starts from it until an Access point tag on the panel says another place | the start. `--access-point x,y` |
-| `people` | test people, for the explore simulation (#30) | 3, spread as far apart as can be on seen floor the robot reaches from the start, 1.5 m from anything the scan missed (`--keep-off`). `--people N`, or `--person x,y` as often as wanted |
+| `people` | test people, for the simulated search: both its starts look for them (docs/search.md, section 3) | 3, spread as far apart as can be on seen floor the robot reaches from the start, 1.5 m from anything the scan missed (`--keep-off`). `--people N`, or `--person x,y` as often as wanted |
 | `made_from` | the scan's name and SHA-256, when, the commit, the cut | |
 | `checked_against_building` | false until a person compared one door and one corner with the real building and set it by hand | false |
 
@@ -1146,6 +1146,13 @@ draws the map as scanned. `GET /api/map/space` gives the space, or
 `{"space": null}`. A bad space file, or a closed map of another size than
 the scanned one, stops medbot at the start, as a bad map does. A map with
 no space file works as before.
+
+**The walk back after a lost link** (#11, #14): `uv run scripts/fake-robot.py
+--floor --space spaces/space-v1` (`medbot.sim.SpaceWorld`). The robot starts
+at `start`, its body (the twin's, 0.40 m) stops at the closed map's walls, and
+the link is the twin's signal model from `access_point`: lost at -88 dBm or
+lower, as the twin stops. Never reached in space-v1 (about -77 dBm at worst):
+`--lost-dbm` sets another. How the real robot meets a wall is a guess.
 
 `spaces/` is not in git: a space shows a real place. Share it as a release
 asset, as the scan is.
