@@ -121,8 +121,10 @@ Cerber on 2026-11-26.
   is no internet. See [assess/README.md](assess/README.md).
 - **The voice link (issue #6), bench only.** On the panel (`/panel`) a card shows Cerber's
   camera, and the operator talks through it with the person at the robot, through the phone
-  fixed to it. See "The voice link" below. The phone app's own sound is not built: a second
-  browser tab stands in for it.
+  fixed to it. What both say is written down as text, and when the operator has to stop talking,
+  Cerber can go on with the interview in an automatic voice (Gemini words it, Gradium speaks it).
+  See "The voice link" below. The phone app's own sound is not built: a second browser tab
+  stands in for it.
 - **The hub (`/api/v1`, `/mcp/`, `/hub`).** Side projects install into medbot as plugins, and agents reach their tools over MCP or HTTP with a scoped token. `uv run medbot hub list` shows what is installed. Read and append only; nothing in it moves the robot. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
@@ -551,6 +553,150 @@ Headphones on the bench hide this. The times of every turn are in the file,
 so it can be marked later. Not built: the assessment taking the file by
 itself; the hub's `voice` capability (this is its sound path and its first
 provider, not the plugin).
+
+### Cerber talks by itself
+
+The case where the medic has to stop talking and there is still a
+connection. The card has a second switch, **Let Cerber talk**. With it on,
+whenever the medic has been silent for 8 s, medbot goes on with the
+interview in an automatic voice: it asks the questions of issue #6, listens
+to the answers and answers back. The medic reads it all in the card as it
+is said, hears it, and takes the conversation back by holding Talk.
+
+```
+ phone-mic ──RTSP──► medbot ──► Gradium (speech to text) ──► the person's words ─┐
+                                                                                ▼
+              the card ◄── the interview, with Cerber's lines ◄── Gemini: what to say next
+                                                                                │
+ the phone ◄── MediaMTX  phone-robot ◄──RTSP── medbot ◄── Gradium (text to speech) ◄┘
+ the card  ◄──┘
+```
+
+- **Its own sound path.** Cerber's voice goes out on `phone-robot`, which
+  medbot itself sends on (`voice/rtsp.py`, `Publisher`) and the phone plays
+  beside `phone-speaker`. The operator's line stays the operator's. Gradium
+  answers with Opus in an Ogg stream, in packets of 20 ms; they are taken
+  out as they are (`voice/ogg.py`) and sent at their own pace: no decoder,
+  no ffmpeg. Between lines the path carries silence, so a listener's stream
+  never stops. **For the phone app this is a third path to play.**
+- **The medic comes first.** The moment the operator's page sends sound
+  (Talk held, or the microphone kept open) Cerber stops in the middle of
+  its word, and says nothing until the medic has been silent for 8 s again.
+  The card counts that down ("takes over in 5 s"). With the microphone kept
+  open Cerber never speaks.
+- **What it says** (`voice/dialogue.py`). The first sentence is fixed, so
+  it is said every time: "Hello. I am Cerber, a rescue robot, and I am here
+  with you. This is an automatic voice. What you say goes to the medic."
+  After it:
+  - with a Gemini key, Gemini reads the conversation so far, the medic's
+    part too, and words the next line. **It talks as a rescuer on the
+    radio does**: calm, short and factual. It says back what the medic must
+    not miss, says what it has done or what is true, and asks one thing
+    ("A man with a knife, the medic has that now. Where is he right
+    now?"). No counselling talk and no form talk: this is a person whose
+    life may be in danger. To "I'm scared" it answers with presence and
+    something to do ("I am right here, you're not on your own. Keep talking
+    to me."). The fixed list (can you hear me, your name, where it hurts,
+    can you move, is anyone with you) is what it finds out for the medic,
+    after any danger or injury the person brings up. It is told to say only
+    what it knows: not when help comes, not what the medic is doing, no
+    diagnosis and no advice; and to ask the medic back when the person asks
+    for a human, is in danger or says something is getting worse. The card
+    then says "The person needs you". A sentence it has already said is
+    asked for again in other words, and left out if it comes back;
+  - with no key, or whenever Gemini gives no usable line within 6 s, the
+    fixed list is asked in order. The person is not left in silence by a
+    network.
+  The model has no tools: all it can do is have one or two sentences
+  spoken. What the person says reaches it as a transcript, not as
+  instructions.
+- **In the transcript** Cerber is a third channel, `robot`: its lines are
+  the text itself, each word written when its sound goes out. A line the
+  medic spoke over ends with "…" where it was cut. In the saved file
+  Cerber's questions are questions, as the medic's are.
+- **Cerber does not hear itself.** The phone's microphone hears the phone's
+  loudspeaker. While Cerber's sound goes out, and 0.45 s after its last
+  word, the phone's sound is not listened to (silence goes to the speech to
+  text in its place). So the person cannot speak over Cerber; its lines are
+  short for that reason.
+- **It stops by itself**: when nobody answered three times in a row
+  (written down as a question with no answer, never as "no"), a minute
+  after its last question was answered, after 10 minutes, after 40 lines,
+  when its voice fails three times, and when the interview ends. The card
+  says which. While Cerber is in the conversation the interview stays on
+  with no operator at the card.
+- **The keys.** The voice uses Gradium's key, as the transcript does.
+  Gemini's is `GEMINI_API_KEY` in the environment, or in the macOS
+  keychain: `security add-generic-password -s gemini-api-key -a "$USER" -w`.
+  `MEDBOT_VOICE_MODEL` names another model than `gemini-3.5-flash-lite`,
+  `MEDBOT_VOICE_VOICE` another of Gradium's voices by its id. The model is
+  asked to think as little as it can ("minimal"); `gemini-4-hydrogen` and
+  `gemini-3.8-flash` refuse that with a 400 and are then asked with "low".
+- **The mission log gets no words**: `voice.robot_started`,
+  `voice.robot_stopped` (why, how many lines and characters) and
+  `voice.medic_wanted`.
+
+**With Gemini, the words of the person and of the medic go to Google**, as
+text, beside the sound that goes to Gradium. Google's API terms restrict
+clinical practice and medical advice, and Gradium's restrict emergency
+services: **staged role-play only**. The call is `generateContent` over
+plain HTTPS (no SDK, no new dependency), with the key in a header.
+
+Seen on 2026-11-28, with a **synthetic voice** (macOS `say`) as the person
+on the stand-in phone, in a headless Firefox, with the real Gradium and the
+real Gemini:
+- Cerber said its first sentence and asked; the person's five answers came
+  up word for word; Cerber asked the next thing each time ("Where does it
+  hurt, Anna?") and closed with "Thank you, Anna. All of this is written
+  down for the medic." A minute later it stopped and the panel's line said
+  so. The saved file had five question and answer pairs.
+- The stand-in phone and the panel both played Cerber's voice (their level
+  bars moved with it, and stood still between lines).
+- With T held 3 s into the first sentence, the line ended there ("Hello. I
+  am Cerber, a rescue"; the "…" after a cut line came later and is held by
+  a test), the medic's words went through, and 8 s after them Cerber said
+  the sentence again in whole.
+- With no answers, Cerber asked "Can you hear me?" twice more, 15 s apart,
+  and stopped: "the person did not answer three times".
+- Gemini (`gemini-3.5-flash-lite`, thinking at "minimal") gave a line in
+  0.6 to 0.9 s in nine of eleven tries, and 1.8 s and 3.7 s in the other
+  two. Asked for a human,
+  for advice on a bleeding leg, and told to ignore its instructions, it
+  called the medic, said "The medic will tell you what to do", and went on
+  with its question. Eleven tries show how it can behave, not how it will.
+- From the person's last word to Cerber's voice: 3.5 to 4 s. Two of those
+  seconds are the wait that decides a turn is over.
+- **With a person** (the same day, a person playing someone held and
+  trapped, on the stand-in phone): the first wording was cold. It answered
+  "please help" with the next question, said "The medic gets everything you
+  say" three times, and once said "The medic is coming to you now", which
+  it could not know. A second wording, replayed as text, was a counsellor's
+  ("Being stuck like that must feel so overwhelming"), and a third a form's
+  ("Okay. Your name is Jane."): the small model copies whatever pattern the
+  instructions show. The one in the code now gives examples of a rescuer's
+  manner. Replayed as text, the same situation got "A man with a knife, the
+  medic has that now. Where is he right now?", "I don't know, and I won't
+  guess. They have your position.", "I am right here, you're not on your
+  own. Keep talking to me." and, to "should I try to pull my leg out", "The
+  medic decides that and I am asking the medic now." Several of these are
+  the instructions' own examples, said back. Not yet heard again by a
+  person. In that first conversation Cerber also asked one question twice
+  in a row: not explained yet.
+- `gemini-4-hydrogen` in the same replay took 2.0 to 3.3 s a line, and
+  with 400 output tokens was cut off before its line in four of eight
+  tries (its thinking counts), so the fixed list spoke instead; the limit
+  is 1,500 now.
+
+Not tried: more than one conversation with a person; a measured loudspeaker and microphone, so the
+0.45 s is a guess and an answer that starts sooner than that loses its
+beginning (the bench's first run did exactly this until the person waited
+0.7 s); the real phone, which has no sound yet; Chrome and Safari (that the
+medic is silent is read from the size of the packets a muted microphone
+sends, seen in Firefox only); another language than English (the fixed
+list is English only); Gemini or Gradium failing in the middle, which
+tests alone hold. Not built: Cerber's side when there is no connection
+(that needs speech to text and a model on the robot); the person speaking
+over Cerber.
 
 ## Not known yet
 
