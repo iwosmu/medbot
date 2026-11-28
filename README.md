@@ -265,6 +265,53 @@ pictures: **do not use it where people stand and walk in good light.** In
 other recordings of the mine project it gains 10 points, not the 46 it gains
 on PST900's own unseen recordings.
 
+**The second training: more kinds of pictures** (2026-11-28). `yolo26m.pt`
+again, now also with PST-RGB's other recordings (`b227`, `no9_cell`,
+`nexus5`, `no9_mine`, and `levine`, `biomed`, `stix` with nobody) and 4,000
+of COCO's everyday pictures with all their classes
+(`train-spotter.py --pstrgb ... --coco ...`; 27 minutes on an RTX 4090).
+A second run added `--augment`. Confidence 0.35, picture size 640:
+
+| Set | As it comes | First training | Second: more pictures | Second, with `--augment` |
+|---|---|---|---|---|
+| PST900, unseen recordings: survivors boxed | 22.4 % | 68.8 % | 68.0 % | 61.6 % |
+| PST-RGB, `exyn` and `ghost` (never trained on): survivors boxed | 45.8 % | 57.8 % | 55.4 % | 52.2 % |
+| E-FPDS test: fallen boxed | 88.7 % | 96.9 % | 95.7 % | 96.7 % |
+| E-FPDS test: upright boxed | 99.2 % | 96.1 % | 98.8 % | 99.5 % |
+| COCO val2017: larger people boxed | 91.4 % | 61.3 % | 89.4 % | 89.1 % |
+| COCO val2017: smaller people boxed | 58.3 % | 18.9 % | 58.9 % | 54.7 % |
+| COCO val2017: boxes on no labelled person, per 100 pictures | 15.3 | 6.9 | 19.3 | 15.6 |
+
+"More pictures" keeps the people of everyday pictures and the gain in the
+mine: it is the best single detector here. It is still not the spotter's
+default: `medbot --spot --spot-model PATH/best.pt`.
+
+Spoiled pictures (`scripts/spoil-spotter.py`: each picture made dark, noisy,
+blurred by movement or hazy, at one fixed strength), part boxed:
+
+| Set, detector | Clean | Dark | Noise | Blur | Haze | Dark and noise |
+|---|---|---|---|---|---|---|
+| PST900 unseen, as it comes | 22.4 % | 17.6 % | 20.0 % | 18.4 % | 21.6 % | 15.2 % |
+| PST900 unseen, more pictures | 68.0 % | 33.6 % | 28.8 % | 44.8 % | 41.6 % | 23.2 % |
+| PST900 unseen, with `--augment` | 61.6 % | 32.0 % | 34.4 % | 48.8 % | 52.8 % | 20.8 % |
+| E-FPDS fallen, as it comes | 88.7 % | 66.8 % | 44.5 % | 55.5 % | 84.7 % | 12.3 % |
+| E-FPDS fallen, more pictures | 95.7 % | 77.2 % | 69.6 % | 84.4 % | 95.4 % | 23.5 % |
+| E-FPDS fallen, with `--augment` | 96.7 % | 81.8 % | 87.5 % | 94.6 % | 95.7 % | 40.2 % |
+
+`--augment` helps in clean rooms when the picture is spoiled, and against
+haze in the mine. It costs 6 points on the mine's clean pictures, and on
+`exyn` and `ghost` it is no better spoiled than without it. One run of each:
+8 survivors of 125 are those 6 points. Every detector loses a lot when a
+dark picture gets darker and noisy.
+
+**Two detectors together** (`scripts/stack-spotter.py`: every box of either,
+overlapping ones merged). The one as it comes with the first training's:
+PST900 unseen 68.8 %, `exyn`/`ghost` 63.5 %, COCO's larger people 91.6 %: the
+better of the two everywhere, and the boxes on nobody of both added (COCO:
+23.3 per 100 pictures). With "more pictures" in place of the first
+training's, together gives little more than "more pictures" alone
+(`exyn`/`ghost` 59.0 %, COCO 92.5 %).
+
 **The datasets and what each is for.** None is in git; the scripts' notes
 say where each comes from.
 
@@ -272,8 +319,9 @@ say where each comes from.
 |---|---|---|---|---|
 | PST900 | a robot in a coal mine and dark rooms, 885 pictures | 23 recordings, 458 pictures | 4 recordings, 139 pictures | 5 recordings, 288 pictures, 125 survivors |
 | E-FPDS | fallen and upright people from a patrol robot, clean rooms | each third picture of train/, 1,603 | each third of valid/, 392 | test/, 973 pictures |
-| PST-RGB without PST900 | the same project: other rooms, tunnels and cameras, 2,465 pictures, 546 survivors | not yet | not yet | all of it, so far |
+| PST-RGB without PST900 | the same project: other rooms, tunnels and cameras, 2,465 pictures, 546 survivors | `b227`, `no9_cell`, `nexus5`, `no9_mine`, `levine`, `biomed`, `stix`: 1,499 pictures, 297 survivors (second training only) | no | `exyn`, `ghost`, `darpa_yt`: 966 pictures, 249 survivors |
 | COCO val2017 | everyday pictures, 4,773 without a crowd | no | no | all: "does it still know people" |
+| COCO train2017 | everyday pictures, every class marked | 4,000 chosen at random (second training only) | 500 others | no |
 
 What no set here has: a camera 30 cm above the floor, rubble, smoke or dust
 with people marked, and a person in other clothes than the yellow vest the
@@ -341,6 +389,8 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/eval-spotter.py` | Measures person detectors on the E-FPDS and PST900 pictures (issue #5). |
 | `scripts/sweep-spotter.py` | PST900 in more detail: by picture size and by the survivor's size. |
 | `scripts/compare-assess-detectors.py` | The detectors of `assess/` on the same pictures, with the same rule. |
+| `scripts/stack-spotter.py` | Two detectors together, measured on the four sets. |
+| `scripts/spoil-spotter.py` | The detectors on pictures made dark, noisy, blurred, hazy. |
 | `scripts/train-spotter.py` | Trains a detector further on PST900 and E-FPDS, on a machine with a strong GPU. |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
 | `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
