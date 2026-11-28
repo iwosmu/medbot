@@ -436,7 +436,7 @@ final class AppModel {
     streamer.sendHello()
     let links = new.links.map { link in
       "\(link.address):\(link.ready ? "ready" : "notready")/\(link.interface ?? "-")/heard=\(link.isHeard(session: new.session, now: now) ? (link.ack?.heard ?? 0) : -1)"
-        + "/acks=\(link.acks)/sent=\(link.sent)/dropped=\(link.dropped)/reopens=\(link.reopens)/err=\(link.lastError ?? "none")"
+        + "/acks=\(link.acks)/ackAge=\(link.ackAge.map { String(format: "%.0fms", $0 * 1000) } ?? "-")/sent=\(link.sent)/dropped=\(link.dropped)/reopens=\(link.reopens)/err=\(link.lastError ?? "none")"
     }
     log(
       "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) place=\(new.place?.uuidString ?? "-") mapping=\(new.mapping) frames=\(new.frames)"

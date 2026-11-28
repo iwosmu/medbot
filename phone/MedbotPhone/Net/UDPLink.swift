@@ -26,6 +26,9 @@ nonisolated final class UDPLink: Sendable {
     var reopens = 0
     /// The laptop address this link sends to, as typed (or the Bonjour name).
     var address = ""
+    /// The phone's clock minus the last ack's "wall", in seconds, when it came:
+    /// the trip laptop to phone plus the two clocks' difference.
+    var ackAge: Double?
 
     /// An ack for this session came within LinkRules.silence.
     func isHeard(session: UUID?, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
@@ -272,6 +275,7 @@ nonisolated final class UDPLink: Sendable {
         if let data, let ack = AckMessage(datagram: data) {
           state.status.ack = ack
           state.status.ackAt = ProcessInfo.processInfo.systemUptime
+          state.status.ackAge = Date().timeIntervalSince1970 - ack.wall
           state.status.acks += 1
         }
         return true
