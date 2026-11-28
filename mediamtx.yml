@@ -54,3 +54,8 @@ paths:
   phone-speaker:
     source: publisher
     overridePublisher: no
+  # Cerber's own voice (src/medbot/voice/robot.py): medbot sends, the phone plays it beside the operator's.
+  # A path of its own, so the operator's page keeps its line and can speak over the robot at any moment.
+  phone-robot:
+    source: publisher
+    overridePublisher: no

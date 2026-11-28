@@ -59,7 +59,7 @@ export const STYLE = `
 .call__turns { display: grid; gap: var(--space-2); }
 .call__turn { display: grid; gap: 1px; line-height: 1.4; }
 .call__who { color: var(--text-2); font-size: 11px; font-weight: 500; }
-.call__turn[data-channel="medic"] .call__words { color: var(--text-2); }
+.call__turn[data-channel="medic"] .call__words, .call__turn[data-channel="robot"] .call__words { color: var(--text-2); }
 .call__turn.is-open .call__words { color: var(--text-3); }
 .call__turn.is-open .call__words::after { content: " …"; }
 
@@ -79,7 +79,8 @@ export const STYLE = `
 .call__hint, .call__facts { color: var(--text-2); font-size: 12px; line-height: 1.45; }
 .call__hint { margin-top: -4px; }
 .call__facts { font-variant-numeric: tabular-nums; }
-.call__live > .switch { margin: -4px 0; } /* the menu's own switch: the words on the left, the switch on the right */
+.call__live > .switch { margin: -4px 0; }
+.call__live > .switch + .switch { margin-top: -10px; } /* the menu's own switch: the words on the left, the switch on the right */
 .call__foot { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
 
 .call-pill {
