@@ -72,8 +72,15 @@ class Twin:
         access_point: Callable[[], tuple[float, float] | None] | None = None,
         walls: signal.WallCount | None = None,
         blocked: Callable[[], Iterable[Point]] | None = None,
+        start: tuple[float, float, float] | None = None,
+        access_point_at: Point | None = None,
     ):
         """floor_map is what medbot.app.load_map returns, or None. `now` is the caller's clock, in seconds.
+
+        `start` (x, y, yaw in degrees) and `access_point_at` come from the
+        space beside the map (medbot.space): the twin starts on the allowed
+        cell nearest to `start`, and the signal model starts from
+        `access_point_at` until an Access point tag says another place.
 
         `walls` answers "how many walls between A and B" for the signal
         model. With none it is the map's own count (signal.walls_between):
@@ -98,10 +105,17 @@ class Twin:
             self.grid.mask(params.COMFORT_CLEARANCE_M)  # made now, not at the first click
             # The start: the allowed cell nearest to map (0, 0) in the largest area.
             self.area = self.mask.largest()
-            near = self._nearest(0.0, 0.0, self.area)
+            if start is None:
+                near = self._nearest(0.0, 0.0, self.area)
+            else:  # the space's start: in whatever area it is
+                near = self._nearest(_number(start[0], "x"), _number(start[1], "y"), None)
+                if near is not None:
+                    self.area = self.mask.area_at(*self.grid.cell(near[0], near[1]))
             if near is not None:
-                self.pose = Pose(near[0], near[1], params.START_YAW_RAD)
-        self.home = (self.pose.x, self.pose.y)  # the access point's place until a tag says another
+                yaw = params.START_YAW_RAD if start is None else math.radians(_number(start[2], "yaw"))
+                self.pose = Pose(near[0], near[1], yaw)
+        self.home = (self.pose.x, self.pose.y)  # the access point's place until a tag or the space says another
+        self._ap_default = self.home if access_point_at is None else (_number(access_point_at[0], "x"), _number(access_point_at[1], "y"))
 
         self.battery = Battery()
         self.scale = 1
@@ -127,7 +141,7 @@ class Twin:
         self._battery_low_said = False
         self._signal_low_said = False
         self._link_armed = True  # a "link" stop is for a drop: after one, not again until the signal was good again
-        self._ap = self.home
+        self._ap = self._ap_default
         self._dbm, self._walls = signal.measure(self._walls_between, self._ap, self.home)  # _dbm is the smoothed one; the first is taken as it is
 
     # --- the log and the access point: other packages' code, so nothing of theirs may stop the twin ---
@@ -143,7 +157,7 @@ class Twin:
             log.exception("the mission log refused %s", kind)
 
     def _find_access_point(self) -> None:
-        self._ap = self.home
+        self._ap = self._ap_default
         if self._access_point is None:
             return
         try:
