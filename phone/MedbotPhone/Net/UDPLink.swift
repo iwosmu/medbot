@@ -197,8 +197,10 @@ nonisolated final class UDPLink: Sendable {
       // A Tailscale address: the packets must go into the Tailscale tunnel
       // (a utun interface), so pin no interface. Tailscale picks its path.
     } else {
-      // The laptop is on the same wifi. Never try the mobile network.
-      parameters.requiredInterfaceType = .wifi
+      // Never the mobile network. Any other interface the system routes the
+      // address to is fine: the wifi, or the phone's own Personal Hotspot
+      // over USB (its bridge interface), where the laptop is a client.
+      parameters.prohibitedInterfaceTypes = [.cellular]
     }
     let connection = NWConnection(to: endpoint, using: parameters)
     let generation: Int? = state.withLock { state in

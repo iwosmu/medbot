@@ -149,7 +149,9 @@ nonisolated final class RTSPPublisher: Sendable {
     tcp.connectionTimeout = 5
     let parameters = NWParameters(tls: nil, tcp: tcp)
     // A Tailscale address goes through the Tailscale tunnel (utun), not en0.
-    if wifiOnly && !Wire.isTailnet(host) { parameters.requiredInterfaceType = .wifi }
+    // Never mobile data for a plain address (wifi, or the USB hotspot's bridge
+    // are fine). A Tailscale address goes through the Tailscale tunnel (utun).
+    if wifiOnly && !Wire.isTailnet(host) { parameters.prohibitedInterfaceTypes = [.cellular] }
     guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return }
     let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: parameters)
     let generation: Int? = state.withLock { state in

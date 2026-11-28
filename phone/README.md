@@ -265,11 +265,11 @@ Both must be signed in to the same tailnet in the Tailscale app. Type the
 laptop's Tailscale address (`100.x.y.z`, or its `.ts.net` name) as the
 laptop address. Run MediaMTX for the camera picture as usual.
 
-- The app pins its sockets to the wifi for an ordinary address, so it never
-  sends over the mobile network by mistake. For a Tailscale address
-  (100.64.0.0/10, fd7a:115c:a1e0::/48, a name that ends in `.ts.net`) it pins
-  nothing: the packets must go into Tailscale's tunnel (a `utun` interface),
-  and Tailscale picks the path. `Wire.isTailnet` holds the rule.
+- For an ordinary address the app forbids the mobile network, so it never
+  sends over mobile data by mistake. For a Tailscale address
+  (100.64.0.0/10, fd7a:115c:a1e0::/48, a name that ends in `.ts.net`) it
+  forbids nothing: the packets must go into Tailscale's tunnel (a `utun`
+  interface), and Tailscale picks the path. `Wire.isTailnet` holds the rule.
 - Tailscale needs internet on both ends, to sign in and, without a direct
   path, to reach its relay. The robot's own wifi has no internet, so Tailscale
   does not work there unless the phone stays on mobile data and the laptop has
@@ -324,8 +324,27 @@ on the robot's wifi). As a launch argument:
 - A dead address costs next to nothing: its sends never wait, a link with no
   answer is never reopened, a link whose answers stopped is reopened at most
   every 5 s, and a link that fails waits 1, 2, 4, then 5 s before the next try.
-- The wifi pin (no mobile data) applies to each plain address; a Tailscale
-  address has none (see "Over Tailscale").
+- Each plain address may use any interface but the mobile network; a
+  Tailscale address may use any (see "Over Tailscale").
+
+### Over the USB cable: the phone's Personal Hotspot
+
+With the phone on a USB cable and its Personal Hotspot on, the laptop is a
+client of the phone's own network (the laptop gets an address such as
+`172.20.10.2`; the phone is `172.20.10.1`). Put the laptop's hotspot address
+in the list. The poses then go over the cable (`bridge100` on the phone): no
+wifi and no internet needed, and no building wifi in the way.
+
+Seen on 2026-11-28, with the list "hotspot address, robot-wifi address,
+Tailscale address": medbot got every pose over the hotspot (sender
+`172.20.10.1`, 30 a second) and over Tailscale (30 a second), 0 lost; the
+hotspot link was heard at 30 a second with ack age -26 ms; the camera picture
+went to the hotspot address, live in MediaMTX at 15 pictures a second. The
+robot-wifi address got no answer (the phone was not on that wifi).
+
+Before this, the app tied a plain address to the wifi interface. Then the
+hotspot address was sent out on the wifi and never arrived. Now a plain
+address may use any interface but the mobile network.
 
 ### What the app does when something goes wrong
 
@@ -589,8 +608,9 @@ robot.
 - **Drift.** ARKit's position drifts over distance, more in dark, smoky or
   featureless places, and on a walking robot that shakes the phone. How much
   on Cerber is not measured.
-- **Wifi only, except Tailscale.** The app refuses the mobile network on
-  purpose for a plain address. A Tailscale address can use mobile data only
+- **No mobile data, except through Tailscale.** The app refuses the mobile
+  network on purpose for a plain address (the wifi and the USB hotspot are
+  fine). A Tailscale address can use mobile data only
   through Tailscale, and only when Tailscale itself has a path (see above).
 - **UDP.** Datagrams can be lost or come out of order. Nothing is sent again.
 - **At most 60 poses a second**, ARKit's frame rate. Rates that do not divide
