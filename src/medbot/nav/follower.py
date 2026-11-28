@@ -172,15 +172,13 @@ class Follower:
 
     # --- one tick -------------------------------------------------------
 
-    def step(self) -> Result | None:
-        """One control tick: check, then send one command. A Result when the goal is over."""
-        if self._result is not None:
-            return self._result
+    def _check(self, now: float):
+        """The checks of every tick before anything moves: a halt, teleop, the pose's frame, a jump, a stale pose, a
+        guess for too long. A Result when the goal is over; else (the newest sample, the robot's pose on the map)."""
         if self._halt is not None:  # before a cancel: the halt's reason is why the Driver's stop went out
             return self._end(*self._halt, stop=True)
         if self._cancelled is not None:
             return self._end(Outcome.CANCELLED, self._cancelled, stop=False)
-        now = self._clock()
 
         sample = self.source.latest()
         if sample is not None and sample.frame != self.anchor.frame:
@@ -211,16 +209,11 @@ class Follower:
         if not self.track or good.at != self._track_at:
             self._track_at = good.at
             self.track.append((now - self._t0, pose.x, pose.y, pose.yaw))
+        return sample, pose
 
-        goal = self.path[-1]
-        to_goal = math.hypot(goal[0] - pose.x, goal[1] - pose.y)
-        if to_goal <= self.tolerance_m:
-            return self._end(Outcome.ARRIVED, f"{to_goal:.2f} m from the goal, as believed", stop=True)
-
-        along, off = self._nearest(pose)
-        if off > self.off_path_m:
-            return self._end(Outcome.BLOCKED, f"{off:.2f} m off the path (limit {self.off_path_m:.2f} m)", stop=True)
-        # Something ahead? Only a fresh sample's reading counts: an old one says nothing about now.
+    def _front(self, sample, now: float) -> Result | float:
+        """Something ahead? 1.0: walk on; less: slower; 0.0: stand still. A Result when it stayed too long.
+        Only a fresh sample's reading counts: an old one says nothing about now."""
         front = sample.front_m if sample is not None and sample.ok and now - sample.at <= self.max_age_s else None
         slow = 1.0
         if front is not None and front < self.front_stop_m:
@@ -234,6 +227,39 @@ class Follower:
             self._front_since = None
             if front is not None and front < self.front_slow_m:
                 slow = max(0.25, (front - self.front_stop_m) / (self.front_slow_m - self.front_stop_m))
+        return slow
+
+    def _send(self, vx: float, vy: float, w: float) -> Result | None:
+        self.sent = (vx, vy, w)
+        full = self.driver.link.full_stick
+        ok = self.driver.auto_command(self._token, vx / full.vx, vy / full.vy, w / full.yaw)
+        if self._cancelled is not None:
+            return self._end(Outcome.CANCELLED, self._cancelled, stop=False)
+        if not ok:
+            return self._end(Outcome.CANCELLED, f"the link to the robot failed: {self.driver.link.last_error}", stop=True)
+        return None
+
+    def step(self) -> Result | None:
+        """One control tick: check, then send one command. A Result when the goal is over."""
+        if self._result is not None:
+            return self._result
+        now = self._clock()
+        checked = self._check(now)
+        if isinstance(checked, Result):
+            return checked
+        sample, pose = checked
+
+        goal = self.path[-1]
+        to_goal = math.hypot(goal[0] - pose.x, goal[1] - pose.y)
+        if to_goal <= self.tolerance_m:
+            return self._end(Outcome.ARRIVED, f"{to_goal:.2f} m from the goal, as believed", stop=True)
+
+        along, off = self._nearest(pose)
+        if off > self.off_path_m:
+            return self._end(Outcome.BLOCKED, f"{off:.2f} m off the path (limit {self.off_path_m:.2f} m)", stop=True)
+        slow = self._front(sample, now)
+        if isinstance(slow, Result):
+            return slow
 
         if along > self._progress + 0.05:
             self._progress, self._progress_at = along, now
@@ -247,14 +273,7 @@ class Follower:
                 self._turn_from, self._progress_at = pose.yaw, now
         else:
             self._turn_from = None
-        self.sent = (vx, vy, w)
-        full = self.driver.link.full_stick
-        ok = self.driver.auto_command(self._token, vx / full.vx, vy / full.vy, w / full.yaw)
-        if self._cancelled is not None:
-            return self._end(Outcome.CANCELLED, self._cancelled, stop=False)
-        if not ok:
-            return self._end(Outcome.CANCELLED, f"the link to the robot failed: {self.driver.link.last_error}", stop=True)
-        return None
+        return self._send(vx, vy, w)
 
     # --- geometry -------------------------------------------------------
 
@@ -306,3 +325,47 @@ class Follower:
             return 0.0, 0.0, w  # turn on the spot first
         speed = min(lim.vx, max(0.10, 0.8 * remaining)) * max(0.0, math.cos(error)) ** 2
         return _clamp(speed, lim.vx), _clamp(0.6 * ey, lim.vy) if abs(error) < 0.3 else 0.0, w
+
+
+class Turner(Follower):
+    """Turns on the spot to a heading (Lead to safety looks back along the path: lead/real.py).
+
+    Every check of a walk holds (_check: a halt, teleop, the pose's frame, a jump, a stale pose; the dead-man
+    through the Driver; something close ahead holds it still and, after front_wait_s, ends it). On top: it ends
+    "blocked" when the body moves more than drift_m from where the turn began, or the heading does not change
+    for stall_s. It ends "arrived" within tolerance_rad of the heading, with the normal stop.
+    """
+
+    def __init__(self, driver: Driver, source: PoseSource, anchor: MapAnchor, heading: float, *, limits: Limits = Limits(),
+                 max_age_s: float = 0.5, tolerance_rad: float = 0.10, drift_m: float = 0.30, min_rad_s: float = 0.10,
+                 stall_s: float = 6.0, clock=time.monotonic, **kw):  # fmt: skip
+        super().__init__(driver, source, anchor, [(0.0, 0.0)], limits=limits, max_age_s=max_age_s, stall_s=stall_s, clock=clock, **kw)
+        self.heading, self.tolerance_rad, self.drift_m, self.min_rad_s = heading, tolerance_rad, drift_m, min_rad_s
+        self._spot: tuple[float, float] | None = None
+
+    def step(self) -> Result | None:
+        if self._result is not None:
+            return self._result
+        now = self._clock()
+        checked = self._check(now)
+        if isinstance(checked, Result):
+            return checked
+        sample, pose = checked
+        if self._spot is None:
+            self._spot = (pose.x, pose.y)
+            self.path = [self._spot]
+        moved = math.hypot(pose.x - self._spot[0], pose.y - self._spot[1])
+        if moved > self.drift_m:
+            return self._end(Outcome.BLOCKED, f"it moved {moved:.2f} m while it turned on the spot (limit {self.drift_m:.2f} m)", stop=True)
+        error = wrap(self.heading - pose.yaw)
+        if abs(error) <= self.tolerance_rad:
+            return self._end(Outcome.ARRIVED, f"it faces {math.degrees(pose.yaw):.0f} deg, {math.degrees(abs(error)):.0f} deg from the heading asked", stop=True)
+        if self._turn_from is None or abs(wrap(pose.yaw - self._turn_from)) > 0.15:
+            self._turn_from, self._progress_at = pose.yaw, now
+        elif now - self._progress_at > self.stall_s:
+            return self._end(Outcome.BLOCKED, f"the heading did not change for {self.stall_s:.0f} s", stop=True)
+        slow = self._front(sample, now)
+        if isinstance(slow, Result):
+            return slow
+        w = math.copysign(max(self.min_rad_s, min(self.limits.yaw, 1.8 * abs(error))), error) * (1.0 if slow > 0 else 0.0)
+        return self._send(0.0, 0.0, w)

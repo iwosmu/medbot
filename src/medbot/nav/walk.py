@@ -56,7 +56,7 @@ import numpy as np
 
 from ..drive import Driver
 from .floor import FloorMap
-from .follower import Follower, Limits, Outcome
+from .follower import Follower, Limits, Outcome, Turner
 from .phone import PhoneMount, PlacedPhone
 from .planner import GridPlanner
 from .pose import Pose2D
@@ -200,6 +200,7 @@ class RealWalk:
         self._front: float | None = None  # the phone's last depth reading, from pose_now()
         self._front_at = 0.0  # when the walk last had one
         self.search = None  # the real search (search/real.py) that walks through this, when medbot has one
+        self.lead = None  # the real lead to safety (lead/real.py) that walks through this, when medbot has one
 
     # --- what may happen now ------------------------------------------------------
 
@@ -310,7 +311,15 @@ class RealWalk:
         if self.state == "planned":
             self.plan, self.state = None, "idle"
 
-    def start(self, plan_id, owner: object) -> None:
+    def _limits(self, slower: Limits | None) -> Limits:
+        """The walk's own limits, or slower ones when asked (a lead: lead/real.py). Never faster."""
+        r = self.rules.limits
+        if slower is None:
+            return r
+        return Limits(vx=min(r.vx, slower.vx), vy=min(r.vy, slower.vy), yaw=min(r.yaw, slower.yaw))
+
+    def start(self, plan_id, owner: object, limits: Limits | None = None) -> None:
+        """Walk the plan. `limits`: slower than the walk's own, when asked; never faster."""
         try:
             off = self.why_off()
             if off:
@@ -340,12 +349,50 @@ class RealWalk:
             self._log("walk.refused", {"id": plan_id, "reason": str(e)})
             raise
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
-        self.follower = Follower(self.driver, self.source, anchor, [tuple(q) for q in p["path"]], limits=self.rules.limits, max_age_s=self.source.max_age_s)
+        self.follower = Follower(self.driver, self.source, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=self.source.max_age_s)
         self.owner, self.owner_heard = owner, self.clock()
         self._front_at = self.clock()
         self.state, self.result = "walking", None
         self._log("walk.started", {"id": p["id"], "length_m": p["length_m"], "checked_by_odometry": self.cross is not None})
         self.task = asyncio.create_task(self._run(p))
+
+    def turn(self, heading: float, owner: object, limits: Limits | None = None) -> None:
+        """Turn on the spot to a heading (Lead to safety looks back along its path: lead/real.py). No plan: nothing
+        moves the body. Every check of a start holds, as does every check while it turns (check(): the page that
+        started it, the map, the depth reading, the odometry), and the follower's own (nav/follower.py Turner)."""
+        try:
+            off = self.why_off()
+            if off:
+                raise Refused(off)
+            if self.state == "walking":
+                raise Refused("a walk is under way")
+            if self.driver.moving:
+                raise Refused("the robot is moving under the Drive page: let go of the keys first")
+            if self.driver.auto:
+                raise Refused("another walk drives the robot")
+            if not (isinstance(heading, (int, float)) and math.isfinite(heading)):
+                raise Refused("the heading must be a number")
+            pose = self.pose_now()
+            self._depth()
+            self._gap(pose)
+            anchor = self.source.anchor()
+            if anchor is None:
+                raise Refused(self.source.why_not or "the phone is not placed on the map")
+        except Refused as e:
+            self._log("walk.refused", {"turn": True, "reason": str(e)})
+            raise
+        self.forget_plan()
+        self._ids += 1
+        plan = {"id": self._ids, "goal": {"x": round(pose.x, 3), "y": round(pose.y, 3)}, "start": _pose(pose), "length_m": 0.0,
+                "path": [[round(pose.x, 3), round(pose.y, 3)]], "turn": round(heading, 4), "at": self.clock()}  # fmt: skip
+        lim = self._limits(limits)
+        self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
+        self.follower = Turner(self.driver, self.source, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=self.source.max_age_s)
+        self.owner, self.owner_heard = owner, self.clock()
+        self._front_at = self.clock()
+        self.plan, self.state, self.result = plan, "walking", None
+        self._log("walk.turn", {"id": plan["id"], "heading": round(heading, 3), "from": round(pose.yaw, 3)})
+        self.task = asyncio.create_task(self._run(plan))
 
     def stop(self, why: str, outcome: Outcome = Outcome.CANCELLED) -> bool:
         """End the walk now: the stop goes out at once, the follower ends with this reason. False when none runs."""
@@ -421,7 +468,7 @@ class RealWalk:
             seconds, walked = round(result.seconds, 1), round(result.believed_m, 2)
         else:
             outcome, seconds, walked = Outcome.CANCELLED.value, None, None
-        self.result = {"id": plan["id"], "outcome": outcome, "reason": reason, "seconds": seconds, "walked_m": walked,
+        self.result = {"id": plan["id"], "outcome": outcome, "reason": reason, "seconds": seconds, "walked_m": walked, **({"turn": True} if "turn" in plan else {}),
                        "to_goal_m": None if follower.pose is None else round(math.hypot(follower.pose.x - plan["goal"]["x"], follower.pose.y - plan["goal"]["y"]), 2)}  # fmt: skip
         self.state, self.owner = "ended", None
         self._log("walk.ended", {k: v for k, v in self.result.items()})
@@ -461,6 +508,7 @@ class RealWalk:
             "result": self.result,
             "pose": _pose(pose),
             "pose_why": why,
+            "lead": None if self.lead is None else self.lead.snapshot(),
         }
 
 
@@ -499,6 +547,8 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk) -> None:
         guard(request)
         if walk.search is not None:
             walk.search.stop("the stop route")  # also between two legs, when no walk runs
+        if walk.lead is not None:
+            walk.lead.stop("the stop route")  # also during a wait, when no walk runs
         stopped = walk.stop("the stop route")
         if not stopped:
             walk.driver.stop()  # a stop is always sent, as /api/stop does
@@ -521,6 +571,8 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk) -> None:
             while True:
                 raw = await ws.receive_json()
                 walk.heard(ws)
+                if walk.lead is not None:
+                    walk.lead.heard(ws)
                 kind = raw.get("t") if isinstance(raw, dict) else None
                 if kind == "go":
                     try:
@@ -532,9 +584,16 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk) -> None:
                         walk.search.start(raw.get("id"), ws)
                     except Refused as e:
                         await ws.send_json({"t": "refused", "reason": str(e)})
+                elif kind == "lead" and walk.lead is not None:  # the confirm of a real lead's plan (lead/real.py)
+                    try:
+                        walk.lead.start(raw.get("id"), ws)
+                    except Refused as e:
+                        await ws.send_json({"t": "refused", "reason": str(e)})
                 elif kind == "stop":
                     if walk.search is not None:
                         walk.search.stop("Stop in the panel")
+                    if walk.lead is not None:
+                        walk.lead.stop("Stop in the panel")
                     if not walk.stop("Stop in the panel"):
                         walk.driver.stop()
                 elif kind != "ping":
@@ -545,4 +604,6 @@ def add_routes(app: FastAPI, guard, trusted, walk: RealWalk) -> None:
             teller.cancel()
             if walk.search is not None and walk.search.owner is ws:
                 walk.search.stop("the page that started the search closed")
+            if walk.lead is not None and walk.lead.owner is ws:
+                walk.lead.stop("the page that started the lead closed")
             walk.left(ws)

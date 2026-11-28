@@ -10,7 +10,7 @@ import pytest
 from medbot.drive import Driver, Moving
 from medbot.lite3 import FullStick, Lite3Link
 from medbot.nav.deadreckon import DeadReckoning
-from medbot.nav.follower import Follower, Limits, Outcome
+from medbot.nav.follower import Follower, Limits, Outcome, Turner
 from medbot import phonepose
 from medbot.nav.phone import PlacedPhone
 from medbot.nav.pose import MapAnchor, Pose2D
@@ -450,3 +450,49 @@ async def test_no_front_reading_changes_nothing():
         assert r.phone.latest().front_m is None
         result = await asyncio.wait_for(r.follower(ahead(0.6)).run(), 10)
         assert result.outcome is Outcome.ARRIVED
+
+
+# --- the turn on the spot (Lead to safety looks back: nav/follower.py Turner) -----------------------------
+
+
+def turner(r, heading, **options):
+    return Turner(r.driver, r.source, r.anchor, heading, **options)
+
+
+async def test_the_turn_on_the_spot_faces_the_heading_moves_no_metre_and_ends_with_the_normal_stop():
+    async with rig() as r:
+        back = START.yaw + math.pi  # look back, as a lead does after each leg
+        result = await asyncio.wait_for(turner(r, back, limits=Limits(vx=0.0, vy=0.0, yaw=0.3)).run(), 30)
+        assert result.outcome is Outcome.ARRIVED and "deg from the heading asked" in result.reason
+        await asyncio.sleep(0.3)
+        true = r.robot.true
+        assert abs(math.remainder(true.yaw - back, math.tau)) < 0.2
+        assert math.hypot(true.x - START.x, true.y - START.y) < 0.05  # on the spot
+        got = r.runner.received
+        assert all(v == 0.0 for c, v in velocities(got) if c in (VX, VY))  # nothing but a turn ...
+        assert max(abs(v) for c, v in velocities(got) if c == YAW) <= 0.3 / FullStick().yaw + 1e-6  # ... at most 0.3 rad/s
+        assert velocities(got)[-9:] == [(VX, 0.0), (VY, 0.0), (YAW, 0.0)] * 3 and not r.driver.auto
+
+
+async def test_a_robot_that_does_not_turn_ends_the_turn_blocked():
+    async with rig() as r:
+        r.robot.cmd_timeout_s = -1.0  # it obeys nothing
+        result = await asyncio.wait_for(turner(r, START.yaw + math.pi, stall_s=1.0).run(), 10)
+        assert result.outcome is Outcome.BLOCKED and "did not change" in result.reason
+
+
+async def test_a_teleop_command_and_the_stop_route_cancel_the_turn():
+    async with rig() as r:
+        t = turner(r, START.yaw + math.pi, limits=Limits(vx=0.0, vy=0.0, yaw=0.3))
+        turn = asyncio.create_task(t.run())
+        await asyncio.sleep(1.0)
+        assert r.driver.auto
+        assert r.driver.command(r.tab, 0.0, 0.0, 0.0)  # the operator's zero: teleop wins
+        result = await asyncio.wait_for(turn, 1)
+        assert result.outcome is Outcome.CANCELLED and "driving tab" in result.reason
+        t2 = turner(r, START.yaw + math.pi)
+        turn = asyncio.create_task(t2.run())
+        await asyncio.sleep(0.5)
+        t2.halt("Stop in the panel")
+        result = await asyncio.wait_for(turn, 1)
+        assert result.outcome is Outcome.CANCELLED and result.reason == "Stop in the panel"

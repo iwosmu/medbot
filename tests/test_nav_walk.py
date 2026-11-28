@@ -155,6 +155,24 @@ def test_the_margin_grows_with_the_distance_walked():
 # --- plan and start: what is refused --------------------------------------------------
 
 
+def test_a_turn_on_the_spot_has_the_refusals_of_a_start():
+    w, _, log = a_walk(wk.WalkRules())
+    with pytest.raises(wk.Refused, match="--allow-walk"):
+        w.turn(0.0, "page")
+    assert log[-1] == ("walk.refused", {"turn": True, "reason": log[-1][1]["reason"], "source": "real"})
+    w, _, log = a_walk()
+    with pytest.raises(wk.Refused, match="must be a number"):
+        w.turn(math.nan, "page")
+    w.source.front = None
+    with pytest.raises(wk.Refused, match="no depth reading"):
+        w.turn(0.0, "page")
+    w.source.front = 5.0
+    w.driver.moving = True
+    with pytest.raises(wk.Refused, match="Drive page"):
+        w.turn(0.0, "page")
+    assert w.state == "idle" and w.follower is None  # nothing moved
+
+
 def test_off_by_default_and_says_how_to_switch_it_on():
     w, _, log = a_walk(wk.WalkRules())
     with pytest.raises(wk.Refused, match="--allow-walk"):
