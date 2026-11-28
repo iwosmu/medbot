@@ -230,6 +230,24 @@ async def test_link_events_are_written(relay, tmp_path):
     assert all(isinstance(e["t"], float) for e in lines)
 
 
+async def test_pings_come_fast_while_the_watchdog_is_silent(relay):
+    """The watchdog takes the link as back after 3 datagrams in 1 s: fast pings make that quick."""
+    d = Driver(relay.link, tick_s=0.02)
+    d.start()
+    await asyncio.sleep(1.0)  # nothing answers
+    silent = len([f for f in relay.answer(DRIVE) if f == b"MBWDping"])
+    await asyncio.sleep(0.3)
+    relay.answer(DRIVE)
+    heard, start = 0, time.monotonic()
+    for _ in range(20):  # the watchdog answers (each answer() also waits up to 50 ms)
+        await asyncio.sleep(0.05)
+        heard += len([f for f in relay.answer(DRIVE) if f == b"MBWDping"])
+    rate = heard / (time.monotonic() - start)
+    await d.close()
+    assert silent >= 12, silent  # every 50 ms, not every 200 ms
+    assert rate <= 6.5, rate  # back to every 200 ms
+
+
 def test_events_that_cannot_be_written_do_not_raise(tmp_path):
     Events(tmp_path / "no-such-folder" / "e.jsonl").write("link-silent")  # the dead-man runs in the same loop
 

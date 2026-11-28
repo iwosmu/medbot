@@ -48,6 +48,12 @@ STATES = ("drive", "back", "wait", "probe")
 PROBE_MPS = 0.3
 # How long the robot may look for connection, in seconds.
 PROBE_S = (1.0, 10.0)
+# Pings to the watchdog while the robot stands: so the page shows whether it answers.
+PING_S = 0.2
+# While the watchdog does not answer, faster: it takes the link as back after 3 datagrams within
+# 1 s, and the walk back starts 2 s after its stop. At 0.2 s the third ping came up to 0.6 s after
+# the link returned, and a 2 s hiccup sometimes made the robot walk back (seen end to end).
+PING_SILENT_S = 0.05
 
 # The robot is up or down within about 6 s. A second toggle before that undoes the first.
 POSTURE_PAUSE_S = 8.0
@@ -276,7 +282,7 @@ class Driver:
                 if self.link.relay:
                     self._note_the_link(self.link.heard)  # reads the acks now: an ack counts from when it is read
                     if not self.moving and now >= next_ping:
-                        next_ping = now + 0.2
+                        next_ping = now + (PING_S if self.link.heard_within(ACK_DRIVE_S) else PING_SILENT_S)
                         self.link.ping()  # so the page shows whether the robot side answers
             except Exception:  # one bad tick must not end the dead-man for the rest of the run
                 log.exception("dead-man tick failed; it keeps watching")
