@@ -1,0 +1,167 @@
+import Foundation
+import Network
+import Synchronization
+
+/// Sends datagrams to one address over wifi. Every method returns at once:
+/// the AR session calls send() for each frame and must never wait for the
+/// network. When the network is not ready or is behind, datagrams are dropped
+/// and counted, not queued.
+nonisolated final class UDPLink: Sendable {
+  struct Status: Sendable {
+    var sent = 0
+    var dropped = 0
+    var ready = false
+    var state = "connecting"
+    var lastError: String?
+    /// ProcessInfo.systemUptime at the last error.
+    var lastErrorAt: TimeInterval?
+  }
+
+  private struct State {
+    var connection: NWConnection?
+    var generation = 0
+    var pending = 0
+    var closed = false
+    var status = Status()
+  }
+
+  /// Datagrams handed to the system and not yet processed by it. More than
+  /// this means the network is behind: drop, so no old pose arrives late.
+  private static let maxPending = 8
+  private static let retryDelay: DispatchTimeInterval = .seconds(1)
+
+  private let host: NWEndpoint.Host
+  private let port: NWEndpoint.Port
+  private let queue = DispatchQueue(label: "medbot.phone.udp", qos: .userInitiated)
+  private let state = Mutex(State())
+
+  init(host: NWEndpoint.Host, port: NWEndpoint.Port) {
+    self.host = host
+    self.port = port
+    open()
+  }
+
+  var status: Status { state.withLock { $0.status } }
+
+  /// counted: false for "hello", so "sent" is the number of poses.
+  func send(_ data: Data, counted: Bool = true) {
+    let target: (NWConnection, Int)? = state.withLock { state in
+      guard !state.closed, state.status.ready, state.pending < Self.maxPending,
+        let connection = state.connection
+      else {
+        if counted { state.status.dropped += 1 }
+        return nil
+      }
+      state.pending += 1
+      return (connection, state.generation)
+    }
+    guard let (connection, generation) = target else { return }
+    connection.send(
+      content: data,
+      completion: .contentProcessed { [weak self] error in
+        self?.finished(error, generation: generation, counted: counted)
+      })
+  }
+
+  func close() {
+    let connection = state.withLock { state in
+      state.closed = true
+      state.status.ready = false
+      state.status.state = "closed"
+      defer { state.connection = nil }
+      return state.connection
+    }
+    connection?.cancel()
+  }
+
+  private func open() {
+    let parameters = NWParameters.udp
+    // The laptop is on the same wifi. Never try the mobile network.
+    parameters.requiredInterfaceType = .wifi
+    let connection = NWConnection(host: host, port: port, using: parameters)
+    let generation: Int? = state.withLock { state in
+      guard !state.closed else { return nil }
+      state.generation += 1
+      state.connection = connection
+      state.pending = 0
+      state.status.ready = false
+      return state.generation
+    }
+    guard let generation else { return }
+    connection.stateUpdateHandler = { [weak self] new in
+      self?.changed(to: new, generation: generation)
+    }
+    connection.start(queue: queue)
+  }
+
+  private func changed(to new: NWConnection.State, generation: Int) {
+    let retry = state.withLock { state in
+      guard !state.closed, state.generation == generation else { return false }
+      switch new {
+      case .ready:
+        state.status.ready = true
+        state.status.state = "ready"
+        return false
+      case .waiting(let error):
+        state.status.ready = false
+        state.status.state = "waiting: \(Self.words(error))"
+        state.status.lastError = Self.words(error)
+        state.status.lastErrorAt = ProcessInfo.processInfo.systemUptime
+        return true
+      case .failed(let error):
+        state.status.ready = false
+        state.status.state = "failed: \(Self.words(error))"
+        state.status.lastError = Self.words(error)
+        state.status.lastErrorAt = ProcessInfo.processInfo.systemUptime
+        return true
+      case .setup, .preparing:
+        state.status.ready = false
+        state.status.state = "connecting"
+        return false
+      case .cancelled:
+        return false
+      @unknown default:
+        return false
+      }
+    }
+    guard retry else { return }
+    // Start again with a new connection. This also covers the usual case:
+    // the receiver on the laptop is not running yet.
+    queue.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in
+      self?.reopen(after: generation)
+    }
+  }
+
+  private func reopen(after generation: Int) {
+    let old: NWConnection? = state.withLock { state in
+      guard !state.closed, state.generation == generation else { return nil }
+      defer { state.connection = nil }
+      return state.connection
+    }
+    guard let old else { return }
+    old.cancel()
+    open()
+  }
+
+  private func finished(_ error: NWError?, generation: Int, counted: Bool) {
+    state.withLock { state in
+      if state.generation == generation { state.pending -= 1 }
+      if let error {
+        state.status.lastError = Self.words(error)
+        state.status.lastErrorAt = ProcessInfo.processInfo.systemUptime
+        if counted { state.status.dropped += 1 }
+      } else if counted {
+        state.status.sent += 1
+      }
+    }
+  }
+
+  private static func words(_ error: NWError) -> String {
+    switch error {
+    case .posix(let code):
+      String(cString: strerror(code.rawValue))
+    default:
+      error.localizedDescription
+    }
+  }
+}

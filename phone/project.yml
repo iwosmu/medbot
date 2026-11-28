@@ -1,0 +1,36 @@
+name: MedbotPhone
+options:
+  minimumXcodeGenVersion: 2.40.0
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+targets:
+  MedbotPhone:
+    type: application
+    platform: iOS
+    sources:
+      - MedbotPhone
+    settings:
+      base:
+        PRODUCT_NAME: MedbotPhone
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Medbot Phone
+        INFOPLIST_KEY_NSCameraUsageDescription: Medbot Phone uses the camera to track where the phone is (ARKit) and to show you what the phone sees.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Medbot Phone sends the phone's position to the laptop address you type, on the same wifi. It sends nothing anywhere else.
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO

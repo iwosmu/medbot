@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import shutil
 import socket
 import subprocess
 import sys
@@ -260,3 +261,30 @@ def test_the_script_receives_and_saves_over_udp(tmp_path):
     lines = saved.read_text().splitlines()
     assert len(lines) == 6
     assert json.loads(lines[1].split("\t", 1)[1])["seq"] == 0
+
+
+@pytest.mark.skipif(shutil.which("swiftc") is None, reason="needs the Swift compiler (macOS with Xcode)")
+def test_the_apps_encoder_and_this_parser_agree(tmp_path):
+    """Compile the app's own Wire.swift on the laptop and parse what it prints."""
+    binary = tmp_path / "wire-sample"
+    subprocess.run(
+        ["swiftc", "-swift-version", "6", "-o", str(binary),
+         str(ROOT / "phone" / "MedbotPhone" / "Wire" / "Wire.swift"),
+         str(ROOT / "phone" / "Tests" / "WireSample" / "main.swift")],
+        check=True,
+    )
+    lines = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout.splitlines()
+    assert len(lines) == 10
+    poses = [rx.parse(line.encode()) for line in lines[:7]]
+    assert [p.seq for p in poses] == list(range(7))
+    assert {p.track for p in poses[:6]} == rx.TRACK_STATES
+    first = poses[0]
+    assert first.session == SESSION.lower()
+    assert first.ts == 81234.567891234 and first.wall == 1795875000.123456
+    assert first.p == pytest.approx((1.25, -0.000012345, 12345.678), rel=1e-6)
+    assert first.q == pytest.approx((0, 0.5**0.5, 0, 0.5**0.5), abs=1e-6)
+    assert first.map == "none" and poses[6].map == "relocalized"
+    greeting = rx.parse(lines[7].encode())
+    assert greeting == rx.Hello(SESSION.lower(), "iPhone17,2", '0.1.0 "quoted" \\ \x01\n', 30.0, "landscape_right")
+    # A pose with NaN or infinity is not sent at all.
+    assert lines[8:] == ["nil", "nil"]

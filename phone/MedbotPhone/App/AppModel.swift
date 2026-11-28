@@ -1,0 +1,159 @@
+import ARKit
+import Network
+import Observation
+import SwiftUI
+
+@Observable
+final class AppModel {
+  // What the person types. Remembered when Start is pressed.
+  var host: String
+  var port: String
+  var rate: Int
+
+  let canTrack = Tracking.isSupported
+  private(set) var isStreaming = false
+  /// Something the person must read, e.g. why streaming stopped.
+  private(set) var notice: String?
+  private(set) var snapshot = StreamSnapshot()
+  /// Pose datagrams the system really took, per second, over the last second.
+  private(set) var sentPerSecond = 0.0
+  private(set) var secondsSinceSendError: Int?
+
+  let session = ARSession()
+  private let streamer: PoseStreamer
+  private var poll: Task<Void, Never>?
+  private var history: [(at: TimeInterval, sent: Int)] = []
+  private let defaults = UserDefaults.standard
+
+  init() {
+    host = defaults.string(forKey: Key.host) ?? ""
+    let savedPort = defaults.integer(forKey: Key.port)
+    port = String(savedPort == 0 ? Int(Wire.defaultPort) : savedPort)
+    let savedRate = defaults.integer(forKey: Key.rate)
+    rate = Wire.rateRange.contains(savedRate) ? savedRate : Wire.defaultRate
+    streamer = PoseStreamer(device: Self.deviceModel, app: Self.appVersion)
+    session.delegate = streamer
+    session.delegateQueue = streamer.delegateQueue
+    if !canTrack {
+      notice = "This device has no ARKit world tracking. The app cannot track here."
+    }
+  }
+
+  func start() {
+    guard !isStreaming else { return }
+    guard canTrack else { return }
+    let address = host.trimmingCharacters(in: .whitespaces)
+    guard !address.isEmpty else {
+      notice = "Type the laptop's address first."
+      return
+    }
+    guard let number = UInt16(port.trimmingCharacters(in: .whitespaces)), number > 0,
+      let endpointPort = NWEndpoint.Port(rawValue: number)
+    else {
+      notice = "The port must be a number from 1 to 65535."
+      return
+    }
+    defaults.set(address, forKey: Key.host)
+    defaults.set(Int(number), forKey: Key.port)
+    defaults.set(rate, forKey: Key.rate)
+
+    notice = nil
+    history = []
+    streamer.start(host: NWEndpoint.Host(address), port: endpointPort, rate: rate)
+    session.run(Tracking.makeConfiguration(), options: Tracking.freshStart)
+    isStreaming = true
+    UIApplication.shared.isIdleTimerDisabled = true  // keep the screen awake
+    log("start target=\(address):\(number) rate=\(rate)")
+    poll = Task { [weak self] in
+      var tick = 0
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(250))
+        guard let self, !Task.isCancelled else { return }
+        tick += 1
+        self.refresh(everySecond: tick % 4 == 0)
+      }
+    }
+  }
+
+  func stop(because reason: String? = nil) {
+    guard isStreaming else { return }
+    poll?.cancel()
+    poll = nil
+    session.pause()
+    streamer.stop()
+    isStreaming = false
+    UIApplication.shared.isIdleTimerDisabled = false
+    snapshot = streamer.snapshot
+    sentPerSecond = 0
+    notice = reason
+    log("stop reason=\(reason ?? "button")")
+  }
+
+  func resetOrigin() {
+    guard isStreaming else { return }
+    streamer.resetOrigin()
+    session.run(Tracking.makeConfiguration(), options: Tracking.freshStart)
+    log("reset origin")
+  }
+
+  func scenePhaseChanged(to phase: ScenePhase) {
+    // In the background iOS takes the camera away, so there is no pose.
+    // Stop for real and say so, in place of going quiet behind the person's back.
+    if phase == .background, isStreaming {
+      stop(because: "Streaming stopped: the app went to the background. Press Start to stream again.")
+    }
+  }
+
+  private func refresh(everySecond: Bool) {
+    let new = streamer.snapshot
+    snapshot = new
+    let now = ProcessInfo.processInfo.systemUptime
+    if let link = new.link {
+      history.append((now, link.sent))
+      history.removeAll { now - $0.at > 1.3 }
+      if let first = history.first, now - first.at > 0.5 {
+        sentPerSecond = Double(link.sent - first.sent) / (now - first.at)
+      }
+      secondsSinceSendError = link.lastErrorAt.map { Int(now - $0) }
+    }
+    if let failure = new.failure {
+      stop(because: failure)
+      return
+    }
+    guard everySecond else { return }
+    streamer.sendHello()
+    let link = new.link
+    log(
+      "state track=\(new.track?.rawValue ?? "-") frames=\(new.frames) sent=\(link?.sent ?? 0)"
+        + " rate=\(String(format: "%.1f", sentPerSecond)) dropped=\(link?.dropped ?? 0)"
+        + " link=\(link?.state ?? "-") lastError=\(link?.lastError ?? "none")"
+        + " interrupted=\(new.interrupted)")
+  }
+
+  /// One line per second on stdout while streaming. With the phone on a
+  /// cable, "xcrun devicectl device process launch --console" shows it on
+  /// the laptop. It holds no pose and no personal data.
+  private func log(_ line: String) {
+    print("medbot-phone \(line)")
+  }
+
+  private enum Key {
+    static let host = "laptopHost"
+    static let port = "laptopPort"
+    static let rate = "rate"
+  }
+
+  /// E.g. "iPhone17,2".
+  private static var deviceModel: String {
+    var info = utsname()
+    uname(&info)
+    let model = withUnsafeBytes(of: &info.machine) { bytes in
+      String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+    }
+    return model.isEmpty ? "unknown" : model
+  }
+
+  private static var appVersion: String {
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+  }
+}

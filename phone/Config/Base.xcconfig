@@ -1,0 +1,8 @@
+// Settings shared by every build. Signing values are not in git:
+// copy Local.example.xcconfig to Local.xcconfig and fill it in.
+DEVELOPMENT_TEAM =
+BUNDLE_ID_PREFIX = com.example
+
+#include? "Local.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(BUNDLE_ID_PREFIX).medbot-phone

@@ -1,0 +1,11 @@
+// Copy this file to Local.xcconfig (ignored by git) and fill in both values.
+//
+// DEVELOPMENT_TEAM: the 10-character team id of your Apple Development
+// certificate. Print it with:
+//   security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject
+// The team id is the OU= value.
+DEVELOPMENT_TEAM = ABCDE12345
+
+// Any reverse-DNS prefix that is yours. The app's bundle id becomes
+// <prefix>.medbot-phone and must be unique for your team.
+BUNDLE_ID_PREFIX = com.example

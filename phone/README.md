@@ -1,0 +1,206 @@
+# Medbot Phone
+
+Our own iPhone app. It tracks the phone with ARKit and sends the phone's pose
+to the laptop over UDP, 30 times a second. The phone is fixed to Cerber, so
+its pose is the robot's position for issue #7 (the robot has no lidar).
+
+```
+ iPhone (on the robot)                          laptop
+ ARKit world tracking ──UDP 47800, JSON──►  receiver.py   (later: medbot)
+```
+
+The app sends only to the address you type. It has no analytics and no
+third-party code. It needs wifi, not the internet.
+
+## Build and install
+
+You need a Mac with Xcode 27, `xcodegen` (`brew install xcodegen`), an Apple
+account signed in to Xcode (Settings > Accounts), and the iPhone on a cable,
+paired, with Developer Mode on. The app needs iOS 26 or later.
+
+1. Signing values stay out of git. Create the local file and fill it in:
+   ```bash
+   cd phone
+   cp Config/Local.example.xcconfig Config/Local.xcconfig
+   # team id = the OU= value printed by:
+   security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject
+   ```
+2. Make the Xcode project (it is not in git) and build:
+   ```bash
+   xcodegen generate
+   xcodebuild -project MedbotPhone.xcodeproj -scheme MedbotPhone -configuration Debug \
+     -destination 'generic/platform=iOS' -derivedDataPath build -allowProvisioningUpdates build
+   ```
+3. Unlock the phone. Then install and start:
+   ```bash
+   xcrun devicectl list devices                  # find the phone's identifier
+   xcrun devicectl device install app --device <identifier> \
+     build/Build/Products/Debug-iphoneos/MedbotPhone.app
+   xcrun devicectl device process launch --device <identifier> --console \
+     <your bundle id prefix>.medbot-phone
+   ```
+   `--console` keeps the command attached and prints one state line a second
+   while the app streams (`medbot-phone state track=... rate=... link=...`).
+
+If the install says the device is locked, unlock it and run the command again.
+If iOS says the developer is not trusted, open Settings > General > VPN &
+Device Management on the phone and trust the developer. With a free Apple
+account the app stops opening after 7 days: build and install again.
+
+## Use
+
+1. Put the laptop and the phone on the same wifi. On the laptop:
+   ```bash
+   ipconfig getifaddr en0                 # the laptop's wifi address
+   python3 phone/receiver.py              # from the repo root; port 47800
+   ```
+2. Open **Medbot Phone**. Type the laptop's address. The port is 47800. Both
+   are remembered.
+3. Press **Start**. The first time, allow **Camera** and **Local Network**.
+   Without Local Network iOS lets nothing out, and Network shows "waiting".
+4. Move the phone slowly until Tracking says "Tracking well".
+5. **Reset origin here** makes the place and heading of the phone at that
+   moment the new origin (a new `session`).
+6. **Stop** ends the AR session and the sending.
+
+The screen shows: the tracking state in plain words, the poses really sent
+per second, how long ago the last send error was, the network state, and the
+camera picture. The screen stays awake while the app streams.
+
+`receiver.py` prints one line a second:
+
+```
+ 30.0/s lost 0 (0.0%) late 0 | seq 412 session 3f2504e0 | p [+0.012 -0.003 -1.204] m q [...] | from start 1.204 m | normal=30 map none age +12 ms
+```
+
+- `lost` comes from gaps in `seq`. `late` counts datagrams that came out of order.
+- `from start` is the straight-line distance from the session's first pose.
+- `age` is the laptop's clock minus `wall`. It means something only when both
+  clocks are set from the network.
+- `--save FILE` appends every raw datagram (receive time, tab, text). The
+  file must be outside the repo or in `phone/captures/` (ignored by git).
+- `--port`, `--bind`, `--seconds`: see `--help`.
+
+### What the app does when something goes wrong
+
+- **Tracking limited or lost:** the pose still goes out, with `track` saying so.
+  The app never repeats an old pose. A pose with a number that is not finite
+  is not sent.
+- **App to the background:** iOS takes the camera away. The app stops
+  streaming and shows a notice when you come back. Press Start again; that is
+  a new session.
+- **Camera interrupted in the foreground** (a call, Control Centre): nothing
+  is sent meanwhile. Afterwards the app starts a new session, because the
+  phone may have moved.
+- **Network errors:** poses that cannot be sent are dropped and counted, not
+  queued. The app opens a new connection every second until one works. The
+  AR session does not wait for the network. If `receiver.py` is not running,
+  the laptop answers "connection refused"; the app shows it and keeps trying.
+
+## The wire format: "medbot phone pose v1"
+
+One UDP datagram = one UTF-8 JSON object, no newline needed, sent to the laptop at 30 per second (option 10 to 60), default port 47800:
+
+```
+{"v":1,"t":"pose","seq":<int, +1 per datagram, starts at 0 each session>,"session":"<uuid, new at every ARSession run or reset>","ts":<double, ARFrame.timestamp in seconds>,"wall":<double, unix time in seconds on the phone>,"p":[x,y,z],"q":[qx,qy,qz,qw],"track":"normal" | "limited:initializing" | "limited:excessive_motion" | "limited:insufficient_features" | "limited:relocalizing" | "not_available","map":"none" | "relocalized"}
+```
+
+p is the position in metres and q the rotation (unit quaternion) of ARFrame.camera.transform in ARKit's world frame: right-handed, y up along gravity, origin and heading where the session started (worldAlignment = .gravity). Nothing else is promised by v1. A receiver must ignore unknown keys, drop datagrams with another "v" or "t", and treat a new "session" as a new origin. A second message type for later use, same envelope:
+
+```
+{"v":1,"t":"hello","session":...,"device":"<model>","app":"<version>","rate":<per second>,"mount":"landscape_left|landscape_right|portrait"}
+```
+
+sent once a second.
+
+What this app does inside those rules (a receiver must not rely on more than
+the format above):
+
+- `seq` counts pose datagrams only. `hello` has no `seq`. A pose the phone
+  could not hand to the network still uses up its `seq`, so the receiver sees
+  it as a loss.
+- `wall` is the phone's clock at the moment the frame was taken, not at the
+  moment of sending.
+- `p` and `q` are 32-bit floats printed in full. `q` is a unit quaternion
+  to about 1e-6. `q` and `-q` are the same rotation; the sign can flip.
+- `map` is always `"none"` in this version.
+- `mount` is always `"landscape_right"`: the app is locked to that
+  orientation. See the next section.
+- A limited reason that a later iOS adds and v1 has no word for goes out as
+  `"not_available"`.
+
+`receiver.py` is the reference parser. Its tests are
+`tests/test_phone_wire.py` (`uv run pytest`). One of them compiles the app's
+encoder (`MedbotPhone/Wire/Wire.swift`) on the Mac and parses what it prints,
+so the two sides cannot drift apart unnoticed.
+
+## Mount the phone on the robot
+
+- **Rigid.** The phone must not swing or slide against the robot's body. Any
+  play shows up as motion of the robot.
+- **Landscape, one way only.** `landscape_right` means: when you look at the
+  screen, the USB-C port is at your **right** hand and the screen content is
+  upright. On the robot the screen faces back and the rear cameras face
+  forward; seen from behind the robot, the USB-C port is on the right and the
+  lenses are at the left end.
+- **Looking forward**, level, with the floor and the walls in view. Do not
+  point it at the ceiling or at the robot's own body.
+- **Lens and LiDAR clear.** No tape, strap or case edge over the camera
+  island. Clean the lenses.
+- Mount it, then press **Reset origin here** with the robot standing where
+  you want the origin.
+
+In this orientation ARKit's camera axes are: +x toward the USB-C port (the
+robot's right), +y up, +z out of the screen (the robot's back). The camera
+looks along -z. This is ARKit's documented convention; it was not yet checked
+against medbot's map. The pose is the camera's, not the robot's centre: the
+receiver must add the offset of the mount.
+
+## Known limits
+
+- **A new origin at every Start and reset.** The pose of one run cannot be
+  compared with the pose of another. Saving an ARWorldMap and relocalising in
+  it is planned, not built.
+- **Drift.** ARKit's position drifts over distance, more in dark, smoky or
+  featureless places, and on a walking robot that shakes the phone. How much
+  on Cerber is not measured.
+- **Wifi only.** The app refuses the mobile network on purpose.
+- **UDP.** Datagrams can be lost or come out of order. Nothing is sent again.
+- **At most 60 poses a second**, ARKit's frame rate. Rates that do not divide
+  60 are met on average, with uneven spacing.
+- **Foreground only.** A locked phone or another app in front stops the stream.
+- **Heat and battery.** Camera, LiDAR and scene reconstruction run all the
+  time. Not measured over a long run.
+- **No authentication, no encryption.** Anyone on the wifi can read the pose
+  or send a false one. v1 has no defence against that.
+- The simulator has no ARKit world tracking. There the app shows a notice and
+  Start is off.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `project.yml` | The Xcode project's source (xcodegen). |
+| `Config/` | Build settings. `Local.xcconfig` (signing) is ignored by git. |
+| `MedbotPhone/Wire/Wire.swift` | The wire format. Foundation only. |
+| `MedbotPhone/Net/UDPLink.swift` | UDP sending that never blocks the caller. |
+| `MedbotPhone/Tracking/Tracking.swift` | The ARKit configuration; tracking state to words. |
+| `MedbotPhone/Tracking/PoseStreamer.swift` | ARKit frames in, datagrams out. Sessions, rate, reset. |
+| `MedbotPhone/Tracking/CameraPreview.swift` | The camera picture on the screen. |
+| `MedbotPhone/App/` | The app, its state, the one screen. |
+| `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
+| `receiver.py` | The laptop side: check, count, print, save. |
+
+Room for what comes later (none of it is built):
+
+- **Camera picture to MediaMTX (issue #5):** a second consumer of the same
+  `ARSession`, next to `PoseStreamer`, that encodes `ARFrame.capturedImage`.
+  It needs its own type in `Net/`; `UDPLink` is for small datagrams only.
+- **ARWorldMap, same frame after a restart:** load it in
+  `Tracking.makeConfiguration()` (`initialWorldMap`), and send
+  `"map":"relocalized"` from `PoseStreamer` once ARKit has found its place.
+- **Scanned points as the floor map's source:** scene depth and the mesh are
+  already on in the configuration. The export reads the session's mesh
+  anchors in the same world frame.
+- **Audio for the voice interview (issue #6):** its own module; it does not
+  touch the AR session.
