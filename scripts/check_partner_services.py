@@ -15,7 +15,7 @@ import httpx
 from starlette.config import Config
 
 from medbot import fleet_partners as partners
-from medbot.fleet_calendar import DELTA_CAMPUS, HACK_DAYS
+from medbot.fleet_calendar import EXAMPLE_CAMPUS, EVENT_DAYS
 from medbot.fleet_sites import SITES
 
 SITE = SITES["cerber"]
@@ -92,11 +92,11 @@ async def check_tavily(latitude, longitude):
     sources = lookup["sources"]
     schedule = lookup.get("schedule") or {}
     missing = lookup.get("unavailable_categories", [])
-    hack_day = name == DELTA_CAMPUS and lookup["calendar_date"] in {
-        day.isoformat() for day in HACK_DAYS
+    event_day = name == EXAMPLE_CAMPUS and lookup["calendar_date"] in {
+        day.isoformat() for day in EVENT_DAYS
     }
     schedule_ok = schedule.get("status") == "matched" or (
-        not hack_day and schedule.get("status") == "no_match"
+        not event_day and schedule.get("status") == "no_match"
     )
     complete = bool(referenced) and not missing and schedule_ok
     print(

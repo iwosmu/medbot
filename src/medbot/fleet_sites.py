@@ -4,7 +4,7 @@ import math
 import time
 from dataclasses import dataclass
 
-from .fleet_calendar import DELTA_ADDRESS, DELTA_CAMPUS, DELTA_FACTS
+from .fleet_calendar import CAMPUS_ADDRESS, EXAMPLE_CAMPUS, CAMPUS_FACTS
 from .lite3 import FullStick
 
 
@@ -19,15 +19,15 @@ class PublicPlace:
     point_description: str
 
 
-# The CODE campus directions link gives the public pin for the Delta address.
+# A made-up example campus. Its pin is rounded to a public landmark (the Zitadelle Spandau): it is no real venue.
 # The two Berlin.de venue pages publish ADR_LOCATION in their "Show on map" link.
-DELTA = PublicPlace(
-    DELTA_CAMPUS,
-    52.4799051,
-    13.4394434,
-    DELTA_ADDRESS,
-    DELTA_FACTS,
-    "https://code.berlin/en/university/directions/",
+CAMPUS = PublicPlace(
+    EXAMPLE_CAMPUS,
+    52.541,
+    13.213,
+    CAMPUS_ADDRESS,
+    CAMPUS_FACTS,
+    "https://campus.example/directions",
     "shared campus address pin",
 )
 FUTURIUM = PublicPlace(
@@ -48,7 +48,7 @@ TEMPELHOFER_FELD = PublicPlace(
     "https://www.berlin.de/en/tickets/search/venues/tempelhofer-feld-haupteingang-76cda0ee-04a0-41cc-a626-68bca813c7b6/",
     "Columbiadamm public entrance pin",
 )
-PUBLIC_PLACES = (DELTA, FUTURIUM, TEMPELHOFER_FELD)
+PUBLIC_PLACES = (CAMPUS, FUTURIUM, TEMPELHOFER_FELD)
 
 
 @dataclass(frozen=True)
@@ -81,7 +81,7 @@ class Site:
             "simulated": self.simulated,
             "scene": self.scene,
             "location_source": "Registered campus pin"
-            if self.place is DELTA
+            if self.place is CAMPUS
             else "Registered public venue pin",
             "city": "Berlin",
             "public_address": self.place.address,
@@ -93,7 +93,7 @@ class Site:
 SITES = {
     site.robot_id: site
     for site in (
-        Site("cerber", "Cerber 01", DELTA, "overview", False),
+        Site("cerber", "Cerber 01", CAMPUS, "overview", False),
         Site("cerber-02", "Cerber 02", FUTURIUM, "east-corridor", True),
         Site("cerber-03", "Cerber 03", TEMPELHOFER_FELD, "south-corridor", True),
     )

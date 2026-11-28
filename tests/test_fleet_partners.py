@@ -12,11 +12,11 @@ import pytest
 from medbot import fleet_partners as partners
 from medbot.fleet_calendar import (
     CALENDARS,
-    DELTA_ADDRESS,
-    DELTA_CAMPUS,
-    DELTA_FACTS,
-    HACK_DAYS,
-    HACK_LISTING,
+    CAMPUS_ADDRESS,
+    EXAMPLE_CAMPUS,
+    CAMPUS_FACTS,
+    EVENT_DAYS,
+    EVENT_LISTING,
     campus_calendar_start,
     campus_event_rows,
     date_rows,
@@ -189,24 +189,24 @@ async def test_lustgarten_search_extracts_scoped_date_and_excludes_other_city_na
     ]
 
 
-class HackSaturday(datetime):
+class EventSaturday(datetime):
     @classmethod
     def now(cls, tz=None):
         return cls(2026, 11, 28, 12, tzinfo=tz)
 
 
-async def test_delta_campus_refresh_reads_live_event_and_public_visitor_fields(
+async def test_example_campus_refresh_reads_live_event_and_public_visitor_fields(
     monkeypatch,
 ):
     from medbot.fleet_sites import SITES
 
-    monkeypatch.setattr(partners, "datetime", HackSaturday)
+    monkeypatch.setattr(partners, "datetime", EventSaturday)
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
     monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
     site = SITES["cerber"]
     assert (
-        site.location == DELTA_CAMPUS
-        and site.public()["public_address"] == DELTA_ADDRESS
+        site.location == EXAMPLE_CAMPUS
+        and site.public()["public_address"] == CAMPUS_ADDRESS
     )
     assert "campus pin" in site.public()["location_source"]
 
@@ -214,32 +214,32 @@ async def test_delta_campus_refresh_reads_live_event_and_public_visitor_fields(
         assert headers["Authorization"] == "Bearer test-key"
         if url.endswith("/extract"):
             assert body["urls"] == [
-                HACK_LISTING,
-                DELTA_FACTS,
-                CALENDARS[DELTA_CAMPUS][1],
+                EVENT_LISTING,
+                CAMPUS_FACTS,
+                CALENDARS[EXAMPLE_CAMPUS][1],
             ]
             assert body["extract_depth"] == "advanced"
             return {
                 "results": [
                     {
-                        "url": DELTA_FACTS,
+                        "url": CAMPUS_FACTS,
                         "raw_content": "| Headquarters | Visitor Street |\n| Accessibility | Published visitor detail |\n| CEO | other fact |",
                     },
                     {
-                        "url": HACK_LISTING,
-                        "raw_content": "# BIG BERLIN HACK\nSaturday, November 28, 2026  · Weekend programme",
+                        "url": EVENT_LISTING,
+                        "raw_content": "# DEMO DAY\nSaturday, November 28, 2026  · Weekend programme",
                     },
                 ]
             }
-        assert "thedelta.io" in body["include_domains"]
-        assert "The Delta Campus, Berlin (52.480, 13.439)" in body["query"]
+        assert "campus.example" in body["include_domains"]
+        assert "Example Campus, Berlin (52.541, 13.213)" in body["query"]
         if body.get("time_range"):
             raise partners.PartnerError(429, "limited")
         if "organizer" in body["query"]:
-            assert "BIG BERLIN HACK" in body["query"]
+            assert "DEMO DAY" in body["query"]
         else:
             assert (
-                DELTA_ADDRESS in body["query"] and "public transport" in body["query"]
+                CAMPUS_ADDRESS in body["query"] and "public transport" in body["query"]
             )
         return {
             "results": [
@@ -257,25 +257,25 @@ async def test_delta_campus_refresh_reads_live_event_and_public_visitor_fields(
     )
     assert result["unavailable_categories"] == ["notices"]
     assert result["schedule"]["status"] == "matched"
-    assert [s["url"] for s in result["sources"]] == [HACK_LISTING, DELTA_FACTS]
+    assert [s["url"] for s in result["sources"]] == [EVENT_LISTING, CAMPUS_FACTS]
     assert "other fact" not in result["sources"][1]["snippet"]
     evidence = partners.venue_review_evidence(result)
     assert "Published visitor detail" in evidence["R2"]["quoted_excerpt"]
 
 
 def test_campus_weekend_requires_visible_date_and_sunday_programme():
-    raw = "# BIG BERLIN HACK\nSaturday, November 28, 2026 · Weekend event"
-    assert campus_event_rows(raw, HACK_DAYS[0])
+    raw = "# DEMO DAY\nSaturday, November 28, 2026 · Weekend event"
+    assert campus_event_rows(raw, EVENT_DAYS[0])
     assert campus_event_rows(
-        "Sat, 28 Nov 2026 ·\nBig Berlin Hack – organizer listing", HACK_DAYS[0]
+        "Sat, 28 Nov 2026 ·\nDemo Day – organizer listing", EVENT_DAYS[0]
     )
     assert not campus_event_rows(
-        "Big Berlin Hack\nSaturday, November 21, 2026", HACK_DAYS[0]
+        "Demo Day\nSaturday, November 21, 2026", EVENT_DAYS[0]
     )
-    assert not campus_event_rows(raw, HACK_DAYS[1])
-    assert not campus_event_rows(raw.replace("28", "21"), HACK_DAYS[0])
-    assert not campus_event_rows(raw + "\nEvent postponed", HACK_DAYS[0])
-    assert campus_event_rows(raw + "\n* Sunday 15:30 Presentations", HACK_DAYS[1])
+    assert not campus_event_rows(raw, EVENT_DAYS[1])
+    assert not campus_event_rows(raw.replace("28", "21"), EVENT_DAYS[0])
+    assert not campus_event_rows(raw + "\nEvent postponed", EVENT_DAYS[0])
+    assert campus_event_rows(raw + "\n* Sunday 15:30 Presentations", EVENT_DAYS[1])
     assert not campus_event_rows(raw, date(2027, 11, 28))
     assert date_rows("Dec 1, 2026 · Campus meetup", date(2026, 12, 1))
 
@@ -588,13 +588,13 @@ async def test_gemini_fallback_records_the_serving_model_and_keeps_authorization
 
 
 def test_delta_index_binds_a_date_to_the_event_itself():
-    href = HACK_LISTING.removeprefix("https://thedelta.io")
-    own_card = f"[BIG BERLIN HACK]({href})"
+    href = EVENT_LISTING.removeprefix("https://campus.example")
+    own_card = f"[DEMO DAY]({href})"
     assert campus_calendar_start(
-        f"[Nov 28, 2026 The Ground Floor BIG BERLIN HACK]({href})"
+        f"[Nov 28, 2026 The Main Hall DEMO DAY]({href})"
     )
     assert campus_calendar_start(
-        f"## November 2026\nSat, Nov 28\nThe Ground Floor\n{own_card}"
+        f"## November 2026\nSat, Nov 28\nThe Main Hall\n{own_card}"
     )
     assert campus_calendar_start(f"Nov 28, 2026\n{own_card}")
     assert not campus_calendar_start(f"Nov 28\n{own_card}\nCopyright 2026")
@@ -604,10 +604,10 @@ def test_delta_index_binds_a_date_to_the_event_itself():
     )
     assert not campus_calendar_start(f"November 28, 2026\nOther talk\n{own_card}")
     assert not campus_calendar_start(
-        "[Nov 28, 2026 BIG BERLIN HACK](https://elsewhere.example/event)"
+        "[Nov 28, 2026 DEMO DAY](https://elsewhere.example/event)"
     )
     assert not campus_calendar_start(
-        f"[Cancelled: BIG BERLIN HACK · 28 November 2026]({href})"
+        f"[Cancelled: DEMO DAY · 28 November 2026]({href})"
     )
 
 
@@ -615,7 +615,7 @@ def test_delta_index_binds_a_date_to_the_event_itself():
     "day, include_sunday, expected",
     [(28, False, "matched"), (29, True, "matched"), (29, False, "no_match")],
 )
-async def test_hack_event_with_no_date_on_detail_uses_same_organizer_calendar(
+async def test_campus_event_with_no_date_on_detail_uses_same_organizer_calendar(
     day, include_sunday, expected, monkeypatch
 ):
     class Now(datetime):
@@ -626,27 +626,27 @@ async def test_hack_event_with_no_date_on_detail_uses_same_organizer_calendar(
     monkeypatch.setattr(partners, "datetime", Now)
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
     monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
-    calendar = CALENDARS[DELTA_CAMPUS][1]
-    detail = "# BIG BERLIN HACK\nProgramme for the weekend"
+    calendar = CALENDARS[EXAMPLE_CAMPUS][1]
+    detail = "# DEMO DAY\nProgramme for the weekend"
     if include_sunday:
         detail += "\nSunday 15:30 Finalist pitches"
 
     async def exchange(_service, url, _headers, body):
         if url.endswith("/extract"):
-            assert set(body["urls"]) == {HACK_LISTING, calendar, DELTA_FACTS}
+            assert set(body["urls"]) == {EVENT_LISTING, calendar, CAMPUS_FACTS}
             return {
                 "results": [
-                    {"url": HACK_LISTING, "raw_content": detail},
+                    {"url": EVENT_LISTING, "raw_content": detail},
                     {
                         "url": calendar,
-                        "raw_content": f"[Nov 28, 2026 · BIG BERLIN HACK]({HACK_LISTING})",
+                        "raw_content": f"[Nov 28, 2026 · DEMO DAY]({EVENT_LISTING})",
                     },
                 ]
             }
         return {"results": []}
 
     monkeypatch.setattr(partners, "_post_json", exchange)
-    result = await partners.search_venue(DELTA_CAMPUS)
+    result = await partners.search_venue(EXAMPLE_CAMPUS)
     assert result["schedule"]["status"] == expected
     if expected == "matched":
         summary = partners.public_research_summary(result)
@@ -655,7 +655,7 @@ async def test_hack_event_with_no_date_on_detail_uses_same_organizer_calendar(
         if day == 29:
             assert {source_urls[i] for i in summary["source_ids"]} == {
                 calendar,
-                HACK_LISTING,
+                EVENT_LISTING,
             }
         else:
             assert result["schedule"]["url"] == calendar

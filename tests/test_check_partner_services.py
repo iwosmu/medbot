@@ -68,7 +68,7 @@ def test_three_pins_use_shared_lookup_validate_summary_and_date(
     for site in verify.SITES.values():
         lookup, ok = asyncio.run(verify.check_tavily(site.latitude, site.longitude))
         assert lookup["venue"] == site.location
-        assert ok is (matched or site.location != verify.DELTA_CAMPUS)
+        assert ok is (matched or site.location != verify.EXAMPLE_CAMPUS)
     assert seen == [
         (site.location, (round(site.latitude, 3), round(site.longitude, 3)))
         for site in verify.SITES.values()

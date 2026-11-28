@@ -516,7 +516,7 @@ def test_manual_research_uses_only_coordinates_and_keeps_previous_evidence_on_fa
         enrolled_medic.login(client)
         endpoint = f"/api/fleet/{SIM}/research"
         assert (
-            client.post(endpoint, json={**fix, "venue": "The Delta Campus"}).status_code
+            client.post(endpoint, json={**fix, "venue": "Example Campus"}).status_code
             == 422
         )
         assert not calls

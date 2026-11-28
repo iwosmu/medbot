@@ -11,7 +11,7 @@ function form(t, search) {
   globalThis.document = {getElementById:node};
   t.after(() => { globalThis.document = previous; });
   const venue = mountVenueLocation(search);
-  const campus = {robot_id:"cerber", latitude:52.48, longitude:13.439};
+  const campus = {robot_id:"cerber", latitude:52.541, longitude:13.213};
   const park = {robot_id:"cerber-02", latitude:52.5, longitude:13.4};
   venue.setSite(campus);
   function edit(id, value) {
@@ -72,7 +72,7 @@ test("an old lookup cannot unlock an active lookup after cycling between robots"
   const first = f.node("lookup").onclick();
   f.venue.setSite(f.park); f.venue.setSite(f.campus);
   f.consent();
-  f.venue.setContext({origin:"station_gps",latitude:52.482,longitude:13.44});
+  f.venue.setContext({origin:"station_gps",latitude:52.543,longitude:13.215});
   assert.equal(f.node("venue-consent").checked,false);
   f.consent();
   const second = f.node("lookup").onclick();
