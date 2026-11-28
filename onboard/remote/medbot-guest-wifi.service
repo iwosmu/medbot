@@ -1,0 +1,8 @@
+[Unit]
+Description=medbot: keep the Jetson on the guest wifi and its sign-in page accepted
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/medbot-guest-wifi
+ExecStart=/bin/sh /usr/local/sbin/medbot-guest-wifi.sh ${PROFILE}

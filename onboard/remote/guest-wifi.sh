@@ -1,13 +1,19 @@
 #!/bin/sh
 # Put the Jetson's wifi on a building's guest wifi and open its sign-in page when it has one.
-# Use: sh guest-wifi.sh "NAME OF THE WIFI"      (the profile is made once, by hand: see README.md)
+# Use: sh guest-wifi.sh PROFILE      (the profile is made once, by hand: see README.md)
 # It handles one kind of sign-in page: the UniFi guest portal with no password, only "Connect"
 # (accepting it accepts the wifi's terms of use: read them once in a browser first).
-# Undo: sudo nmcli con up <the hotspot profile>   (the wifi card does one thing at a time)
+# Safe to run again and again (medbot-guest-wifi.timer does): it does nothing when the internet
+# is open, and it leaves the hotspot alone when the guest wifi is not in range.
 set -eu
 PROFILE="${1:?give the name of the wifi profile}"
 CHECK=http://captive.apple.com/hotspot-detect.html
-nmcli -t -f NAME con show --active | grep -qx "$PROFILE" || sudo nmcli --wait 40 con up "$PROFILE"
+SUDO=sudo; [ "$(id -u)" = 0 ] && SUDO=
+if ! nmcli -t -f NAME con show --active | grep -qx "$PROFILE"; then
+  ssid=$(nmcli -g 802-11-wireless.ssid con show "$PROFILE")
+  nmcli -t -f SSID dev wifi list --rescan auto | grep -qxF "$ssid" || { echo "the guest wifi is not in range: nothing changed"; exit 0; }
+  $SUDO nmcli --wait 40 con up "$PROFILE"
+fi
 out=$(curl -s -m 8 -o /dev/null -w '%{http_code} %{redirect_url}' "$CHECK" || true)
 code=${out%% *}; url=${out#* }
 if [ "$code" = 200 ]; then echo "internet: open"; exit 0; fi

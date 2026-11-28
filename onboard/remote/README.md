@@ -27,6 +27,7 @@ second); without the watchdog nothing on the robot stops it. Until then start me
 | `1-install-on-jetson.sh` | Installs Tailscale from the tarball beside it (checks its SHA-256). Needs no internet |
 | `2-join.sh` | `tailscale up`: prints the login link |
 | `guest-wifi.sh` | Brings the guest wifi profile up and accepts its sign-in page (UniFi, no password) |
+| `medbot-guest-wifi.service`, `.timer` | Run `guest-wifi.sh` after boot and every 2 minutes |
 | `medbot-remote-fw.sh`, `.service` | The forwarding rules: from `tailscale0` only, to the controller's port and the camera |
 | `9-uninstall.sh` | Removes all of it |
 
@@ -48,6 +49,15 @@ The tarball is not in the repo. Get `tailscale_1.104.7_arm64.tgz` from pkgs.tail
    `medbot --host J --robot-net 100.64.0.0/10 --camera rtsp://J:8554/test --no-auto-mode ...`
    and the odometry reader over SSH straight to J (`docs/position.md`).
 
+7. To join by itself after every boot (optional; it changes what the Jetson's wifi does at boot):
+   `sudo install -m 755 guest-wifi.sh /usr/local/sbin/medbot-guest-wifi.sh`,
+   `echo 'PROFILE=medbot-guest' | sudo tee /etc/default/medbot-guest-wifi`,
+   `sudo install -m 644 medbot-guest-wifi.service medbot-guest-wifi.timer /etc/systemd/system/`,
+   `sudo systemctl daemon-reload && sudo systemctl enable --now medbot-guest-wifi.timer`,
+   `sudo nmcli con mod medbot-guest connection.autoconnect yes connection.autoconnect-priority 200`
+   (higher than the hotspot's). Undo: `sudo systemctl disable --now medbot-guest-wifi.timer` and
+   `sudo nmcli con mod medbot-guest connection.autoconnect no`.
+
 ## Why the rules are our own
 
 Tailscale runs with `--netfilter-mode=off`. The owner's NetBird VPN on the Jetson uses addresses
@@ -57,9 +67,12 @@ DROP, so nothing from the wifi side is passed on to the robot.
 
 ## Limits
 
-- **The join does not survive a reboot.** The profile does not connect by itself, on purpose: after
-  a reboot the Jetson's hotspot is back. Run step 3 again (through step 1's way in).
-- The guest wifi's sign-in expires (how long: not measured). Then run `guest-wifi.sh` again.
+- After a reboot the Jetson is back on the guest wifi and in the tailnet by itself, when step 7 was
+  done. Seen once (2026-11-28): 86 s from the reboot command to the first answer through Tailscale.
+  While the guest wifi is in range the Jetson's own hotspot stays off. Out of range the hotspot
+  comes up as before, and the timer leaves it alone.
+- The guest wifi's sign-in expires (how long: not measured). The timer accepts it again within
+  2 minutes; that case was seen once, at the first join, not after an expiry.
 - Relayed, not direct: more delay than on the robot's own wifi, and stalls.
 - The camera through a relay uses the relay's goodwill: 1 to 2 GB an hour.
 - The mobile-router route (a ZTE U30 Air on the Jetson's USB) is dropped: its SIM never registered.
