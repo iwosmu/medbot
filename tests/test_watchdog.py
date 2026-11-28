@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import websockets.sync.client as ws_client
 
-from medbot.lite3 import Lite3Link, command
+from medbot.lite3 import FullStick, Lite3Link, command
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("medbot_watchdog", ROOT / "onboard" / "medbot_watchdog.py")
@@ -36,6 +36,18 @@ def test_watchdog_stop_is_medbots_stop():
 def test_watchdog_velocity_bytes_are_medbots():
     dog_frames = [wd.VELOCITY.pack(wd.VX, 8, 1, 0.15), wd.VELOCITY.pack(wd.VY, 8, 1, -0.075), wd.VELOCITY.pack(wd.YAW, 8, 1, -0.25)]
     assert dog_frames == command(0.15, -0.075, 0.25)
+
+
+def test_watchdog_drive_frames_are_medbots():
+    sent = []
+
+    class Recorder(Lite3Link):
+        def _write(self, datagrams):
+            sent.extend(datagrams)
+            return True
+
+    Recorder("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=True).send(0.5, -0.5, 0.5)
+    assert wd.drive_frames(1, 0.15, -0.075, -0.25) == sent  # yaw in its wire sign
 
 
 def free_port(kind=socket.SOCK_DGRAM) -> int:

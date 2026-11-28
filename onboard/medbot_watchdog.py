@@ -48,9 +48,18 @@ ZERO_REPEATS = 3
 # The record of movement: one sample of the three velocities every this long.
 RECORD_STEP_S = 0.1
 
+# What the watchdog is doing. medbot reads it from every ack.
+#   DRIVE  passes medbot's commands on
+#   BACK   the link is lost: waits, then walks back the way the robot came
+#   WAIT   walked back: drops all driving until the person answers
+#   PROBE  looks for connection in a direction the person chose
+DRIVE, BACK, WAIT, PROBE = 0, 1, 2, 3
+
 # medbot -> watchdog: "are you there", answered but not passed on.
 PING = b"MBWDping"
-# watchdog -> medbot: magic, version, moving flag, pad, datagram counter.
+# medbot -> watchdog: the person's answer "stay in teleop".
+RESUME = b"MBWDresu"
+# watchdog -> medbot: magic, version, moving flag, state, datagram counter.
 ACK = struct.Struct("<4sBBHI")
 ACK_MAGIC = b"MBWD"
 
@@ -59,6 +68,12 @@ def stop_frames():
     """The stop medbot also sends: three zero velocities, then manual mode."""
     zero = [VELOCITY.pack(VX, 8, 1, 0.0), VELOCITY.pack(VY, 8, 1, 0.0), VELOCITY.pack(YAW, 8, 1, -0.0)]
     return zero * ZERO_REPEATS + [SIMPLE.pack(MANUAL_MODE, 0, 0)]
+
+
+def drive_frames(beat, vx, vy, yaw):
+    """One velocity as medbot sends it: heartbeat, auto mode, the three axes. yaw in its wire sign."""
+    return [SIMPLE.pack(HEARTBEAT, beat & 0xFFFFFFFF, 0), SIMPLE.pack(AUTO_MODE, 0, 0),
+            VELOCITY.pack(VX, 8, 1, vx), VELOCITY.pack(VY, 8, 1, vy), VELOCITY.pack(YAW, 8, 1, yaw)]
 
 
 def host_port(text):
@@ -90,6 +105,12 @@ class Watchdog:
         # The last record_s of movement, oldest first: (vx, vy, yaw) as passed on.
         self.record = collections.deque(maxlen=int(round(record_s / RECORD_STEP_S)))
         self.sampled_at = None
+        self.state = DRIVE
+        self.beat = 0  # the last heartbeat passed on; the watchdog's own continue from it
+        self.lost_at = None  # when the stop for a lost link went out
+        self.todo = 0  # samples still to walk back
+        self.stepped_at = None  # the watchdog's own last velocity
+        self.arrivals = collections.deque()  # when the client was heard since the link was lost
         self.client = None
         self.heard_at = None  # last datagram from the client
         self.axes = {VX: 0.0, VY: 0.0, YAW: 0.0}  # the velocities last passed on
@@ -119,6 +140,21 @@ class Watchdog:
         self.stops += 1
         return self._send(stop_frames())
 
+    def _drive(self, vx, vy, yaw):
+        """A velocity of the watchdog's own."""
+        self.beat += 1
+        self.axes = {VX: vx, VY: vy, YAW: yaw}
+        self.stepped_at = self.clock()
+        return self._send(drive_frames(self.beat, vx, vy, yaw))
+
+    def _link_is_back(self, now):
+        """The client was heard often enough, lately enough. One datagram is not a link."""
+        count, window = self.link_back
+        self.arrivals.append(now)
+        while now - self.arrivals[0] > window:
+            self.arrivals.popleft()
+        return len(self.arrivals) >= count
+
     def check(self, data):
         """The datagram to pass on, or None to drop it."""
         if len(data) == VELOCITY.size:
@@ -132,6 +168,8 @@ class Watchdog:
         if len(data) == SIMPLE.size:
             code, _, kind = SIMPLE.unpack(data)
             if code in PASS_SIMPLE and kind == 0:
+                if code == HEARTBEAT:
+                    self.beat = SIMPLE.unpack(data)[1]
                 return data
         return None
 
@@ -147,22 +185,61 @@ class Watchdog:
         self.client = sender
         self.heard_at = now
         self.count += 1
-        if data != PING:
+        if self.state == BACK and self._link_is_back(now):
+            if now - self.lost_at < self.pause_s:
+                log("the link is back before the walk back: driving goes on")
+                self.state = DRIVE
+            else:
+                self.stop("the link is back")
+                self.state = WAIT
+        if data == PING:
+            pass
+        elif self.state == DRIVE:
             frame = self.check(data)
             if frame is None:
                 self.dropped += 1
             else:
                 self._send([frame])
+        elif self.state == WAIT and data == RESUME:
+            log("the person stays in teleop")
+            self.state = DRIVE
+        else:
+            self.dropped += 1  # nothing drives the robot until the person answers
         try:
-            self.sock.sendto(ACK.pack(ACK_MAGIC, 1, int(self.moving), 0, self.count & 0xFFFFFFFF), sender)
+            self.sock.sendto(ACK.pack(ACK_MAGIC, 1, int(self.moving), self.state, self.count & 0xFFFFFFFF), sender)
         except OSError:
             pass  # the client is gone; the timeout handles it
 
     def tick(self):
         now = self.clock()
-        if self.moving and self.heard_at is not None and now - self.heard_at > self.timeout_s:
-            self.stop("nothing from %s for %.0f ms while walking" % (self.client, (now - self.heard_at) * 1000))
-        self._sample(now)
+        if self.state == DRIVE:
+            if self.moving and self.heard_at is not None and now - self.heard_at > self.timeout_s:
+                self.stop("nothing from %s for %.0f ms while walking" % (self.client, (now - self.heard_at) * 1000))
+                if self.walk_back and self.record:
+                    self._lose_the_link(now, len(self.record))
+            self._sample(now)
+        elif self.state == BACK:
+            self._walk_back(now)
+
+    def _lose_the_link(self, now, samples):
+        self.state = BACK
+        self.lost_at = now
+        self.todo = samples
+        self.stepped_at = None
+        self.arrivals.clear()
+
+    def _walk_back(self, now):
+        if now - self.lost_at < self.pause_s:
+            return  # a short loss heals by itself
+        if self.stepped_at is not None and now - self.stepped_at < RECORD_STEP_S - 1e-6:
+            return
+        if self.todo == 0 or not self.record:
+            self.stop("walked back all of the record, still no link")
+            self.state = WAIT
+            return
+        vx, vy, yaw = self.record.pop()  # the newest first, each sign flipped
+        self.todo -= 1
+        self._drive(-vx, -vy, -yaw)
 
     def _sample(self, now):
         """Add what the robot does now to the record. Standing still is not recorded."""

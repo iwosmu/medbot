@@ -207,5 +207,74 @@ class OffByDefaultTest(Rig):
         self.assertEqual(self.out(), wd.stop_frames())
 
 
+class WalkBackTest(Rig):
+    def lose_the_link(self):
+        self.walk(1.0, vx=0.2)
+        self.walk(1.0, yaw=0.3)
+        self.out()
+        self.silence(0.6)
+
+    def test_walks_back_the_way_it_came_then_waits(self):
+        self.lose_the_link()
+        self.assertEqual(self.out(), wd.stop_frames())
+        self.assertEqual(self.dog.state, wd.BACK)
+        self.silence(0.7)  # still inside the 1.0 s pause
+        self.assertEqual(self.out(), [])
+        self.silence(4.0)
+        got = self.out()
+        back = triples(got[:-len(wd.stop_frames())])
+        self.assertEqual(back[-10:], [(-0.2, 0.0, 0.0)] * 10)
+        self.assertEqual(set(back[:-10]), {(0.0, 0.0, -0.3)})
+        self.assertIn(len(back[:-10]), (14, 15))  # 1.0 s driven + the 0.5 s before the stop
+        self.assertEqual(got[-len(wd.stop_frames()):], wd.stop_frames())
+        self.assertIn(simple(wd.AUTO_MODE), got)
+        self.assertNotIn(simple(wd.STAND_SIT), got)
+        self.assertEqual(self.dog.state, wd.WAIT)
+        self.silence(3.0)
+        self.assertEqual(self.out(), [], "one walk back for one link loss")
+
+    def test_a_hiccup_in_the_pause_goes_on_driving(self):
+        self.lose_the_link()
+        self.out()
+        self.pings(3)
+        self.assertEqual(self.dog.state, wd.DRIVE)
+        self.silence(3.0)
+        self.assertEqual(self.out(), [])
+
+    def test_link_back_ends_the_walk_back_at_once(self):
+        self.lose_the_link()
+        self.silence(1.5)
+        self.out()
+        self.pings(3)
+        self.assertEqual(self.out()[-len(wd.stop_frames()):], wd.stop_frames())
+        self.assertEqual(self.dog.state, wd.WAIT)
+
+    def test_one_datagram_is_not_the_link(self):
+        self.lose_the_link()
+        self.silence(1.5)
+        self.pings(1)
+        self.assertEqual(self.dog.state, wd.BACK)
+
+    def test_a_held_key_does_nothing_until_the_answer(self):
+        self.lose_the_link()
+        self.silence(1.5)
+        self.pings(3)
+        self.out()
+        self.walk(1.0, vx=0.2)  # the person still holds W
+        self.assertEqual(wd.ACK.unpack(self.sock.sent[-1][0])[3], wd.WAIT)  # the last ack says so
+        self.assertEqual(self.out(), [])
+        self.step(wd.RESUME)
+        self.assertEqual(self.dog.state, wd.DRIVE)
+        self.walk(0.1, vx=0.2)
+        self.assertEqual(triples(self.out()), [(0.2, 0.0, 0.0)])
+
+    def test_another_laptop_can_bring_the_link_back(self):
+        self.lose_the_link()
+        self.silence(2.5)  # the first client has been silent past client_hold_s
+        self.pings(3, sender=("10.0.0.3", 6000))
+        self.assertEqual(self.dog.state, wd.WAIT)
+        self.assertEqual(self.dog.client, ("10.0.0.3", 6000))
+
+
 if __name__ == "__main__":
     unittest.main()
