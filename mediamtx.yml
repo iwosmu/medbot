@@ -45,3 +45,12 @@ paths:
   # For scripts/fake-robot.py: a test picture published here stands in for the camera.
   fake:
     source: publisher
+  # The voice link (issue #6, src/medbot/voice/). Sound only.
+  # The phone's microphone: the phone sends, the operator's page listens.
+  phone-mic:
+    source: publisher
+  # The operator's microphone: the operator's page sends, the phone plays it.
+  # One operator at a time: a second page is refused, it does not push the first one off the line.
+  phone-speaker:
+    source: publisher
+    overridePublisher: no

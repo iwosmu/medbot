@@ -30,6 +30,7 @@ from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
 from .video import SESSION_ID, Video
+from .voice import mount as mount_voice
 
 log = logging.getLogger("medbot")
 STATIC = Path(__file__).parent / "static"
@@ -464,5 +465,6 @@ def create_app(
     async def whep_delete(request: Request, session: str) -> Response:
         return await _whep(request, "DELETE", session)
 
+    mount_voice(app, guard, ctx.shutdown)  # the voice link, issue #6: /voice
     mount_panel(app, ctx)
     return app
