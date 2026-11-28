@@ -4,14 +4,21 @@
 //
 // It is on the stage and not in the menu because the menu scrolls: Talk must stay in sight, as
 // Stop does. The card builds itself, brings its own look (style.js), and is wired by one line of
-// main.js. It reads nothing of the panel's state and sends the robot nothing: sound and picture
-// only (link.js, camera.js).
+// main.js. It sends the robot nothing: sound and picture only (link.js, camera.js).
+//
+// A conversation also puts an "Injured person" tag on the map where the robot stands (pin.js).
+// For that, and only for that, the card reads the panel's state (where the robot is, the tags)
+// and uses two of api.js's functions, the ones that make and change a tag. api.js can also plan
+// and start real walks: none of that is imported here, and a test holds the card to it.
 
-import { on, emit } from "../state.js";
+import { state, on, emit, isReal } from "../state.js";
+import { createIncident, updateIncident } from "../api.js";
+import { odomNow } from "../odom.js";
 import { h, put, typing } from "../menu/dom.js";
 import { createLink } from "./link.js";
 import { createCamera } from "./camera.js";
 import { createTranscript } from "./transcript.js";
+import { TYPE, pinFor, pinWords, pinOrigin, noteWith } from "./pin.js";
 import { STYLE } from "./style.js";
 
 // /panel?mock=1 asks the server for nothing (api.js): the card is shown, and stays still.
@@ -40,6 +47,10 @@ export function createVoice(stage) {
   const link = createLink("operator", { changed: show, said: (text) => text && emit("say", { text, kind: "warn" }) });
   let startedAt = 0;   // when Start was last pressed
   let spoken = false;  // Talk was used in this link: the first-words hint has done its work
+  let pinned = false;  // this link's conversation has had its tag looked after
+  let tagId = null;    // the conversation's tag, once there is one
+  let interviewId = null;
+  let origin = "";     // a tag this card made says so in its note: who placed it, from which position
   let levels = 0;
 
   // --- the head and the picture ---------------------------------------------------------
@@ -64,7 +75,7 @@ export function createVoice(stage) {
   };
   const person = line("The person", "in"), you = line("You", "out");
   // What both say, as text (issue #6: "their answer appears as text on the operator's screen").
-  const transcript = createTranscript({ said: (text, kind) => emit("say", { text, kind }) });
+  const transcript = createTranscript({ said: (text, kind) => emit("say", { text, kind }), interview: (id) => { interviewId = id; noteTheInterview(); } });
 
   const talkLabel = h("span", { id: "talk-label", text: "Hold to talk" });
   const talk = h("button", { class: "call__talk", id: "talk", type: "button", "aria-keyshortcuts": "T" }, talkLabel, h("kbd", { text: "T" }));
@@ -89,11 +100,43 @@ export function createVoice(stage) {
   const pill = h("button", { class: "call-pill", type: "button", hidden: true, onclick: () => fold(false) }, pillLamp, pillText);
   function fold(away) { card.hidden = away; pill.hidden = !away; }
 
+  // --- the conversation's tag ----------------------------------------------------------------
+  // Once this page has the line to the phone: a page that only listens tags nothing, the page
+  // that talks has done it. Made with the panel's own function, and not selected: a selected tag
+  // opens its form, and T does nothing while a field has the focus.
+  async function pin() {
+    const real = isReal();
+    const odom = real ? odomNow(state.odom, performance.now()) : null;
+    const where = pinFor({ real, look: odom && odom.look, robot: state.odom && state.odom.pose, twin: state.twin && state.twin.pose, incidents: state.incidents });
+    let name = null;
+    if (where.existing) tagId = where.existing.id;
+    else if (where.at) {
+      const made = await createIncident({ type: TYPE, x: where.at.x, y: where.at.y }); // it says so itself when it cannot
+      if (!made) return;
+      tagId = made.id;
+      name = made.name;
+      origin = pinOrigin(where);
+    }
+    emit("say", { text: pinWords(where, name), kind: where.why ? "warn" : "info" });
+    noteTheInterview();
+  }
+  // The tag's note says how the tag got there (when this card made it) and names the interview, so
+  // the file can be found from the map. The id, never the words.
+  function noteTheInterview() {
+    const tag = tagId && state.incidents.find((i) => i.id === tagId);
+    if (!tag) return;
+    let note = tag.note || "";
+    if (origin && !note.includes(origin)) note = note ? origin + "\n" + note : origin;
+    if (interviewId) note = noteWith(note, interviewId);
+    if (note !== (tag.note || "")) updateIncident(tag.id, { note });
+  }
+
   // --- start, end, Talk -------------------------------------------------------------------
   function begin(e) {
     e.currentTarget.blur(); // Space is Stop on this page: a button that kept the focus would take it as a press
     startedAt = Date.now();
     spoken = false;
+    pinned = false; tagId = null; interviewId = null; origin = "";
     link.start();
     transcript.start();
   }
@@ -154,6 +197,7 @@ export function createVoice(stage) {
       you.state.dataset.kind = outKind;
 
       const taken = link.heard === "taken";
+      if (link.heard === "on" && !pinned && !MOCK) { pinned = true; pin(); }
       if (link.holding) spoken = true;
       take.hidden = !taken;
       talk.disabled = !link.mic || link.open || taken; // on another page's line a held Talk would reach nobody
