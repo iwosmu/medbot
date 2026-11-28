@@ -27,6 +27,14 @@ def test_values_outside_the_list_are_refused():
         YesNoFinding(value="yes", confidence="very")
 
 
+def test_breathing_has_no_no():
+    from assess.schema import SeenFinding
+
+    SeenFinding(value="yes")
+    with pytest.raises(ValidationError):
+        SeenFinding(value="no")
+
+
 def test_position_takes_postures_and_trapped_is_its_own_finding():
     findings = Findings.model_validate({"position": {"value": "lying"}, "trapped": {"value": "yes"}})
     assert findings.position.value == "lying"

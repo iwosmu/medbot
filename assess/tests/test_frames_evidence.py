@@ -22,6 +22,13 @@ def test_max_seconds_and_max_frames_stop_reading(video):
     assert stats.ended == "max frames"
 
 
+def test_start_skips_into_a_file_and_keeps_the_files_clock(video):
+    stats = ReadStats()
+    frames = list(read_frames(str(video), every_s=0.5, start_s=2.0, max_seconds=1.0, stats=stats))
+    assert [f.time_s for f in frames] == [2.0, 2.5, 3.0]
+    assert frames[0].index == 20
+
+
 def test_live_sources_are_known_by_their_scheme():
     assert is_live("rtsp://127.0.0.1:8554/phone") and is_live("RTSP://x/y")
     assert not is_live("media/clip.webm")
@@ -39,6 +46,20 @@ def test_select_takes_frames_with_a_person_spread_over_time():
     assert [f.time_s for f in chosen] == [2.0, 9.0]  # the best of the early half, the best of the late half
     assert select([_frame(0.0), _frame(1.0)], 1280, 720) == []
     assert len(select(frames, 1280, 720, count=10)) == 5  # never a frame with no person
+
+
+def test_select_prefers_a_sharp_frame_over_a_blurred_one(person_image):
+    from PIL import ImageFilter
+
+    from assess.evidence import sharpness
+
+    blurred = person_image.filter(ImageFilter.GaussianBlur(8))
+    assert sharpness(blurred) < sharpness(person_image) / 2
+    box = Box(0, 0, 600, 400, 0.9)
+    frames = [Detected(index=i, time_s=float(i), boxes=[box], sharpness=10.0) for i in range(6)]
+    frames[0] = Detected(index=0, time_s=0.0, boxes=[Box(0, 0, 640, 420, 0.95)], sharpness=2.0)  # best box, but blurred
+    chosen = select(frames, 1280, 720, count=2)
+    assert chosen[0].time_s != 0.0
 
 
 def test_main_person_weighs_confidence_and_size():

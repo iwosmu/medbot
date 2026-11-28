@@ -11,13 +11,13 @@ from conftest import CannedProvider
 def answer(**changes) -> dict:
     """A full, well-formed model answer. Tests change the part they are about."""
     base = {
+        "seen": [{"image": "img1", "text": "A man lies on his back, eyes closed."}, {"image": "img2", "text": "The same man, not moved."}],
         "conscious": {"value": "no", "confidence": "medium", "images": ["img1"], "transcript_quote": None, "reason": "Eyes closed, no movement."},
         "responds": {"value": "cannot_tell", "confidence": None, "images": [], "transcript_quote": None, "reason": "No transcript."},
         "breathing_visible": {"value": "cannot_tell", "confidence": None, "images": [], "transcript_quote": None, "reason": "No change seen."},
         "bleeding_or_injuries": {"value": "no", "confidence": "low", "images": ["img1", "img2"], "transcript_quote": None, "reason": "No blood seen."},
         "position": {"value": "lying", "confidence": "high", "images": ["img1", "img2"], "transcript_quote": None, "reason": "On their back on the floor."},
         "trapped": {"value": "no", "confidence": "medium", "images": ["img2"], "transcript_quote": None, "reason": "Nothing lies on the person."},
-        "summary": "A person lies on their back on the floor with eyes closed.",
     }
     base.update(changes)
     return base
@@ -44,6 +44,16 @@ def test_an_answer_that_is_not_json_gives_cannot_tell_everywhere_and_an_error(ev
     assert "I am sorry" in result.notes[0]
 
 
+def test_the_summary_is_built_from_the_checked_findings_not_from_the_model(evidence):
+    raw = answer(conscious={"value": "yes", "confidence": "high", "images": ["img7"], "transcript_quote": None, "reason": "Looks awake."})
+    raw["summary"] = "The person is awake and breathing normally."
+    result = assess(evidence, None, CannedProvider(json.dumps(raw)))
+    assert "awake" not in result.summary and "breathing normally" not in result.summary
+    assert "Conscious: cannot tell" in result.summary
+    assert "Position: lying (high confidence)" in result.summary
+    assert "Breathing seen: cannot tell" in result.summary
+
+
 def test_json_inside_a_code_fence_and_words_is_found():
     text = "Here is my answer:\n```json\n" + json.dumps(answer()) + "\n```\nI hope this helps {really}."
     assert extract_json(text)["position"]["value"] == "lying"
@@ -62,7 +72,8 @@ def test_a_finding_with_no_valid_source_becomes_cannot_tell(evidence):
     raw = answer(conscious={"value": "yes", "confidence": "high", "images": ["img7"], "transcript_quote": None, "reason": "Looks awake."})
     findings, notes = check(raw, evidence, None)
     assert findings.conscious.value == "cannot_tell" and findings.conscious.confidence is None
-    assert any("no valid source" in n for n in notes)
+    assert findings.conscious.reason == ""  # the model's reason does not stay next to a value it no longer supports
+    assert any("no valid source" in n and "Looks awake" in n for n in notes)
 
 
 def test_a_value_outside_the_list_becomes_cannot_tell(evidence):
@@ -91,10 +102,20 @@ def test_breathing_needs_two_moments_in_time(evidence):
     assert findings.breathing_visible.value == "yes" and notes == []
 
 
-def test_breathing_from_a_single_picture_run_is_cannot_tell(evidence):
-    one = {"value": "no", "confidence": "high", "images": ["img1"], "transcript_quote": None, "reason": "No movement."}
-    findings, _ = check(answer(breathing_visible=one), evidence[:1], None)
-    assert findings.breathing_visible.value == "cannot_tell"
+def test_breathing_is_never_no(evidence):
+    no = {"value": "no", "confidence": "high", "images": ["img1", "img2"], "transcript_quote": None, "reason": "No movement."}
+    findings, notes = check(answer(breathing_visible=no), evidence, None)
+    assert findings.breathing_visible.value == "cannot_tell" and findings.breathing_visible.confidence is None
+    assert any("not seen is not the same as absent" in n for n in notes)
+    assert "no" not in answer_schema(["img1"])["properties"]["breathing_visible"]["properties"]["value"]["enum"]
+
+
+def test_what_the_model_saw_is_kept_per_picture_and_unknown_pictures_are_dropped(evidence):
+    raw = answer()
+    raw["seen"].append({"image": "img9", "text": "A picture nobody sent."})
+    findings, _ = check(raw, evidence, None)
+    assert [s.image for s in findings.seen] == ["img1", "img2"]
+    assert "eyes closed" in findings.seen[0].text
 
 
 def test_a_transcript_quote_must_be_in_the_transcript(evidence):
@@ -106,7 +127,24 @@ def test_a_transcript_quote_must_be_in_the_transcript(evidence):
     made_up = {**good, "transcript_quote": "My arm is bleeding"}
     findings, notes = check(answer(responds=made_up), evidence, transcript)
     assert findings.responds.value == "cannot_tell"
-    assert any("not in the transcript" in n for n in notes)
+    assert any("not in the transcript" in n and "My arm is bleeding" in n for n in notes)
+
+
+def test_a_quote_may_join_sentences_of_the_transcript_but_not_add_one(evidence):
+    transcript = Transcript(qa=[{"question": "Can you hear me?", "answer": "Yes, I can hear you."}, {"question": "Are you hurt?", "answer": "My left leg hurts."}])
+    joined = {"value": "yes", "confidence": "high", "images": [], "transcript_quote": "A: Yes, I can hear you. A: My left leg hurts.", "reason": "x"}
+    findings, notes = check(answer(responds=joined), evidence, transcript)
+    assert findings.responds.value == "yes" and notes == []
+    padded = {**joined, "transcript_quote": "Yes, I can hear you. I feel fine."}
+    findings, _ = check(answer(responds=padded), evidence, transcript)
+    assert findings.responds.value == "cannot_tell"
+
+
+def test_an_unanswered_question_can_be_quoted_as_the_source(evidence):
+    transcript = Transcript(qa=[{"question": "Can you hear me?", "answer": ""}])
+    silent = {"value": "no", "confidence": "medium", "images": [], "transcript_quote": "Can you hear me?", "reason": "No answer to the question."}
+    findings, notes = check(answer(responds=silent), evidence, transcript)
+    assert findings.responds.value == "no" and notes == []
 
 
 def test_a_quote_with_no_transcript_is_removed(evidence):
@@ -144,7 +182,10 @@ def test_the_model_gets_each_whole_frame_and_a_close_up_of_a_small_person(eviden
 
 def test_the_answer_schema_allows_only_the_given_ids_and_requires_every_key():
     schema = answer_schema(["img1", "img2"])
-    assert set(schema["required"]) == {*FINDING_NAMES, "summary"}
+    assert set(schema["required"]) == {"seen", *FINDING_NAMES}
+    assert "summary" not in schema["properties"]
+    assert list(schema["properties"])[0] == "seen"  # described before judged
+    assert list(schema["properties"]["conscious"]["properties"])[0] == "reason"
     assert schema["properties"]["position"]["properties"]["images"]["items"]["enum"] == ["img1", "img2"]
     for name in FINDING_NAMES:
         assert "cannot_tell" in schema["properties"][name]["properties"]["value"]["enum"]

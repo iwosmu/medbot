@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 from PIL import Image, ImageDraw
 
 from .assess import Evidence, assess
-from .evidence import Detected, main_person, select
+from .evidence import Detected, main_person, select, sharpness
 from .find import PersonDetector
 from .frames import ReadStats, is_live, read_frames
 from .providers.base import Provider, ProviderError
@@ -62,6 +62,7 @@ def find(
     detector: PersonDetector,
     *,
     every_s: float = 0.5,
+    start_s: float = 0.0,
     max_seconds: float | None = None,
     max_frames: int | None = None,
     keep: str = "detections",
@@ -81,14 +82,15 @@ def find(
     frames: list[Detected] = []
     detect_ms: list[float] = []
     started = time.perf_counter()
-    for frame in read_frames(source, every_s=every_s, max_seconds=max_seconds, max_frames=max_frames, stats=stats):
+    for frame in read_frames(source, every_s=every_s, start_s=start_s, max_seconds=max_seconds, max_frames=max_frames, stats=stats):
         boxes = detector.detect(frame.image)
         detect_ms.append(detector.last_ms)
         file = None
         if keep == "all" or boxes:
             file = f"images/f{frame.index:06d}.jpg"
             frame.image.save(out / file, format="JPEG", quality=JPEG_QUALITY)
-        frames.append(Detected(index=frame.index, time_s=frame.time_s, boxes=boxes, file=file))
+        sharp = sharpness(frame.image) if boxes else None
+        frames.append(Detected(index=frame.index, time_s=frame.time_s, boxes=boxes, file=file, sharpness=sharp))
         if progress:
             progress(frame, boxes)
     wall = time.perf_counter() - started
@@ -136,6 +138,7 @@ def find(
                 "threshold": detector.threshold,
             },
             "every_s": every_s,
+            "start_s": start_s,
             "video": {"codec": stats.codec, "width": stats.width, "height": stats.height},
             "frames_decoded": stats.decoded,
             "frames_sampled": stats.sampled,
@@ -149,7 +152,8 @@ def find(
             },
         },
         "frames": [
-            {"index": f.index, "time_s": f.time_s, "image": f.file, "boxes": [b.to_dict() for b in f.boxes]} for f in frames
+            {"index": f.index, "time_s": f.time_s, "image": f.file, "sharpness": f.sharpness, "boxes": [b.to_dict() for b in f.boxes]}
+            for f in frames
         ],
         "evidence": evidence_refs,
         "transcript": None,

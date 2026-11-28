@@ -7,11 +7,15 @@ The model proposes; this code checks. After the model answers:
 - a value outside the allowed ones becomes "cannot_tell";
 - image ids the model was not given are removed;
 - a transcript quote that is not in the transcript is removed;
-- a finding left with no source becomes "cannot_tell";
+- a finding left with no source becomes "cannot_tell", and the model's
+  reason for it moves to the notes;
 - "breathing visible" needs two pictures at different times (or the
-  transcript): one still picture cannot show breathing.
+  transcript): one still picture cannot show breathing. It is never "no":
+  not seeing breathing in a few pictures does not show there is none.
 
-Every change is listed in `notes`.
+Every change is listed in `notes`. The summary is written by this code from
+the checked findings. The model writes no summary: its free text could say
+what its findings do not.
 """
 
 from __future__ import annotations
@@ -48,17 +52,20 @@ Rules:
 - You are not there and you cannot examine the person. Do not guess. When the pictures and the transcript do not show something clearly, the value is "cannot_tell". "cannot_tell" is a good answer.
 - Every finding that is not "cannot_tell" must name its source: the ids of the pictures in "images", or the exact words from the transcript in "transcript_quote", or both.
 - Use only the picture ids you were given.
-- Breathing can be seen only as a change between pictures taken at different times. From one picture, or from pictures that show no change, "breathing_visible" is "cannot_tell".
+- First describe each picture in "seen": one sentence with what is visible of the person. Say if the eyes are open or closed, or that you cannot see them. Judge only after that.
+- "conscious" is "yes" only with a clear sign: eyes open and looking, a movement made on purpose, or speech in the transcript. Closed eyes and a limp body point to "no". When you cannot see the face, or the signs are unclear, it is "cannot_tell".
+- Breathing can be seen only as a change of the chest or belly between pictures taken at different times from the same view. Then "breathing_visible" is "yes". In every other case it is "cannot_tell". It is never "no": a few pictures cannot show that a person does not breathe.
+- Other people may be in the pictures. Assess the person the camera found: the one lying, sitting or in need of help, not the helpers.
 - "responds" is about the person answering a voice or questions. Without a transcript it is "cannot_tell" unless the pictures clearly show a response.
 - "confidence" is how sure you are: "low", "medium" or "high". Leave it null for "cannot_tell".
 - "reason" is one short sentence of what is seen or said. No diagnosis, no advice.
-- "summary" is two sentences at most, and says nothing the findings do not say.
+- With a transcript: "transcript_quote" copies words from it exactly. When a question got no answer, quote the question. Quote one question or one answer, not several joined.
 - Answer with one JSON object and nothing else."""
 
-ANSWER_SHAPE = """The JSON object has these keys: "conscious", "responds", "breathing_visible", "bleeding_or_injuries", "position", "trapped", "summary".
-Each of the first six is an object: {"value": ..., "confidence": "low"|"medium"|"high"|null, "images": [picture ids], "transcript_quote": string or null, "reason": string}.
-Allowed values: "yes", "no", "cannot_tell" for all except "position"; for "position": "lying", "sitting", "standing", "other", "cannot_tell".
-"summary" is a string."""
+ANSWER_SHAPE = """The JSON object has these keys, in this order: "seen", "conscious", "responds", "breathing_visible", "bleeding_or_injuries", "position", "trapped".
+"seen" is a list with one object per picture id: {"image": picture id, "text": one sentence}.
+Each of the next six is an object: {"reason": string, "value": ..., "confidence": "low"|"medium"|"high"|null, "images": [picture ids], "transcript_quote": string or null}.
+Allowed values: "yes", "no", "cannot_tell" for "conscious", "responds", "bleeding_or_injuries", "trapped". For "breathing_visible": "yes", "cannot_tell". For "position": "lying", "sitting", "standing", "other", "cannot_tell"."""
 
 
 @dataclass
@@ -108,26 +115,36 @@ def answer_schema(image_ids: list[str]) -> dict:
     def finding(values: list[str]) -> dict:
         return {
             "type": "object",
+            # The reason comes first: the model says what it sees before it picks a value.
             "properties": {
+                "reason": {"type": "string"},
                 "value": {"type": "string", "enum": values},
                 "confidence": {"anyOf": [{"type": "string", "enum": ["low", "medium", "high"]}, {"type": "null"}]},
                 "images": {"type": "array", "items": {"type": "string", "enum": image_ids}},
                 "transcript_quote": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-                "reason": {"type": "string"},
             },
             "required": ["value", "confidence", "images", "transcript_quote", "reason"],
             "additionalProperties": False,
         }
 
-    properties = {}
+    properties: dict = {
+        "seen": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"image": {"type": "string", "enum": image_ids}, "text": {"type": "string"}},
+                "required": ["image", "text"],
+                "additionalProperties": False,
+            },
+        }
+    }
     for name in FINDING_NAMES:
         allowed = get_args(Findings.model_fields[name].annotation.model_fields["value"].annotation)
         properties[name] = finding(list(allowed))
-    properties["summary"] = {"type": "string"}
     return {
         "type": "object",
         "properties": properties,
-        "required": [*FINDING_NAMES, "summary"],
+        "required": ["seen", *FINDING_NAMES],
         "additionalProperties": False,
     }
 
@@ -149,6 +166,35 @@ def _norm(s: str) -> str:
     return re.sub(r"[^\w]+", " ", s, flags=re.UNICODE).strip().casefold()
 
 
+def quote_in(quote: str, transcript_text: str) -> bool:
+    """Is every sentence of the quote in the transcript? Case, spacing and punctuation do not count."""
+    parts = [_norm(p) for p in re.split(r"[.!?\n…]+|\bQ:|\bA:", quote)]
+    parts = [p for p in parts if p]
+    return bool(parts) and all(p in transcript_text for p in parts)
+
+
+LABELS = {
+    "conscious": "Conscious",
+    "responds": "Responds",
+    "breathing_visible": "Breathing seen",
+    "bleeding_or_injuries": "Bleeding or injuries",
+    "position": "Position",
+    "trapped": "Trapped",
+}
+
+
+def summarise(findings: Findings) -> str:
+    """One line for the operator, built only from the checked findings."""
+    parts = []
+    for name in FINDING_NAMES:
+        finding = getattr(findings, name)
+        if finding.value == CANNOT_TELL:
+            parts.append(f"{LABELS[name]}: cannot tell")
+        else:
+            parts.append(f"{LABELS[name]}: {finding.value} ({finding.confidence} confidence)")
+    return ". ".join(parts) + "."
+
+
 def check(raw: dict, evidence: list[Evidence], transcript: Transcript | None) -> tuple[Findings, list[str]]:
     """Turn the model's object into findings we can stand behind. Returns them and what was changed."""
     notes: list[str] = []
@@ -163,7 +209,11 @@ def check(raw: dict, evidence: list[Evidence], transcript: Transcript | None) ->
             out[name] = {"value": CANNOT_TELL}
             continue
         value = str(item.get("value", "")).strip().lower().replace(" ", "_")
-        if value not in allowed:
+        if name == "breathing_visible" and value == "no":
+            notes.append("breathing_visible: 'no' is not accepted from pictures (not seen is not the same as absent), set to cannot_tell")
+            value = CANNOT_TELL
+            item = {**item, "reason": ""}
+        elif value not in allowed:
             notes.append(f"{name}: value {item.get('value')!r} is not allowed, set to cannot_tell")
             value = CANNOT_TELL
         given = item.get("images") or []
@@ -174,8 +224,8 @@ def check(raw: dict, evidence: list[Evidence], transcript: Transcript | None) ->
             notes.append(f"{name}: removed image ids that were not given: {', '.join(unknown)}")
         quote = item.get("transcript_quote")
         quote = quote.strip() if isinstance(quote, str) and quote.strip() else None
-        if quote and (not transcript_text or _norm(quote) not in transcript_text):
-            notes.append(f"{name}: removed a transcript quote that is not in the transcript")
+        if quote and (not transcript_text or not quote_in(quote, transcript_text)):
+            notes.append(f"{name}: removed a transcript quote that is not in the transcript: {quote[:120]!r}")
             quote = None
         confidence = item.get("confidence")
         confidence = confidence.strip().lower() if isinstance(confidence, str) else None
@@ -188,16 +238,25 @@ def check(raw: dict, evidence: list[Evidence], transcript: Transcript | None) ->
         if value != CANNOT_TELL and name == "breathing_visible" and not quote:
             times = {known[i].time_s for i in images}
             if len(times) < 2:
-                notes.append("breathing_visible: rests on fewer than two moments in time, set to cannot_tell")
+                notes.append(f"breathing_visible: rests on fewer than two moments in time, set to cannot_tell (the model said: {reason[:160]!r})")
                 value = CANNOT_TELL
+                reason = ""
         if value != CANNOT_TELL and not images and not quote:
-            notes.append(f"{name}: the model named no valid source, set to cannot_tell")
+            notes.append(f"{name}: the model named no valid source, set to cannot_tell (it said {value!r}: {reason[:160]!r})")
             value = CANNOT_TELL
+            reason = ""
         if value == CANNOT_TELL:
             confidence = None
         out[name] = {"value": value, "confidence": confidence, "images": images, "transcript_quote": quote, "reason": reason}
-    out["summary"] = str(raw.get("summary") or "").strip()
-    return Findings.model_validate(out), notes
+    seen = raw.get("seen") if isinstance(raw.get("seen"), list) else []
+    out["seen"] = [
+        {"image": str(s["image"]), "text": str(s.get("text") or "").strip()}
+        for s in seen
+        if isinstance(s, dict) and s.get("image") in known
+    ]
+    findings = Findings.model_validate(out)
+    findings.summary = summarise(findings)
+    return findings, notes
 
 
 def _refs(evidence: list[Evidence]) -> list[ImageRef]:

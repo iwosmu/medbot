@@ -45,6 +45,7 @@ def read_frames(
     source: str,
     *,
     every_s: float = 0.5,
+    start_s: float = 0.0,
     max_seconds: float | None = None,
     max_frames: int | None = None,
     open_timeout_s: float = 10.0,
@@ -53,9 +54,11 @@ def read_frames(
 ) -> Iterator[Frame]:
     """Yield one frame every `every_s` seconds of stream time.
 
-    `max_seconds` is stream time, `max_frames` counts yielded frames. A live
-    stream has no end, so give it one of the two. Every frame is decoded (a
-    stream cannot skip), only the sampled ones are converted and yielded.
+    `max_seconds` is stream time counted from `start_s`, `max_frames` counts
+    yielded frames. A live stream has no end, so give it one of the two.
+    `start_s` skips into a file; a live stream ignores it. Every frame is
+    decoded (a stream cannot skip), only the sampled ones are converted and
+    yielded. On a live stream, `decode_ms` includes the wait for the frame.
     """
     stats = stats if stats is not None else ReadStats()
     options = {"rtsp_transport": "tcp"} if source.lower().startswith(("rtsp://", "rtsps://")) else {}
@@ -68,12 +71,20 @@ def read_frames(
         stats.codec = stream.codec_context.name
         stats.width, stats.height = stream.codec_context.width, stream.codec_context.height
         first_pts: float | None = None
-        next_due = 0.0
+        live = is_live(source)
+        if start_s > 0 and not live:
+            container.seek(int(start_s * av.time_base))  # lands on the keyframe before; the loop skips the rest
+            first_pts = 0.0  # keep the file's own clock: time_s is the place in the file
+        else:
+            start_s = 0.0
+        next_due = start_s
         mark = time.perf_counter()
         stats.ended = "end of file"
         for frame in container.decode(stream):
             index = stats.decoded
             stats.decoded += 1
+            if start_s > 0 and frame.time is not None:
+                index = round(frame.time * float(stream.average_rate or 25))  # the frame's number in the file
             if frame.time is None:  # no timestamp: fall back to the nominal rate
                 rate = float(stream.average_rate or 25)
                 t = index / rate
@@ -81,7 +92,9 @@ def read_frames(
                 if first_pts is None:
                     first_pts = frame.time
                 t = frame.time - first_pts
-            if max_seconds is not None and t > max_seconds:
+            if t + 1e-6 < start_s:
+                continue
+            if max_seconds is not None and t - start_s > max_seconds:
                 stats.ended = "max seconds"
                 break
             if t + 1e-6 < next_due:

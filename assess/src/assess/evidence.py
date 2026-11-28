@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PIL import Image
+from PIL import Image, ImageFilter, ImageStat
 
 from .find import Box
 
@@ -25,6 +25,15 @@ class Detected:
     boxes: list[Box]
     image: Image.Image | None = None  # dropped for frames nobody will look at again
     file: str | None = None  # where the source image was written, relative to the report
+    sharpness: float | None = None  # see sharpness(); None when not measured
+
+
+def sharpness(image: Image.Image) -> float:
+    """How much edge there is in the picture. Low for motion blur, defocus and fades. Only compared within one video."""
+    small = image.convert("L").resize((320, max(1, round(320 * image.height / image.width))))
+    edges = small.filter(ImageFilter.FIND_EDGES)
+    edges = edges.crop((2, 2, edges.width - 2, edges.height - 2))  # the filter draws a false edge at the border
+    return round(ImageStat.Stat(edges).mean[0], 2)
 
 
 def main_person(boxes: list[Box], width: int, height: int) -> Box | None:
@@ -51,7 +60,15 @@ def select(frames: list[Detected], width: int, height: int, count: int = 4) -> l
     slices: list[list[Detected]] = [[] for _ in range(count)]
     for f in with_person:
         slices[min(count - 1, int((f.time_s - start) / span * count))].append(f)
-    chosen = [max(s, key=lambda f: score(f, width, height)) for s in slices if s]
+    # A blurred frame is a poor witness: weigh each frame by its sharpness against the video's usual.
+    measured = sorted(f.sharpness for f in with_person if f.sharpness is not None)
+    usual = measured[len(measured) // 2] if measured else None
+
+    def weighed(f: Detected) -> float:
+        blur = min(1.0, f.sharpness / usual) if usual and f.sharpness is not None else 1.0
+        return score(f, width, height) * blur**2
+
+    chosen = [max(s, key=weighed) for s in slices if s]
     return sorted(chosen, key=lambda f: f.time_s)
 
 

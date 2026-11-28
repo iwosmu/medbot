@@ -26,6 +26,8 @@ CANNOT_TELL = "cannot_tell"
 
 YesNo = Literal["yes", "no", "cannot_tell"]
 Posture = Literal["lying", "sitting", "standing", "other", "cannot_tell"]
+# Breathing has no "no". A few pictures can show breathing; they cannot show that there is none.
+Seen = Literal["yes", "cannot_tell"]
 # What the model says about itself. It is not a measured probability.
 Sureness = Literal["low", "medium", "high"]
 
@@ -52,6 +54,17 @@ class PostureFinding(Finding):
     value: Posture = CANNOT_TELL
 
 
+class SeenFinding(Finding):
+    value: Seen = CANNOT_TELL
+
+
+class Picture(BaseModel):
+    """What the model says it sees in one picture, before it judges anything."""
+
+    image: str
+    text: str
+
+
 class Findings(BaseModel):
     """The part a model fills in. Its JSON schema is what the model is asked to follow."""
 
@@ -59,11 +72,12 @@ class Findings(BaseModel):
 
     conscious: YesNoFinding = Field(default_factory=YesNoFinding, description="Is the person conscious (eyes open, moving on purpose, talking)?")
     responds: YesNoFinding = Field(default_factory=YesNoFinding, description="Does the person respond to voice or to questions?")
-    breathing_visible: YesNoFinding = Field(default_factory=YesNoFinding, description="Is breathing visible (the chest or belly moves between pictures)?")
+    seen: list[Picture] = Field(default_factory=list, description="What the model says each picture shows. Written before the findings.")
+    breathing_visible: SeenFinding = Field(default_factory=SeenFinding, description="Was breathing seen (the chest or belly moves between pictures)? Not seen is cannot_tell, never no.")
     bleeding_or_injuries: YesNoFinding = Field(default_factory=YesNoFinding, description="Is bleeding or an injury visible, or does the person report one?")
     position: PostureFinding = Field(default_factory=PostureFinding, description="The person's posture.")
     trapped: YesNoFinding = Field(default_factory=YesNoFinding, description="Is the person trapped or pinned by something?")
-    summary: str = Field(default="", description="Two sentences at most for the operator. Only what the findings say.")
+    summary: str = Field(default="", description="One line for the operator. Written by code from the checked findings, not by the model.")
 
 
 FINDING_NAMES = ("conscious", "responds", "breathing_visible", "bleeding_or_injuries", "position", "trapped")

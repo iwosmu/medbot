@@ -40,6 +40,7 @@ def _find_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("source", help="a video file, or a stream address such as rtsp://127.0.0.1:8554/phone")
     p.add_argument("--out", type=Path, help="the report's directory (default: reports/<time>-<name>)")
     p.add_argument("--every", type=float, default=0.5, metavar="S", help="look at one frame every S seconds (default 0.5)")
+    p.add_argument("--start", type=float, default=0.0, metavar="S", help="begin S seconds into a file (a stream ignores it)")
     p.add_argument("--max-seconds", type=float, help="stop after this much video; a stream needs this or --max-frames")
     p.add_argument("--max-frames", type=int, help="stop after this many sampled frames")
     p.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help=f"lowest detector confidence kept (default {DEFAULT_THRESHOLD})")
@@ -71,6 +72,7 @@ def _run_find(args) -> tuple[Path, dict]:
         out,
         detector,
         every_s=args.every,
+        start_s=args.start,
         max_seconds=args.max_seconds,
         max_frames=args.max_frames,
         keep=args.keep,
@@ -113,13 +115,13 @@ def _run_assess(args, out: Path, report: dict) -> int:
     print(f"assessment by {result.model.provider}:{result.model.name} in {result.elapsed_s} s")
     if result.error:
         print(f"  ERROR: {result.error}")
+    for picture in result.seen:
+        print(f"  {picture.image}: {picture.text}")
     for name in FINDING_NAMES:
         finding = getattr(result, name)
         sure = f" ({finding.confidence})" if finding.confidence else ""
         source = ", ".join(finding.images) + (" + transcript" if finding.transcript_quote else "")
         print(f"  {name:22s} {finding.value}{sure}  [{source or 'no source'}]  {finding.reason}")
-    if result.summary:
-        print(f"  summary: {result.summary}")
     for note in result.notes:
         print(f"  note: {note}")
     print(f"  {result.disclaimer}")
