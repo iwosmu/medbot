@@ -23,6 +23,8 @@ nonisolated final class ScanCollector: Sendable {
     var seconds = 0.0
     /// The saved place the scan's points are in, if any.
     var place: UUID?
+    /// The full scan this one goes on from.
+    var follows: UUID?
   }
 
   private struct State {
@@ -58,17 +60,17 @@ nonisolated final class ScanCollector: Sendable {
     state = Mutex(State(info: Self.newInfo(app: app, device: device, session: nil, place: nil)))
   }
 
-  private static func newInfo(app: String, device: String, session: UUID?, place: UUID?) -> ScanInfo {
+  private static func newInfo(app: String, device: String, session: UUID?, place: UUID?, follows: UUID? = nil) -> ScanInfo {
     ScanInfo(
       id: UUID(), started: .now, savedAt: .now, points: 0, seconds: 0, areaM2: 0, session: session, place: place,
-      app: app, device: device)
+      app: app, device: device, follows: follows)
   }
 
   var status: Status {
     state.withLock {
       Status(
         isOn: $0.isOn, points: $0.cloud.count, isFull: $0.cloud.isFull, id: $0.info.id, seconds: $0.info.seconds,
-        place: $0.info.place)
+        place: $0.info.place, follows: $0.info.follows)
     }
   }
 
@@ -102,20 +104,22 @@ nonisolated final class ScanCollector: Sendable {
   }
 
   /// "Clear scan": the scan in hand is retired (and so kept on the disk) and a new, empty one begins.
-  func startNew() {
+  /// continuing: the new scan goes on from the old one (it was full); Send joins them.
+  func startNew(continuing: Bool = false) {
     state.withLock { state in
       state.origin += 1
       state.lastTaken = 0
-      retire(&state, session: state.session, place: state.info.place)
+      let follows = continuing && state.cloud.count > 0 ? state.info.id : nil
+      retire(&state, session: state.session, place: state.info.place, follows: follows)
     }
   }
 
-  private func retire(_ state: inout State, session: UUID?, place: UUID?) {
+  private func retire(_ state: inout State, session: UUID?, place: UUID?, follows: UUID? = nil) {
     if state.cloud.count > 0 { state.retired.append(tail(&state)) }
     state.cloud = PointCloud()
     state.coverage = Coverage()
     state.drained = 0
-    state.info = Self.newInfo(app: app, device: device, session: session, place: place)
+    state.info = Self.newInfo(app: app, device: device, session: session, place: place, follows: follows)
   }
 
   /// The points not handed out yet, and the scan's facts.
