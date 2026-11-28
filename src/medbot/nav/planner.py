@@ -60,8 +60,9 @@ class GridPlanner:
         clear = floor.clearance(self.inflate_m + self.comfort_m + floor.resolution)
         return clear > self.inflate_m, clear
 
-    def plan(self, floor: FloorMap, start: Point, goal: Point) -> Plan:
-        ok, clear = self.allowed(floor)
+    def plan(self, floor: FloorMap, start: Point, goal: Point, allowed: tuple[np.ndarray, np.ndarray] | None = None) -> Plan:
+        """`allowed`: what self.allowed(floor) returns, when the caller keeps it for many plans on one map (medbot.places)."""
+        ok, clear = allowed if allowed is not None else self.allowed(floor)
         s, g = floor.cell(*start), floor.cell(*goal)
         if not floor.inside(*s):
             return Plan(False, reason="start off the map")
