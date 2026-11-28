@@ -98,6 +98,16 @@ Cerber on 2026-11-26.
   phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
   older than 0.5 s, the tracking is not normal, or the place ids differ. See [docs/autonomy.md](docs/autonomy.md) and
   [docs/localisation.md](docs/localisation.md). None of it has run on Cerber.
+- **Search a room for a person.** The panel's **Search this room** walks the simulated
+  Cerber to viewpoints that together see the floor, looks round at each, finds a
+  "Person (simulation)" tag in view, turns to it for a depth reading, then walks to a
+  place with a good simulated signal and reports an Injured person with an error radius.
+  `src/medbot/detect/` is a person detector that runs offline on the laptop (YOLOX-s on
+  OpenCV's DNN; `scripts/get-person-model.sh`). The real robot's search is wired behind
+  `--allow-search` (needs `--allow-walk`; `--search-leg-m`, `--search-camera`): legs of
+  at most 2 m, each a real walk with all its rules. Off by default. **No real mission was
+  run**; the bench (`uv run python -m medbot.nav.bench_walk --case search search-empty`)
+  is its proof. See [docs/search.md](docs/search.md).
 - **Explore and find a human (issue #30), simulation only.** `src/medbot/nav/explore.py`
   (no network) builds a growing 2D floor map, picks frontiers by unseen floor per second,
   keeps time to walk back to the start, and outputs a JSON report and `nav/draw.py` picture.
@@ -126,8 +136,8 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest -m "not slow"   # the fast run while you work: 1105 tests, about 1 minute, no robot needed
-uv run pytest                 # all 1170 tests, about 4 minutes: before a merge into main (CI runs this)
+uv run pytest -m "not slow"   # the fast run while you work: about 1 minute, no robot needed
+uv run pytest                 # every test, about 4 minutes: before a merge into main (CI runs this)
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -272,6 +282,11 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   pin opens it in the list: name, type, status, outcome, note. Drag the pin
   to move it. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
+- **Search this room.** Drag **Person (simulation)** onto the map, then press
+  **Search this room**. The twin walks its viewpoints, looks round, finds the
+  person, and reports from a place with a good simulated signal. The find is
+  an Injured person with a radius ring. Stop and Space end it
+  ([docs/search.md](docs/search.md)).
 - **What is kept.** Incidents and the mission log are files under
   `--data-dir` (default `~/medbot-data/missions`): they are there after a
   reload and after a restart of medbot. The twin starts again with medbot:
@@ -372,6 +387,20 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
 - **It comes back by itself.** Each direction is its own connection and is
   tried again every 3 s. Sound that brings no packet for 2.5 s is taken for
   dead and asked for again; the browser itself needs ten seconds to say so.
+- **A conversation tags the person on the map.** When the operator's page
+  gets the line to the phone, an "Injured person" tag goes where the robot
+  stands, made the way a dragged tag is made (`static/panel/voice/pin.js`).
+  The robot is the one the panel shows: the real one on its place on the map
+  (`--robot-odom`), else the simulated one, and the panel's line says which.
+  A real robot that is not on the map gets no tag, and never the simulated
+  one's place. With an Injured person tag already within 1.5 m (open or
+  confirmed), that tag is the conversation's and no second one is made. The
+  tag's note says how it got there ("Placed by the voice link where the
+  simulated Cerber stood") and gets "Voice interview iv_…", so the file can
+  be found from the map: the id, never the words. The operator drags, renames or removes it as
+  any tag. The card takes two functions from the panel's `api.js` for this,
+  the ones that make and change a tag, and a test holds it to those two:
+  `api.js` can also start real walks.
 - **The card stays out of the map's way.** A click on it does not send the
   twin walking, and while a tag is dragged from the menu it fades, so the tag
   lands on the floor the operator sees.
@@ -384,7 +413,9 @@ showed no camera and opened no connection but the twin's, and
 of the page that opens WebRTC connections, for sound and for the camera's
 picture. The test says so: only the files in `static/panel/voice/` may, they
 name the voice routes only (`/voice/...`), and every ban on the drive page's
-addresses still holds for them. The panel still cannot move the robot.
+addresses still holds for them. The card cannot move the robot. (Since then
+the panel itself can, with `--allow-walk`: see `docs/autonomy.md`. The card
+imports none of that.)
 
 **The phone is a stand-in.** The app in `phone/` has no sound yet. Until it
 has, http://127.0.0.1:8000/voice/phone in a second tab is the phone: it
@@ -417,6 +448,13 @@ will be, MediaMTX gives both sound paths as `opus/48000/2`: the phone must
 take the format from that answer, and send its own microphone under the same
 name. The camera was a drawn test picture, not Cerber's: Cerber's own
 picture in the card is not tried.
+
+The tag was seen with the simulated robot (made at its feet; none made a
+second time in the same place, by a second panel or in mock mode; a second
+one after the robot moved 3 m) and with a stand-in for the real robot's
+odometry (none while it was not on the map; one at its place once it was;
+"at Cerber's last known place" with no fresh odometry). Not with the real
+robot. The tag marks where the robot stood, not where the person lies.
 
 Not tried: a person's voice through real loudspeakers, Chrome, Safari, the
 real phone, the robot's wifi, the delay over a real network, the robot's
@@ -569,6 +607,9 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/replay-odom.py` | Plays an odometry recording at its pace, for the bench. |
 | `src/medbot/nav/` | Walking by itself: pose sources, planner, follower, bench run; `walk.py`: a real walk to a point clicked in the panel (`--allow-walk`); `explore.py`, `explore_sim.py`, `explore_bench.py`: exploration and human search in simulation (issue #30). |
 | `scripts/explore-compare.py`, `scripts/explore-show.py` | Benchmark and animate simulated exploration (issue #30; laptop + simulated sensor, not Cerber). |
+| `src/medbot/search/` | The search: viewpoints (`sweep.py`), where a person is (`locate.py`), where to report from (`ret.py`), the real robot's search (`real.py`, `--allow-search`). |
+| `src/medbot/detect/` | The offline person detector and its evaluation on `tests/fixtures/people/`. |
+| `docs/search.md` | The search: design, laptop vs Jetson, numbers, what is not checked. |
 | `src/medbot/localize/` | Position fixes from printed tags, fused with odometry. |
 | `docs/autonomy.md`, `docs/localisation.md` | How those two work, and what is unverified. |
 | `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only recorders for the robot's reports and the phone's pose. |

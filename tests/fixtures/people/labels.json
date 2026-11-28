@@ -1,0 +1,556 @@
+{
+ "about": "Test pictures for medbot.detect.person, from Wikimedia Commons, each under the licence named, made smaller (640 px). 'people': the person or people to find, as fractions of the picture (x0, y0, x1, y1), drawn by eye. 'view': where the camera is: low (near the ground, as Cerber's), eye (a standing person's), high.",
+ "pictures": [
+  {
+   "file": "none-11.jpg",
+   "kind": "none",
+   "people": [],
+   "view": "high",
+   "note": "a suitcase on a floor",
+   "source": "https://commons.wikimedia.org/wiki/File:EFTA00002165_-_Black_and_blue_suitcase_lies_open_on_a_tiled_floor_filled_with_clothes_and_tags.jpg",
+   "title": "EFTA00002165 - Black and blue suitcase lies open on a tiled floor filled with clothes and tags.jpg",
+   "licence": "Public domain",
+   "author": "Federal Bureau of Investigation"
+  },
+  {
+   "file": "lying-29.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.3,
+     0.58,
+     0.62,
+     0.8
+    ]
+   ],
+   "view": "eye",
+   "note": "first-aid class, helpers kneel beside",
+   "source": "https://commons.wikimedia.org/wiki/File:First_aid_class(GN00056).jpg",
+   "title": "First aid class(GN00056).jpg",
+   "licence": "CC0",
+   "author": "State Government Photographer"
+  },
+  {
+   "file": "sitting-40.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.2,
+     0,
+     1,
+     0.9
+    ]
+   ],
+   "view": "low",
+   "note": "legs and feet only",
+   "source": "https://commons.wikimedia.org/wiki/File:A_young_woman_sitting_on_the_floor_and_relaxing_after_a_workout_(49505101996).jpg",
+   "title": "A young woman sitting on the floor and relaxing after a workout (49505101996).jpg",
+   "licence": "CC BY 2.0",
+   "author": "Ivan Radic"
+  },
+  {
+   "file": "sitting-42.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.04,
+     0,
+     0.85,
+     1
+    ]
+   ],
+   "view": "eye",
+   "note": "on the floor",
+   "source": "https://commons.wikimedia.org/wiki/File:Frustrated_woman_sitting_on_the_floor_by_the_window_while_crumpling_pages_of_a_book.jpg",
+   "title": "Frustrated woman sitting on the floor by the window while crumpling pages of a book.jpg",
+   "licence": "CC BY 2.0",
+   "author": "Shixart1985"
+  },
+  {
+   "file": "sitting-43.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.03,
+     0.06,
+     1,
+     0.98
+    ]
+   ],
+   "view": "eye",
+   "note": "on the floor",
+   "source": "https://commons.wikimedia.org/wiki/File:Woman_in_plaid_pants_sitting_on_the_floor_by_the_window_while_talking_on_the_phone.jpg",
+   "title": "Woman in plaid pants sitting on the floor by the window while talking on the phone.jpg",
+   "licence": "CC BY 2.0",
+   "author": "Shixart1985"
+  },
+  {
+   "file": "sitting-45.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.17,
+     0.1,
+     0.75,
+     0.94
+    ]
+   ],
+   "view": "low",
+   "note": "crouched on the floor",
+   "source": "https://commons.wikimedia.org/wiki/File:Depressed_woman_sitting_on_the_floor_with_hands_covering_face.jpg",
+   "title": "Depressed woman sitting on the floor with hands covering face.jpg",
+   "licence": "CC BY 2.0",
+   "author": "Shixart1985"
+  },
+  {
+   "file": "sitting-46.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.08,
+     0.28,
+     0.68,
+     0.87
+    ]
+   ],
+   "view": "eye",
+   "note": "crouched, head on knees",
+   "source": "https://commons.wikimedia.org/wiki/File:Depressed_woman_sitting_on_the_floor_by_a_glass_door_looking_outside.jpg",
+   "title": "Depressed woman sitting on the floor by a glass door looking outside.jpg",
+   "licence": "CC BY 2.0",
+   "author": "Shixart1985"
+  },
+  {
+   "file": "sitting-49.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.13,
+     0.38,
+     0.82,
+     1
+    ]
+   ],
+   "view": "eye",
+   "note": "on the floor by a window",
+   "source": "https://commons.wikimedia.org/wiki/File:Older_woman_sitting_on_floor_looking_up_by_large_window_in_a_bright_room.jpg",
+   "title": "Older woman sitting on floor looking up by large window in a bright room.jpg",
+   "licence": "CC BY 2.0",
+   "author": "Shixart1985"
+  },
+  {
+   "file": "sitting-55.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.44,
+     0.4,
+     0.62,
+     0.7
+    ]
+   ],
+   "view": "eye",
+   "note": "on grass, a crowd behind",
+   "source": "https://commons.wikimedia.org/wiki/File:Field_Day_2016_Saturday_man_on_floor.jpg",
+   "title": "Field Day 2016 Saturday man on floor.jpg",
+   "licence": "CC BY-SA 4.0",
+   "author": "Jwslubbock"
+  },
+  {
+   "file": "sitting-56.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.15,
+     0.19,
+     0.39,
+     0.66
+    ]
+   ],
+   "view": "high",
+   "note": "from behind, huddled",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_on_Paulista_Avenue,_S%C3%A3o_Paulo_city,_Brazil.jpg",
+   "title": "Homeless on Paulista Avenue, São Paulo city, Brazil.jpg",
+   "licence": "CC BY-SA 4.0",
+   "author": "Wilfredor"
+  },
+  {
+   "file": "sitting-57.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0,
+     0.03,
+     1,
+     0.96
+    ]
+   ],
+   "view": "eye",
+   "note": "on a floor, old photo",
+   "source": "https://commons.wikimedia.org/wiki/File:Man_sitting_on_barracks_floor,_Manzanar_Relocation_Center,_Manzanar,_California._A_typical_interior_scene_in_one_of_the_barrack_ap_._._._-_NARA_-_538136_(cropped).jpg",
+   "title": "Man sitting on barracks floor, Manzanar Relocation Center, Manzanar, California. A typical interior scene in one of the barrack ap . . . - NARA - 538136 (cropped).jpg",
+   "licence": "Public domain",
+   "author": "Dorothea Lange"
+  },
+  {
+   "file": "sitting-59.jpg",
+   "kind": "sitting",
+   "people": [
+    [
+     0.25,
+     0.57,
+     0.4,
+     0.76
+    ]
+   ],
+   "view": "eye",
+   "note": "against a wall, far",
+   "source": "https://commons.wikimedia.org/wiki/File:Man_sitting_on_the_floor_next_to_the_entrance_to_Gare_do_Oriente,_Parque_das_Na%C3%A7%C3%B5es,_Lisbon,_Portugal_julesvernex2.jpg",
+   "title": "Man sitting on the floor next to the entrance to Gare do Oriente, Parque das Nações, Lisbon, Portugal julesvernex2.jpg",
+   "licence": "CC BY-SA 4.0",
+   "author": "Jules Verne Times Two"
+  },
+  {
+   "file": "none-60.jpg",
+   "kind": "none",
+   "people": [],
+   "view": "eye",
+   "note": "a dog on grass",
+   "source": "https://commons.wikimedia.org/wiki/File:Dog_lying_on_grass.JPG",
+   "title": "Dog lying on grass.JPG",
+   "licence": "CC0",
+   "author": "Editor abcdef"
+  },
+  {
+   "file": "lying-66.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.66,
+     0.57,
+     0.92,
+     0.74
+    ]
+   ],
+   "view": "eye",
+   "note": "face down on grass, far",
+   "source": "https://commons.wikimedia.org/wiki/File:Man_Lying_Face_Down_at_Pro-Palestinian_Protest.jpg",
+   "title": "Man Lying Face Down at Pro-Palestinian Protest.jpg",
+   "licence": "CC0",
+   "author": "Kefr4000"
+  },
+  {
+   "file": "lying-67.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.15,
+     0.66,
+     0.46,
+     0.71
+    ]
+   ],
+   "view": "eye",
+   "note": "on grass, far and small",
+   "source": "https://commons.wikimedia.org/wiki/File:Chair_and_women_lying_on_grass,_Alameda_Afonso_Henriques,_Lisbon,_Portugal_julesvernex2.jpg",
+   "title": "Chair and women lying on grass, Alameda Afonso Henriques, Lisbon, Portugal julesvernex2.jpg",
+   "licence": "CC BY-SA 4.0",
+   "author": "Jules Verne Times Two"
+  },
+  {
+   "file": "lying-68.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.04,
+     0.32,
+     0.25,
+     0.52
+    ],
+    [
+     0.71,
+     0.33,
+     0.95,
+     0.51
+    ]
+   ],
+   "view": "low",
+   "note": "soldiers lying prone, old photo",
+   "source": "https://commons.wikimedia.org/wiki/File:Military_men_lying_on_grass_write_letters_1920-1930.jpg",
+   "title": "Military men lying on grass write letters 1920-1930.jpg",
+   "licence": "Public domain",
+   "author": "Lazarus Gruber"
+  },
+  {
+   "file": "none-69.jpg",
+   "kind": "none",
+   "people": [],
+   "view": "eye",
+   "note": "a dog",
+   "source": "https://commons.wikimedia.org/wiki/File:Border_collie_lying_on_the_grass.jpg",
+   "title": "Border collie lying on the grass.jpg",
+   "licence": "CC0",
+   "author": "Joselodos"
+  },
+  {
+   "file": "none-70.jpg",
+   "kind": "none",
+   "people": [],
+   "view": "eye",
+   "note": "a dog",
+   "source": "https://commons.wikimedia.org/wiki/File:Dog_resting_on_the_grass.jpg",
+   "title": "Dog resting on the grass.jpg",
+   "licence": "CC0",
+   "author": "Joselodos"
+  },
+  {
+   "file": "none-71.jpg",
+   "kind": "none",
+   "people": [],
+   "view": "eye",
+   "note": "a dog",
+   "source": "https://commons.wikimedia.org/wiki/File:Young_English_Pointer_lying_on_the_grass.jpg",
+   "title": "Young English Pointer lying on the grass.jpg",
+   "licence": "CC0",
+   "author": "Joselodos"
+  },
+  {
+   "file": "lying-85.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.39,
+     0.45,
+     0.94,
+     0.74
+    ]
+   ],
+   "view": "eye",
+   "note": "on a bench",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_men_sleeping_rough_on_Parliament_Street.jpg",
+   "title": "Homeless men sleeping rough on Parliament Street.jpg",
+   "licence": "CC BY 2.0",
+   "author": "marc falardeau from toronto"
+  },
+  {
+   "file": "lying-86.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.1,
+     0.08,
+     0.88,
+     0.8
+    ]
+   ],
+   "view": "eye",
+   "note": "on a bench, dark",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_person_is_sleeping_on_Viru_street.JPG",
+   "title": "Homeless person is sleeping on Viru street.JPG",
+   "licence": "Public domain",
+   "author": "Dmitry G"
+  },
+  {
+   "file": "lying-87.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.3,
+     0.21,
+     0.87,
+     0.48
+    ]
+   ],
+   "view": "low",
+   "note": "on the pavement, camera near the ground",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_women_is_sleeping_in_street.JPG",
+   "title": "Homeless women is sleeping in street.JPG",
+   "licence": "Public domain",
+   "author": "Dmitry G"
+  },
+  {
+   "file": "lying-88.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.02,
+     0.15,
+     0.9,
+     0.92
+    ]
+   ],
+   "view": "low",
+   "note": "curled under a blanket",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_man_sleeping_at_the_Colorado_Supreme_Court_Building.jpg",
+   "title": "Homeless man sleeping at the Colorado Supreme Court Building.jpg",
+   "licence": "CC BY-SA 4.0",
+   "author": "O'Dea"
+  },
+  {
+   "file": "lying-89.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.1,
+     0.33,
+     0.83,
+     0.73
+    ]
+   ],
+   "view": "eye",
+   "note": "on the pavement",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_man_sleeping_on_Colfax_Street,_Denver.jpg",
+   "title": "Homeless man sleeping on Colfax Street, Denver.jpg",
+   "licence": "CC BY-SA 4.0",
+   "author": "O'Dea"
+  },
+  {
+   "file": "lying-90.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.5,
+     0.6,
+     0.75,
+     0.87
+    ]
+   ],
+   "view": "eye",
+   "note": "on cardboard, people standing near",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_sleeping_on_Paulista_Avenue,_S%C3%A3o_Paulo_city,_Brazil.jpg",
+   "title": "Homeless sleeping on Paulista Avenue, São Paulo city, Brazil.jpg",
+   "licence": "CC0",
+   "author": "Wilfredor"
+  },
+  {
+   "file": "lying-91.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.44,
+     0.44,
+     0.94,
+     0.86
+    ]
+   ],
+   "view": "low",
+   "note": "on paving, camera near the ground, a crowd behind",
+   "source": "https://commons.wikimedia.org/wiki/File:Man_sleeping_on_Catedral_Metropolitana_de_S%C3%A3o_Paulo.jpg",
+   "title": "Man sleeping on Catedral Metropolitana de São Paulo.jpg",
+   "licence": "CC0",
+   "author": "Wilfredor"
+  },
+  {
+   "file": "lying-92.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.25,
+     0.6,
+     0.52,
+     0.99
+    ]
+   ],
+   "view": "eye",
+   "note": "on a bench",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_man_sleeping_on_bench_in_India.jpg",
+   "title": "Homeless man sleeping on bench in India.jpg",
+   "licence": "CC0",
+   "author": "CNS Images"
+  },
+  {
+   "file": "lying-93.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.53,
+     0.72,
+     0.67,
+     0.92
+    ]
+   ],
+   "view": "high",
+   "note": "under a bridge, among debris",
+   "source": "https://commons.wikimedia.org/wiki/File:Homeless_Man_in_India_sleeping_on_blanket_under_a_bridge.jpg",
+   "title": "Homeless Man in India sleeping on blanket under a bridge.jpg",
+   "licence": "Public domain",
+   "author": "CNS Images"
+  },
+  {
+   "file": "lying-94.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.62,
+     0.68,
+     0.94,
+     0.82
+    ]
+   ],
+   "view": "eye",
+   "note": "on the pavement, far",
+   "source": "https://commons.wikimedia.org/wiki/File:Sleeping_homeless_man_with_dog,_Carmelitas_Street,_Porto,_Portugal_(PPL1-Corrected)_julesvernex2.jpg",
+   "title": "Sleeping homeless man with dog, Carmelitas Street, Porto, Portugal (PPL1-Corrected) julesvernex2.jpg",
+   "licence": "CC BY-SA 4.0",
+   "author": "Jules Verne Times Two"
+  },
+  {
+   "file": "lying-95.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0.29,
+     0.63,
+     0.47,
+     0.83
+    ]
+   ],
+   "view": "eye",
+   "note": "in a doorway",
+   "source": "https://commons.wikimedia.org/wiki/File:Sleeping_on_Baker_Street,_Marylebone_-_geograph.org.uk_-_7845291.jpg",
+   "title": "Sleeping on Baker Street, Marylebone - geograph.org.uk - 7845291.jpg",
+   "licence": "CC BY-SA 2.0",
+   "author": "Robin Stott"
+  },
+  {
+   "file": "lying-08.jpg",
+   "kind": "lying",
+   "people": [
+    [
+     0,
+     0,
+     1,
+     1
+    ]
+   ],
+   "view": "eye",
+   "note": "close, from above",
+   "source": "https://commons.wikimedia.org/wiki/File:Woman_Lying_Down.jpg",
+   "title": "Woman Lying Down.jpg",
+   "licence": "CC0",
+   "author": "Moloney Fashion"
+  },
+  {
+   "file": "none-05.jpg",
+   "kind": "none",
+   "people": [],
+   "view": "eye",
+   "note": "a cat",
+   "source": "https://commons.wikimedia.org/wiki/File:Young_tabby_cat_on_a_concrete_floor.jpg",
+   "title": "Young tabby cat on a concrete floor.jpg",
+   "licence": "CC0",
+   "author": "W.carter"
+  },
+  {
+   "file": "none-06.jpg",
+   "kind": "none",
+   "people": [],
+   "view": "eye",
+   "note": "a cat",
+   "source": "https://commons.wikimedia.org/wiki/File:Yellow_Tabby_Cat_Lying_on_the_Floor.jpg",
+   "title": "Yellow Tabby Cat Lying on the Floor.jpg",
+   "licence": "CC0",
+   "author": "Asabae2752"
+  }
+ ]
+}
