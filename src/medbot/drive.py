@@ -12,7 +12,7 @@ import asyncio
 import math
 import time
 
-from .lite3 import Lite3Link
+from .lite3 import ACK_DRIVE_S, ACK_FRESH_S, BACK, DRIVE, PROBE, WAIT, Lite3Link
 
 
 class Moving(Exception):
@@ -22,6 +22,19 @@ class Moving(Exception):
 class TooSoon(Exception):
     """Stand/sit is refused while the last one may still be under way."""
 
+
+class NotWaiting(Exception):
+    """An answer is refused when the watchdog on the robot did not ask."""
+
+
+# Why the robot does not take driving now, by the watchdog's state.
+BUSY = {
+    BACK: "the robot is walking back",
+    WAIT: "the robot waits for your answer",
+    PROBE: "the robot is looking for connection",
+}
+# How long the robot may look for connection, in seconds.
+PROBE_S = (1.0, 10.0)
 
 # The robot is up or down within about 6 s. A second toggle before that undoes the first.
 POSTURE_PAUSE_S = 8.0
@@ -80,9 +93,44 @@ class Driver:
             if self.moving:
                 self.stop()
             return True
+        refused = self._refused()
+        if refused:
+            if self.moving:
+                self.stop()  # it may still reach the robot
+            self.link.last_error = refused
+            return False
         self.link_ok = self.link.send(*sticks)
         self.applied = sticks if self.link_ok else None
         self._last_cmd = time.monotonic()
+        return self.link_ok
+
+    def _refused(self) -> str | None:
+        """With the watchdog: why driving is refused now, or None."""
+        if not self.link.relay:
+            return None
+        if not self.link.heard_within(ACK_DRIVE_S):
+            return "the watchdog on the robot does not answer"
+        return BUSY.get(self.link.robot_state)
+
+    def _must_wait(self) -> None:
+        if not (self.link.relay and self.link.heard_within(ACK_FRESH_S) and self.link.robot_state == WAIT):
+            raise NotWaiting
+
+    def resume(self) -> bool:
+        """The person's answer after a walk back: stay in teleop."""
+        self._must_wait()
+        self.link_ok = self.link.resume()
+        return self.link_ok
+
+    def probe(self, vx, vy, seconds) -> bool:
+        """The other answer: look for connection this way (sticks) for this long."""
+        sticks = (_stick(vx), _stick(vy))
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not PROBE_S[0] <= seconds <= PROBE_S[1]:
+            raise ValueError("seconds out of range")
+        if sticks == (0.0, 0.0):
+            raise ValueError("no direction")
+        self._must_wait()
+        self.link_ok = self.link.probe(*sticks, 0.0, seconds)
         return self.link_ok
 
     def stop(self) -> bool:
@@ -109,6 +157,8 @@ class Driver:
             now = time.monotonic()
             if self.moving and now - self._last_cmd > self.deadman_s:
                 self.stop()
-            if self.link.relay and not self.moving and now >= next_ping:
-                next_ping = now + 0.5
-                self.link.ping()  # so the page shows whether the robot side answers
+            if self.link.relay:
+                self.link.heard  # reads the acks now: an ack counts from when it is read
+                if not self.moving and now >= next_ping:
+                    next_ping = now + 0.2
+                    self.link.ping()  # so the page shows whether the robot side answers

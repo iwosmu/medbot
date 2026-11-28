@@ -1,0 +1,144 @@
+"""medbot's side of a lost link: it follows the watchdog's state and does not drive into silence.
+
+The watchdog here is a stand-in that only acks, with the state the test sets.
+The real one is tried in tests/test_watchdog.py and tests/test_walk_back_sim.py.
+"""
+
+import socket
+import struct
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from medbot.app import create_app
+from medbot.drive import Driver, NotWaiting
+from medbot.lite3 import ACK, ACK_MAGIC, DRIVE, MANUAL_MODE, WAIT, FullStick, Lite3Link, command, simple
+
+
+class FakeRelay:
+    """A watchdog that only acks, with the state the test sets."""
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.settimeout(0.05)
+        self.link = Lite3Link("127.0.0.1", self.sock.getsockname()[1], FullStick(0.3, 0.15, 0.5), auto_mode=True, relay=True)
+        self.count = 0
+
+    def answer(self, state) -> list[bytes]:
+        """Ack everything that came, and return it."""
+        got = []
+        while True:
+            try:
+                data, sender = self.sock.recvfrom(64)
+            except TimeoutError:
+                return got
+            got.append(data)
+            self.count += 1
+            self.sock.sendto(ACK.pack(ACK_MAGIC, 1, 0, state, self.count), sender)
+
+
+@pytest.fixture
+def relay():
+    r = FakeRelay()
+    yield r
+    r.sock.close()
+    r.link.close()
+
+
+def driver(relay, state=DRIVE):
+    d = Driver(relay.link)
+    me = object()
+    d.take(me)
+    relay.link.ping()
+    relay.answer(state)
+    return d, me
+
+
+def test_drives_when_the_watchdog_answers(relay):
+    d, me = driver(relay)
+    assert d.command(me, 1, 0, 0) is True
+
+
+def test_refuses_when_the_watchdog_never_answered(relay):
+    d = Driver(relay.link)
+    me = object()
+    d.take(me)
+    assert d.command(me, 1, 0, 0) is False
+    assert "does not answer" in relay.link.last_error
+    assert relay.answer(DRIVE) == []
+
+
+def test_stops_and_refuses_when_the_acks_stop(relay):
+    d, me = driver(relay)
+    d.command(me, 1, 0, 0)
+    relay.answer(DRIVE)
+    assert relay.link.heard_within(0.5)  # reads the acks now; none come after this
+    time.sleep(0.6)
+    assert d.command(me, 1, 0, 0) is False
+    assert not d.moving
+    assert relay.answer(DRIVE) == command(0.0, 0.0, 0.0) * 3 + [simple(MANUAL_MODE)]
+
+
+def test_refuses_while_the_robot_waits_for_an_answer(relay):
+    d, me = driver(relay, WAIT)
+    assert d.command(me, 1, 0, 0) is False
+    assert "waits for your answer" in relay.link.last_error
+
+
+def test_resume_and_probe_reach_the_watchdog(relay):
+    d, me = driver(relay, WAIT)
+    assert d.resume()
+    assert d.probe(1, 0, 5)
+    assert relay.answer(WAIT) == [b"MBWDresu", struct.pack("<8sdddd", b"MBWDprob", 0.3, 0.0, -0.0, 5.0)]
+
+
+def test_answers_are_refused_when_nothing_was_asked(relay):
+    d, me = driver(relay, DRIVE)
+    with pytest.raises(NotWaiting):
+        d.resume()
+    with pytest.raises(NotWaiting):
+        d.probe(1, 0, 5)
+    waiting, _ = driver(relay, WAIT)
+    for bad in (60, 0.5, float("nan"), "5", True):
+        with pytest.raises(ValueError):
+            waiting.probe(1, 0, bad)
+    with pytest.raises(ValueError):
+        waiting.probe(0, 0, 5)  # no direction
+
+
+def test_link_quality_is_the_part_of_datagrams_that_were_acked(relay):
+    link = relay.link
+    assert link.quality is None  # nothing sent yet
+    for _ in range(10):
+        link.ping()
+    relay.answer(DRIVE)
+    assert link.quality == 1.0
+    for _ in range(10):
+        link.ping()
+    relay.sock.recv(64)  # one arrives and is not acked ...
+    relay.sock.settimeout(0.0)
+    try:
+        while True:
+            relay.sock.recv(64)  # ... and so are the rest
+    except BlockingIOError:
+        pass
+    assert link.quality == 0.5
+
+
+def test_status_and_endpoints(relay):
+    app = create_app(relay.link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        evil = {"Origin": "https://evil.example"}
+        assert client.post("/api/recovery/probe", json={"vx": 1, "vy": 0, "seconds": 5}, headers=evil).status_code == 403
+        assert client.post("/api/recovery/resume", headers=evil).status_code == 403
+        assert client.post("/api/recovery/resume").status_code == 409  # nothing was asked
+        relay.answer(WAIT)
+        time.sleep(0.3)
+        relay.answer(WAIT)  # the pings get WAIT acks
+        status = client.get("/api/status").json()
+        assert status["recovery"]["state"] == "wait"
+        assert client.post("/api/recovery/probe", json={"vx": 1, "vy": 0, "seconds": 500}).status_code == 400
+        assert client.post("/api/recovery/probe", json={"vx": 1}).status_code == 400
+        assert client.post("/api/recovery/resume").json()["sent"] is True

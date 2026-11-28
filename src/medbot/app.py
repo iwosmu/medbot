@@ -16,12 +16,14 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .drive import POSTURE_PAUSE_S, Driver, Moving, TooSoon
+from .drive import POSTURE_PAUSE_S, Driver, Moving, NotWaiting, TooSoon
 from .lite3 import Lite3Link
 from .video import SESSION_ID, Video
 
 log = logging.getLogger("medbot")
 STATIC = Path(__file__).parent / "static"
+# The watchdog's states, as the page gets them.
+STATES = ("drive", "back", "wait", "probe")
 
 
 def create_app(link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True) -> FastAPI:
@@ -61,7 +63,10 @@ def create_app(link: Lite3Link, camera_url: str, port: int, *, deadman_s: float 
     async def status(request: Request) -> dict:
         guard(request)
         s = link.full_stick
+        state = link.robot_state if link.heard else None  # a state from before the link went says nothing
         return {
+            # After a lost link: what the watchdog does, and how much of what we send is acked.
+            "recovery": {"state": STATES[state] if state is not None and state < len(STATES) else None, "quality": link.quality},
             "robot": {"host": link.address[0], "port": link.address[1], "auto_mode": link.auto_mode, "relay": link.relay},
             # ok: the last write left this laptop on the robot's network.
             # heard: relay only, the watchdog on the robot acked lately.
@@ -89,6 +94,27 @@ def create_app(link: Lite3Link, camera_url: str, port: int, *, deadman_s: float 
             raise HTTPException(409, "the robot is walking: stop it first") from None
         except TooSoon:
             raise HTTPException(409, f"sent less than {POSTURE_PAUSE_S:.0f} s ago: wait for the robot") from None
+        return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
+
+    @app.post("/api/recovery/resume")
+    async def recovery_resume(request: Request) -> JSONResponse:
+        guard(request)
+        try:
+            sent = driver.resume()
+        except NotWaiting:
+            raise HTTPException(409, "the robot did not ask") from None
+        return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
+
+    @app.post("/api/recovery/probe")
+    async def recovery_probe(request: Request) -> JSONResponse:
+        guard(request)
+        try:
+            body = await request.json()
+            sent = driver.probe(body["vx"], body["vy"], body["seconds"])
+        except NotWaiting:
+            raise HTTPException(409, "the robot did not ask") from None
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(400, "vx and vy from -1 to 1, seconds from 1 to 10") from None
         return JSONResponse({"sent": sent, "error": link.last_error}, status_code=200 if sent else 503)
 
     @app.websocket("/ws/drive")
