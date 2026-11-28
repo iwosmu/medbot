@@ -77,6 +77,7 @@ Cerber on 2026-11-26.
 - **Find and assess a person (issue #5).** `assess/` is its own uv project. It finds a
   person in video and assesses their state with Gemini, or with a local model when there
   is no internet. See [assess/README.md](assess/README.md).
+- **The hub (`/api/v1`, `/mcp/`, `/hub`).** Side projects install into medbot as plugins, and agents reach their tools over MCP or HTTP with a scoped token. `uv run medbot hub list` shows what is installed. Read and append only; nothing in it moves the robot. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
   can drive the robot.
