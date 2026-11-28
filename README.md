@@ -46,9 +46,16 @@ Cerber on 2026-11-26.
   scan, 2026-11-28.
 - **The phone on the map (`--phone-pose`).** `uv run medbot --map maps/room.yaml --phone-pose 47800`
   listens for the pose that our iPhone app (`phone/`, issue #7) sends, and shows it on the
-  map with a heading, a trail and the tracking state. The operator sets where the phone is
-  once ("The phone is here"). See [docs/position.md](docs/position.md). Seen in Chrome and
-  WebKit against `scripts/fake-phone.py` only: no real phone has sent to it yet.
+  map with a heading, a trail and the tracking state. On a map made from a scan of our own
+  app the phone places itself ("placed by itself from the saved place"); on any other map
+  the operator sets where the phone is once ("The phone is here"). medbot answers the phone
+  once a second, so the app can say whether the laptop hears it. See
+  [docs/position.md](docs/position.md). Seen with the real iPhone on 2026-11-28, carried by
+  hand: 30 poses a second over Tailscale, a 147 m walk that ended 0.36 m from its start, a
+  room scan of 1.1 million points made into a map with no options, and after a restart of
+  the app the phone found the saved place and stood within about 0.15 m of where it was.
+  Not tried: the phone fixed to the walking robot. The app is on the branch
+  `iwosmu/phone-app`, not on `main` yet.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
@@ -71,7 +78,7 @@ Do this before you join the robot's wifi: that network has no internet.
 ```bash
 uv sync
 ./scripts/get-mediamtx.sh     # once: MediaMTX into .tools/
-uv run pytest                 # 300 tests, about 2 minutes, no robot needed
+uv run pytest                 # 373 tests, about 2 minutes, no robot needed
 ```
 
 If `uv sync` refuses `exclude-newer = "7 days"` in `pyproject.toml`, the uv is too old:
@@ -147,8 +154,9 @@ From robot-bridge's first run, still open:
   many times a second. Check on the stand that quick taps do not upset it.
 - "Stop sent" means the datagrams left this laptop. UDP cannot tell whether
   the robot got them.
-- The robot's wifi and SSH login still have the vendor's defaults. Anyone in
-  range can join and send commands.
+- The robot's wifi and SSH login still have the vendor's defaults, and the controller's
+  UDP port is open on every interface of the robot. Anyone in range can join and drive it,
+  around medbot and the watchdog ([docs/security.md](docs/security.md)).
 - Whether the map's left and right match the real space. Compare one door or corner.
 - Which end of the scan is up is not detected; the positive end is taken (`--up` sets it).
 
@@ -182,6 +190,8 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `tests/room.py` | A generated room as a point cloud, for the map tests. |
 | `onboard/` | The watchdog for the robot's own computer. |
 | `docs/PLAN.md` | The master plan. |
+| `docs/security.md` | Threat model, what listens where, scans, fixes, what is open. |
+| `.github/workflows/security.yml` | Tests, dependency audit, secrets scan and static analysis on every PR and push to `main`. |
 
 Built from parts of `robot-bridge` (Cerber's command format, the MediaMTX
 setup, the page's video code), rewritten smaller for one robot and one laptop.
