@@ -1,0 +1,59 @@
+{
+ "schema": "medbot.places/1",
+ "places": [
+  {
+   "id": "05a75995-4eb4-5bcf-9ec8-3f6bafbb5fcf",
+   "kind": "exit",
+   "name": "Exit, centre",
+   "x": 10.516,
+   "y": 5.665,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "72462439-e735-58a3-a19f-064bb9fcaa25",
+   "kind": "exit",
+   "name": "Exit, north",
+   "x": 33.052,
+   "y": 35.535,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "ea277bd2-6645-52bc-9fd6-a63821b773ad",
+   "kind": "exit",
+   "name": "Exit, south",
+   "x": 33.052,
+   "y": -33.074,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "deea46cf-b39c-57aa-a6e1-c8f7221bc74d",
+   "kind": "elevator",
+   "name": "Elevators, north",
+   "x": 38.573,
+   "y": 33.557,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "f671753f-dc50-55db-8da4-749b87ba8b7b",
+   "kind": "elevator",
+   "name": "Elevators, centre",
+   "x": 18.333,
+   "y": 1.431,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "15d83b4c-47bd-5518-9dd6-51faf67fddd7",
+   "kind": "elevator",
+   "name": "Elevators, south",
+   "x": 38.573,
+   "y": -29.325,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  }
+ ]
+}
