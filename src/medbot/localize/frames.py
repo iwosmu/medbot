@@ -111,5 +111,7 @@ class Mount:
     def load(cls, path: str | Path) -> "Mount":
         import yaml
 
-        d = yaml.safe_load(Path(path).read_text()) or {}
+        from ..files import MB, read_text
+
+        d = yaml.safe_load(read_text(path, (".yaml", ".yml"), MB)) or {}
         return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})

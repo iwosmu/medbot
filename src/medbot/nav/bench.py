@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 from ..drive import Driver
+from ..files import MB, checked
 from ..lite3 import Lite3Link
 from . import draw
 from .deadreckon import DeadReckoning
@@ -67,7 +68,7 @@ def free_port() -> int:
 def read_truth(path: Path) -> list[dict]:
     if not path.exists():
         return []
-    with path.open() as f:
+    with checked(path, (".csv",), 64 * MB).open() as f:
         return [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f) if all(v not in (None, "") for v in row.values())]
 
 

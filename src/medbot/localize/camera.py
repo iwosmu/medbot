@@ -59,6 +59,8 @@ class Camera:
     def load(cls, path: str | Path) -> "Camera":
         import yaml
 
-        d = yaml.safe_load(Path(path).read_text())
+        from ..files import MB, read_text
+
+        d = yaml.safe_load(read_text(path, (".yaml", ".yml"), MB))
         known = {k: d[k] for k in ("width", "height", "fx", "fy", "cx", "cy", "focal_sigma", "calibrated", "note") if k in d}
         return cls(**known, dist=tuple(float(v) for v in d.get("dist", [0] * 5)))

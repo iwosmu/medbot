@@ -21,6 +21,7 @@ import math
 from collections import Counter
 from pathlib import Path
 
+from ..files import MB, read_text
 from . import draw
 from .floor import FloorMap
 from .phone import PhoneMount, PhonePose, decode
@@ -30,7 +31,7 @@ from .pose import MapAnchor, Pose2D, PoseSample
 def read_capture(path: Path) -> tuple[list[PhonePose], int]:
     """(the poses in the file, how many datagrams were something else)."""
     poses, other = [], 0
-    for line in path.read_text().splitlines():
+    for line in read_text(path, (".jsonl", ".json", ".txt"), 512 * MB).splitlines():
         try:
             row = json.loads(line)
             data = bytes.fromhex(row["hex"])

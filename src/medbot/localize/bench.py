@@ -48,8 +48,11 @@ class Grid:
             raise FileNotFoundError(
                 f"no floor map at {yaml_path}. The scan's map is not in git (it shows a real place). "
                 "Copy scan-13-19-42.yaml and .png into maps/, or give another one with --map.")
-        d = yaml.safe_load(yaml_path.read_text())
-        gray = cv2.imread(str(yaml_path.parent / d["image"]), cv2.IMREAD_GRAYSCALE)
+        from ..files import MB, checked, read_text
+
+        d = yaml.safe_load(read_text(yaml_path, (".yaml", ".yml"), MB))
+        picture = checked(yaml_path.parent / d["image"], (".png", ".pgm"), 64 * MB)  # map_server's rule: next to the YAML file
+        gray = cv2.imread(str(picture), cv2.IMREAD_GRAYSCALE)
         if gray is None:
             raise FileNotFoundError(f"cannot read the map picture {d['image']} next to {yaml_path}")
         p = gray.astype(float) / 255.0 if d.get("negate", 0) else (255.0 - gray) / 255.0

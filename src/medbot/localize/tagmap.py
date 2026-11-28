@@ -42,7 +42,9 @@ class TagMap:
     def load(cls, path: str | Path) -> "TagMap":
         import yaml
 
-        d = yaml.safe_load(Path(path).read_text())
+        from ..files import MB, read_text
+
+        d = yaml.safe_load(read_text(path, (".yaml", ".yml"), MB))
         size, z = d.get("size"), d.get("height")
         tags = {}
         for t in d.get("tags", []):
