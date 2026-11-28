@@ -47,8 +47,21 @@
       <p class="hint">Hold a button or key to walk. Let go and the robot stops. It also stops when this tab loses focus.
         Stand / Sit is a toggle: look at the robot before you press it.</p>
     </section>
+
+    <!-- Shown only when medbot runs with --map. After the controls here, so on a phone STOP stays near the top. -->
+    <section class="map" id="map" hidden>
+      <div class="plan">
+        <div class="sheet">
+          <canvas id="map-canvas" role="img" aria-label="Floor map of the space"></canvas>
+          <span class="scale" id="map-scale"></span>
+        </div>
+      </div>
+      <p class="facts" id="map-facts"></p>
+      <p class="key"><span><i class="wall"></i>in the way</span><span><i class="floor"></i>floor seen</span><span><i class="unseen"></i>not seen</span></p>
+    </section>
   </main>
 
   <script src="/static/app.js"></script>
+  <script src="/static/map.js"></script>
 </body>
 </html>

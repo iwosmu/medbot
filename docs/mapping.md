@@ -1,0 +1,187 @@
+# Mapping: from an iPhone LiDAR scan to the map on the page
+
+The space is scanned with an iPhone. A script turns the scan into a 2D floor
+map. medbot shows the map next to the camera.
+
+```
+ iPhone LiDAR ──► point cloud (.ply) ──► scripts/scan-to-map.py ──► map.png + map.yaml ──► uv run medbot --map map.yaml
+```
+
+## 1. Scan
+
+- Phone: iPhone 16 Pro Max. App: **3d Scanner App**.
+- Walk the space slowly. Point the phone at the lower part of the walls and
+  at the floor: the map is made from what is 0.2 to 0.5 m above the floor.
+  A wall the phone saw only higher up is not on the map.
+- Export the scan as a **point cloud in PLY**.
+- Put the file in `scans/` in the repo, or leave it where it is. `scans/`, `maps/`, `*.ply` and `*.pcd`
+  are ignored by git: the files are large and they show a real place.
+
+The first scan (2026-11-28, `Untitled_Scan_13_19_42.ply`), as read from the file:
+
+| | |
+|---|---|
+| Format | PLY, ASCII, header comment "PCL generated" |
+| Size | 1.7 GB, 21,662,406 points |
+| Each point | x y z, red green blue, nx ny nz, curvature |
+| Frame | y is up, metres, the floor at about y = 0 |
+| Extent | about 25 × 22 m, 3.2 m floor to ceiling |
+
+Not checked, write them here after the next scan: the app's scan and export
+settings, how long the scan took, whether a lower point density is enough.
+
+## 2. Make the map
+
+```bash
+uv sync                                         # once: numpy for the script
+uv run scripts/scan-to-map.py scans/room.ply    # writes maps/room.png and maps/room.yaml
+```
+
+The script prints what it found. Read it: it is the check that the map is
+of the right thing. For the first scan:
+
+```
+file       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points, properties: x y z red green blue nx ny nz curvature
+bounds     x -10.33 to 14.29, y -0.3908 to 3.591, z -11.07 to 10.74 (file units)
+up axis    +y (detected: share of points in the two fullest flat slabs is x 3%, y 39%, z 3%)
+units      m (detected: the cloud is 3.333 high in file units, 3.33 m in m)
+floor      0.01191 in file units along y (detected: the lower of two flat levels 3.20 m apart; the positive end is taken as up, --up sets it), leaning 0.25 deg, levelled
+height     the cloud reaches 3.23 m above the floor
+turn       -21.10 deg about up, to put the walls square (detected; --yaw 0 keeps the scan's own x and y)
+slice      0.2 to 0.5 m above the floor, 1,110,847 points
+map        502 x 461 cells of 0.05 m = 25.10 x 23.05 m
+cells      8,310 occupied, 84,575 free (211.4 m2), 138,537 unknown
+origin     [-8.200, -12.400, 0]: the map's lower-left corner; map (0, 0) is the scan's own origin
+```
+
+That run took 7 to 10 s and 2.4 GB of memory on the laptop. The PNG is 8 kB.
+
+### What the script does
+
+1. **Reads the file.** PLY, ASCII or binary, either byte order. Only the
+   points' x, y, z are used. One function per file type (`READERS` in the
+   script): PCD is not read yet, and that is the place to add it.
+2. **Finds the up axis.** A floor and a ceiling put many points at two
+   heights. The axis with the fullest two thin layers is up.
+3. **Finds the units.** m, cm or mm: the one that makes the cloud about as
+   high as a room.
+4. **Finds the floor.** The lowest strong flat level, not the lowest point.
+   Then it fits a plane to the floor points, so a scan that leans a little
+   is levelled.
+5. **Cuts** the cloud between `--z-min` and `--z-max` above the floor (the
+   robot's height) and looks at it from above.
+6. **Turns** the map so the walls are square to the picture's edges.
+7. **Marks each cell** (5 cm by default):
+   - **occupied** (black, 0): 3 or more points in the cut;
+   - **free** (white, 254): 3 or more floor points and not occupied;
+   - **unknown** (grey, 205): the rest. Nobody saw it.
+
+### Options
+
+| Option | Default | What |
+|---|---|---|
+| `-o, --out` | `maps/<scan name>` | Where to write, without `.png`/`.yaml` |
+| `--resolution` | 0.05 | Metres for one cell |
+| `--z-min`, `--z-max` | 0.2, 0.5 | The cut, metres above the floor |
+| `--up` | detect | `x`, `y`, `z`, `-x`, `-y`, `-z`: the up direction in the file |
+| `--units` | detect | `m`, `cm`, `mm`, `in`, `ft` |
+| `--floor` | detect | The floor's place along the up axis, in the file's units |
+| `--yaw` | detect | Turn the map by this many degrees. `--yaw 0` keeps the scan's own x and y |
+| `--min-points` | 3 | Points a cell needs to count |
+| `--no-level` | off | Do not correct a leaning floor |
+
+A higher cut shows more: `--z-max 1.5` puts desks and table tops on the map.
+That is the map for a person, not for the robot, which walks under them.
+
+## 3. The files
+
+`maps/room.yaml` is what ROS `map_server` reads:
+
+```yaml
+image: room.png
+resolution: 0.05            # metres for one pixel
+origin: [-8.2, -12.4, 0]    # the map point of the picture's lower-left corner: x, y, yaw
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196
+```
+
+The frame is right-handed: x to the right of the picture, y up the picture,
+z up from the floor, metres. A pixel at column c, row r (row 0 at the top)
+of a picture h rows high is at
+
+```
+x = origin_x + c * resolution
+y = origin_y + (h - r) * resolution
+```
+
+Map (0, 0) is the scan's own origin. The comments at the top of the YAML
+file hold what was detected and a 4×4 matrix that takes a point of the scan
+to the map: `[x, y, height above the floor, 1] = M @ [scan x, scan y, scan z, 1]`.
+Later work needs it to put something seen in the scan's frame on the map.
+
+## 4. The map on the page
+
+```bash
+uv run medbot --map maps/room.yaml
+```
+
+The map is under the controls, beside the camera. On a phone it is under
+the controls too, so STOP stays where it was. Without `--map` the page is
+as before. Move the pointer over the map: the line under it shows that
+place in metres.
+
+- medbot reads the map once, at the start. After you make the map again,
+  start medbot again.
+- A map file with a mistake stops medbot at the start, with the reason.
+- The picture must be an 8-bit PNG, not interlaced. A `.pgm` map from ROS
+  must be converted first.
+- `/api/map` gives the page `resolution`, `origin`, `width`, `height` and the
+  thresholds. `/api/map/cells` is the map itself: one byte for each cell,
+  the top row first, 0 not seen, 1 floor seen, 2 in the way. medbot sorts
+  the pixels by the thresholds, as `map_server` does. `/api/map/image` is
+  the PNG as it is. All three are behind the same Host/Origin check as the
+  other routes.
+- The page paints the cells in its own colours. Drawn smaller than the map,
+  several cells share one dot, and a wall among them wins. So thin walls
+  stay in view, and small things look larger than they are.
+- In the page's JavaScript, `window.medbotMap` has `toPixel(x, y)` and
+  `toWorld(column, row)`. The robot's and a person's position (#5, #7)
+  go on the map through these. No markers are drawn yet.
+
+## Limits
+
+- **Which end is up is not detected.** A floor and a ceiling look the same
+  to the script. It takes the positive end of the up axis as up, as scan
+  files have it. If the map shows the ceiling, give `--up -y`.
+- **The up axis can be wrong** in a narrow space whose walls are square to
+  the scan's axes and larger than its floor. Give `--up`.
+- **Inches and feet are not detected.** Give `--units`.
+- **Free means "the phone saw floor here".** The file does not say where
+  the phone was, so the script cannot tell empty space from unseen space
+  in any other way. Floor under a low thing, or behind something, is unknown.
+- **A wall is on the map only where the phone saw it in the cut.** Glass
+  and mirrors give no points or wrong ones. On the first scan, parts of
+  the corridor walls are missing: free cells there end at unknown cells,
+  with no black line. Read such an edge as "not seen", not as "open".
+- **Left and right were not checked against the real place.** The script
+  keeps the scan's handedness (a test on a generated room checks this).
+  Compare one feature that is not symmetric, a door or a corner, with the
+  real space before you trust the map for directions.
+- **One floor only.** Stairs and a second level are not handled.
+- **No robot position.** The map's frame is the scan's frame. Nothing ties
+  it to where the robot is yet (#7).
+- **Drift is not measured.** Whether a phone scan stays true over a whole
+  floor is still open (issue #1). The first scan is one piece, 25 × 22 m.
+- **Memory.** The whole cloud is in memory: about 110 bytes for each point.
+
+## Try it without a scan
+
+```bash
+uv run python tests/room.py scans/room.ply      # a generated room, as a phone would give it
+uv run scripts/scan-to-map.py scans/room.ply
+uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake --map maps/room.yaml
+```
+
+The tests (`tests/test_scan_to_map.py`, `tests/test_map_page.py`) run the
+script on this room and check the cells against its known shape.
