@@ -176,6 +176,28 @@ In the mine every model misses most survivors: the largest finds about
 half, the smallest about a quarter. These detectors, as they come, are not
 enough for a dark, cluttered place.
 
+**A detector trained for the mine.** `scripts/train-spotter.py` trains
+`yolo26m.pt` a little further on PST900's training recordings with a third of
+E-FPDS's training pictures mixed in (20 epochs, 8 minutes on an RTX 4090).
+Measured on 2026-11-28 on the 5 recordings of PST900 that the training never
+saw (288 pictures, 125 survivors) and on E-FPDS's test set, at confidence
+0.35 and picture size 640:
+
+| Model | Mine: survivors boxed (IoU 0.5) | Mine: pictures with a survivor that got any box | E-FPDS: fallen boxed | E-FPDS: upright boxed |
+|---|---|---|---|---|
+| `yolo26m.pt` as it comes | 22.4 % | 30.4 % | 88.7 % | 99.2 % |
+| `yolo26x.pt` as it comes | 33.6 % | 35.2 % | not run | not run |
+| `yolo26m.pt` trained | 68.8 % | 73.6 % | 96.9 % | 96.1 % |
+
+No box in the 163 mine pictures with nobody, before or after. What this does
+not show: the unseen recordings are from the same mine and rooms as the
+training ones, and E-FPDS's test pictures are like its training ones. On
+everyday pictures the trained detector is worse: in the library's street
+photo it boxes 2 of 4 people (the one as it comes: 4). So it is not the
+spotter's default. To use it: `medbot --spot --spot-model PATH/best.pt`.
+A first try, with the library's own training settings, unlearnt people
+altogether; the script's notes say what was changed.
+
 On E-FPDS the smallest model misses about 4 of 10 fallen people; from the small one
 up, the models are close. These numbers are kinder than a rescue: no rubble,
 smoke or dark, and the camera is higher than Cerber's. The dataset's test
@@ -234,7 +256,8 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `src/medbot/static/` | The page: plain HTML, CSS, JavaScript. |
 | `mediamtx.yml` | MediaMTX's configuration. |
 | `scripts/fake-robot.py` | A stand-in robot for this laptop. |
-| `scripts/eval-spotter.py` | Measures person detectors on the E-FPDS pictures (issue #5). |
+| `scripts/eval-spotter.py` | Measures person detectors on the E-FPDS and PST900 pictures (issue #5). |
+| `scripts/train-spotter.py` | Trains a detector further on PST900 and E-FPDS, on a machine with a strong GPU. |
 | `scripts/silence-test.py` | What the robot does when commands stop (issue #2). |
 | `scripts/scan-to-map.py` | A LiDAR point cloud (PLY) to a 2D floor map (PNG + map_server YAML). |
 | `src/medbot/static/map.js` | The floor map on the page. |
