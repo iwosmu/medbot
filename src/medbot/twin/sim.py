@@ -116,10 +116,12 @@ class Twin:
     # --- the log and the access point: other packages' code, so nothing of theirs may stop the twin ---
 
     def _say(self, kind: str, data: dict) -> None:
+        """One line for the mission log. Each says it is of the simulation, as the state's battery and signal do:
+        a log taken away as a file must not read as if the robot had walked, or its link had been measured."""
         if self._emit is None:
             return
         try:
-            self._emit(kind, data)
+            self._emit(kind, data | {"source": "sim"})
         except Exception:
             log.exception("the mission log refused %s", kind)
 

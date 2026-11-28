@@ -28,6 +28,10 @@ MAX_TEXT = 2000  # a note, an outcome
 MAX_METRES = 1_000_000.0  # no map is this large: a place beyond it is a mistake
 MAX_LIMIT = 1000
 NEW = ("type", "x", "y", "z", "name", "note")  # what POST takes
+# The kinds the simulated Cerber writes (twin/sim.py). Each line of them says "source": "sim" since
+# 2026-11-28; the export says it for the older ones too, so no file taken away reads as a measurement.
+SIMULATED = ("twin.", "battery.low", "signal.low")
+ABOUT = 'Events whose data has "source": "sim" are of the simulated Cerber (the twin): where it walked, its battery and its signal are a model. Nothing in them was measured on the robot.'
 CHANGE = ("name", "type", "note", "x", "y", "z", "status", "outcome")  # what PATCH takes
 
 
@@ -84,6 +88,13 @@ def checked(body: dict, allowed: tuple[str, ...]) -> dict:
                 raise wrong(f"'{key}' must be at most {MAX_TEXT} characters")
         out[key] = v
     return out
+
+
+def marked(event: dict) -> dict:
+    """An event as the export gives it: a line of the simulation says so, also one written before the twin did."""
+    if event["kind"].startswith(SIMULATED) and "source" not in event["data"]:
+        return event | {"data": event["data"] | {"source": "sim"}}
+    return event
 
 
 def whole(request: Request, name: str, default: int, least: int, most: int | None = None) -> int:
@@ -192,7 +203,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         ctx.guard(request)
         events, last = store.events_after(0)
         now = utc_now()
-        body = {"schema": "medbot.mission/1", "exported_at": now, "last": last, "incidents": store.list_incidents(), "events": events}
+        body = {"schema": "medbot.mission/1", "exported_at": now, "last": last, "about": ABOUT, "incidents": store.list_incidents(), "events": [marked(e) for e in events]}
         name = f"medbot-mission-{now.replace('-', '').replace(':', '')}.json"
         return Response(
             json.dumps(body, ensure_ascii=False, indent=1),

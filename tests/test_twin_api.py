@@ -337,6 +337,20 @@ def test_the_access_point_and_the_log_are_the_contexts(house_file):
         assert log.kinds() == ["twin.stopped"]
 
 
+def test_what_the_twin_writes_into_the_log_says_it_is_simulated(house_file):
+    """With the real mission log behind it: every line of the twin's carries "source": "sim", and so does the export."""
+    with TestClient(app(house_file), base_url=BASE) as client:
+        client.post("/api/twin/goto", json={"x": 4.0, "y": 3.0})
+        client.post("/api/twin/goto", json={"x": 10.0, "y": 10.0})  # refused
+        client.post("/api/twin/stop")
+        client.post("/api/twin/teleport", json={"x": 1.0, "y": 1.0, "yaw": 0.0})
+        events = client.get("/api/events").json()["events"]
+        assert [e["kind"] for e in events] == ["mission.started", "twin.goto", "twin.rejected", "twin.stopped", "twin.teleport"]
+        assert [e["data"].get("source") for e in events] == [None, "sim", "sim", "sim", "sim"]  # the start of the mission is medbot's own, and real
+        exported = json.loads(client.get("/api/events/export").content)["events"]
+        assert exported == events
+
+
 def test_the_ticker_starts_and_ends_with_the_server(house_file):
     made = app(house_file)
     hub = made.state.twin_hub

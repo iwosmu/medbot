@@ -112,13 +112,20 @@ def write_map(folder: Path, m: dict, name: str = "room") -> Path:
 
 
 class Log:
-    """Stands in for ctx.emit: it keeps what the twin sent to the mission log."""
+    """Stands in for ctx.emit: it keeps what the twin sent to the mission log.
+
+    `events` is what each line says, without its "source"; `unmarked` is
+    the lines that did not say they are of the simulation. There must be none.
+    """
 
     def __init__(self):
         self.events: list[tuple[str, dict]] = []
+        self.unmarked: list[tuple[str, dict]] = []
 
     def __call__(self, kind: str, data: dict) -> None:
-        self.events.append((kind, data))
+        if data.get("source") != "sim":
+            self.unmarked.append((kind, data))
+        self.events.append((kind, {k: v for k, v in data.items() if k != "source"}))
 
     def kinds(self) -> list[str]:
         return [kind for kind, _ in self.events]
