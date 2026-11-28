@@ -32,10 +32,11 @@ which the app's PLY does not have, and open3d.
 
 The new map is the "current map" (CurrentMap): the drive page asks
 /api/scan, sees its version go up, and draws it with no restart. The phone
-is placed on it from its medbot_place. The panel and its twin keep the map
-medbot started with: the twin's grid is built once (twin.Twin) and its
-routes, mask and planner hold it. Restart medbot with --map <new map> for
-the panel.
+is placed on it from its medbot_place. The panel takes it too, with no
+restart (PanelContext.use_map): a new twin on the new map, the new cloud,
+and the model when it is made; the page hears "map" and then "model" on
+/ws/twin. A real walk (--allow-walk) still keeps the map medbot started
+with: it refuses after a scan (docs/autonomy.md, "One map").
 """
 
 from __future__ import annotations
@@ -252,6 +253,10 @@ class PhoneScan:
         self.busy = False
         self._server: asyncio.base_events.Server | None = None
         self._jobs: set[asyncio.Task] = set()
+        # Who wants to know: each new map (map file, app.load_map()'s result), and each model made beside it (its map
+        # file). mount() puts the panel here, so the panel takes the new space with no restart (PanelContext.use_map).
+        self.on_map: list[Callable[[Path, dict], None]] = []
+        self.on_model: list[Callable[[Path], None]] = []
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._client, sock=self.sock, limit=MAX_HEADER)
@@ -471,6 +476,7 @@ class PhoneScan:
         # The phone is placed on the new map from its medbot_place; an operator's alignment was on the old map.
         self.phone.tracker.place = read_place_frame(yml)
         self.phone.tracker.alignment = None
+        self._tell(self.on_map, yml, floor_map)
         log.info("map %s made from the phone's scan: %.1f x %.1f m, version %d", yml, width_m(floor_map), height_m(floor_map), self.current.version)
         report = stdout.strip().splitlines()
         return self._end({
@@ -494,6 +500,8 @@ class PhoneScan:
                 said = ran[1].splitlines()
                 model = {"made": True, "note": next((line[11:].strip() for line in said if line.startswith("note")), None)}
                 model["height"] = next((line[11:].strip() for line in said if line.startswith("height")), None)
+                if yml == self.current.file:  # not when a newer map came meanwhile
+                    self._tell(self.on_model, yml)
             model["seconds"] = round(self.clock() - started, 2)
             log.info("model beside %s: %s", yml, model)
         except asyncio.CancelledError:
@@ -505,6 +513,14 @@ class PhoneScan:
             self.state, self.busy = "idle", False
         if self.last is not None and self.last.get("t") == "done":
             self.last["model"] = model
+
+    @staticmethod
+    def _tell(hooks: list, *args) -> None:
+        for hook in hooks:
+            try:
+                hook(*args)
+            except Exception:  # noqa: BLE001  the map is made and current: a listener's trouble is its own
+                log.exception("a listener of the new map failed")
 
     def _end(self, result: dict) -> dict:
         self.last = result | {"at": round(time.time(), 3)}
@@ -530,6 +546,18 @@ def mount(app: FastAPI, ctx, scan: PhoneScan | None) -> None:
     if scan is not None:
         ctx.startup.append(scan.start)
         ctx.shutdown.append(scan.close)
+
+        # The panel takes each new map and its model by itself: the twin, the cloud, the model, the page.
+        def take_map(map_file: Path, floor_map: dict) -> None:
+            ctx.use_map(map_file, floor_map)
+            ctx.emit("map.changed", {"map": floor_map["name"], "version": ctx.map_version, "from": "phone scan"})
+
+        def take_model(map_file: Path) -> None:
+            if ctx.map_file == map_file:
+                ctx.model_changed()
+
+        scan.on_map.append(take_map)
+        scan.on_model.append(take_model)
 
     @app.get("/api/scan")
     async def scan_state(request: Request) -> dict:

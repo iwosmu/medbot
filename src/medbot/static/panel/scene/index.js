@@ -560,6 +560,7 @@ export function createScene(container) {
     on("map", loadMap),
     on("map", loadMesh),
     on("map", loadModel),
+    on("model", loadModel),   // the model was made after the map (a scan from the phone): fetched again
     on("cloud", loadCloud),
     on("twin", onTwin),
     on("odom", onOdom),

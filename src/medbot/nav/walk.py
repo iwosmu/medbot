@@ -30,9 +30,9 @@ slows and stops it):
     apart (default 0.5 m), when one of them says the robot walked less than half of what the
     other says over the last metre, or when the odometry stops being fresh and placed.
   * The walk plans on the map medbot started with (--map). When a new map comes from the
-    phone's scan (phonescan.py), the phone's poses are in the new map's frame while the panel
-    still shows the old one: no plan, no start, and a walk under way stops, until medbot is
-    restarted with --map of the new map. A walk also refuses and stops when the phone's pose
+    phone's scan (phonescan.py), the phone's poses are in the new map's frame, and the panel
+    shows the new map at once; the walk does not follow: no plan, no start, and a walk under
+    way stops, until medbot is restarted with --map of the new map (nobody has looked at it yet). A walk also refuses and stops when the phone's pose
     names another saved place than that map's medbot_place.
   * Every plan, refusal, start and end goes to the mission log with "source": "real".
 

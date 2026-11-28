@@ -193,7 +193,15 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
 
 - **The map** is the one of `--map`. Made with `scripts/scan-to-map.py --cloud`,
   the scan is also drawn as a point cloud ([docs/mapping.md](docs/mapping.md),
-  section 5); without the cloud the walls are low blocks.
+  section 5); without the cloud the walls are low blocks. With a clean model
+  beside it (`scripts/scan-to-model.py`, section 7) the space is drawn as an
+  architect's white model.
+- **A scan from the phone** (`--phone-pose 47800 --phone-scan 47801`) becomes
+  the panel's space by itself: no reload, no restart. First the map and its
+  points, a few seconds later the clean model. A scan made with the phone held
+  low gets a model all the same, with one line over the view that says so.
+  Incidents stay; a real walk still needs a restart with `--map`
+  ([docs/mapping.md](docs/mapping.md), section 4).
 - **A click on the floor** walks the twin there, around what is in the way,
   at 0.3 m/s. 1× to 8× makes simulated time faster. A click where it cannot
   stand is moved to the nearest free place within 0.75 m, or refused; the

@@ -191,7 +191,7 @@ place in metres.
 
 - medbot reads the `--map` map once, at the start. After you make the map
   again by hand, start medbot again. A map made from a scan the app sends
-  (below) needs no restart on this page.
+  (below) needs no restart, on this page or on the panel.
 - A map file with a mistake stops medbot at the start, with the reason.
 - The picture must be an 8-bit PNG, not interlaced. A `.pgm` map from ROS
   must be converted first.
@@ -243,11 +243,36 @@ map in place of the old one, with no reload: the phone's marker and the
 robot's (robot.js) go on through `window.medbotMap`, which keeps its object
 and gets the new numbers. A page opened later shows the newest map.
 
-**The panel and its twin keep the map medbot started with.** The twin
-(`twin.Twin`) builds its grid once, and its mask, planner, signal model and
-places hold it; `/api/map` stays the twin's map so the panel's layers agree
-with each other. To see the new map in the panel, start medbot again with
-`--map maps/scan-<time>.yaml`: the cloud and the clean model are beside it.
+**The panel takes the new map by itself too, and then its clean model.**
+No reload, no restart, no option. When the map is made, medbot makes it the
+panel's map (`PanelContext.use_map`): `/api/map`, its cells and picture,
+the cloud, the mesh and the model routes all answer for the new map, and a
+new twin stands on it (its grid, mask, planner and signal model are built
+anew, in 0.07 s on a 66 x 27 m map). An open panel hears `{"t":"map"}` on
+`/ws/twin`, loads the new map and its points, and says "New map from the
+phone". When the model is made a moment later, it hears `{"t":"model"}` and
+draws the clean model in place of the points. A tab whose socket was closed
+meanwhile catches up from the versions in its next `hello`. The mission log
+writes `map.changed`.
+
+What does not change with the map:
+
+- **Incidents and the mission log** stay in the folder of the map medbot
+  started with (or of "no map"). Tags placed before the scan keep their
+  places. With a scan made in the saved place, the new map has the same
+  frame and they stand right; with a scan made without it they may not.
+- **A walk of the twin under way stops** ("a new map came"): its path was
+  on the old map. The new twin starts where a twin starts on the new map.
+- **A real walk (`--allow-walk`) still plans on the map medbot started
+  with**, and refuses after a scan (docs/autonomy.md, "One map"). On
+  purpose: the real robot should not walk on a map that nobody has looked
+  at yet. Restart medbot with `--map` of the new map to walk on it.
+
+Seen in the browser (2026-11-28, medbot on 127.0.0.1 with no `--map`, the
+panel open, scans sent as the app sends them): the generated floor (27 MB)
+was the clean model in the panel 1.4 s after the send; then the same floor
+seen low, and then the first real app scan, each in place of the one
+before, with the low-scan sentence over the view.
 
 **Not the solid mesh** (section 6): `scripts/scan-to-mesh.py` needs the
 points' normals, which the app's PLY does not have, and open3d, which is
@@ -291,7 +316,8 @@ later, "Map made: 9.3 × 13.6 m" on the phone 4.27 s after the press, the
 drive page showed the new map 1.8 s after that, with no reload, and the
 phone's marker was "placed by itself from the saved place" at once. The
 clean model failed on that scan ("no wall found": the area had no wall
-the scan saw up to 2 m); the map was not affected.
+the scan saw up to 2 m); the map was not affected. Since then a scan that
+low gets a model all the same (section 7, "A scan that does not reach 2 m").
 
 ## 5. The point cloud for the 3D panel
 
@@ -793,8 +819,6 @@ a 10 s orbit come in under 16.7 ms.
 
 ## Limits
 
-- **The panel shows a map sent from the phone after a restart only** (its
-  twin's grid is built once). The drive page shows it at once.
 - **A real walk from the panel (`--allow-walk`) refuses after a scan**, and
   stops one under way, until medbot restarts with `--map` of the new map
   (docs/autonomy.md, "One map").

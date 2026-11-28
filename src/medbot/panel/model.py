@@ -103,9 +103,17 @@ def wall_segments(model: dict | None) -> list[tuple[tuple[float, float], tuple[f
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the model's route. Raises ValueError on a bad model: medbot does not start with one."""
-    model = load_model(ctx.map_file) if ctx.map_file else None
+    held = {"model": load_model(ctx.map_file) if ctx.map_file else None}
+
+    def reload() -> None:
+        """A new map, or a model made beside it after the map: read it again. A wrong one is logged, and none is shown."""
+        held["model"] = None
+        held["model"] = load_model(ctx.map_file) if ctx.map_file else None
+
+    ctx.on_map.append(reload)
+    ctx.on_model.append(reload)
 
     @app.get("/api/map/model")
     async def clean_model(request: Request) -> JSONResponse:
         ctx.guard(request)
-        return JSONResponse({"model": model}, headers=PRIVATE)
+        return JSONResponse({"model": held["model"]}, headers=PRIVATE)
