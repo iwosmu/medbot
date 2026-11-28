@@ -2,7 +2,7 @@
 
     pose.py        the pose-source interface, and the one place a source pose becomes a map pose
     reports.py     source 1: the robot's own reports (leg odometry + IMU), UDP 43897
-    phone.py       source 2: an iPhone's ARKit pose, "medbot phone pose v1" over UDP
+    phone.py       source 2: the phone's pose on the map, as phonepose (medbot's one phone listener) places it
     deadreckon.py  source 3: a guess from the velocities medbot itself sends
     floor.py       the floor map as a grid, with obstacles grown by the robot's size
     planner.py     map + start + goal -> path (the interface, and a grid search)

@@ -65,6 +65,30 @@ You need: the floor map of the place (docs/mapping.md), the app on the phone
 When the marker is in the wrong place, do steps 5 and 6 again. You can do
 them at any time.
 
+## Which position the walk uses
+
+The walk by itself (`src/medbot/nav/`, bench only) uses the same position
+as the page: the phone's pose on the map, as this listener places it.
+`nav.phone.PlacedPhone` reads it from the listener's `Tracker`. There is no
+second socket and no second parser for the phone.
+
+- Placed by itself from the saved place, or by the operator: the walk can start.
+- Not placed, the place not found yet, or another place than the map's: the
+  walk does not start, and its reason says why, in the page's words.
+- Tracking not `normal`, or no pose for more than 0.5 s: the walk stops.
+- `front` from the same pose: slow below 1 m, stand still below 0.5 m.
+- The operator places the phone again during a walk: the walk stops, because
+  its position changed under it.
+- A new session in the saved place keeps the walk going when the place is
+  found again within 0.5 s. With the operator's place, a new session stops it.
+- Nothing in the app starts a walk yet. Once something does, a pose is no
+  longer only a marker: a spoofed pose from the wifi could steer a walk.
+
+The bench proof: `tests/test_nav_placed.py`, and
+`uv run python -m medbot.nav.bench --case phone-place`. Both make a map from
+`fake-phone.py`'s scan in a saved place, and the stand-in robot walks a
+planned path on the placed pose alone. Nobody presses "The phone is here".
+
 ## What the page shows
 
 | Marker | Status line | What it means |
@@ -118,8 +142,13 @@ from our app the dot comes back by itself.
   heard, `heard` the poses in the last second, `wall` the laptop's clock.
   Only a sender of a valid pose gets acks, never an address that sent only
   rubbish, so medbot is no reflector. At most one a second to each sender,
-  at most 4 senders. A session that comes from a new address or port (wifi
-  to Tailscale, a reconnect) takes its acks with it. The acks go on for 10 minutes after the last valid
+  at most 4 senders. Each sender address is its own path, with its own acks
+  and its own `heard`. The app sends every pose over every path at once
+  (Tailscale and the wifi), so one session can come from two addresses:
+  both get acks, and each `heard` counts only what came over that path. A
+  second copy of a pose already taken counts as `repeat`, not as `late`;
+  `late` is a pose older than the newest one (really out of order). The
+  acks go on for 10 minutes after the last valid
   pose, with `heard` 0: on one wifi the path from the phone came back only
   once the laptop spoke to the phone first (seen once, 2026-11-28). The app
   reads "no ack for 3 s" as "the laptop does not hear me"; an old medbot
@@ -156,7 +185,7 @@ from our app the dot comes back by itself.
 
   | Route | What |
   |---|---|
-  | `GET /api/pose` | `{"phone": null}` without `--phone-pose`. With it: `state` (`waiting`, `ok`, `limited`, `stale`), `age` in seconds on the laptop's clock, `track`, `front`, `session`, `rate`, `lost`, `floor` (x, y, heading in the phone's frame), `map` (the pose's `none` or `relocalized`), `aligned`, `alignment` (with `source`), `placed_by` (`place`, `operator` or null), `not_placed_why` (a word: `place_not_found`, `scan_not_in_saved_place`, `other_place`, `place_frame_unusable`, `map_has_no_place`), `place` (the map's place frame, or null), and `pose`: x, y in the map's metres and heading in radians, or null when not placed. |
+  | `GET /api/pose` | `{"phone": null}` without `--phone-pose`. With it: `state` (`waiting`, `ok`, `limited`, `stale`), `age` in seconds on the laptop's clock, `track`, `front`, `session`, `rate`, `lost`, `late`, `repeat`, `paths` (the senders heard in the last second: `from`, `rate`, `session`, `seq`; two entries mean two paths), `floor` (x, y, heading in the phone's frame), `map` (the pose's `none` or `relocalized`), `aligned`, `alignment` (with `source`), `placed_by` (`place`, `operator` or null), `not_placed_why` (a word: `place_not_found`, `scan_not_in_saved_place`, `other_place`, `place_frame_unusable`, `map_has_no_place`), `place` (the map's place frame, or null), and `pose`: x, y in the map's metres and heading in radians, or null when not placed. |
   | `POST /api/pose/alignment` | `{"x", "y", "heading", "session"}`: the phone is at this map place, looking this way. 409 with the reason when there is no fresh pose, the tracking is limited, or the session is not the one that sends now. |
   | `DELETE /api/pose/alignment` | Forget the operator's alignment. On a map from our app the saved place takes over again. |
 

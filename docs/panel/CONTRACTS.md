@@ -1,0 +1,420 @@
+# The operator panel: contracts
+
+The panel is a second page of medbot, at `/panel`: a menu on the left, the
+space in 3D on the right. The operator sees the LiDAR map, drops incident
+tags on it, and walks a **simulated** Cerber through it by clicking. It
+shows battery use and signal strength and keeps a mission log.
+
+Tracking: issue [#1](https://github.com/iwosmu/medbot/issues/1). This file
+is what the packages are built against. It is frozen while they are in
+work: to change it, ask the coordinator.
+
+**It is a simulation.** Nothing here knows where the real robot is (#7) and
+nothing here can move it. `src/medbot/twin/` must not import
+`medbot.drive`, and from `medbot.lite3` nothing at all. The panel page
+never opens `/ws/drive`: one tab drives at a time, and the panel would lock
+the teleop page out.
+
+## 1. Packages and who owns which files
+
+| # | Package | Owns (only these) |
+|---|---|---|
+| T0 | Skeleton | everything below, as stubs, before the others start |
+| T1 | Point cloud for the panel | `scripts/scan-to-map.py`, `tests/room.py`, `tests/test_cloud_export.py`, `docs/mapping.md` |
+| T2 | Twin | `src/medbot/twin/**`, `tests/test_twin_*.py` |
+| T3 | Incidents, mission log, wifi probe | `src/medbot/incidents/**`, `tests/test_incidents*.py`, `tests/test_wifi.py` |
+| T4 | Menu and design system | `src/medbot/static/panel/{index.html,tokens.css,panel.css}`, `src/medbot/static/panel/menu/**` |
+| T5 | 3D scene | `src/medbot/static/panel/scene/**` |
+| T6 | Cerber model | `src/medbot/static/panel/robot/**` |
+| T7 | Integration | `src/medbot/panel/**`, `src/medbot/static/panel/{main.js,state.js,api.js}`, and the frozen files below |
+
+Frozen for T1–T6: `src/medbot/app.py`, `src/medbot/__main__.py`,
+`src/medbot/panel/**`, `pyproject.toml`, `uv.lock`, `README.md`,
+`docs/PLAN.md`, `src/medbot/static/{index.html,app.js,map.js,style.css}`,
+`src/medbot/static/panel/{main.js,state.js,api.js}`,
+`src/medbot/static/vendor/**`, this file. No new dependency without asking.
+
+**Your own test server.** Port 8000 is the user's. Start yours with
+`--host 127.0.0.1 --no-video --port <yours>` and your own `--data-dir`:
+T1 8101, T2 8102, T3 8103, T4 8104, T5 8105, T6 8106, T7 8107, T8 8108.
+
+Repo rules (`docs/PLAN.md` §4–5): Conventional Commits; `uv run pytest`
+green before you report; **no AI attribution in commits**; say what you
+saw yourself and what you only assume.
+
+## 2. The map
+
+The map is the one medbot already loads: `uv run medbot --map maps/room.yaml`,
+a ROS `map_server` YAML and PNG made by `scripts/scan-to-map.py`
+(`docs/mapping.md`). Any other source that writes these two files works.
+
+- **Frame:** metres, right-handed, x to the right of the picture, y up the
+  picture, z up from the floor, the floor at z = 0. Yaw in radians,
+  counter-clockwise from +x.
+- **In three.js** (y up): map `(x, y, z)` is three `(x, z, −y)`.
+- **Cells** (`GET /api/map/cells`, already there): one byte for each cell,
+  the top row first: `0` not seen, `1` floor seen, `2` in the way.
+  Column `c`, row `r`: `x = origin_x + (c + 0.5)·res`, `y = origin_y + (height − r − 0.5)·res` for the cell's centre.
+- **Walkable** means a cell with `1`. `0` and `2` both block the twin.
+
+### The point cloud (optional, beside the YAML)
+
+`scripts/scan-to-map.py --cloud` writes two more files next to `room.yaml`,
+in the map's frame (same matrix as the map):
+
+`room.cloud.json`
+
+```json
+{"schema": "medbot.cloud/1", "points": "room.points.bin", "count": 1140000,
+ "min": [-8.2, -12.4, -0.2], "max": [16.9, 10.6, 3.3], "voxel": 0.03,
+ "ceiling_z": 2.2,
+ "ranges": {"coarse": 90000, "medium": 380000, "below_ceiling": 760000},
+ "source": "Untitled_Scan_13_19_42.ply"}
+```
+
+`room.points.bin`, little-endian, no header:
+
+1. `count` × 3 `uint16`: x, y, z, where `value = min + q / 65535 · (max − min)` for each axis;
+2. `count` × 3 `uint8`: red, green, blue.
+
+Order of the points, so the viewer draws a prefix and never sorts:
+`[0, coarse)` one point for each 0.12 m voxel · `[coarse, medium)` the rest
+of one for each 0.06 m voxel · `[medium, below_ceiling)` the remaining
+points under `ceiling_z` · `[below_ceiling, count)` the points at or above
+`ceiling_z`. Budget: `count` ≤ 2,000,000.
+
+Served by T0, guarded like the other map routes:
+
+- `GET /api/map/cloud` → `{"cloud": <the JSON above, "points" replaced by "/api/map/points">}` or `{"cloud": null}`.
+- `GET /api/map/points` → the bytes. 404 when there is no cloud.
+
+With no cloud the scene draws the cells with `2` as low blocks.
+
+## 3. Server wiring (T0, T7)
+
+`src/medbot/panel/__init__.py`:
+
+```python
+@dataclass
+class PanelContext:
+    guard: Callable[[Request], None]            # raises 403; call it first in every route
+    trusted: Callable[[Any], bool]              # for WebSockets: trusted(ws.headers)
+    floor_map: dict | None                      # app.load_map()'s result, None without --map
+    map_file: Path | None
+    data_dir: Path                              # --data-dir, default ~/medbot-data/missions
+    startup: list[Callable[[], Awaitable[None]]]   # run in create_app's lifespan
+    shutdown: list[Callable[[], Awaitable[None]]]
+    emit: Callable[[str, dict], None]           # append to the mission log; a no-op until incidents sets it
+    access_point: Callable[[], tuple[float, float] | None]   # where the Access point tag is; None until incidents sets it
+
+def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
+    incidents.mount(app, ctx)   # sets ctx.emit and ctx.access_point
+    twin.mount(app, ctx)
+    # plus: GET /panel, /api/map/cloud, /api/map/points
+```
+
+Each of `medbot.twin` and `medbot.incidents` exports `mount(app, ctx)`.
+Every route that changes anything calls `ctx.guard(request)`; the socket
+closes with code 4403 when `ctx.trusted(ws.headers)` is false. There is a
+test for that on every changing route.
+
+## 4. The twin (T2)
+
+Pure modules with the clock passed in, so tests need no sleep: the grid
+with clearance, the planner, the follower, the simulated body, the battery
+model, the signal model. One ticker at 20 Hz in the server.
+
+**Numbers** (one place, `twin/params.py`): robot radius 0.40 m (a Lite3 is
+about 0.61 × 0.37 m: confirm and say where you read it); comfort clearance
+0.55 m; 0.3 m/s and 0.5 rad/s at most (the follower's limits in
+`docs/PLAN.md` §3a); snap distance 0.75 m.
+
+**Rules**
+
+- A cell is allowed when its distance to the nearest not-walkable cell is
+  ≥ the radius. Plan on the comfort clearance first, then on the radius.
+- A* on 8 neighbours, no diagonal step between two blocked cells. Smoothing
+  only by straight shortcuts, each checked cell by cell on the same mask.
+- The follower turns in place at each corner and walks straight, so the
+  pose is always on a checked segment. Each tick also refuses a pose whose
+  cell is not allowed and reports `blocked`.
+- A goal in a blocked or unseen place is moved to the nearest allowed cell
+  in the robot's connected area within the snap distance (`snapped: true`),
+  else rejected. A rejected goal leaves a walk under way alone.
+- A new goal while walking plans from the current pose and replaces the path.
+- `stop`: speed zero in the same tick, path cleared, from any tab.
+- Nobody watching: when the last `/ws/twin` socket has been closed for 3 s
+  during a walk, the twin stops with reason `silent`. A walk started over
+  REST with no socket ever open is left alone. Pings are not counted: a
+  hidden tab sends them late.
+- Start pose: the allowed cell nearest to map (0, 0) in the largest area.
+- `scale`: simulated time runs 1, 2, 4 or 8 times faster (a demo of a 20 m
+  walk at 0.3 m/s takes 67 s otherwise). Limits are in simulated time.
+
+**Proof that it never enters an obstacle** (must be in the tests): a
+checker that does not use the planner's own masks: every pose, sampled
+every quarter cell along every path and after every tick of random
+goto/stop/replan/teleport episodes, has only walkable cells within the
+robot's radius. One test breaks the line-of-sight check on purpose and the
+suite must then fail. One test reads the package's imports and fails on
+`medbot.drive` or `medbot.lite3`.
+
+**Battery model:** watts = standing + per m/s walking; percent, watts,
+minutes left, watt-hours used since the start. State the capacity and the
+two numbers in `params.py` with where they come from; they are assumptions
+until read from Cerber.
+
+**Signal model:** from the access point (`ctx.access_point()`, else the
+start pose) to the robot: `rssi = −38 − 20·log10(max(d, 1)) − 5·walls`.
+`walls` = runs of cells with `2` that the straight line is inside for
+0.10 m or more: on the real map every chair leg counted as a wall, the
+count changed 38 times on one 3.5 m leg and the walk was stopped six times.
+The reported `rssi` is smoothed over 1 s of simulated time and the bars
+come from the smoothed value; `walls` is the raw count. Bars: 4 above −55,
+3 above −65, 2 above −75, 1 above −85, else 0. At −88 or lower the twin
+stops with reason `link` (as #2 does to the real robot), once for each
+drop: it can stop again only after the signal has been above −75. A walk
+started inside a dead spot goes on.
+
+**Events** through `ctx.emit(kind, data)`: `twin.goto`, `twin.arrived`,
+`twin.stopped`, `twin.rejected`, `twin.blocked`, `twin.teleport`,
+`battery.low` (once, at 20 %), `signal.low` (once per drop under −75).
+
+### `WS /ws/twin`
+
+Small JSON frames with `t`, as `/ws/drive` has them. Inbound frames stay
+under 4096 bytes.
+
+```
+client → server
+  {"t":"goto","id":7,"x":3.2,"y":-1.5}
+  {"t":"stop"}
+  {"t":"teleport","x":0,"y":0,"yaw":0}      // put the robot somewhere allowed; snapped like a goal
+  {"t":"scale","value":4}
+  {"t":"ping"}                              // once a second; the server ignores it (it keeps proxies from closing the socket)
+
+server → client
+  {"t":"hello","v":1,"robot":{"radius":0.4,"length":0.61,"width":0.37,"v_max":0.3,"w_max":0.5},"scale":1}
+  {"t":"state","seq":120,"ts":12.35,
+   "pose":{"x":1.2,"y":0.4,"yaw":1.57},"v":0.3,"w":0.0,
+   "mode":"idle|walking|turning|blocked",
+   "goal":{"x":3.2,"y":-1.5}|null,"path_id":7|null,"odometer_m":14.2,"scale":1,"walkable_rev":1,
+   "battery":{"pct":93.1,"watts":75,"eta_min":96,"used_wh":8.7,"source":"sim"},
+   "signal":{"rssi":-61,"bars":3,"walls":1,"source":"sim"}}          // 10 times a second
+  {"t":"path","id":7,"points":[[1.2,0.4],[2.0,0.4],[3.2,-1.5]],"length_m":3.4,"eta_s":14,"snapped":false,"goal":{"x":3.2,"y":-1.5}}
+  {"t":"rejected","id":7,"reason":"occupied|unknown|unreachable|out_of_map|no_map","nearest":{"x":3.0,"y":-1.2}|null}
+  {"t":"stopped","reason":"operator|arrived|replaced|blocked|silent|link"}
+```
+
+### REST (the same things, for tests and scripts)
+
+- `GET /api/twin/state` → the last `state` message plus `"path"` (the last `path` message or null).
+- `POST /api/twin/goto` `{x, y}` → the `path` or `rejected` message. `POST /api/twin/stop`. `POST /api/twin/teleport` `{x, y, yaw}`.
+- `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look.
+
+Without `--map` the twin answers `no_map` and sends `state` with `mode: "idle"` at (0, 0).
+
+## 5. Incidents and the mission log (T3)
+
+Stored under `ctx.data_dir` as an append-only JSONL file, behind a small
+store class so another database (#12, ClickHouse) can take its place.
+Everything survives a restart.
+
+```
+incident   {"id":"k3f9","type":"fire","name":"Fire 1","note":"","x":3.2,"y":-1.5,"z":0,
+            "status":"open","outcome":"","created_at":"2026-11-28T15:02:11Z","updated_at":"…"}
+type       fire · casualty · hazard · blocked · access_point · note
+status     open · confirmed · resolved · false_alarm
+event      {"seq":41,"ts":"2026-11-28T15:02:11Z","kind":"incident.created","data":{…}}
+```
+
+- `GET /api/incident-types` → `[{"type":"fire","label":"Fire","plural":"Fires"}, …]` (labels: Fire, Injured person, Hazard, Blocked path, Access point, Note).
+- `GET /api/incidents` → `{"incidents":[…]}`. `POST /api/incidents` `{type, x, y, name?, note?, z?}` → 201 and the incident; with no name it is the label and the next number ("Fire 2"). `PATCH /api/incidents/{id}` with any of `name, type, note, x, y, z, status, outcome`. `DELETE /api/incidents/{id}`.
+- Only one `access_point`: making a second one moves the first.
+- `GET /api/events?after=<seq>&limit=200` → `{"events":[…],"last":41}`. `GET /api/events/export` → the whole log as a JSON file to download.
+- Event kinds from here: `incident.created`, `incident.updated` (with the changed fields), `incident.deleted`, `mission.started` (at each server start).
+- `GET /api/wifi` → `{"wifi": {"rssi":-52,"noise":-90,"ssid_known":true,"on_robot_net":false,"age_s":3.1,"source":"measured"} | null}`. A thread asks macOS every 10 s (`system_profiler SPAirPortDataType -json` takes about 4.5 s); `null` on other systems, when wifi is off, or before the first answer. Never the network's name or password in the answer or the log.
+
+## 6. The page (T4, T5, T6, T7)
+
+Plain ES modules, no build step, nothing from the network: three.js is in
+`src/medbot/static/vendor/three/`, found through the import map in
+`index.html` (`three`, `three/addons/`). Only `scene/` and `robot/` import three.
+
+```
+static/panel/
+  index.html      <aside id="menu"> and <main id="stage"><div id="scene"></div></main>
+  tokens.css      the design tokens          panel.css   layout and components
+  state.js        the store                  api.js      REST, /ws/twin, mock mode
+  main.js         creates everything and wires it
+  menu/           the left side              scene/      the 3D view          robot/   the Cerber model
+```
+
+### `state.js`
+
+```js
+export const state = {
+  map: null,          // /api/map's "map" or null
+  cloud: null,        // /api/map/cloud's "cloud" or null
+  twin: null,         // the last "state" message
+  robot: null,        // "hello".robot
+  path: null,         // the last "path" message, null after a stop or arrival
+  incidents: [],      // sorted by created_at
+  types: [],          // /api/incident-types
+  events: [],         // the mission log, oldest first
+  wifi: null,         // /api/wifi's "wifi"
+  selected: null,     // an incident id
+  layers: { cloud: true, ceiling: false, walkable: true, path: true, labels: true, color: true },
+  online: false,      // /ws/twin is open
+};
+export function on(name, fn)      // returns a function that removes the listener
+export function emit(name, data)
+```
+
+Events: `map` `cloud` `twin` `path` `incidents` `types` `events` `wifi`
+`selected` `layers` `online` after the matching part of `state` changed;
+and these, which carry what happened:
+
+| Event | From | Data |
+|---|---|---|
+| `floor-click` | scene | `{x, y}`: a click on the floor, not a drag, not on a pin |
+| `pin-click` | scene | `{id}` |
+| `tag-drag` | menu | `{type, clientX, clientY, phase: "start" \| "move" \| "end" \| "cancel"}` while a chip from the palette is dragged |
+| `tag-drop` | scene | `{type, x, y, clientX, clientY}` when a chip is let go over the floor |
+| `pin-move` | scene | `{id, x, y}` when a pin is dragged to a new place |
+| `rejected` | api | the `rejected` message |
+| `stopped` | api | the `stopped` message |
+| `fly-to` | menu | `{x, y}`: turn the camera to this place |
+| `say` | anyone | `{text, kind: "info" \| "warn"}`: one line for the operator |
+
+### `api.js`
+
+```js
+export async function start()                       // loads everything, opens /ws/twin, fills state
+export function goto(x, y)   export function stop()   export function teleport(x, y, yaw)   export function setScale(v)
+export async function createIncident({type, x, y, name})   updateIncident(id, patch)   deleteIncident(id)
+export function setLayer(name, on)    export function select(id)
+```
+
+`/panel?mock=1` runs with no server data: a small built-in room, a twin
+that walks a straight line to each click, incidents kept in memory. The
+menu, the scene and the robot are built and shown against it.
+
+### Modules
+
+```js
+// scene/index.js
+export function createScene(container) -> {
+  pickFloor(clientX, clientY) -> {x, y} | null,   // plane z = 0, pure math, never a ray test against points
+  setRobot(robot),                                // what createRobot() returns
+  dispose(),
+}
+// The scene reads state and listens to its events itself: cloud, walkable tint, path line, pins, fly-to, layers.
+// Pins are DOM elements (CSS2DRenderer): <div class="pin pin--fire" data-id="…"><i></i><span>Fire 1</span></div>, styled by panel.css.
+
+// robot/index.js
+export function createRobot() -> {
+  object,                                         // a THREE.Object3D in three's frame, origin on the floor under the body's centre, looking along +x of the map
+  setPose(x, y, yaw),                             // map frame; the module converts
+  setMotion(v, w),                                // m/s, rad/s: drives the gait
+  update(dt),                                     // returns true while something still moves
+}
+
+// menu/index.js
+export function createMenu(root)                  // builds the left side from state, sends tag-drag, fly-to, calls api
+```
+
+**Pointer rules.** A press and release within 5 px and 400 ms on the floor
+is `floor-click`. Anything longer or farther is the camera. Rendering only
+when something changed (a `requestRender()` inside the scene). Device pixel
+ratio capped at 2.
+
+**Gate for the scene:** on the real map's cloud, the first picture in
+under 3 s and 95 % of frames under 16.7 ms during a 10 s orbit, on this
+MacBook.
+
+### Design tokens (`tokens.css`)
+
+White and green, quiet, in the manner of Apple's own apps: white surfaces,
+one green accent, hairlines, a lot of space, SF through the system font
+stack, slow soft motion. Light only. The names are fixed; T4 may tune the
+values.
+
+```
+--surface #FFFFFF   --surface-2 #F5F5F7   --stage #FAFAFA   --line #E3E3E8
+--text #1D1D1F      --text-2 #6E6E73      --text-3 #A1A1A6
+--accent #1E9E52    --accent-strong #157A3E   --accent-soft #E6F5EC
+--fire #FF453A  --casualty #FF9F0A  --hazard #BF5AF2  --blocked #8E8E93  --access-point #0A84FF  --note #1D1D1F
+--warn #FF9F0A  --bad #FF453A
+--radius 14px  --radius-s 8px  --space 8px (steps of it)  --menu-width 320px
+--font -apple-system, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif
+--shadow 0 1px 2px rgb(0 0 0 / .04), 0 8px 24px rgb(0 0 0 / .06)
+--ease cubic-bezier(.2, .8, .2, 1)   --fast 160ms   --slow 420ms
+```
+
+Green means the brand and "fine". It is never the colour of an incident.
+Every simulated number carries a small "simulated" mark; a measured one
+says "measured".
+
+## 7. Settled after the skeleton (T0)
+
+Questions the skeleton raised, and the answers. Where this section and the
+text above differ, this section holds.
+
+1. **Addresses in `state`.** `state.map.cells` and `state.map.walkable` are
+   addresses to `fetch()`, in real mode and in mock mode (`blob:` there).
+   Both give one byte for each cell, the top row first.
+2. **When the walkable mask changes.** The twin's `state` carries
+   `walkable_rev`, a number that grows when the robot's connected area
+   changes (a teleport). The scene fetches `state.map.walkable` again when
+   the number it sees in a `twin` event differs from the one it drew.
+3. **`tag-drop`.** The scene sends it; the menu listens, shows the name box
+   at `clientX, clientY` and calls `createIncident`.
+4. **The robot.** The scene owns the motion: it calls `setPose`,
+   `setMotion` and `update(dt)` on what `setRobot` gave it.
+5. **`state.robot`** is set at `hello`, before the first `twin` event. No event of its own.
+6. **Replacing a walk.** The server sends `stopped` with `replaced`, then the new `path`.
+7. **The cloud's JSON.** Required: `schema`, `points`, `count`, `min`,
+   `max`, `ranges`, `ceiling_z`. `points` is relative to the JSON file.
+8. **The guard** is on every panel route, the reads and `/panel` too.
+9. **`data_dir`.** `medbot --data-dir` defaults to `~/medbot-data/missions`;
+   `create_app` with none uses a scratch folder (tests never touch the real
+   log). Whoever writes there makes the folder.
+10. **`GET /api/events?after=&limit=`** gives the oldest `limit` events
+    after `after`, oldest first. `last` is the last seq of the whole log:
+    the page asks again until it has reached it.
+11. **Small ones.** Plurals: Fires, Injured people, Hazards, Blocked paths,
+    Access points, Notes. `PATCH` answers 200 with the incident, `DELETE`
+    204. Errors are FastAPI's `{"detail": "…"}` with a plain sentence.
+12. **Pins.** CSS2DRenderer puts the element's centre on the point. So the
+    element is as large as its dot `<i>` only, and the label `<span>` is
+    placed beside it with `position: absolute`: the dot's centre is the
+    place. Classes the scene sets: `is-selected`, `is-dragging`, and
+    `pin--ghost` for the pin shown while a chip is dragged. In class and
+    token names the type's `_` becomes `-` (`access_point` → `pin--access-point`, `--access-point`).
+13. **Spacing tokens.** `--space-1` 4px, `--space-2` 8px, `--space-3` 12px,
+    `--space-4` 16px, `--space-5` 24px, `--space-6` 32px. T4 adds them.
+14. **README and `docs/PLAN.md`** are T7's and the coordinator's.
+15. **The twin, as built (T2).** A cell is allowed when the robot's whole
+    circle is on floor anywhere inside it, so a doorway must be 0.85 m wide
+    for the radius and 1.15 m for the comfort clearance. A frame the socket
+    cannot read is answered with `rejected`, reason `invalid`. A tab that
+    joins during a walk gets `hello`, the `path` under way, then `state`.
+    A teleport during a walk sends `stopped` with `operator`. An empty
+    battery does not stop the twin. `eta_s` counts the turning; `ts` is
+    simulated seconds. The 3 s of "nobody watching" are real seconds.
+16. **Integration, as built (T7).** `window.medbotPanel = { state, api, scene }`
+    is on the page, for the console and for browser checks. A click that
+    the twin moved to the nearest free place (`path.snapped`) is said in
+    the one line, by `main.js`. The page reads the mission log right after
+    anything it did or heard from the twin, and every 2 s; one pull at a
+    time. A new `/ws/twin` socket (`hello`) sets `state.path` to null: a
+    walk under way comes next as a `path` of its own, and a medbot that was
+    started again has none. An incident keeps its place among those with
+    the same `created_at` (whole seconds). The robot's model is made with
+    `createRobot({ breathe: false })`, so the scene rests. The wheel over a
+    pin is the camera's. Not on the page yet: `teleport` has no control
+    (`api.teleport` and the REST route work), and a tag does not change
+    where the twin may walk. The twin itself is not kept over a restart of
+    medbot: its place, battery and odometer start again; incidents and the
+    log are kept. Safety, as tests: `tests/test_panel_safety.py`.

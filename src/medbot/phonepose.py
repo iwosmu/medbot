@@ -300,9 +300,20 @@ def place_frame(meta: dict) -> PlaceFrame | None:
     m = raw.get("matrix")
     if not (isinstance(m, list) and len(m) >= 2 and all(isinstance(r, list) and len(r) == 4 for r in m[:2])):
         return bad("no 4 x 4 matrix")
-    rows = m[:2]
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for r in rows for v in r):
-        return bad("the matrix has a value that is not a number")
+    rows = []
+    for r in m[:2]:
+        row = []
+        for v in r:
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                return bad("the matrix has a value that is not a number")
+            try:
+                v = float(v)  # an integer of hundreds of digits does not fit in a float
+            except OverflowError:
+                return bad("the matrix has a number too large to be a float")
+            if not math.isfinite(v):
+                return bad("the matrix has a value that is not a number")
+            row.append(v)
+        rows.append(row)
     # map x, y = rows @ [ARKit x, y, z, 1]. ARKit's y (up) must not move the point on the map, and the
     # floor point is (x, -z): so map = B @ (x, -z) + t, and B must be a turn (no scale, no mirror).
     (a, b, c, tx), (d, e, f, ty) = rows
@@ -352,7 +363,10 @@ class Tracker:
         self.at: float | None = None  # when the newest pose arrived, on the laptop's monotonic clock
         self.arrivals: deque[float] = deque()
         self.next_seq: int | None = None
-        self.sessions = self.poses = self.lost = self.late = self.invalid = self.foreign = 0
+        self.sessions = self.poses = self.lost = self.late = self.repeat = self.invalid = self.foreign = 0
+        # The seqs taken lately in this session: a second copy (the phone sends on two paths) is a repeat, not late.
+        self.taken: set[int] = set()
+        self.taken_order: deque[int] = deque()
         self.last_error = ""
         self.hello: Hello | None = None
         self.sender: str | None = None
@@ -398,19 +412,33 @@ class Tracker:
                 self.gone.append(self.session)
             # A new session is a new origin: the old alignment is wrong for it, and seq starts again.
             self.session, self.next_seq, self.alignment = message.session, None, None
-            self.lost = self.late = self.poses = 0
+            self.lost = self.late = self.repeat = self.poses = 0
+            self.taken.clear()
+            self.taken_order.clear()
             self.sessions += 1
+        if message.seq in self.taken:
+            self.repeat += 1  # a copy of a pose already taken, e.g. the same datagram over a second path
+            return message
         if self.next_seq is not None and message.seq < self.next_seq:
-            self.late += 1  # out of order or a repeat: never newer than what we have
+            self.late += 1  # really out of order: older than the newest, never shown
+            self.lost = max(0, self.lost - 1)  # the gap it left is filled after all
+            self._take(message.seq)
             return message
         if self.next_seq is not None:
             self.lost += message.seq - self.next_seq
         self.next_seq = message.seq + 1
+        self._take(message.seq)
         self.poses += 1
         self.pose, self.at, self.sender = message, now, sender
         self.arrivals.append(now)
         self.rate(now)  # keeps the list to one second, also when no page asks
         return message
+
+    def _take(self, seq: int) -> None:
+        self.taken.add(seq)
+        self.taken_order.append(seq)
+        while len(self.taken_order) > 1024:  # 34 s at 30 a second: a repeat comes within milliseconds
+            self.taken.discard(self.taken_order.popleft())
 
     def rate(self, now: float) -> float:
         """Poses in the last second."""
@@ -457,7 +485,8 @@ class Tracker:
             "seq": pose.seq if pose else None,
             "rate": self.rate(now),
             "lost": self.lost,
-            "late": self.late,
+            "late": self.late,  # older than the newest pose: out of order
+            "repeat": self.repeat,  # a second copy of a pose already taken (two paths from the phone)
             "refused": self.invalid,
             "refused_why": self.last_error,
             "device": self.hello.device if self.hello else None,
@@ -564,9 +593,8 @@ class PhonePose:
             return  # rubbish, a hello or a foreign message: never a reason to send
         peer = self.peers.get(addr)
         if peer is None:
-            # The same session from a new address or port (wifi to Tailscale, a reconnect): the acks follow it there.
-            for old in [a for a, other in self.peers.items() if other.session == pose.said_session]:
-                del self.peers[old]
+            # One peer for each sender address. The phone may send one session on two paths at once
+            # (Tailscale and the wifi): both get their own acks, each with its own count.
             if len(self.peers) >= ACK_PEERS:
                 del self.peers[min(self.peers, key=lambda a: self.peers[a].last_pose)]  # the one heard from longest ago
             peer = self.peers[addr] = Peer(pose.said_session, pose.seq, now)
@@ -576,11 +604,13 @@ class PhonePose:
             peer.session, peer.seq = pose.said_session, pose.seq
         peer.seq, peer.last_pose = max(peer.seq, pose.seq), now
         peer.heard.append(now)
-        self.send_acks(now)
+        self.send_acks(now, only=addr)  # the others get theirs from the tick: a pose on one path is no news for the other
 
-    def send_acks(self, now: float) -> None:
+    def send_acks(self, now: float, only: tuple[str, int] | None = None) -> None:
         """One ack to each sender that is due: heard from in the last ACK_KEEP_S, no ack for ACK_EVERY_S."""
         for addr, peer in list(self.peers.items()):
+            if only is not None and addr != only:
+                continue
             if now - peer.last_pose > ACK_KEEP_S:
                 del self.peers[addr]
                 continue
@@ -610,9 +640,20 @@ class PhonePose:
         else:
             self.sock.close()
 
+    def paths(self, now: float) -> list[dict]:
+        """The senders heard in the last second, each with its poses a second (copies included)."""
+        out = []
+        for addr, peer in self.peers.items():
+            while peer.heard and peer.heard[0] <= now - 1.0:
+                peer.heard.popleft()
+            if peer.heard:
+                out.append({"from": "%s:%d" % addr, "rate": len(peer.heard), "session": peer.session, "seq": peer.seq})
+        return sorted(out, key=lambda p: p["from"])
+
     def snapshot(self) -> dict:
+        now = self.clock()
         acks = {"to": sorted("%s:%d" % a for a in self.peers), "sent": self.acks_sent, "errors": self.ack_errors}
-        return {"listening": self.address, "acks": acks} | self.tracker.snapshot(self.clock())
+        return {"listening": self.address, "acks": acks, "paths": self.paths(now)} | self.tracker.snapshot(now)
 
 
 def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None, map_file: Path | None = None) -> None:

@@ -1,0 +1,450 @@
+// The panel's one way to the server: REST, /ws/twin, and a mock of both.
+// It fills `state` (state.js) and sends the events; nothing else writes there.
+// docs/panel/CONTRACTS.md §4 to §6 say what the server speaks.
+//
+// /panel?mock=1 asks the server for nothing: a small built-in room, a twin
+// that turns and walks a straight line to each click, incidents kept in
+// memory. The menu, the scene and the robot are built and shown against it.
+//
+// For the scene, in both modes `state.map` has two addresses to fetch():
+//   state.map.cells     one byte for each cell, the top row first: 0 not seen, 1 floor seen, 2 in the way
+//   state.map.walkable  the same shape: 0 not allowed, 1 allowed, 2 allowed and in the robot's area
+// `new Uint8Array(await (await fetch(address)).arrayBuffer())` gives the bytes
+// (the browser unpacks the server's gzip; the mock's are blob: addresses).
+// `state.robot` has no event of its own: it is there before the first `twin`.
+//
+// This is a simulation and a viewer. This file never opens /ws/drive: one
+// tab drives the real robot at a time, and the panel would lock teleop out.
+
+import { state, emit } from "./state.js";
+
+const MOCK = new URLSearchParams(location.search).has("mock");
+
+function set(name, value) {
+  state[name] = value;
+  emit(name, value);
+}
+const say = (text, kind = "info") => emit("say", { text, kind });
+const byCreated = (a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0);
+
+// A changed incident keeps its place: `created_at` counts whole seconds, and two tags made in the
+// same second must not change places in the list each time one of them is edited.
+function putIncident(incident) {
+  const next = state.incidents.slice(), at = next.findIndex((i) => i.id === incident.id);
+  if (at < 0) next.push(incident);
+  else next[at] = incident;
+  set("incidents", next.sort(byCreated)); // the sort keeps the order of equals
+}
+function dropIncident(id) {
+  set("incidents", state.incidents.filter((i) => i.id !== id));
+  if (state.selected === id) set("selected", null);
+}
+
+// --- the server ---------------------------------------------------------------
+
+function real() {
+  let ws = null;
+  let gotoId = 0;
+  let lastSeq = 0;
+
+  async function ask(method, path, body) {
+    const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    if (!r.ok) {
+      let why = "";
+      try { why = (await r.json()).detail || ""; } catch { /* no JSON in the answer */ }
+      throw new Error(why ? String(why) : path + " answered " + r.status);
+    }
+    return r.status === 204 ? null : r.json();
+  }
+
+  // A part that does not load leaves its place in `state` as it was, and the operator reads why.
+  async function load(name, path, pick) {
+    try {
+      set(name, pick(await ask("GET", path)));
+    } catch (e) {
+      say("Could not load " + name + ": " + e.message, "warn");
+    }
+  }
+  async function loadIncidents() {
+    await load("incidents", "/api/incidents", (j) => j.incidents.slice().sort(byCreated));
+    // Another tab may have deleted the one that is open here.
+    if (state.selected !== null && !state.incidents.some((i) => i.id === state.selected)) set("selected", null);
+  }
+
+  // The mission log, from where we are to its end. When another tab changed an incident, its event tells us to look.
+  // One pull at a time: two that ask from the same place would write the same lines twice.
+  let pulling = false, again = false, soonTimer = 0;
+  async function pullEvents() {
+    if (pulling) { again = true; return; }
+    pulling = true;
+    try {
+      let fresh = [];
+      for (let page = 0; page < 50; page++) {
+        const { events } = await ask("GET", "/api/events?after=" + lastSeq + "&limit=200");
+        if (!events.length) break;
+        fresh = fresh.concat(events);
+        lastSeq = events[events.length - 1].seq;
+        if (events.length < 200) break;
+      }
+      if (fresh.length) {
+        set("events", state.events.concat(fresh));
+        if (fresh.some((e) => String(e.kind).startsWith("incident."))) await loadIncidents();
+      }
+    } catch { /* the next pull tries again */ }
+    pulling = false;
+    if (again) { again = false; pullEvents(); }
+  }
+  // Something just happened that the log has a line for: read it now, not at the next round.
+  function pullSoon() {
+    clearTimeout(soonTimer);
+    soonTimer = setTimeout(pullEvents, 120);
+  }
+
+  function connect() {
+    // wss when the page itself came over TLS, as the drive page does; today medbot serves http on 127.0.0.1 only.
+    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` + "/ws/twin");
+    ws.onopen = () => set("online", true);
+    ws.onmessage = (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === "hello") {
+        state.robot = m.robot;
+        // A new socket, perhaps to a medbot that was started again: its twin stands still until it says
+        // otherwise. A walk under way comes next, as a "path" of its own.
+        if (state.path) set("path", null);
+        pullSoon();
+      } else if (m.t === "state") set("twin", m);
+      else if (m.t === "path") { set("path", m); pullSoon(); }
+      else if (m.t === "rejected") { emit("rejected", m); pullSoon(); }
+      else if (m.t === "stopped") {
+        if (m.reason !== "replaced") set("path", null); // replaced: the new path is the one to show
+        emit("stopped", m);
+        pullSoon();
+      }
+    };
+    ws.onclose = (e) => {
+      if (state.online) set("online", false);
+      if (e.code === 4403) say("The server refused this page: open it at 127.0.0.1 and medbot's port.", "warn");
+      else setTimeout(connect, 2000); // medbot stopped, or this tab read too slowly: try again
+    };
+  }
+
+  function tell(msg, quiet = false) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    else if (!quiet) say("The twin is offline.", "warn");
+  }
+
+  async function change(what, method, path, body) {
+    try {
+      const answer = await ask(method, path, body);
+      pullSoon(); // the change's line in the mission log
+      return answer;
+    } catch (e) {
+      say("Could not " + what + ": " + e.message, "warn");
+      return null;
+    }
+  }
+
+  return {
+    async start() {
+      await Promise.all([
+        load("map", "/api/map", (j) => j.map && { ...j.map, walkable: "/api/twin/walkable" }),
+        load("cloud", "/api/map/cloud", (j) => j.cloud),
+        load("types", "/api/incident-types", (j) => j),
+        load("wifi", "/api/wifi", (j) => j.wifi),
+        loadIncidents(),
+        pullEvents(),
+      ]);
+      connect();
+      setInterval(() => tell({ t: "ping" }, true), 1000); // the twin stops when no tab speaks for 3 s
+      setInterval(pullEvents, 2000);
+      setInterval(async () => { try { set("wifi", (await ask("GET", "/api/wifi")).wifi); } catch { /* keep the last one */ } }, 10000);
+    },
+    goto: (x, y) => tell({ t: "goto", id: ++gotoId, x, y }),
+    stop: () => tell({ t: "stop" }),
+    teleport: (x, y, yaw) => tell({ t: "teleport", x, y, yaw }),
+    setScale: (value) => tell({ t: "scale", value }),
+    async createIncident({ type, x, y, name }) {
+      const incident = await change("add the tag", "POST", "/api/incidents", name ? { type, x, y, name } : { type, x, y });
+      if (incident) putIncident(incident);
+      return incident;
+    },
+    async updateIncident(id, patch) {
+      const incident = await change("change the tag", "PATCH", "/api/incidents/" + encodeURIComponent(id), patch);
+      if (incident) putIncident(incident);
+      return incident;
+    },
+    async deleteIncident(id) {
+      // null is also a good answer here (204), so ask() is called directly.
+      try { await ask("DELETE", "/api/incidents/" + encodeURIComponent(id)); } catch (e) { return say("Could not remove the tag: " + e.message, "warn"), false; }
+      dropIncident(id);
+      pullSoon();
+      return true;
+    },
+  };
+}
+
+// --- the mock: no server data ---------------------------------------------------
+
+// The room of tests/room.py as a map would show it, 5 x 4 m, in 5 cm cells:
+//
+//   y=4 +--------+---------------------------+
+//       |cabinet |               : table :   |      the cabinet: its two faces in the way, not seen inside
+//   2.8 +--------+               : 4 legs:   |      the table: only its legs are in the robot's cut
+//       |      [low box]                     |      the low box: under the cut, so a patch not seen
+//   y=0 +------------------------+  door  +--+      the door: 3.4 to 4.3, a little floor past it
+//       x=0                                 x=5
+const ROOM = { name: "mock room", width: 120, height: 110, resolution: 0.05, origin: [-0.5, -1.0, 0] };
+const ROBOT = { radius: 0.4, length: 0.61, width: 0.37, v_max: 0.3, w_max: 0.5 };
+const SNAP_M = 0.75;
+// Made up for the mock. The twin's own numbers are in src/medbot/twin/params.py.
+const BATTERY = { capacity_wh: 126, standing_w: 45, walking_w_per_mps: 100 };
+const TYPES = [
+  { type: "fire", label: "Fire", plural: "Fires" },
+  { type: "casualty", label: "Injured person", plural: "Injured people" },
+  { type: "hazard", label: "Hazard", plural: "Hazards" },
+  { type: "blocked", label: "Blocked path", plural: "Blocked paths" },
+  { type: "access_point", label: "Access point", plural: "Access points" },
+  { type: "note", label: "Note", plural: "Notes" },
+];
+
+function mock() {
+  const { width: W, height: H, resolution: RES, origin: [OX, OY] } = ROOM;
+  const centre = (c, r) => [OX + (c + 0.5) * RES, OY + (H - r - 0.5) * RES];
+  const cellAt = (x, y) => [Math.floor((x - OX) / RES), H - 1 - Math.floor((y - OY) / RES)];
+  const inside = (c, r) => c >= 0 && c < W && r >= 0 && r < H;
+
+  const cells = new Uint8Array(W * H); // 0: not seen
+  function fill(x0, x1, y0, y1, kind) {
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      const [x, y] = centre(c, r);
+      if (x > x0 && x < x1 && y > y0 && y < y1) cells[r * W + c] = kind;
+    }
+  }
+  fill(-0.1, 5.1, -0.1, 4.1, 2);   // the walls, 10 cm thick
+  fill(0, 5, 0, 4, 1);             // the floor
+  fill(3.4, 4.3, -0.6, 0, 1);      // the door, and a little floor past it
+  fill(0, 0.6, 2.8, 4, 0);         // the cabinet: not seen inside,
+  fill(0.55, 0.6, 2.8, 4, 2);      //   its two faces in the way
+  fill(0, 0.6, 2.8, 2.85, 2);
+  for (const x of [3.4, 4.55]) for (const y of [2.6, 3.35]) fill(x, x + 0.05, y, y + 0.05, 2); // the table's legs
+  fill(1.0, 1.4, 0.5, 0.9, 0);     // the low box
+
+  // Allowed: a floor cell with nothing but floor within the robot's radius.
+  const reach = Math.ceil(ROBOT.radius / RES);
+  const walkable = new Uint8Array(W * H);
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    if (cells[r * W + c] !== 1) continue;
+    let free = true;
+    for (let dr = -reach; dr <= reach && free; dr++) for (let dc = -reach; dc <= reach; dc++) {
+      if (Math.hypot(dr, dc) * RES >= ROBOT.radius) continue;
+      if (!inside(c + dc, r + dr) || cells[(r + dr) * W + c + dc] !== 1) { free = false; break; }
+    }
+    if (free) walkable[r * W + c] = 1;
+  }
+
+  // The nearest cell of `kind` in `grid` to a point, or null when none is within `within` metres.
+  function nearest(grid, kind, x, y, within = Infinity) {
+    let best = null, bestD = within;
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      if (grid[r * W + c] !== kind) continue;
+      const [cx, cy] = centre(c, r), d = Math.hypot(cx - x, cy - y);
+      if (d <= bestD) { best = { x: cx, y: cy, c, r }; bestD = d; }
+    }
+    return best;
+  }
+
+  // The robot starts on the allowed cell nearest to map (0, 0); what it can reach from there is its area: 2.
+  const home = nearest(walkable, 1, 0, 0);
+  const todo = [[home.c, home.r]];
+  walkable[home.r * W + home.c] = 2;
+  while (todo.length) {
+    const [c, r] = todo.pop();
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const at = (r + dr) * W + c + dc;
+      if (inside(c + dc, r + dr) && walkable[at] === 1) { walkable[at] = 2; todo.push([c + dc, r + dr]); }
+    }
+  }
+
+  const twin = { x: home.x, y: home.y, yaw: Math.PI / 2, v: 0, w: 0, mode: "idle", goal: null, pathId: null, odometer: 0, scale: 1, ts: 0, seq: 0, usedWh: 0 };
+  let gotoId = 0, eventSeq = 0, incidentSeq = 0;
+  const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  const round = (v, n = 3) => +v.toFixed(n);
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)); // an angle, as -pi to pi
+
+  function log(kind, data) {
+    set("events", state.events.concat({ seq: ++eventSeq, ts: now(), kind, data }));
+  }
+
+  // The signal model of CONTRACTS.md §4, from the Access point tag (else the start) to the robot.
+  function signal() {
+    const ap = state.incidents.find((i) => i.type === "access_point") || home;
+    const d = Math.hypot(twin.x - ap.x, twin.y - ap.y);
+    let walls = 0, inWall = false;
+    for (let i = 0, n = Math.ceil(d / (RES / 2)); i <= n; i++) {
+      const t = n ? i / n : 0;
+      const [c, r] = cellAt(ap.x + (twin.x - ap.x) * t, ap.y + (twin.y - ap.y) * t);
+      const wall = inside(c, r) && cells[r * W + c] === 2;
+      if (wall && !inWall) walls++;
+      inWall = wall;
+    }
+    const rssi = Math.round(-38 - 20 * Math.log10(Math.max(d, 1)) - 5 * walls);
+    return { rssi, bars: rssi > -55 ? 4 : rssi > -65 ? 3 : rssi > -75 ? 2 : rssi > -85 ? 1 : 0, walls, source: "sim" };
+  }
+
+  function publish() {
+    const watts = BATTERY.standing_w + BATTERY.walking_w_per_mps * twin.v;
+    const left = Math.max(0, BATTERY.capacity_wh - twin.usedWh);
+    set("twin", {
+      t: "state", seq: ++twin.seq, ts: round(twin.ts, 2),
+      pose: { x: round(twin.x), y: round(twin.y), yaw: round(twin.yaw) }, v: twin.v, w: twin.w,
+      mode: twin.mode, goal: twin.goal, path_id: twin.pathId, odometer_m: round(twin.odometer, 2), scale: twin.scale,
+      battery: { pct: round((100 * left) / BATTERY.capacity_wh, 1), watts: Math.round(watts), eta_min: Math.round((60 * left) / watts), used_wh: round(twin.usedWh, 2), source: "sim" },
+      signal: signal(),
+    });
+  }
+
+  function halt(reason) {
+    const was = twin.goal;
+    Object.assign(twin, { goal: null, pathId: null, mode: "idle", v: 0, w: 0 });
+    if (reason !== "replaced") set("path", null);
+    if (was || reason === "operator") emit("stopped", { t: "stopped", reason });
+  }
+
+  // 10 times a second: turn in place towards the goal, then walk straight to it.
+  function tick() {
+    const dt = 0.1 * twin.scale;
+    twin.ts += dt;
+    twin.v = twin.w = 0;
+    if (twin.goal) {
+      const dx = twin.goal.x - twin.x, dy = twin.goal.y - twin.y, d = Math.hypot(dx, dy);
+      const turn = d < 1e-6 ? 0 : wrap(Math.atan2(dy, dx) - twin.yaw);
+      if (Math.abs(turn) > 1e-6) {
+        twin.yaw = wrap(twin.yaw + Math.sign(turn) * Math.min(Math.abs(turn), ROBOT.w_max * dt));
+        twin.w = Math.sign(turn) * ROBOT.w_max;
+        twin.mode = "turning";
+      } else {
+        const step = Math.min(d, ROBOT.v_max * dt);
+        twin.x += Math.cos(twin.yaw) * step;
+        twin.y += Math.sin(twin.yaw) * step;
+        twin.odometer += step;
+        twin.v = ROBOT.v_max;
+        twin.mode = "walking";
+        if (d - step < 1e-6) {
+          log("twin.arrived", { x: round(twin.x), y: round(twin.y) });
+          halt("arrived");
+        }
+      }
+    }
+    twin.usedWh += ((BATTERY.standing_w + BATTERY.walking_w_per_mps * twin.v) * dt) / 3600;
+    publish();
+  }
+
+  // Where a click may send the robot: the place itself, the nearest allowed cell within the snap distance, or nowhere.
+  function place(x, y) {
+    const [c, r] = cellAt(x, y);
+    if (!inside(c, r)) return { reason: "out_of_map", nearest: null };
+    if (walkable[r * W + c] === 2) return { x, y, snapped: false };
+    const near = nearest(walkable, 2, x, y, SNAP_M);
+    if (near) return { x: near.x, y: near.y, snapped: true };
+    const kind = cells[r * W + c];
+    return { reason: kind === 2 ? "occupied" : kind === 0 ? "unknown" : "unreachable", nearest: null };
+  }
+
+  function incident(type, x, y, name) {
+    const label = TYPES.find((t) => t.type === type).label;
+    const used = state.incidents.filter((i) => i.type === type).length;
+    return { id: "m" + ++incidentSeq, type, name: name || label + " " + (used + 1), note: "", x, y, z: 0, status: "open", outcome: "", created_at: now(), updated_at: now() };
+  }
+
+  const address = (bytes) => URL.createObjectURL(new Blob([bytes]));
+
+  return {
+    async start() {
+      state.robot = ROBOT;
+      set("map", { ...ROOM, negate: 0, occupied_thresh: 0.65, free_thresh: 0.196, image: null, cells: address(cells), walkable: address(walkable) });
+      set("cloud", null);
+      set("types", TYPES);
+      set("incidents", []);
+      set("wifi", { rssi: -52, noise: -90, ssid_known: true, on_robot_net: false, age_s: 3.1, source: "measured" });
+      set("online", true);
+      log("mission.started", { mock: true });
+      publish();
+      setInterval(tick, 100);
+    },
+    goto(x, y) {
+      const id = ++gotoId, to = place(x, y);
+      if (to.reason) {
+        log("twin.rejected", { x: round(x), y: round(y), reason: to.reason });
+        return emit("rejected", { t: "rejected", id, reason: to.reason, nearest: to.nearest }); // a walk under way goes on
+      }
+      if (twin.goal) halt("replaced");
+      const length = Math.hypot(to.x - twin.x, to.y - twin.y);
+      Object.assign(twin, { goal: { x: round(to.x), y: round(to.y) }, pathId: id });
+      set("path", { t: "path", id, points: [[round(twin.x), round(twin.y)], [round(to.x), round(to.y)]], length_m: round(length, 2), eta_s: Math.round(length / ROBOT.v_max), snapped: to.snapped, goal: twin.goal });
+      log("twin.goto", { x: twin.goal.x, y: twin.goal.y, snapped: to.snapped });
+    },
+    stop() {
+      halt("operator");
+      log("twin.stopped", { reason: "operator" });
+      publish(); // speed zero now, not at the next tick
+    },
+    teleport(x, y, yaw) {
+      const to = place(x, y);
+      if (to.reason) return emit("rejected", { t: "rejected", id: null, reason: to.reason, nearest: to.nearest });
+      halt("replaced");
+      set("path", null);
+      Object.assign(twin, { x: to.x, y: to.y, yaw: yaw || 0 });
+      log("twin.teleport", { x: round(to.x), y: round(to.y), yaw: round(yaw || 0) });
+      publish();
+    },
+    setScale(value) {
+      if ([1, 2, 4, 8].includes(value)) twin.scale = value;
+    },
+    async createIncident({ type, x, y, name }) {
+      // Only one access point: a second one moves the first.
+      const first = type === "access_point" && state.incidents.find((i) => i.type === type);
+      if (first) return this.updateIncident(first.id, name ? { x, y, name } : { x, y });
+      const made = incident(type, x, y, name);
+      putIncident(made);
+      log("incident.created", made);
+      return made;
+    },
+    async updateIncident(id, patch) {
+      const old = state.incidents.find((i) => i.id === id);
+      if (!old) return say("Could not change the tag: it is gone.", "warn"), null;
+      const changed = { ...old, ...patch, updated_at: now() };
+      putIncident(changed);
+      log("incident.updated", { id, ...patch });
+      return changed;
+    },
+    async deleteIncident(id) {
+      dropIncident(id);
+      log("incident.deleted", { id });
+      return true;
+    },
+  };
+}
+
+// --- what the page calls ------------------------------------------------------------
+
+const backend = MOCK ? mock() : real();
+
+// Loads everything, opens /ws/twin, fills state.
+export async function start() { return backend.start(); }
+
+// The twin. Answers come as events: `path`, `twin`, `rejected`, `stopped`.
+export function goto(x, y) { backend.goto(x, y); }
+export function stop() { backend.stop(); }
+export function teleport(x, y, yaw) { backend.teleport(x, y, yaw); }
+export function setScale(v) { backend.setScale(v); }
+
+// Incidents. Each resolves to the incident (deleteIncident: to true), or to
+// null or false after a `say` that tells the operator why not. They do not throw.
+export async function createIncident({ type, x, y, name }) { return backend.createIncident({ type, x, y, name }); }
+export async function updateIncident(id, patch) { return backend.updateIncident(id, patch); }
+export async function deleteIncident(id) { return backend.deleteIncident(id); }
+
+// Only in the page: nothing goes to the server.
+export function setLayer(name, on) { set("layers", { ...state.layers, [name]: !!on }); }
+export function select(id) { set("selected", id ?? null); }

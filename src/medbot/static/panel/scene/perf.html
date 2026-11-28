@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>medbot · scene · measuring</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/panel/tokens.css">
+  <!-- The scene's own page for measuring: a cloud made in memory, an orbit, two numbers.
+       /static/panel/scene/perf.html              1.2 M points, then 2 M
+       ?points=2000000   only this many           ?seconds=10   how long the orbit is
+       ?real=1           not a made cloud: the server's own map and cloud (medbot --map …), and its solid model
+       ?look=points      with ?real=1: measure the points, not the solid model
+       ?hold=1           no orbit: the cloud stays to be looked at
+       ?ceiling=1  ?color=0   the layers, as the panel's menu sets them
+       Nothing comes from the network: three.js is in this repo, as for the panel. -->
+  <script type="importmap">
+    {"imports": {"three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/"}}
+  </script>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { background: var(--stage); color: var(--text); font: 13px/1.45 var(--font); overflow: hidden; }
+    #scene { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
+    #out {
+      position: absolute; left: 12px; bottom: 12px; margin: 0; padding: 10px 12px; max-width: min(620px, 60vw);
+      background: rgb(255 255 255 / .9); border: 1px solid var(--line); border-radius: var(--radius-s);
+      font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="scene"></div>
+  <pre id="out">Making the cloud…</pre>
+  <script type="module" src="/static/panel/scene/perf.js"></script>
+</body>
+</html>

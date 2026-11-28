@@ -218,7 +218,8 @@ async function showPhone(map, section) {
     const cls = "said " + kind;
     if (said.className !== cls) said.className = cls;
     const pf = phone.place;
-    said.title = [phone.device, phone.rate + " poses/s", "lost " + phone.lost, phone.session ? "session " + phone.session.slice(0, 8) : "",
+    const paths = phone.paths || [];
+    said.title = [phone.device, phone.rate + " poses/s", paths.length > 1 ? paths.length + " paths" : "", "lost " + phone.lost, phone.session ? "session " + phone.session.slice(0, 8) : "",
       phone.map === "relocalized" ? "in the saved place" : "", pf && pf.problem ? "map: " + pf.problem : ""].filter(Boolean).join(" · ");
     // Back from the operator's place to the saved place: only when the map has one the phone can use.
     auto.hidden = !(phone.placed_by === "operator" && pf && pf.usable) || !!placing;

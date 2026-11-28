@@ -212,8 +212,8 @@ def fed(seqs, **changes):
 def test_losses_and_late_datagrams_come_from_seq():
     t = fed((0, 1, 2, 5, 6, 9))
     assert (t.poses, t.lost, t.late) == (6, 4, 0) and t.pose.seq == 9
-    t = fed((0, 1, 3, 2, 3, 4))
-    assert (t.poses, t.lost, t.late) == (4, 1, 2) and t.pose.seq == 4
+    t = fed((0, 1, 3, 2, 3, 4))  # 2 comes late and fills its gap; the second 3 is a copy
+    assert (t.poses, t.lost, t.late, t.repeat) == (4, 0, 1, 1) and t.pose.seq == 4
     assert fed((900, 901)).lost == 0  # a stream joined in the middle has lost nothing
 
 
@@ -325,6 +325,7 @@ def test_the_place_frame_becomes_an_alignment():
         (place_meta([[1, 0, 0, 0], [0, 1, 0, 0]]), "up"),  # the map's up is ARKit z
         (place_meta([[1, 0, 0]]), "matrix"),
         (place_meta([[1, 0, 0, "x"], [0, 0, -1, 0]]), "not a number"),
+        (place_meta([[1, 0, 0, 10**400], [0, 0, -1, 0]]), "too large to be a float"),  # raised OverflowError before
         (place_meta(frame="scaniverse"), "frame"),
         ({"medbot_place": "yes"}, "mapping"),
     ],
@@ -492,19 +493,42 @@ def test_at_most_four_senders_and_a_new_session_restarts_seq(acking):
     assert (ack["session"], ack["seq"]) == (OTHER, 0)
 
 
-def test_the_ack_follows_the_session_to_a_new_address(acking):
-    """Wifi to Tailscale, or a reconnect from a new port: the same session, a new sender. The acks go there only."""
+def test_one_session_on_two_paths_gets_acks_and_counts_on_each(acking):
+    """The phone sends every pose to two laptop addresses (Tailscale and the wifi): the same session and seq from two senders."""
     phone, (wifi, tailscale, *_) = acking
-    from_phone(phone, wifi, pose(seq=1))
-    assert len(acks_to(wifi)) == 1
-    phone.clock.now += 1.5
-    from_phone(phone, tailscale, pose(seq=2))
-    (ack,) = acks_to(tailscale)
-    assert ack["seq"] == 2 and list(phone.peers) == [tailscale.getsockname()]
-    phone.clock.now += 1.5
-    phone.send_acks(phone.clock())
-    wifi.settimeout(0.1)
-    assert acks_to(wifi) == [] and len(acks_to(tailscale)) == 1
+    start = phone.clock.now
+    for seq in range(31):  # one second of poses, each one over both paths
+        phone.clock.now = start + seq / 30
+        from_phone(phone, wifi, pose(seq=seq))
+        from_phone(phone, tailscale, pose(seq=seq))
+    t = phone.tracker
+    assert (t.poses, t.repeat, t.late, t.lost) == (31, 31, 0, 0)  # the copies are repeats: not late, not new
+    # One ack a second on each path, not one for every pose: no flip between the two.
+    wifi_acks, tailscale_acks = acks_to(wifi), acks_to(tailscale)
+    assert len(wifi_acks) == 2 and len(tailscale_acks) == 2  # the first pose, then one a second later
+    assert wifi_acks[-1]["heard"] == 30 and tailscale_acks[-1]["heard"] == 30  # each counts what came over it
+    s = phone.snapshot()
+    assert [p["from"] for p in s["paths"]] == sorted("%s:%d" % x.getsockname() for x in (wifi, tailscale)) and {p["rate"] for p in s["paths"]} == {30}
+    assert (s["repeat"], s["late"]) == (31, 0)
+    # The wifi path stops; Tailscale goes on.
+    for seq in range(31, 61):
+        phone.clock.now = start + seq / 30
+        from_phone(phone, tailscale, pose(seq=seq))
+    phone.send_acks(phone.clock())  # the tick, every 0.2 s
+    paths = phone.snapshot()["paths"]
+    assert [p["from"] for p in paths] == ["%s:%d" % tailscale.getsockname()] and paths[0]["rate"] == 30
+    assert acks_to(wifi)[-1]["heard"] == 0 and acks_to(tailscale)[-1]["heard"] == 30  # the wifi path still gets its ack, saying 0
+    assert len(phone.peers) == 2
+
+
+def test_a_real_late_pose_still_counts_as_late_on_two_paths(acking):
+    phone, (wifi, tailscale, *_) = acking
+    for seq in (0, 1, 3):
+        from_phone(phone, wifi, pose(seq=seq))
+    from_phone(phone, tailscale, pose(seq=2))  # 2 never came over the wifi; it comes late over the other path
+    from_phone(phone, tailscale, pose(seq=3))  # and 3 again
+    t = phone.tracker
+    assert (t.poses, t.late, t.repeat, t.lost) == (3, 1, 1, 0) and t.pose.seq == 3
 
 
 def test_a_late_pose_of_an_old_session_does_not_move_the_ack_back(acking):
