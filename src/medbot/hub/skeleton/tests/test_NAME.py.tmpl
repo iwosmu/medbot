@@ -1,0 +1,15 @@
+from medbot.hub.registry import check_manifest
+from medbot.hub.testing import run_tool
+
+from medbot___name__ import plugin
+
+
+def test_the_manifest_keeps_the_rules():
+    assert check_manifest(plugin, builtin=False) is None
+
+
+def test_hello_answers_from_the_stand_in():
+    answer, events = run_tool(plugin, "__name__.hello", {"who": "medbot"})
+    assert answer.source == "stand_in"
+    assert answer.text == "hello, medbot"
+    assert events == [("__name__.greeted", {"chars": 6})]

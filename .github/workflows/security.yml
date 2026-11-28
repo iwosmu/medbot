@@ -33,6 +33,8 @@ jobs:
           require-checksums: true
           enable-cache: false
       - run: uv sync --frozen
+      - name: the person detector's model (YOLOX, Apache-2.0), checked against its SHA-256
+        run: ./scripts/get-person-model.sh yolox_s
       - run: uv run --frozen pytest -q
       - name: the watchdog's own tests, as on the robot
         run: python3 -m unittest onboard/test_watchdog.py

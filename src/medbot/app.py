@@ -24,11 +24,14 @@ from fastapi.staticfiles import StaticFiles
 from .drive import POSTURE_PAUSE_S, STATES, Busy, Driver, Moving, NotWaiting, TooSoon
 from .events import Events
 from .files import MB, checked, read_text
+from .hub import mount_hub
 from .lite3 import Lite3Link
 from .links import Links, Network
 from .panel import PanelContext, mount_panel, scratch_data_dir
 from .nav.odom import RobotOdom, add_routes as add_robot_routes
 from .nav.walk import RealWalk, WalkRules, add_routes as add_walk_routes
+from .detect.person import PersonDetector
+from .search.real import Frames, RealSearch, SearchRules, add_routes as add_search_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
 from .video import SESSION_ID, Video
@@ -265,6 +268,8 @@ def create_app(
     robot: RobotOdom | None = None,
     events: Events | None = None,
     walk_rules: WalkRules | None = None,
+    search_rules: SearchRules | None = None,
+    search_camera: str | None = None,
     network: Network | None = None,
 ) -> FastAPI:
     driver = Driver(link, deadman_s=deadman_s, events=events)
@@ -304,6 +309,7 @@ def create_app(
                 phone.close()
             if robot:
                 robot.close()
+            await search.close()  # a real search stops before its walk: it must not start another leg
             await walk.close()  # a real walk ends with its stop before the Driver closes
             await driver.close()  # a stop goes out if the robot was moving
             await video.close()
@@ -405,6 +411,12 @@ def create_app(
                     mount=robot.mount if robot else PhoneMount(), floor_why=walk_floor_why, map_file=map_file,
                     map_place=walk_place.place if walk_place else None)  # fmt: skip
     add_walk_routes(app, guard, trusted, walk)
+    # A real search (search/real.py): legs of real walks, the person detector on the camera. Off unless search_rules.allowed
+    # (--allow-search, which needs --allow-walk). The camera stream is opened only while a search runs.
+    search = RealSearch(walk, lambda: Frames(search_camera or camera_url), PersonDetector, search_rules or SearchRules(),
+                        emit=lambda kind, data: ctx.emit(kind, data), report=lambda find: ctx.report_find(find))  # fmt: skip
+    walk.search = search
+    add_search_routes(app, guard, search)
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:
@@ -513,4 +525,5 @@ def create_app(
     # event, not now: incidents puts the real one into ctx when the panel is mounted, below.
     mount_voice(app, guard, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data))
     mount_panel(app, ctx)
+    mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     return app
