@@ -81,8 +81,10 @@ second socket and no second parser for the phone.
   its position changed under it.
 - A new session in the saved place keeps the walk going when the place is
   found again within 0.5 s. With the operator's place, a new session stops it.
-- The robot's own odometry (`--robot-odom`, below) is a second marker on the
-  page. The walk does not use it.
+- With the robot's own odometry too (`--robot-odom`, below) the walk uses
+  the fused pose ("The robot's one pose", below): the phone, carried between
+  its poses by the odometry, and across a short gap without a good phone
+  pose. Without it, the phone alone, as above.
 - Nothing in the app starts a walk yet. Once something does, a pose is no
   longer only a marker: a spoofed pose from the wifi could steer a walk.
 
@@ -331,10 +333,11 @@ minutes, and the status line says "The source ended (exit N)".
 - **On the bench**, play the real recording at its own pace:
   `--robot-odom "cmd:uv run python scripts/replay-odom.py REC.jsonl --from 380"`
   (the robot stands up about 20 s later).
-- **The walk does not use it.** `nav.odom.PlacedOdom` is a pose source in
-  the same pattern as `PlacedPhone`, but it is not a fallback behind the
-  phone: the follower ends a walk when its source's frame changes, so a
-  switch mid-walk would end the walk anyway.
+- **The walk uses it through the fused pose** (next section), not on its
+  own. `nav.odom.PlacedOdom` is a pose source in the same pattern as
+  `PlacedPhone`, but nothing walks on it: the follower ends a walk when its
+  source's frame changes, so a switch from one source to the other mid-walk
+  would end the walk anyway. The fused pose is one source with one frame.
 - **This is not `nav/reports.py`.** That one decodes the motion
   controller's own UDP reports, which nobody has seen from Cerber. This one
   reads the Jetson's ROS topics, which were seen and recorded.
@@ -343,6 +346,87 @@ Not checked on the robot: `onboard/jetson_odom_reader.py` as it is in the
 repo (the run of 2026-11-28 used the same code with the timeout outside
 it), the odometry's scale, what x and y do when the robot lies down after
 a walk and stands up again, and `--robot-odom` against the live robot.
+
+## The robot's one pose: the phone fused with the odometry
+
+With both `--phone-pose` and `--robot-odom`, medbot keeps one pose of the
+robot (`src/medbot/nav/fused.py`, issue #7). It is the tag bench's filter
+(`localize/fusion.py`, an EKF on x, y and heading) with live inputs:
+
+- **Prediction: the leg odometry.** Between two fresh odometry lines, the
+  step in x and y of the odom frame, times `--robot-odom-scale`, and the turn
+  from the IMU's yaw (`iyaw`; the odometry's own `yaw` when the IMU sent
+  none). Not the body speeds `vx`, `vy`, `wz`: on 2026-11-28 they stayed
+  non-zero while the robot stood still, so their sum walks a standing robot
+  away. Not `gz` either: a rate read 10 times a second misses short turns.
+  Nothing is stepped across a new odom frame (lying down, a new stand-up, a
+  restart) or a jump over 1.5 m. A step needs no placement; a bridge (below)
+  needs the odometry placed.
+- **Correction: the placed phone**, the main absolute source, 30 times a
+  second. Normal tracking: 5 cm and 3° (1 sigma). Limited: 4 times less sure
+  (20 cm, 12°). A camera that is not level gives no heading. A pose far
+  outside the filter's own uncertainty (4 sigma) is not taken; after 5 in a
+  row over 1.5 s the filter starts again at the phone. It also starts again
+  when the phone is placed again or a new session is placed: a walk on the
+  old start then stops, as it does today.
+- **Correction: tags**, when some code hands one in (`FusedPose.tag`). No
+  camera feeds tags live yet (docs/localisation.md).
+
+What the pose rests on now (`source`):
+
+| `source` | When | A walk |
+|---|---|---|
+| `phone` | the last phone pose with normal tracking and a level camera is fresh (0.5 s) and was taken | as without the odometry |
+| `odometry` | the phone is silent, limited or not level; the odometry is fresh, standing and placed; the last good phone pose is at most **2 s** old and at most **1 m** behind on the odometry | goes on at **half** its speed |
+| `none` | anything else | stops at once (`lost pose`) |
+
+The corridor check is unchanged: it takes the phone's depth report only when
+the phone's own pose is fresh and tracks normally, and the app marks the
+report not ok without normal tracking. So today a gap on the odometry holds
+the robot still until the phone is back. The walk then waits up to the 2 s
+of the bound for the depth report (not the usual 1 s) and ends after that.
+What the gap buys today: a phone that drops out for under 2 s no longer ends
+the walk. Plans and starts still need the phone fresh, placed and tracking
+normally. A jump of the fused pose over 0.3 m (the phone back after a gap)
+still stops the walk.
+
+**`/api/pose`** has a `fused` block (null without both options): `ok`,
+`source` (`phone`, `odometry`, `none`), `why` (why not the phone, or why
+none), `x`, `y`, `yaw` (map, metres and radians), `sigma_xy` (metres, 1
+sigma, the worst direction), `sigma_yaw` (radians), `since_phone_s` (since
+the last good phone pose), `dead_m` (metres on the odometry since then),
+`age` (since the newest input), the bounds `gap_s`, `gap_m`,
+`bridge_speed`, and the counts `rejected` and `resets`. `GET /api/walk` says
+`pose_source`: `fused` or `phone`.
+
+**On the pages.** The drive page draws the fused pose as the robot's marker:
+a dark arrow with a ring of 2 sigma (`static/fused.js`). Solid on the
+phone, hollow amber on the odometry, grey and dashed with none. Its status
+line says which, how long and how far since the phone, and why. The phone's
+drop and the odometry's pentagon stay, quieter. In the panel the model of
+the real robot stands at the fused pose, and the state block says what it
+rests on (`static/panel/odom.js`).
+
+**Guessed, not measured** (all in `nav/fused.py`): the phone's 5 cm and 3°,
+the 4 times for limited tracking, the odometry's drift (0.12 m and 2° per
+root metre, 3° per root radian), the drift with no input (5 cm and 2° per
+root second), the gap bound of 2 s and 1 m, and the half speed.
+
+**To measure on Cerber:**
+
+- The odometry's scale and drift: walk a taped 5 m line and back, several
+  times, with the phone placed; compare `dead_m` and the robot block's
+  `walked_m` with the tape. That sets `--robot-odom-scale` and the drift.
+- The IMU's yaw against the odometry's own yaw over a few turns on the
+  spot: which one drifts less sets the turn's source.
+- The phone's jitter and jumps when placed: the fused block's `rejected`
+  over a few minutes of walking. Many: the phone's 5 cm is too tight.
+- The gap: cover the phone's camera (tracking goes limited) for 1 s, then
+  for 3 s, during a slow walk. Expect: covered 1 s, the robot holds still
+  and walks on; covered 3 s, the walk ends at 2 s. Note how far the fused
+  pose moved when the phone came back (the panel, or a stop for a jump).
+- The delay of the odometry over SSH against the phone over the wifi: both
+  are timed on arrival at the laptop, not when measured.
 
 ## Limits
 

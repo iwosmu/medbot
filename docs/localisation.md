@@ -183,6 +183,18 @@ of `frame` (a new ARKit session has a new origin). `ok=False` gives
 `trust` 0.1, and `SourcePicker` then falls back to the next source.
 `MapAnchor` is not needed on this path: the filter holds the map pose.
 
+### Live in medbot: the fused pose (`nav/fused.py`)
+
+The same `PoseFilter` runs live in medbot when it has both the phone
+(`--phone-pose`) and the leg odometry (`--robot-odom`): the odometry's steps
+(and the IMU's yaw) predict, the placed phone corrects as an absolute fix
+(`update_pose`), weaker when its tracking is limited. It is not the
+`Localizer` above: the phone is a fix there, not an odometry source, because
+it is placed on the map. Tag fixes go into the same filter through
+`FusedPose.tag(fix)`, but nothing reads the robot's camera live yet. The
+walk, `/api/pose`'s `fused` block, the guessed numbers and what to measure
+on Cerber: docs/position.md, "The robot's one pose".
+
 ## How a tag becomes a fix
 
 ```

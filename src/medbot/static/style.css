@@ -332,6 +332,20 @@ main:not(.has-map) .preview { width: min(100%, (100dvh - 2 * var(--gap) - 120px)
 .marker.robot.placing .body { fill: var(--access-point); stroke: var(--text); }
 .where .said.robot.ok::before { background: var(--robot); border-color: var(--robot); }
 .key .robot { background: var(--robot); border-color: var(--robot); }
+
+/* --- the robot's one pose: the phone fused with the odometry (both options, fused.js) ---------
+   A dark arrow, larger than the others, with a ring of 2 sigma. Solid on the phone, hollow amber
+   while it rests on the odometry for a short gap, hollow grey dashed when there is none. The
+   phone's drop and the odometry's pentagon stay, quieter. */
+#fused-ring { stroke: var(--text); stroke-width: 1.5; opacity: .5; }
+.marker.fused { width: 32px; height: 32px; margin: -16px 0 0 -16px; }
+.marker.fused .body { fill: var(--text); stroke: var(--text); }
+.marker.fused.limited .body { fill: var(--surface); stroke: var(--warn); stroke-width: 2.5; }
+.marker.fused.stale .body { fill: var(--surface); stroke: var(--text-2); stroke-width: 2; stroke-dasharray: 3 3; }
+.where .said.fused.ok::before { background: var(--text); border-color: var(--text); }
+.key .fused { background: var(--text); border-color: var(--text); }
+.sheet.has-fused #pose-marker, .sheet.has-fused #robot-marker { opacity: .45; }
+.sheet.has-fused #pose-trail, .sheet.has-fused #robot-trail { opacity: .35; }
 button.small { height: 32px; padding: 0 14px; font-size: 12px; }
 /* "The phone is here" when the phone needs it, and "Cancel" while placing: the one green button. */
 button.small.wanted { border-color: transparent; background: var(--accent-strong); color: #FFFFFF; }

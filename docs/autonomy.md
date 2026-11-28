@@ -312,10 +312,14 @@ and `api.js`.
   the whole walk.
 - **Slow.** 0.3 m/s forward, 0.3 rad/s turning (the follower's own default
   is 0.5), no sideways.
-- **The phone is the position source.** The odometry is a cross-check only,
-  never fused. The walk stops when the two are more than 0.5 m apart
-  (`--walk-gap-m`), or when one moves less than half of the other over the
-  last metre. A walk without odometry runs without this check, and the
+- **The phone is the position source.** With `--robot-odom` the walk follows
+  the fused pose (`nav/fused.py`, docs/position.md "The robot's one pose"):
+  the phone, carried between its poses by the leg odometry and the IMU, and
+  across a short gap without a good phone pose (at most 2 s or 1 m, at half
+  speed; ASSUMED). The odometry is also still a cross-check on the phone:
+  the walk stops when the two are more than 0.5 m apart (`--walk-gap-m`), or
+  when one moves less than half of the other over the last metre. A walk
+  without odometry follows the phone alone, runs without this check, and the
   panel says so.
 - **The phone's sectors ahead** (or the old `front`) go through the corridor
   check ("Do not hit things"): slower below 1.0 m along the way, held below

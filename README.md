@@ -110,6 +110,11 @@ is seen with a person at the pad.
   or "From the phone" when the phone is placed and fixed on the robot). `/api/pose` has a
   `robot` block. See [docs/position.md](docs/position.md). Live on Cerber on
   2026-11-28, on the page and in the panel; its scale is not checked against a tape.
+  With `--phone-pose` too, medbot fuses the two into one pose (`nav/fused.py`, a filter on
+  x, y and heading): the odometry and the IMU carry it, the placed phone corrects it. It is
+  the robot's marker on the page and the panel, and `/api/pose` has a `fused` block. A real
+  walk follows it, and may go on, slower, on the odometry alone for at most 2 s or 1 m
+  without a good phone pose (guessed numbers). Not tried on the robot.
 - **Places (exits, ways in, AED, Stop the bleed kit).** With `--map`, the panel's Places
   layer puts exits, ways in and emergency equipment on the map, kept in
   `<map stem>.places.json`, and says the nearest AED, Stop the bleed kit and exit by path

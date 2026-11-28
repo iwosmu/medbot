@@ -45,7 +45,7 @@ import { createDrillFx } from "./fx/drill.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
-import { odomNow } from "../odom.js";
+import { odomNow, robotPose } from "../odom.js";
 
 const JUMP_M = 0.75;     // a pose this far from the last one is a teleport: shown at once, not glided to
 const STALE_MS = 500;    // no `twin` event for this long: the robot is not known to move any more
@@ -468,8 +468,9 @@ export function createScene(container) {
     if (!real) { real = true; shown = from = to = null; } // from the twin's place to the real one: no glide between them
     const look = odomNow(o, performance.now()).look;
     if (look !== realLook) { realLook = look; requestRender(); }
-    if (!o.pose) { shown = from = to = null; return; }
-    aimAt({ x: o.pose.x, y: o.pose.y, yaw: o.pose.heading });
+    const p = robotPose(o); // the fused pose when there is one (nav/fused.py), else the odometry's own
+    if (!p) { shown = from = to = null; return; }
+    aimAt({ x: p.x, y: p.y, yaw: p.heading });
   }
 
   // A new pose to show: at once after a jump, else glided to. Sets `same` when nothing changed.
@@ -527,7 +528,7 @@ export function createScene(container) {
   // Each frame. True while the robot still moves.
   function moveRobot(now, dt) {
     const t = state.twin, odom = state.odom, ghost = ghostPose(), realNow = isReal();
-    const realPose = odom ? odom.pose : state.walk ? state.walk.pose : null;
+    const realPose = odom ? robotPose(odom) : state.walk ? state.walk.pose : null;
     // No pose yet (the twin has not spoken, the real robot is not on the map): no robot, not one at the map's origin.
     const there = !!ghost || (realNow ? !!(realPose && shown) : !!(t && shown));
     if (robot) robot.object.visible = there;

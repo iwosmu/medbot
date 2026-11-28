@@ -2,8 +2,19 @@
 // --robot-odom, src/medbot/nav/odom.py, docs/position.md). Nothing here touches the page or
 // three, so the menu and the scene both use it and it can be checked on its own (node).
 //
-// api.js adds two fields to the server's block: `heard_at`, the page's performance.now()
-// when the block came, and `phone`, true when a phone pose exists ("From the phone").
+// api.js adds three fields to the server's block: `heard_at`, the page's performance.now()
+// when the block came, `phone`, true when a phone pose exists ("From the phone"), and `fused`,
+// /api/pose's "fused" block (nav/fused.py: the phone fused with the odometry and the IMU), or null
+// without --phone-pose. With a fused pose the model stands there, not at the odometry's own place.
+
+// Where the model stands: the fused pose when the server has one, else the odometry's own placed pose.
+//   { x, y, heading, fused: true | false, source: "phone" | "odometry" | "none" | null } or null
+export function robotPose(robot) {
+  if (!robot) return null;
+  const f = robot.fused;
+  if (f && typeof f.x === "number") return { x: f.x, y: f.y, heading: f.yaw, fused: true, source: f.source };
+  return robot.pose ? { ...robot.pose, fused: false, source: null } : null;
+}
 
 // The odometry as it is now. The server's age grows while the page does not hear from it:
 // a block that said "fresh" 3 s ago is stale now.
@@ -16,7 +27,9 @@ export function odomNow(robot, now) {
   const age = typeof robot.age === "number" ? robot.age + since : null;
   let state = robot.state;
   if (state === "fresh" && age !== null && age > robot.stale_after) state = "stale";
-  const look = !robot.pose ? "none" : state === "fresh" ? "live" : "stale";
+  let look = !robot.pose ? "none" : state === "fresh" ? "live" : "stale";
+  const p = robotPose(robot);
+  if (p && p.fused) look = p.source !== "none" && since <= 1 ? "live" : "stale"; // the fused pose: live on the phone or a bridge
   return { state, age, look };
 }
 
@@ -36,17 +49,29 @@ export function odomWords(robot, now) {
   if (!o) return null;
   const ended = sentence(robot.ended);
   const walked = "walked " + num(robot.walked_m) + " m";
-  const p = robot.pose;
+  const p = robotPose(robot);
   const where = p ? "at " + num(p.x) + ", " + num(p.y) + " m · heading " + degrees(p.heading) + "° · " + walked : o.state === "none" ? "" : walked;
-  const by = { operator: "Placed on the map by the operator.", phone: "Placed on the map from the phone." }[robot.placed_by] || "";
+  const by = [{ operator: "Placed on the map by the operator.", phone: "Placed on the map from the phone." }[robot.placed_by] || "", fusedWords(robot.fused)].filter(Boolean).join(" ");
   if (o.state === "none") return { mode: "No odometry", where, why: ["No odometry from the robot yet.", ended].filter(Boolean).join(" "), kind: "wait", place: false };
   if (o.state === "stale") {
     const gone = "No odometry for " + Math.max(1, Math.round(o.age)) + " s.";
-    return { mode: "No odometry", where, why: [gone, p ? "The model shows its last place." : "", ended].filter(Boolean).join(" "), kind: "stale", place: false };
+    return { mode: "No odometry", where, why: [gone, p ? (p.fused ? "" : "The model shows its last place.") : "", ended, fusedWords(robot.fused)].filter(Boolean).join(" "), kind: "stale", place: false };
   }
   if (!robot.standing) return { mode: "Lying down", where, why: "Its odometry starts when it stands up. Place it on the map after that.", kind: "wait", place: false };
-  if (!p) return { mode: "Not placed", where, why: [sentence(robot.dropped_why), "Standing, but not on the map yet. Show where it is."].filter(Boolean).join(" "), kind: "ask", place: true };
+  if (!robot.pose) return { mode: "Not placed", where, why: [sentence(robot.dropped_why), "Standing, but not on the map yet. Show where it is.", fusedWords(robot.fused)].filter(Boolean).join(" "), kind: "ask", place: true };
   return { mode: "Standing", where, why: by, kind: "live", place: true };
+}
+
+// One sentence on the fused pose: what it rests on now. "" without one.
+export function fusedWords(f) {
+  if (!f) return "";
+  const pm = typeof f.sigma_xy === "number" ? " (±" + Math.round(200 * f.sigma_xy) + " cm)" : "";
+  if (f.source === "phone") return "Pose: the phone, with the odometry" + pm + ".";
+  if (f.source === "odometry") {
+    return "Pose: the odometry alone for " + num(f.since_phone_s) + " s, " + num(f.dead_m, 2) + " m since the phone" + pm +
+      " (a walk goes on " + Math.round(100 * f.bridge_speed) + " % as fast, " + num(f.gap_s) + " s or " + num(f.gap_m) + " m at most). " + sentence(f.why);
+  }
+  return "No fused pose: " + (f.why || "no phone fix yet") + ".";
 }
 
 // What the menu says about a real walk (/api/walk's "walk", medbot --allow-walk, nav/walk.py).

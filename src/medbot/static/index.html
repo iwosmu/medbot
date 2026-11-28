@@ -107,6 +107,7 @@
             <path id="pose-trail"/>
             <path id="pose-front"/>
             <path id="robot-trail"/>
+            <path id="fused-ring"/>
           </svg>
           <svg class="marker" id="pose-marker" viewBox="0 0 28 28" aria-hidden="true" hidden>
             <path class="halo" d="M17.5 7.94L27 14l-9.5 6.06A7 7 0 1 1 17.5 7.94Z"/>
@@ -125,6 +126,11 @@
             <path class="halo" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
             <path class="body" d="M5 7h13l9 7-9 7H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/>
           </svg>
+          <!-- The robot's one pose, the phone fused with the odometry: only with both options (fused.js). -->
+          <svg class="marker fused" id="fused-marker" viewBox="0 0 28 28" aria-hidden="true" hidden>
+            <path class="halo" d="M4 6l22 8-22 8 5-8Z"/>
+            <path class="body" d="M4 6l22 8-22 8 5-8Z"/>
+          </svg>
           <span class="scale" id="map-scale"></span>
         </div>
       </div>
@@ -137,6 +143,9 @@
             <button id="pose-auto" class="small quiet" hidden title="Forget the operator's place and let the phone place itself from the saved place">Use the saved place</button>
             <button id="pose-trail-clear" class="small quiet" disabled>Clear trail</button>
           </div>
+        </div>
+        <div class="where" id="fused-where" hidden>
+          <p class="said fused" id="fused-said" role="status"></p>
         </div>
         <div class="where" id="robot-where" hidden>
           <p class="said robot" id="robot-said" role="status"></p>
@@ -155,6 +164,7 @@
   <script src="/static/app.js"></script>
   <script src="/static/map.js"></script>
   <script src="/static/robot.js"></script>
+  <script src="/static/fused.js"></script>
   <script type="module" src="/static/drive-links.js"></script>
   <script type="module" src="/static/ahead.js"></script>
   <script type="module" src="/static/places-map.js"></script>

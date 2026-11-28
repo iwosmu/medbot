@@ -12,6 +12,7 @@
 // A place is information: nothing here walks the twin or the robot. /panel?mock=1 keeps them in the page.
 
 import { state, on, emit, isReal } from "./state.js";
+import { robotPose } from "./odom.js";
 
 const MOCK = new URLSearchParams(location.search).has("mock");
 const PERSON = new Set(["casualty", "sim_person"]); // the tags of a person: the nearest is asked from there when one is selected
@@ -184,7 +185,7 @@ addEventListener("keydown", (e) => { if (e.key === "Escape" && state.placeAdding
 export function nearestFrom() {
   const tag = state.selected && state.incidents.find((i) => i.id === state.selected);
   if (tag && PERSON.has(tag.type)) return { x: tag.x, y: tag.y, name: tag.name, person: true };
-  const pose = isReal() ? (state.odom && state.odom.pose) || (state.walk && state.walk.pose) : state.twin && state.twin.pose;
+  const pose = isReal() ? (state.odom && robotPose(state.odom)) || (state.walk && state.walk.pose) : state.twin && state.twin.pose;
   if (!pose || !Number.isFinite(pose.x) || !Number.isFinite(pose.y)) return null;
   return { x: pose.x, y: pose.y, name: isReal() ? "Cerber" : "Simulated Cerber", person: false };
 }

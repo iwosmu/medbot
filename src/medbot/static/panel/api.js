@@ -199,7 +199,7 @@ function real() {
   function takePose(j) {
     phone = !!(j.phone && j.phone.state && j.phone.state !== "waiting"); // a phone pose came: "From the phone" can be tried
     phonePose = j.phone || null;
-    if (j.robot) set("odom", { ...j.robot, heard_at: performance.now(), phone });
+    if (j.robot) set("odom", { ...j.robot, fused: j.fused || null, heard_at: performance.now(), phone }); // fused: nav/fused.py, with --phone-pose too
   }
   async function pullPose() {
     try { takePose(await ask("GET", "/api/pose")); } catch { if (state.odom) set("odom", state.odom); }
@@ -229,7 +229,7 @@ function real() {
 
   async function placed(what, path, body) {
     const answer = await change(what, "POST", path, body);
-    if (answer && answer.robot) set("odom", { ...answer.robot, heard_at: performance.now(), phone });
+    if (answer && answer.robot) set("odom", { ...answer.robot, fused: state.odom ? state.odom.fused : null, heard_at: performance.now(), phone });
     return !!answer;
   }
 
