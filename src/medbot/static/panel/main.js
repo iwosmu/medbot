@@ -16,7 +16,10 @@ import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
 import { createVoice } from "./voice/index.js";
 import { startPlaces, placeTakesClick } from "./places.js";
+import { startPlanFloor } from "./planfloor.js";
+import { startAreas } from "./areas.js";
 import { pressClosedPlaceBox } from "./menu/places.js";
+import { drillTakesClick } from "./drill/index.js";
 
 const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
 
@@ -31,6 +34,7 @@ createVoice(document.getElementById("stage"), { eye: scene.setEye });
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {
   if (pressClosedNameBox() || pressClosedPlaceBox()) return; // that press said "never mind" to the name box: it is not a wish to walk there
+  if (drillTakesClick(x, y)) return; // the fire drill (a simulation): the click is where its fire starts, nothing walks
   if (placeTakesClick(x, y)) return; // "Add place" or "Move": the click is the place's, nothing walks
   // "The robot is here": the first click is its place, the second where it faces.
   const p = state.placing;
@@ -70,7 +74,7 @@ on("path", (path) => {
 window.medbotPanel = { state, api, scene };
 
 // The listeners are in place before anything loads, so none of them misses the first events.
-api.start().then(startPlaces).catch((e) => {
+api.start().then(() => Promise.all([startPlaces(), startPlanFloor(), startAreas()])).catch((e) => {
   console.error(e);
   emit("say", { text: "The panel could not start: " + e.message, kind: "warn" });
 });

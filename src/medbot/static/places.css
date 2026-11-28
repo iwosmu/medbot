@@ -107,6 +107,58 @@
 .place-row .form__foot { justify-content: flex-start; gap: var(--space-2, 8px); }
 .place-row .form__foot > .link--bad { margin-left: auto; }
 
+/* The rooms (scene/areas.js): a name on the floor, the code small under it, a small sign for a kitchen, restroom,
+   elevator or stairs. Quiet: a label over the map, not a button, until it is pointed at. */
+.area-label { display: flex; flex-direction: column; align-items: center; gap: 0; cursor: pointer; user-select: none;
+  color: var(--text-2); font-size: 11px; line-height: 1.2; white-space: nowrap; text-align: center;
+  text-shadow: 0 0 2px var(--stage, #FAFAFA), 0 0 2px var(--stage, #FAFAFA), 0 0 3px var(--stage, #FAFAFA); }
+.area-label__head { display: inline-flex; align-items: center; gap: 3px; font-weight: 500; }
+.area-label__sign { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.area-label__code { font-size: 10px; color: var(--text-3, #6C6C71); font-variant-numeric: tabular-nums; }
+.area-label:hover, .area-label.is-selected { color: var(--text); }
+.area-label.is-selected .area-label__name { font-weight: 600; }
+:root[data-labels="off"] .area-label:not(.is-selected) { display: none; }
+
+/* The Rooms section of the menu: closed at the start. */
+.rooms__toggle { display: flex; align-items: center; gap: var(--space-2, 8px); width: 100%; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.rooms__toggle h2 { margin: 0; }
+.rooms__count { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+.rooms__chevron { width: 8px; height: 8px; border-right: 1.5px solid var(--text-2); border-bottom: 1.5px solid var(--text-2); transform: rotate(-45deg); transition: transform var(--fast, 160ms) var(--ease, ease); }
+.rooms__toggle[aria-expanded="true"] .rooms__chevron { transform: rotate(45deg); }
+.rooms__body[hidden], .room-card[hidden], .rooms-sec[hidden] { display: none; }
+.rooms__find { width: 100%; box-sizing: border-box; margin: var(--space-2, 8px) 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-s, 8px); font: inherit; font-size: 14px; background: var(--surface); color: var(--text); }
+.rooms__list { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; }
+.rooms__row { display: flex; align-items: baseline; gap: var(--space-2, 8px); width: 100%; padding: 7px 8px; border: 0; border-radius: var(--radius-s, 8px); background: none; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.rooms__row:hover, .rooms__row[aria-pressed="true"] { background: var(--surface-2); }
+.rooms__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.rooms__kind { flex: none; color: var(--text-2); font-size: 12px; }
+.rooms__from { margin: var(--space-2, 8px) 0 0; color: var(--text-2); font-size: 12px; }
+.room-card { margin-top: var(--space-2, 8px); padding: var(--space-3, 12px); border-radius: var(--radius-s, 8px); background: var(--surface-2); }
+.room-card__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2, 8px); }
+.room-card__name { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.room-card__kind, .room-card__source, .room-card__note, .room-card__sub { margin: 4px 0 0; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+.room-card__note { color: var(--text); }
+.room-card__source--plan::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--warn, #E07800); vertical-align: 1px; }
+.room-card__sub { margin-top: var(--space-3, 12px); font-weight: 600; color: var(--text); }
+.room-card__facts { width: 100%; margin-top: var(--space-2, 8px); border-collapse: collapse; font-size: 12px; }
+.room-card__facts th, .room-card__facts td { padding: 3px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.room-card__facts th { width: 40%; padding-right: var(--space-2, 8px); font-weight: 500; color: var(--text-2); }
+.room-card__places { list-style: none; margin: 4px 0 0; padding: 0; }
+.room-card__place { display: flex; align-items: center; gap: var(--space-2, 8px); width: 100%; padding: 4px 0; border: 0; background: none; font: inherit; font-size: 13px; color: var(--text); text-align: left; cursor: pointer; }
+.room-card__place .place-sign { width: 20px; height: 20px; }
+.room-card__place > span:nth-child(2) { flex: 1; min-width: 0; }
+
+/* The floor from the building plan, not scanned (scene/planfloor.js): its key under the Layers switches. The swatch
+   is the scene's look: a pale fill with 45° lines. */
+.plan-key { margin-top: var(--space-3, 12px); display: grid; gap: var(--space-1, 4px); }
+.plan-key[hidden] { display: none; }
+.plan-key__line { margin: 0; display: flex; align-items: center; gap: var(--space-2, 8px); color: var(--text-2); font-size: 12px; line-height: 1.4; }
+.plan-key__numbers { color: var(--text); font-variant-numeric: tabular-nums; }
+.plan-key__swatch {
+  flex: none; width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--line);
+  background: repeating-linear-gradient(-45deg, #EEEEEF 0 3px, #D2D2D4 3px 4px);
+}
+
 .nearest { margin: 0 0 var(--space-3); padding: 10px 12px; border-radius: 12px; background: var(--surface-2); }
 .nearest__from { margin-bottom: 4px; color: var(--text-2); font-size: 12px; }
 .nearest__row {

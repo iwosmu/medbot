@@ -4,10 +4,14 @@
 // A click on a row turns the camera to the place.
 
 import { state, on, emit, isReal } from "../state.js";
+import { inWords, areaAt } from "../areas.js";
 import { addPlace, changePlace, removePlace, selectPlace, setAdding, labelOf, groupOf, showNearest as drawNearest, askNearest, NEAREST } from "../places.js";
 import { h, put } from "./dom.js";
 import { sign } from "../../places-icons.js";
 import { num, place as at } from "./words.js";
+
+// "Main entrance (Hall)": the room a place is in, in brackets, when the Rooms layer is on.
+const roomOf = (p) => { const a = state.layers.areas !== false && areaAt(p.x, p.y); return a ? " (" + a.name + ")" : ""; };
 
 const SOURCE = { operator: "put or checked by the operator", plan: "from a building plan, not checked", scan: "from a scan, not checked" };
 // A place the operator did not put or check carries a small mark in the list, until they move it or press "It is here".
@@ -85,7 +89,7 @@ export function createPlaces() {
       let line;
       if (none) line = state.placeEditable ? n.none : n.none.replace(/: add one$/, "");
       else if (!a) line = n.words + ": –";
-      else if (a.place) line = n.words + ": " + a.place.name + ", " + num(a.path_m, 0) + " m" + (a.by === "straight" ? " in a straight line" : "")
+      else if (a.place) line = n.words + ": " + a.place.name + roomOf(a.place) + ", " + num(a.path_m, 0) + " m" + (a.by === "straight" ? " in a straight line" : "")
         + (a.guessed ? " · crosses floor from the plan, not scanned" : "");
       else line = n.words + ": " + (a.reason || "none");
       put(text, line);
@@ -141,7 +145,7 @@ export function createPlaces() {
     put(row.name, p.name);
     put(row.unchecked, UNCHECKED[p.source] || "");
     row.unchecked.hidden = !UNCHECKED[p.source];
-    put(row.kind, labelOf(p.kind));
+    put(row.kind, labelOf(p.kind) + inWords(p.x, p.y)); // "Exit · in Hall"
     const open = p.id === state.placeSelected;
     row.li.classList.toggle("is-selected", open);
     row.head.setAttribute("aria-expanded", String(open));
@@ -211,7 +215,7 @@ export function createPlaces() {
       const idle = (control) => all || document.activeElement !== control;
       if (idle(name)) name.value = p.name;
       if (idle(note)) note.value = p.note || "";
-      put(facts, labelOf(p.kind) + " · at " + at(p.x, p.y) + " m · " + (SOURCE[p.source] || p.source));
+      put(facts, labelOf(p.kind) + inWords(p.x, p.y) + " · at " + at(p.x, p.y) + " m · " + (SOURCE[p.source] || p.source));
       const want = buttons();
       if (!foot.contains(sure) && (want.length !== foot.children.length || want.some((b, i) => foot.children[i] !== b))) foot.replaceChildren(...want);
     }
@@ -266,6 +270,7 @@ export function createPlaces() {
   on("placeAdding", showAdding);
   for (const name of ["places", "placeSelected", "placeGroups", "placeEditable", "placeError", "map"]) on(name, show);
   on("nearest", showNearest);
+  on("areas", show);
   on("nearestShown", showNearest);
   on("walk", showNearest);
   on("odom", showNearest);

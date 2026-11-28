@@ -17,6 +17,9 @@
 //   say         {text, kind: "info" | "warn"}      anyone: one line for the operator
 //   places placeKinds placeGroups placeEditable placeSelected placeAdding nearest    places.js
 //   place-drop  {kind, x, y, clientX, clientY}   places.js: the floor was clicked for a new place; the menu asks its name
+//   drill drillFrame drillRoute    drill/index.js: the fire drill, a SIMULATION (docs/drill.md); it writes state.drill, .drillFrame, .drillRoute
+//   planFloor   planfloor.js: the floor from the building plan, not scanned, or null
+//   areas areaKinds areasMadeFrom areaSelected    areas.js: the rooms and zones, and the one open
 
 export const state = {
   map: null,          // /api/map's "map" or null
@@ -43,6 +46,13 @@ export const state = {
   placeAdding: null,   // {kind} or {move: id}: the next click on the floor is that place's
   nearest: null,       // {from: {x, y, name, person}, aed, bleed, exit}: /api/places/nearest's answers
   nearestShown: null,  // the one of them whose path the scene draws: a click on its line
+  // /api/map/plan-floor's "plan_floor": the floor known from the building plan but not scanned, or null. With it,
+  // layers.planFloor is there too (on at the start); without it, neither. planfloor.js writes both. docs/places.md.
+  planFloor: null,
+  // /api/areas: the rooms and zones of the floor, read only; areas.js writes these. layers.areas ("Rooms") is there
+  // only with areas. docs/places.md.
+  areas: [], areaKinds: [], areasMadeFrom: "",
+  areaSelected: null, // an area's id: its card is open in the menu, its outline drawn strong
   placeError: null,    // GET /api/places' "error": the places file cannot be read; medbot started with no places
 };
 

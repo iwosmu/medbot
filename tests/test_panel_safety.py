@@ -44,7 +44,7 @@ CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 # /api/walk, /ws/walk: a real walk to a clicked point; medbot refuses it without --allow-walk (tests/test_nav_walk.py).
 # /api/links: what is connected now, read only (src/medbot/links.py, tests/test_links.py).
 # /api/places: the map's exits, ways in and AEDs (medbot/places.py), information only: it imports no drive code (tests/test_places.py).
-PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk", "/api/links", "/api/places", "/api/ahead")
+PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk", "/api/links", "/api/places", "/api/areas", "/api/ahead")
 DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/whep")
 # The call card (issue #6, static/panel/voice/) is the one part of the page that opens WebRTC connections: the
 # voice link's sound to and from the phone on the robot, and the robot's camera picture. That is a change to
