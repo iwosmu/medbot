@@ -113,7 +113,8 @@ private struct GuidePanel: View {
         TextField("Port", text: $model.port)
           .keyboardType(.numbersAndPunctuation)
           .focused($typing)
-          .frame(width: 80)
+          .frame(minWidth: 80)
+          .fixedSize(horizontal: true, vertical: false)
           .accessibilityLabel("Port")
       }
       .textFieldStyle(.roundedBorder)
@@ -287,23 +288,38 @@ private struct StepsRow: View {
   let steps: [(step: AppModel.Step, state: AppModel.StepState)]
 
   var body: some View {
+    // Large text: the numbers and ticks alone, the step's name under them for the one to do now.
+    ViewThatFits(in: .horizontal) {
+      row(names: true)
+      VStack(alignment: .leading, spacing: 4) {
+        row(names: false)
+        if let now = steps.first(where: { $0.state == .now }) {
+          Text("Step \(now.step.rawValue + 1): \(now.step.title)").bold()
+        }
+      }
+    }
+    .font(.subheadline)
+  }
+
+  private func row(names: Bool) -> some View {
     HStack(spacing: 6) {
       ForEach(steps, id: \.step) { item in
         HStack(spacing: 4) {
           Image(systemName: item.state == .done ? "checkmark.circle.fill" : "\(item.step.rawValue + 1).circle\(item.state == .now ? ".fill" : "")")
             .foregroundStyle(item.state == .done ? Color.green : item.state == .now ? Color.accentColor : .secondary)
-          Text(item.step.title)
-            .fontWeight(item.state == .now ? .bold : .regular)
-            .foregroundStyle(item.state == .later ? .secondary : .primary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
+          if names {
+            Text(item.step.title)
+              .fontWeight(item.state == .now ? .bold : .regular)
+              .foregroundStyle(item.state == .later ? .secondary : .primary)
+              .lineLimit(1)
+              .fixedSize()
+          }
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Step \(item.step.rawValue + 1), \(item.step.title): \(item.state == .done ? "done" : item.state == .now ? "now" : "later")")
       }
     }
-    .font(.subheadline)
   }
 }
 
