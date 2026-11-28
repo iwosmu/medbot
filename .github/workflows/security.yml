@@ -1,0 +1,96 @@
+# Security checks on every pull request and on every push to main.
+# Each job fails on a finding of HIGH or worse; the dependency audit fails on any known advisory.
+# Aikido's own pull-request check is set up in Aikido's dashboard and needs no file here (docs/security.md).
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.30"
+
+jobs:
+  tests:
+    name: tests (root and the watchdog)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          require-checksums: true
+          enable-cache: false
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest -q
+      - name: the watchdog's own tests, as on the robot
+        run: python3 -m unittest onboard/test_watchdog.py
+
+  dependencies:
+    name: dependency audit (uv.lock and assess/uv.lock)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          require-checksums: true
+          enable-cache: false
+      # From the lockfiles, without installing anything (assess pulls torch).
+      - run: uv export --frozen --all-groups --all-extras --no-hashes --no-emit-project > "$RUNNER_TEMP/root.txt"
+      - run: uv export --frozen --all-groups --all-extras --no-hashes --no-emit-project > "$RUNNER_TEMP/assess.txt"
+        working-directory: assess
+      - run: uvx pip-audit==2.10.1 --disable-pip --no-deps -r "$RUNNER_TEMP/root.txt"
+      - run: uvx pip-audit==2.10.1 --disable-pip --no-deps -r "$RUNNER_TEMP/assess.txt"
+
+  secrets:
+    name: secrets in the tree and the whole history (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks 8.30.1, checked against its SHA-256
+        run: |
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner .'
+      - run: '"$RUNNER_TEMP/gitleaks" dir --redact --no-banner .'
+
+  static-analysis:
+    name: static analysis (semgrep, bandit, zizmor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          require-checksums: true
+          enable-cache: false
+      - name: semgrep, the registry's default rules, ERROR (high) fails
+        run: uvx semgrep==1.187.0 scan --config p/default --severity ERROR --error --metrics=off
+      - name: bandit, HIGH severity fails
+        run: uvx bandit==1.9.4 -r src onboard scripts assess/src assess/scripts -lll
+      - name: zizmor, this workflow, HIGH fails
+        run: uvx zizmor==1.33.1 --min-severity high --offline .github/workflows

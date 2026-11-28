@@ -9,10 +9,13 @@ when the tab closes its socket and when the server shuts down.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 
 from .lite3 import Lite3Link
+
+log = logging.getLogger("medbot.drive")
 
 
 class Moving(Exception):
@@ -28,9 +31,15 @@ POSTURE_PAUSE_S = 8.0
 
 
 def _stick(v) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ValueError("not a number")
-    return max(-1.0, min(1.0, float(v)))
+    try:
+        f = float(v)
+    except OverflowError:  # an int of hundreds of digits
+        raise ValueError("not a number") from None
+    if not math.isfinite(f):
+        raise ValueError("not a number")
+    return max(-1.0, min(1.0, f))
 
 
 class Driver:
@@ -88,7 +97,10 @@ class Driver:
             return False
         _, on_cancel = self._auto
         self._auto = None
-        on_cancel(why)
+        try:
+            on_cancel(why)
+        except Exception:  # the autopilot's own trouble must never keep the stop from going out
+            log.exception("the autopilot's cancel callback failed (%s); the stop goes out anyway", why)
         return True
 
     @property
@@ -161,10 +173,13 @@ class Driver:
         next_ping = 0.0
         while True:
             await asyncio.sleep(self.tick_s)
-            now = time.monotonic()
-            if self.moving and now - self._last_cmd > self.deadman_s:
-                self._cancel_auto("the dead-man: no command in time")
-                self.stop()
-            if self.link.relay and not self.moving and now >= next_ping:
-                next_ping = now + 0.5
-                self.link.ping()  # so the page shows whether the robot side answers
+            try:
+                now = time.monotonic()
+                if self.moving and now - self._last_cmd > self.deadman_s:
+                    self._cancel_auto("the dead-man: no command in time")
+                    self.stop()
+                if self.link.relay and not self.moving and now >= next_ping:
+                    next_ping = now + 0.5
+                    self.link.ping()  # so the page shows whether the robot side answers
+            except Exception:  # one bad tick must not end the dead-man for the rest of the run
+                log.exception("dead-man tick failed; it keeps watching")
