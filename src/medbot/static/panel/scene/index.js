@@ -31,6 +31,7 @@ import { createSearchMarks } from "./search.js";
 import { createPins } from "./pins.js";
 import { createPlaceSigns } from "./places.js";
 import { createPathFx } from "./fx/paths.js";
+import { createDrillFx } from "./fx/drill.js";
 import { createRig, FOV } from "./camera.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
@@ -112,9 +113,9 @@ export function createScene(container) {
 
   const pins = createPins({ pickFloor, placeLabels });
   const places = createPlaceSigns({ placeLabels, requestRender, drawRoutes: false }); // exits, ways in, AEDs; their routes are fx's
-  // What moves on its own (scene/fx/): the routes to the nearest, alive. Each update() says when it wants its next
+  // What moves on its own (scene/fx/): the routes to the nearest, alive; the fire drill (a simulation). Each update() says when it wants its next
   // picture (0 at once, ms, or -1 at rest), so the scene still rests when nothing moves.
-  const fx = [createPathFx({ placeLabels, requestRender })];
+  const fx = [createPathFx({ placeLabels, requestRender }), createDrillFx({ placeLabels, requestRender, container, model })];
   let fxWait = -1, fxTimer = 0;
   scene.add(floor.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, pins.object, places.object, ...fx.map((f) => f.object));
 

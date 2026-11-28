@@ -11,6 +11,7 @@
 //   tags            the chips to drag onto the map, and the name box    tags.js
 //   incidents       the list, the filters, the one open for editing    incidents.js
 //   places          AEDs, bleed kits, exits: add, the list, the nearest; high up, as they matter in a rescue    places.js
+//   fire drill      a SIMULATION of the building's fire systems: fire, smoke, detectors, sprinklers, alarm   ../drill/card.js
 //   layers          what the scene draws                               layers.js
 //   mission log     the events as sentences, and Export                log.js
 //   one line        what the page has to say                           messages.js
@@ -26,6 +27,7 @@ import { createSearch } from "./search.js";
 import { createLinks, createLinksBar } from "./links.js";
 import { createIncidents } from "./incidents.js";
 import { createPlaces } from "./places.js";
+import { createDrillCard } from "../drill/card.js";
 import { createLayers } from "./layers.js";
 import { createLog } from "./log.js";
 import { createMessages } from "./messages.js";
@@ -40,6 +42,7 @@ export function createMenu(root) {
     createSearch(),
     createControls(),
     createPlaces(),
+    createDrillCard(),
     createLinks(),
     createTags(),
     createIncidents(),
