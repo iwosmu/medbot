@@ -268,13 +268,16 @@ export const state = {
   online: false,      // /ws/twin is open
   odom: null,         // /api/pose's "robot" (medbot --robot-odom), plus heard_at and phone; null without the option
   placing: null,      // "The robot is here" under way: {at: null}, then {at: {x, y}}
+  walk: null,         // /api/walk's "walk", then /ws/walk's messages (src/medbot/nav/walk.py); null from a medbot without real walks
+  walkNote: null,     // why the last plan or start was refused, or null; sent with the "walk" event
 };
+export const isReal                 // () => true with the real robot: --robot-odom, or real walks allowed
 export function on(name, fn)      // returns a function that removes the listener
 export function emit(name, data)
 ```
 
 Events: `map` `cloud` `twin` `path` `incidents` `types` `events` `wifi`
-`selected` `layers` `online` `odom` `placing` after the matching part of `state` changed;
+`selected` `layers` `online` `odom` `placing` `walk` after the matching part of `state` changed;
 and these, which carry what happened:
 
 | Event | From | Data |
@@ -297,11 +300,19 @@ export function goto(x, y)   export function stop()   export function teleport(x
 export async function createIncident({type, x, y, name})   updateIncident(id, patch)   deleteIncident(id)
 export function setLayer(name, on)    export function select(id)    export function setPlacing(p)
 export async function placeRobot(x, y, heading)    placeRobotFromPhone()   // the real robot's place on the map; nothing goes to the robot
+export async function planWalk(x, y)   forgetWalk()   // a real walk's plan (medbot --allow-walk); nothing moves
+export function goWalk(id)   stopWalk()               // starts that plan over /ws/walk, or stops the walk: the REAL robot moves
 ```
 
 With `--robot-odom` the model, the state block and a click on the floor are
 the real robot's, and Stop and the time scale are off (docs/position.md, "In
 the panel").
+
+With `--allow-walk` too, a click on the floor plans a real walk and draws its
+path; "Walk here" starts it; Stop and Space stop it. api.js opens `/ws/walk`
+only when `/api/walk` says walks are allowed, and pings it every second: the
+walk ends when this page closes or goes quiet for 3 s (docs/autonomy.md,
+"Click to walk in the panel").
 
 `/panel?mock=1` runs with no server data: a small built-in room, a twin
 that walks a straight line to each click, incidents kept in memory. The
