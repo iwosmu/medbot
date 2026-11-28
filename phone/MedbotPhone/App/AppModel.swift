@@ -11,9 +11,12 @@ final class AppModel {
   var rate: Int
   /// Find the laptop by itself over peer-to-peer wifi; the typed address is then for the camera picture only.
   var findsLaptop: Bool
-  /// The window of the depth picture that counts as "ahead", in percent of the picture.
-  var frontWidthPercent: Int
-  var frontHeightPercent: Int
+  /// The corridor ahead that counts for "front" (FrontCorridor), in cm: its
+  /// width, its top above the floor, and the phone's height above the floor
+  /// for when ARKit has not found the floor yet.
+  var corridorWidthCm: Int
+  var corridorTopCm: Int
+  var phoneHeightCm: Int
   /// Also send the camera picture, as H.264 to a MediaMTX on the laptop.
   var sendsVideo: Bool
   var videoPort: String
@@ -67,10 +70,12 @@ final class AppModel {
     port = String(savedPort == 0 ? Int(Wire.defaultPort) : savedPort)
     let savedRate = defaults.integer(forKey: Key.rate)
     rate = Wire.rateRange.contains(savedRate) ? savedRate : Wire.defaultRate
-    let savedWidth = defaults.integer(forKey: Key.frontWidth)
-    frontWidthPercent = Self.frontPercentRange.contains(savedWidth) ? savedWidth : 33
-    let savedHeight = defaults.integer(forKey: Key.frontHeight)
-    frontHeightPercent = Self.frontPercentRange.contains(savedHeight) ? savedHeight : 67
+    let savedWidth = defaults.integer(forKey: Key.corridorWidth)
+    corridorWidthCm = Self.corridorWidthRange.contains(savedWidth) ? savedWidth : 60
+    let savedTop = defaults.integer(forKey: Key.corridorTop)
+    corridorTopCm = Self.corridorTopRange.contains(savedTop) ? savedTop : 80
+    let savedHeight = defaults.integer(forKey: Key.phoneHeight)
+    phoneHeightCm = Self.phoneHeightRange.contains(savedHeight) ? savedHeight : 40
     findsLaptop = defaults.bool(forKey: Key.findsLaptop)
     sendsVideo = defaults.bool(forKey: Key.sendsVideo)
     let savedVideoPort = defaults.integer(forKey: Key.videoPort)
@@ -132,11 +137,13 @@ final class AppModel {
     defaults.set(addresses.joined(separator: ", "), forKey: Key.host)
     defaults.set(Int(number), forKey: Key.port)
     defaults.set(rate, forKey: Key.rate)
-    defaults.set(frontWidthPercent, forKey: Key.frontWidth)
-    defaults.set(frontHeightPercent, forKey: Key.frontHeight)
-    var window = FrontWindow()
-    window.widthShare = Double(frontWidthPercent) / 100
-    window.heightShare = Double(frontHeightPercent) / 100
+    defaults.set(corridorWidthCm, forKey: Key.corridorWidth)
+    defaults.set(corridorTopCm, forKey: Key.corridorTop)
+    defaults.set(phoneHeightCm, forKey: Key.phoneHeight)
+    var corridor = FrontCorridor()
+    corridor.width = Float(corridorWidthCm) / 100
+    corridor.top = Float(corridorTopCm) / 100
+    corridor.phoneHeight = Float(phoneHeightCm) / 100
 
     var place: ARWorldMap?
     if inSavedPlace {
@@ -163,7 +170,7 @@ final class AppModel {
       : addresses.map { .hostPort(host: NWEndpoint.Host($0), port: endpointPort) }
     streamer.start(
       to: endpoints, peerToPeer: findsLaptop, peerToPeerOnly: defaults.bool(forKey: Key.peerToPeerOnly),
-      rate: rate, window: window, inSavedPlace: place != nil)
+      rate: rate, corridor: corridor, inSavedPlace: place != nil)
     session.run(Tracking.makeConfiguration(place: place), options: Tracking.freshStart)
     isStreaming = true
     sessionBegan = ProcessInfo.processInfo.systemUptime
@@ -414,7 +421,7 @@ final class AppModel {
     let link = new.link
     log(
       "state phone=\(phoneAddress ?? "no-wifi") track=\(new.track?.rawValue ?? "-") map=\(new.map.rawValue) mapping=\(new.mapping) frames=\(new.frames) sent=\(link?.sent ?? 0)"
-        + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null") dropped=\(link?.dropped ?? 0)"
+        + " rate=\(String(format: "%.1f", sentPerSecond)) front=\(new.front.map { String(format: "%.2f", $0) } ?? "null")\(new.frontIsObstacle ? "" : "clear") floor=\(new.floorY.map { String(format: "%.2f", $0) } ?? "setting") dropped=\(link?.dropped ?? 0)"
         + " link=\(link?.state ?? "-") addr=\(link?.address ?? "-")#\((link?.addressIndex ?? 0) + 1)/\(link?.addressCount ?? 0) moves=\(link?.moves ?? 0) if=\(link?.interface ?? "-") hearing=\(headline.hearing) reopens=\(link?.reopens ?? 0) acks=\(link?.acks ?? 0) heard=\(link?.ack?.heard ?? -1) lastError=\(link?.lastError ?? "none")"
         + " interrupted=\(new.interrupted)"
         + " video=\(video.isOn ? "\(String(format: "%.1f", videoPerSecond))/s enc=\(String(format: "%.0f", video.encoder.milliseconds))ms skipped=\(video.encoder.skipped) dropped=\(video.publisher.picturesDropped) [\(video.publisher.state)]" : "off")"
@@ -429,7 +436,9 @@ final class AppModel {
     StateLog.shared.add(line)
   }
 
-  static let frontPercentRange = 10...100
+  static let corridorWidthRange = 30...150
+  static let corridorTopRange = 30...200
+  static let phoneHeightRange = 10...200
 
   private enum Key {
     static let host = "laptopHost"
@@ -442,8 +451,9 @@ final class AppModel {
     static let usesSavedPlace = "usesSavedPlace"
     static let sendsVideo = "sendsVideo"
     static let videoPort = "videoPort"
-    static let frontWidth = "frontWidthPercent"
-    static let frontHeight = "frontHeightPercent"
+    static let corridorWidth = "corridorWidthCm"
+    static let corridorTop = "corridorTopCm"
+    static let phoneHeight = "phoneHeightCm"
   }
 
   /// E.g. "iPhone17,2".

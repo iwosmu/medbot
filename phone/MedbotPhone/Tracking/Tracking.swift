@@ -16,6 +16,9 @@ nonisolated enum Tracking {
     if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
       configuration.frameSemantics.insert(.sceneDepth)
     }
+    // Horizontal planes, so ARKit can name the floor: the front corridor
+    // measures heights from it (FrontCorridor).
+    configuration.planeDetection = [.horizontal]
     if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
       configuration.sceneReconstruction = .mesh
     }

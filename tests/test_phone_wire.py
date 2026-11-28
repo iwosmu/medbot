@@ -300,7 +300,7 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
     subprocess.run(
         ["swiftc", "-swift-version", "6", "-o", str(binary),
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "Wire.swift"),
-         str(ROOT / "phone" / "MedbotPhone" / "Wire" / "FrontWindow.swift"),
+         str(ROOT / "phone" / "MedbotPhone" / "Wire" / "FrontCorridor.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Scan" / "PointCloud.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Video" / "RTP.swift"),
          str(ROOT / "phone" / "Tests" / "WireSample" / "main.swift")],
@@ -319,9 +319,9 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
         "junk",
     ]
     lines = subprocess.run([str(binary), str(scan), *acks], check=True, capture_output=True, text=True).stdout.splitlines()
-    assert len(lines) == 29 + len(acks)
-    lines, window, cloud, rtp, tailnet, addresses, path, heard = (
-        lines[:10], lines[10:18], lines[18:20], lines[20:26], lines[26], lines[27], lines[28], lines[29:])
+    assert len(lines) == 30 + len(acks)
+    lines, corridor, cloud, rtp, tailnet, addresses, path, heard = (
+        lines[:10], lines[10:19], lines[19:21], lines[21:27], lines[27], lines[28], lines[29], lines[30:])
     # The typed list of laptop addresses: in order, each once.
     assert addresses == "addresses 100.101.2.3|192.168.1.10|laptop.local"
     # When the phone leaves one address for the next (see PathChoice in Wire.swift).
@@ -346,17 +346,29 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
     # A pose with NaN or infinity is not sent at all.
     assert lines[8:] == ["nil", "nil"]
     assert poses[0].front == 1.23 and poses[1].front is None
-    # FrontWindow on made-up depth pictures (see Tests/WireSample/main.swift).
-    assert window == [
-        "window 30..<60 20..<60",  # middle third of 90 columns, lower two thirds of 60 rows
-        "wall 2.005",              # a wall 2 m away
-        "box 0.805",               # a box 0.8 m away in the window, in front of the wall
-        "outside 2.005",           # the same box left of the window: not in the path
-        "speck 2.005",             # 3 near pixels are noise, not an obstacle
-        "low nil",                 # confidence low everywhere
-        "far nil",                 # no return within range (zeros and NaN)
-        "wide 0.805",              # full-width window sees the box on the left
-    ]
+    # FrontCorridor on ray-cast depth pictures (see Tests/WireSample/main.swift):
+    # "<obstacle metres or clear> <metres the corridor is seen>", or nil for no reading.
+    readings = dict(line.removeprefix("front ").split(" ", 1) for line in corridor)
+    assert list(readings) == ["floor", "box", "tilted", "hand", "aside", "low", "speck", "down", "untrusted"]
+
+    def obstacle(name):
+        first, seen = readings[name].split()
+        return first, float(seen)
+
+    # A flat floor alone is no obstacle; the corridor is seen clear to near the LiDAR's reach.
+    first, seen = obstacle("floor")
+    assert first == "clear" and seen > 3.5
+    # A box on the floor 1.5 m ahead: 1.5 m, with the phone level-ish, tilted and rolled, or held high.
+    for name in ["box", "tilted", "hand"]:
+        first, _ = obstacle(name)
+        assert first != "clear" and abs(float(first) - 1.5) <= 0.03, (name, readings[name])
+    # The same box beside the corridor, or too low to matter (5 cm), is no obstacle.
+    assert obstacle("aside")[0] == "clear"
+    assert obstacle("low")[0] == "clear"
+    # Three noisy pixels at 0.3 m do not stop the robot.
+    assert obstacle("speck")[0] == "clear"
+    # Looking straight down, or only untrusted pixels: no reading.
+    assert readings["down"] == "nil" and readings["untrusted"] == "nil"
 
     # PointCloud: one point for each 2 cm cube, and a binary PLY that scripts/scan-to-map.py can read.
     assert cloud[0] == "cloud 4"

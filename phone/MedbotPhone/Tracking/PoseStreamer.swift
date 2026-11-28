@@ -9,8 +9,14 @@ nonisolated struct StreamSnapshot: Sendable {
   var frames = 0
   var notFinite = 0
   var position: SIMD3<Float>?
-  /// Metres to the nearest thing ahead in the last pose sent; nil = no reading.
+  /// Metres to the nearest thing ahead in the last pose sent (or how far the
+  /// way is seen clear); nil = no reading.
   var front: Float?
+  /// true: front is an obstacle; false: nothing in the corridor, front is how far it is seen.
+  var frontIsObstacle = false
+  /// The floor's height in the world, from an ARKit plane classified as
+  /// floor; nil: none known yet, the phone-height setting is used.
+  var floorY: Float?
   /// "relocalized": the pose is in the saved place's frame.
   var map = MapState.none
   /// A saved place is loaded and ARKit has not found it yet.
@@ -39,7 +45,9 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     var notBefore: TimeInterval = 0
     var rate = Wire.defaultRate
     var nextDue: TimeInterval = 0
-    var window = FrontWindow()
+    var corridor = FrontCorridor()
+    /// See StreamSnapshot.floorY.
+    var floorY: Float?
     var place = Place.none
     var snapshot = StreamSnapshot()
   }
@@ -81,12 +89,12 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   /// Call just before ARSession.run with Tracking.freshStart.
   /// inSavedPlace: that run loads the saved map.
   func start(
-    to endpoints: [NWEndpoint], peerToPeer: Bool, peerToPeerOnly: Bool, rate: Int, window: FrontWindow, inSavedPlace: Bool
+    to endpoints: [NWEndpoint], peerToPeer: Bool, peerToPeerOnly: Bool, rate: Int, corridor: FrontCorridor, inSavedPlace: Bool
   ) {
     let old = state.withLock { state in
       defer { state.link = UDPLink(endpoints: endpoints, peerToPeer: peerToPeer, peerToPeerOnly: peerToPeerOnly) }
       state.rate = rate
-      state.window = window
+      state.corridor = corridor
       state.snapshot = StreamSnapshot()
       newSession(&state, place: inSavedPlace ? .looking : .none)
       return state.link
@@ -155,6 +163,10 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     state.snapshot.track = nil
     state.snapshot.position = nil
     state.snapshot.front = nil
+    state.snapshot.frontIsObstacle = false
+    // The new run forgets its anchors (Tracking.freshStart), the floor too.
+    state.floorY = nil
+    state.snapshot.floorY = nil
     state.snapshot.failure = nil
     state.snapshot.interrupted = false
   }
@@ -173,7 +185,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     let position = SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
 
     // 1. Is a pose due for this frame? ARKit gives 60 frames a second.
-    let now: (session: UUID, window: FrontWindow, track: TrackState, map: MapState, isDue: Bool, isLooking: Bool)? = state.withLock { state in
+    let now: (session: UUID, corridor: FrontCorridor, floorY: Float?, track: TrackState, map: MapState, isDue: Bool, isLooking: Bool)? = state.withLock { state in
       guard state.link != nil, ts > state.notBefore else { return nil }
       var track = seen
       if state.place == .looking {
@@ -197,7 +209,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       if isDue {
         state.nextDue = ts - state.nextDue > interval ? ts + interval : state.nextDue + interval
       }
-      return (state.session, state.window, track, map, isDue, state.place == .looking)
+      return (state.session, state.corridor, state.floorY, track, map, isDue, state.place == .looking)
     }
     guard let due = now else { return }
 
@@ -210,12 +222,14 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     guard due.isDue else { return }
 
     // 2. The depth picture, outside the lock. Only for frames that go out.
-    let front = due.window.nearest(in: frame)
+    let reading = due.corridor.reading(in: frame, floorY: due.floorY)
+    let front = reading?.front
 
     // 3. Number it and send it, unless the origin changed meanwhile.
     let out: (UDPLink, Data)? = state.withLock { state in
       guard let link = state.link, state.session == due.session else { return nil }
       state.snapshot.front = front
+      state.snapshot.frontIsObstacle = reading?.obstacle != nil
       let message = PoseMessage(
         seq: state.seq, session: state.session, ts: ts, wall: wall, p: position,
         q: simd_normalize(simd_quatf(transform).vector), track: due.track, map: due.map, front: front)
@@ -241,6 +255,28 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     state.withLock {
       $0.snapshot.failure = words
       $0.snapshot.track = nil
+    }
+  }
+
+  // The floor, for the front corridor: the lowest plane ARKit calls floor.
+  func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { floorSeen(in: anchors) }
+  func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { floorSeen(in: anchors) }
+
+  private func floorSeen(in anchors: [ARAnchor]) {
+    var lowest: Float?
+    for case let plane as ARPlaneAnchor in anchors where plane.classification == .floor && plane.alignment == .horizontal {
+      // A small patch can be a low shelf called floor by mistake.
+      let extent = plane.planeExtent
+      guard extent.width * extent.height >= 0.5 else { continue }
+      let y = plane.transform.columns.3.y
+      lowest = min(lowest ?? y, y)
+    }
+    guard let lowest else { return }
+    state.withLock { state in
+      // The lowest floor seen in this run. Anchors of an old run do not come here (freshStart removes them).
+      let floor = min(state.floorY ?? lowest, lowest)
+      state.floorY = floor
+      state.snapshot.floorY = floor
     }
   }
 

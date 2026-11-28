@@ -39,45 +39,95 @@ emit(
     seq: 8, session: session, ts: 1, wall: 2, p: [0, 0, 0], q: [0, .infinity, 0, 1], track: .normal
   ).encoded())
 
-// FrontWindow on made-up depth pictures, 90 columns by 60 rows.
-let width = 90
-let height = 60
+// FrontCorridor on made-up depth pictures: a ray-cast floor, and a box on it.
+// The depth picture is 256 x 192 like ARKit's; the LiDAR's reach is 5 m.
+let width = 256
+let height = 192
 
-func nearest(
-  _ window: FrontWindow = FrontWindow(), confidence level: UInt8 = 2,
-  _ paint: (inout [Float32]) -> Void
-) -> String {
-  var depth = [Float32](repeating: 2.0, count: width * height)
-  paint(&depth)
-  let confidence = [UInt8](repeating: level, count: width * height)
-  let result = depth.withUnsafeBytes { depthBytes in
-    confidence.withUnsafeBytes { confidenceBytes in
-      window.nearest(
-        depth: depthBytes.baseAddress!, depthBytesPerRow: width * 4,
-        confidence: confidenceBytes.baseAddress!, confidenceBytesPerRow: width,
-        width: width, height: height)
+struct Scene {
+  var phoneHeight: Float = 0.4
+  /// The box: metres ahead (-z), to the right (+x), and its height; nil: none.
+  var box: (ahead: ClosedRange<Float>, right: ClosedRange<Float>, tall: Float)?
+  var reach: Float = 5
+}
+
+/// The camera's rotation, column-major, for a camera that looks along -z and
+/// is pitched down, then rolled about its own axis (degrees).
+func rotation(pitchDown: Float, roll: Float) -> [Float] {
+  let p = pitchDown * .pi / 180, r = roll * .pi / 180
+  // Pitched: x (1,0,0), y (0,cos,-sin), z (0,sin,cos).
+  let x0: [Float] = [1, 0, 0], y0: [Float] = [0, cos(p), -sin(p)], z0: [Float] = [0, sin(p), cos(p)]
+  // Roll about z: x' = cos*x + sin*y, y' = -sin*x + cos*y.
+  let x = (0..<3).map { cos(r) * x0[$0] + sin(r) * y0[$0] }
+  let y = (0..<3).map { -sin(r) * x0[$0] + cos(r) * y0[$0] }
+  return x + y + z0
+}
+
+func render(_ scene: Scene, _ camera: FrontCorridor.Camera) -> [Float32] {
+  var depth = [Float32](repeating: 0, count: width * height)
+  let m = camera.rotation
+  for row in 0..<height {
+    for column in 0..<width {
+      // The ray for a depth of 1 along the camera's axis, in the world.
+      let c: [Float] = [(Float(column) - camera.cx) / camera.fx, -(Float(row) - camera.cy) / camera.fy, -1]
+      let d = (0..<3).map { c[0] * m[$0] + c[1] * m[3 + $0] + c[2] * m[6 + $0] }
+      var t = Float.infinity
+      if d[1] < 0 { t = -scene.phoneHeight / d[1] }  // the floor at y = -height
+      if let box = scene.box {
+        // Slabs: x = right, y from the floor up to tall, -z = ahead.
+        let lows: [Float] = [box.right.lowerBound, -scene.phoneHeight, -box.ahead.upperBound]
+        let highs: [Float] = [box.right.upperBound, -scene.phoneHeight + box.tall, -box.ahead.lowerBound]
+        var near: Float = 0, far = Float.infinity
+        for axis in 0..<3 {
+          if d[axis] == 0 {
+            if 0 < lows[axis] || 0 > highs[axis] { far = -1 }
+            continue
+          }
+          let a = lows[axis] / d[axis], b = highs[axis] / d[axis]
+          near = max(near, min(a, b))
+          far = min(far, max(a, b))
+        }
+        if near <= far, near > 0 { t = min(t, near) }
+      }
+      depth[row * width + column] = t < scene.reach ? t : 0
     }
   }
-  return result.map { String(format: "%.3f", $0) } ?? "nil"
+  return depth
 }
 
-func box(_ depth: inout [Float32], columns: Range<Int>, rows: Range<Int>, at metres: Float32) {
-  for row in rows { for column in columns { depth[row * width + column] = metres } }
+func front(
+  _ scene: Scene, pitchDown: Float = 10, roll: Float = 0, setHeight: Float? = nil, confidence level: UInt8 = 2,
+  _ paint: (inout [Float32]) -> Void = { _ in }
+) -> String {
+  let camera = FrontCorridor.Camera(
+    rotation: rotation(pitchDown: pitchDown, roll: roll), fx: 200, fy: 200, cx: 128, cy: 96)
+  var depth = render(scene, camera)
+  paint(&depth)
+  let confidence = [UInt8](repeating: level, count: width * height)
+  let reading = depth.withUnsafeBytes { depthBytes in
+    confidence.withUnsafeBytes { confidenceBytes in
+      FrontCorridor().reading(
+        depth: depthBytes.baseAddress!, depthBytesPerRow: width * 4,
+        confidence: confidenceBytes.baseAddress!, confidenceBytesPerRow: width,
+        width: width, height: height, camera: camera, phoneHeight: setHeight ?? scene.phoneHeight)
+    }
+  }
+  guard let reading else { return "nil" }
+  return "\(reading.obstacle.map { String(format: "%.2f", $0) } ?? "clear") \(String(format: "%.1f", reading.seen))"
 }
 
-let standard = FrontWindow()
-print("window \(standard.columns(of: width)) \(standard.rows(of: height))")
-print("wall", nearest { _ in })
-print("box", nearest { box(&$0, columns: 40..<50, rows: 30..<40, at: 0.8) })
-print("outside", nearest { box(&$0, columns: 5..<25, rows: 30..<40, at: 0.8) })
-print("speck", nearest { box(&$0, columns: 40..<43, rows: 30..<31, at: 0.3) })
-print("low", nearest(confidence: 0) { _ in })
-print("far", nearest { depth in
-  for index in depth.indices { depth[index] = index % 2 == 0 ? 0 : .nan }
+let boxAhead = Scene(box: (1.5...1.8, -0.2...0.2, 0.5))
+print("front floor", front(Scene()))
+print("front box", front(boxAhead))
+print("front tilted", front(boxAhead, pitchDown: 25, roll: 12))
+print("front hand", front(Scene(phoneHeight: 1.2, box: (1.5...1.8, -0.2...0.2, 0.5)), pitchDown: 30))
+print("front aside", front(Scene(box: (1.5...1.8, 0.5...0.9, 0.5))))
+print("front low", front(Scene(box: (1.5...1.8, -0.2...0.2, 0.05))))
+print("front speck", front(Scene()) { depth in
+  for column in 120..<123 { depth[150 * width + column] = 0.3 }
 })
-var wide = FrontWindow()
-wide.widthShare = 1
-print("wide", nearest(wide) { box(&$0, columns: 5..<25, rows: 30..<40, at: 0.8) })
+print("front down", front(Scene(), pitchDown: 85))
+print("front untrusted", front(boxAhead, confidence: 0))
 
 // PointCloud: thinning and the PLY file. The file goes to the path given as
 // the first argument.

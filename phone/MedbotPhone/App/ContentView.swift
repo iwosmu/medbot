@@ -73,11 +73,14 @@ private struct ControlPanel: View {
         }
         .disabled(model.isStreaming)
 
-        DisclosureGroup("Obstacle window: \(model.frontWidthPercent) % wide, \(model.frontHeightPercent) % high") {
-          Stepper("Middle \(model.frontWidthPercent) % of the width", value: $model.frontWidthPercent,
-            in: AppModel.frontPercentRange, step: 5)
-          Stepper("Lower \(model.frontHeightPercent) % of the height", value: $model.frontHeightPercent,
-            in: AppModel.frontPercentRange, step: 5)
+        DisclosureGroup("Obstacle corridor: \(model.corridorWidthCm) cm wide, up to \(model.corridorTopCm) cm; phone \(model.phoneHeightCm) cm up") {
+          Stepper("\(model.corridorWidthCm) cm wide", value: $model.corridorWidthCm,
+            in: AppModel.corridorWidthRange, step: 5)
+          Stepper("Up to \(model.corridorTopCm) cm above the floor", value: $model.corridorTopCm,
+            in: AppModel.corridorTopRange, step: 5)
+          Stepper("Phone \(model.phoneHeightCm) cm above the floor (robot about 40, hand about 120)",
+            value: $model.phoneHeightCm, in: AppModel.phoneHeightRange, step: 5)
+          Text("Used until ARKit finds the floor by itself.").font(.caption).foregroundStyle(.secondary)
         }
         .disabled(model.isStreaming)
 
@@ -236,8 +239,16 @@ private struct StatusPanel: View {
 
   private var front: String {
     guard model.isStreaming else { return "Not running" }
-    guard let metres = model.snapshot.front else { return "No reading (nothing within about 5 m, or no depth)" }
-    return "\(metres.formatted(.number.precision(.fractionLength(2)))) m"
+    let snapshot = model.snapshot
+    guard let metres = snapshot.front else { return "No reading (no depth, or the phone looks up or down)" }
+    let words = "\(metres.formatted(.number.precision(.fractionLength(2)))) m"
+    let floor =
+      if let floorY = snapshot.floorY, let y = snapshot.position?.y {
+        "floor found, phone \(Int(((y - floorY) * 100).rounded())) cm up"
+      } else {
+        "floor not found yet, phone \(model.phoneHeightCm) cm up as set"
+      }
+    return (snapshot.frontIsObstacle ? words : "Clear for \(words)") + " (\(floor))"
   }
 
   private var sent: String {

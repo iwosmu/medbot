@@ -332,29 +332,45 @@ sent once a second.
 
 ### One more key, still v1: `front`
 
-Every pose datagram also carries `"front"`: the distance in metres to the
-nearest thing in the robot's path ahead, or `null` when there is no reading.
-A receiver that does not know the key ignores it, so the format stays v1.
+Every pose datagram also carries `"front"`: how far the robot can go
+straight ahead, in metres, or `null` when there is no reading. A receiver
+that does not know the key ignores it, so the format stays v1.
 
 ```
 "front": <metres, 2 decimals> | null
 ```
 
 - The source is the LiDAR depth picture of the same frame (`sceneDepth`,
-  256 x 192 pixels). The distance is along the camera's axis, from the phone,
-  not from the robot's nose.
-- Only a window of the picture counts: by default the middle third of the
-  width and the lower two thirds of the height. Both are options on the
-  screen ("Obstacle window"), set before Start.
-- The value is the depth that 1 % of the usable pixels in the window are
-  nearer than, to 1 cm. So a few noisy pixels are not an obstacle. Something
-  smaller than 1 % of the window (a thin cable, a chair leg far away) can be
-  missed.
+  256 x 192 pixels). Each trusted pixel becomes a point in space, from the
+  camera's intrinsics and its pose in ARKit's world (y up along gravity).
+- Only a corridor counts: straight ahead along the camera's heading on the
+  floor, 0.6 m wide, from 0.10 m to 0.80 m above the floor. So the floor and
+  the ceiling are never an obstacle, and a tilted or rolled phone still looks
+  along the floor. Width, top and the phone's height are options on the
+  screen ("Obstacle corridor"), set before Start.
+- The floor: ARKit's horizontal plane classified as floor (at least 0.5 m²),
+  once it has found one. Until then the app takes the phone's height above
+  the floor from the setting: 40 cm, the robot. In a hand the phone is about
+  120 cm up; set that, or let ARKit find the floor first. The screen says
+  which one is in use.
+- The value is the distance along the floor, from the phone, to the nearest
+  thing in the corridor: the distance that 1 % of the corridor's usable
+  pixels (at least 8) are nearer than, to 1 cm. So a few noisy pixels are
+  not an obstacle. Something smaller than that (a thin cable, a chair leg
+  far away) can be missed.
+- With nothing in the corridor the value is how far the corridor is seen
+  clear: the floor's reach, about 4 to 5 m with the LiDAR. Either way it means
+  "the robot can go this far". The screen says "Clear for ..." in that case.
 - Pixels with low confidence are not used (medium and high are).
-- `null` means: no LiDAR, no depth for this frame, or fewer than 5 % of the
-  window's pixels usable. The LiDAR reaches about 5 m, so an empty corridor
-  gives `null` too. **`null` is "no reading", not "the way is clear".**
-- Glass, mirrors and very dark surfaces can give no return. Smoke was not tried.
+- `null` means: no LiDAR, no depth for this frame, the camera looks more than
+  about 75 degrees up or down, or fewer than 150 usable pixels in the
+  corridor. **`null` is "no reading", not "the way is clear".**
+- Not seen: a step down or a hole (points below the floor are not
+  obstacles), glass, mirrors and very dark surfaces (no LiDAR return).
+  Smoke was not tried.
+- Before 2026-11-28 the value came from a fixed window of the picture (the
+  middle third, lower two thirds). That window held the floor, so `front`
+  read about 1 to 2 m in open space. The corridor replaces it.
 
 ### The laptop's answer, still v1: `ack`
 
@@ -412,7 +428,7 @@ A receiver must not rely on more than the format above.
 `tests/test_phone_wire.py` (`uv run pytest`). One of them compiles the app's
 encoder (`MedbotPhone/Wire/Wire.swift`) on the Mac and parses what it prints,
 so the two sides cannot drift apart unnoticed. The same test runs
-`FrontWindow` on made-up depth pictures, reads a PLY file that
+`FrontCorridor` on ray-cast depth pictures (floor, box, tilted phone), reads a PLY file that
 `PointCloud` wrote, and checks `RTPPacketizer`'s bytes.
 
 The video path can be run on the Mac, with made-up pictures of the camera's
@@ -512,8 +528,8 @@ from lens to browser, a long run (heat, battery), anything on the robot.
 | `project.yml` | The Xcode project's source (xcodegen). |
 | `Config/` | Build settings. `Local.xcconfig` (signing) is ignored by git. |
 | `MedbotPhone/Wire/Wire.swift` | The wire format. Foundation only. |
-| `MedbotPhone/Wire/FrontWindow.swift` | The nearest depth in the window ahead. Foundation only. |
-| `MedbotPhone/Tracking/FrontDistance.swift` | Feeds an ARFrame's depth to `FrontWindow`. |
+| `MedbotPhone/Wire/FrontCorridor.swift` | The nearest thing in the corridor ahead, above the floor. Foundation only. |
+| `MedbotPhone/Tracking/FrontDistance.swift` | Feeds an ARFrame's depth, intrinsics and pose to `FrontCorridor`. |
 | `MedbotPhone/Net/UDPLink.swift` | UDP sending that never blocks the caller. |
 | `MedbotPhone/Tracking/Tracking.swift` | The ARKit configuration; tracking state to words. |
 | `MedbotPhone/Tracking/PlaceStore.swift` | The saved place (ARWorldMap) on the phone's disk. |
