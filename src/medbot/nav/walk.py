@@ -68,7 +68,7 @@ from .floor import FloorMap
 from .watch import AheadWatch
 from .follower import Follower, Limits, Outcome, Turner
 from .phone import PhoneMount, PlacedPhone
-from .planner import GridPlanner
+from .planner import GridPlanner, Plan
 from .odom import OdomWithView
 from .pose import Pose2D, wrap
 
@@ -272,6 +272,12 @@ def tight_spot(floor: FloorMap, path: list[tuple[float, float]], base_m: float, 
         if room < need:
             return along, max(room, 0.0), need
     return None
+
+
+def _straight(start: tuple[float, float], goal: tuple[float, float], spacing_m: float = 0.10) -> Plan:
+    """One straight line from start to goal, a point each spacing_m: --walk-free's plan when the map gives none."""
+    n = max(1, math.ceil(math.dist(start, goal) / max(spacing_m, 0.01)))
+    return Plan(True, [(start[0] + (goal[0] - start[0]) * i / n, start[1] + (goal[1] - start[1]) * i / n) for i in range(n + 1)])
 
 
 def _xy(body) -> tuple[float, float]:
@@ -518,12 +524,18 @@ class RealWalk:
             plan = await asyncio.to_thread(self.planner.plan, self.floor, (pose.x, pose.y), (x, y))
             if verify:
                 verify()  # the robot grant can change during the threaded planner
+            direct = None
+            if not plan.ok and self.rules.free:
+                # --walk-free: the operator sees the floor, the map may not. No path on the map is not a refusal:
+                # the walk goes straight to the click, and the plan says so.
+                direct = plan.reason + (f": {plan.detail}" if plan.detail else "")
+                plan = _straight((pose.x, pose.y), (x, y), getattr(self.planner, "spacing_m", 0.10))
             if not plan.ok:
                 raise Refused(plan.reason + (f": {plan.detail}" if plan.detail else ""))
             if plan.length_m > self.rules.max_plan_m:
                 raise Refused(f"the path is {plan.length_m:.1f} m, longer than the {self.rules.max_plan_m:.1f} m a walk may be (--walk-max-m)")
             turns = self._turn_margin(pose, plan.path)
-            tight = tight_spot(self.floor, plan.path, self.planner.inflate_m + turns, self.rules.margin_per_m)
+            tight = None if self.rules.free else tight_spot(self.floor, plan.path, self.planner.inflate_m + turns, self.rules.margin_per_m)
             if tight:
                 at, room, need = tight
                 extra = f", {turns:.2f} m for the odometry's turns" if turns else ""
@@ -536,6 +548,8 @@ class RealWalk:
         self._ids += 1
         self.plan = {"id": self._ids, "goal": {"x": round(x, 3), "y": round(y, 3)}, "start": _pose(pose), "length_m": round(plan.length_m, 2),
                      "path": [[round(px, 3), round(py, 3)] for px, py in plan.path], "at": self.clock()}  # fmt: skip
+        if direct:
+            self.plan["direct"] = direct  # a straight line: why the map gave no path
         self.state, self.result = "planned", None
         self._log("walk.planned", {"id": self._ids, "x": round(x, 3), "y": round(y, 3), "length_m": round(plan.length_m, 2)})
         return self.plan
