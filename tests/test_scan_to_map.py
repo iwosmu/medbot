@@ -444,3 +444,146 @@ def world_cells(stem: Path) -> dict[int, set[tuple[int, int]]]:
         y = np.floor(oy / r + 0.5).astype(int) + (g.shape[0] - 1 - rows)
         cells[value] = set(zip(x.tolist(), y.tolist()))
     return cells
+
+
+# --- local floor drift tracking and grid cleaning ----------------------------------------
+
+
+def _make_drifted_loop_hall(seed: int = 7) -> np.ndarray:
+    """A 24 x 16 m rectangular corridor ring with non-planar ARKit vertical drift (+0.45 m around the loop)
+    and a double-pass overlap at the south-west corner (pass 1 at z=0, pass 2 at z=+0.35 m), plus a real
+    0.35 m tall obstacle block on the west corridor. Returns points in z-up metres."""
+    rng = np.random.default_rng(seed)
+    parts = []
+
+    def strip(x0, x1, y0, y1, z_fn, density=800.0):
+        n = max(50, int(density * (x1 - x0) * (y1 - y0)))
+        x = rng.uniform(x0, x1, n)
+        y = rng.uniform(y0, y1, n)
+        z = z_fn(x, y) + rng.normal(0.0, 0.005, n)
+        return np.stack([x, y, z], axis=1)
+
+    def wall(x0, y0, x1, y1, z0_fn, height=2.2, density=500.0):
+        length = float(np.hypot(x1 - x0, y1 - y0))
+        n = max(50, int(density * length * height))
+        t = rng.uniform(0.0, 1.0, n)
+        x = x0 + t * (x1 - x0)
+        y = y0 + t * (y1 - y0)
+        z = z0_fn(x, y) + rng.uniform(0.0, height, n)
+        return np.stack([x, y, z], axis=1)
+
+    # Walk clockwise around a 24 x 16 m courtyard ring (corridors 3 m wide):
+    # West corridor (x=0..3, y=0..16): z = 0.0 -> 0.05
+    # North corridor (x=0..24, y=13..16): z = 0.05 -> 0.25
+    # East corridor (x=21..24, y=0..16): z = 0.25 -> 0.45
+    # South corridor (x=3..24, y=0..3): z = 0.45 -> 0.35 (non-planar loop drift!)
+    # Overlap patch at SW corner (x=0..4, y=0..3): pass 1 at 0.0 AND pass 2 at 0.35!
+    z_west = lambda x, y: 0.05 * np.clip(y / 16.0, 0, 1)  # noqa: E731
+    z_north = lambda x, y: 0.05 + 0.20 * np.clip(x / 24.0, 0, 1)  # noqa: E731
+    z_east = lambda x, y: 0.25 + 0.20 * np.clip((16.0 - y) / 16.0, 0, 1)  # noqa: E731
+    z_south = lambda x, y: 0.35 + 0.10 * np.clip(x / 24.0, 0, 1)  # noqa: E731
+
+    parts.append(strip(0, 3, 0, 16, z_west))
+    parts.append(strip(3, 21, 13, 16, z_north))
+    parts.append(strip(21, 24, 0, 16, z_east))
+    parts.append(strip(0, 21, 0, 3, z_south))  # overlaps west at x=0..3, y=0..3 (+0.35 m above pass 1)
+
+    # Outer and inner courtyard walls following each leg's local floor height
+    parts.append(wall(0, 0, 0, 16, z_west))
+    parts.append(wall(3, 3, 3, 13, z_west))
+    parts.append(wall(0, 16, 24, 16, z_north))
+    parts.append(wall(3, 13, 21, 13, z_north))
+    parts.append(wall(24, 0, 24, 16, z_east))
+    parts.append(wall(21, 3, 21, 13, z_east))
+    parts.append(wall(0, 0, 24, 0, z_south))
+    parts.append(wall(3, 3, 21, 3, z_south))
+
+    # Real raised step/crate obstacle (0.8 x 0.8 m, 0.35 m tall) in the east corridor (x=22.1..22.9, y=7.6..8.4)
+    ox0, ox1, oy0, oy1 = 22.1, 22.9, 7.6, 8.4
+    z_obs_base = z_east(np.array([22.5]), np.array([8.0]))[0]
+    parts.append(wall(ox0, oy0, ox1, oy0, lambda x, y: z_obs_base, height=0.35))
+    parts.append(wall(ox0, oy1, ox1, oy1, lambda x, y: z_obs_base, height=0.35))
+    parts.append(wall(ox0, oy0, ox0, oy1, lambda x, y: z_obs_base, height=0.35))
+    parts.append(wall(ox1, oy0, ox1, oy1, lambda x, y: z_obs_base, height=0.35))
+    parts.append(strip(ox0, ox1, oy0, oy1, lambda x, y: z_obs_base + 0.35))
+
+    return np.concatenate(parts)
+
+
+def test_local_floor_tracks_nonplanar_drift_and_double_pass_overlap():
+    pts = _make_drifted_loop_hall()
+    # Without local floor tracking, non-planar drift turns walked corridors UNKNOWN/OCCUPIED.
+    broken = s2m.build_map(pts, resolution=0.1, up="+z", units="m", yaw=0.0, local_floor=False, smooth=False)
+    assert at(broken, 1.5, 1.5) == s2m.OCCUPIED
+    assert at(broken, 22.5, 4.0) != s2m.FREE
+    assert at(broken, 12.0, 1.5) != s2m.FREE
+
+    # With local floor tracking, all four corridors and the double-pass overlap stay clean FREE floor.
+    smooth = s2m.build_map(pts, resolution=0.1, up="+z", units="m", yaw=0.0, local_floor=True)
+    assert any(line.startswith("drift") for line in smooth.report)
+    for x, y in ((1.5, 8.0), (12.0, 14.5), (22.5, 11.0), (22.5, 4.0), (12.0, 1.5), (1.5, 1.5)):
+        assert at(smooth, x, y) == s2m.FREE, f"expected FREE floor at ({x}, {y})"
+    # Real walls remain OCCUPIED everywhere, including along the drifted east/south walls and overlap corner.
+    for wx, wy in ((0.0, 8.0), (12.0, 16.0), (24.0, 8.0), (12.0, 0.0), (3.0, 8.0), (21.0, 8.0)):
+        assert s2m.OCCUPIED in around(smooth, wx, wy), f"wall lost at ({wx}, {wy})"
+    # Real 0.35 m obstacle block on the drifted east corridor is NOT mistaken for floor.
+    assert s2m.OCCUPIED in around(smooth, 22.1, 8.0) and s2m.OCCUPIED in around(smooth, 22.9, 8.0)
+    # Global rigid+plane transform keeps scan origin (0, 0) at map (0, 0).
+    assert np.allclose(smooth.matrix[:2, 3], [0.0, 0.0], atol=1e-9)
+
+
+def test_clean_grid_removes_specks_pinholes_and_fringes_but_preserves_walls_and_posts():
+    res = 0.1
+    grid = np.full((30, 30), s2m.UNKNOWN, dtype=np.uint8)
+    walls = np.zeros_like(grid, dtype=np.int64)
+    # A 16 x 16 FREE room surrounded by OCCUPIED walls with a 1 m doorway on top.
+    grid[6:22, 6:22] = s2m.FREE
+    grid[5, 5:23] = s2m.OCCUPIED
+    grid[22, 5:23] = s2m.OCCUPIED
+    grid[5:23, 5] = s2m.OCCUPIED
+    grid[5:23, 22] = s2m.OCCUPIED
+    grid[5, 10:20] = s2m.FREE  # 1 m doorway
+    grid[2:6, 10:20] = s2m.FREE  # corridor through doorway
+    walls[grid == s2m.OCCUPIED] = 20
+
+    # 1. Isolated low-support noise speck on open floor (4 pts -> should be cleaned to FREE)
+    grid[12, 12] = s2m.OCCUPIED
+    walls[12, 12] = 4
+    # 2. Real dense post/table leg on open floor (30 pts -> MUST stay OCCUPIED)
+    grid[15, 15] = s2m.OCCUPIED
+    walls[15, 15] = 30
+    # 3. Single-cell UNKNOWN floor pinhole surrounded by FREE -> should fill to FREE
+    grid[10, 14] = s2m.UNKNOWN
+    # 4. Larger 3x3 UNKNOWN low-box footprint (0.09 m^2 > 0.04 m^2) -> MUST stay UNKNOWN
+    grid[17:20, 8:11] = s2m.UNKNOWN
+    # 5. Ragged 1-cell FREE whisker sticking into UNKNOWN + detached 2-cell FREE puddle -> should trim to UNKNOWN
+    grid[12, 23:26] = s2m.FREE  # 1-cell whisker outside east wall? Wait: (12,23) touches wall; put whisker off north corridor
+    grid[2, 20:23] = s2m.FREE  # 1-cell whisker sticking east into UNKNOWN off the north corridor
+    grid[26, 26:28] = s2m.FREE  # detached 2-cell puddle in UNKNOWN
+
+    cleaned, info = s2m.clean_grid(grid, walls, res, min_points=3)
+    assert cleaned[12, 12] == s2m.FREE and info["specks"] == 1
+    assert cleaned[15, 15] == s2m.OCCUPIED  # real post preserved
+    assert cleaned[10, 14] == s2m.FREE and info["holes"] == 1
+    assert (cleaned[17:20, 8:11] == s2m.UNKNOWN).all()  # larger low-box footprint preserved
+    assert cleaned[2, 22] == s2m.UNKNOWN and info["fringe"] >= 1
+    assert (cleaned[26, 26:28] == s2m.UNKNOWN).all() and info["islands"] >= 1
+    # Doorway and walls are completely untouched
+    assert (cleaned[5, 10:20] == s2m.FREE).all()
+    assert (cleaned[22, 5:23] == s2m.OCCUPIED).all()
+
+
+def test_cli_flags_disable_local_floor_and_smoothing(tmp_path):
+    pts = _make_drifted_loop_hall()
+    # Convert z-up hall to phone y-up scan with app header to verify medbot_place stays exact
+    phone_pts = np.stack([pts[:, 0], pts[:, 2] - 1.2, -pts[:, 1]], axis=1)
+    ply_path = app_ply(tmp_path / "hall.ply", phone_pts)
+    assert s2m.main([str(ply_path), "-o", str(tmp_path / "smooth"), "--resolution", "0.1", "--yaw", "0"]) == 0
+    assert s2m.main([str(ply_path), "-o", str(tmp_path / "raw"), "--resolution", "0.1", "--yaw", "0", "--no-local-floor", "--no-smooth"]) == 0
+    meta_s = yaml.safe_load((tmp_path / "smooth.yaml").read_text())
+    meta_r = yaml.safe_load((tmp_path / "raw.yaml").read_text())
+    assert meta_s["medbot_place"]["saved_place"] is True
+    assert np.allclose(meta_s["medbot_place"]["matrix"][:2], meta_r["medbot_place"]["matrix"][:2], atol=1e-9)
+    gs, gr = read_png(tmp_path / "smooth.png"), read_png(tmp_path / "raw.png")
+    assert (gs == s2m.FREE).sum() > 1.3 * (gr == s2m.FREE).sum()
+    assert (gs == s2m.OCCUPIED).sum() < 0.5 * (gr == s2m.OCCUPIED).sum()

@@ -320,3 +320,56 @@ def test_the_tools_are_the_scripts_own():
     assert "# /// script" in head and "numpy" in head and "opencv-python-headless" in head
     top_level = [line for line in text.splitlines() if line.startswith(("import ", "from "))]
     assert not any("cv2" in line or "scipy" in line for line in top_level)
+
+
+def test_drifted_courtyard_hall_keeps_courtyard_hole_and_true_reach(tmp_path):
+    """A 24 x 16 m corridor loop with +0.45 m non-planar z-drift and a 18 x 10 m unseen central courtyard:
+    local floor tracking keeps reach true to the walls' height above local floor, finds straight walls
+    on the drifted wings, and keeps the large central courtyard as a floor hole rather than fake floor."""
+    rng = np.random.default_rng(11)
+    parts = []
+
+    def strip(x0, x1, y0, y1, z_fn, density=800.0):
+        n = max(50, int(density * (x1 - x0) * (y1 - y0)))
+        x, y = rng.uniform(x0, x1, n), rng.uniform(y0, y1, n)
+        return np.stack([x, y, z_fn(x, y) + rng.normal(0.0, 0.005, n)], axis=1)
+
+    def wall(x0, y0, x1, y1, z0_fn, height=1.7, density=600.0):
+        n = max(50, int(density * float(np.hypot(x1 - x0, y1 - y0)) * height))
+        t = rng.uniform(0.0, 1.0, n)
+        x, y = x0 + t * (x1 - x0), y0 + t * (y1 - y0)
+        return np.stack([x, y, z0_fn(x, y) + rng.uniform(0.0, height, n)], axis=1)
+
+    z_west = lambda x, y: 0.05 * np.clip(y / 16.0, 0, 1)  # noqa: E731
+    z_north = lambda x, y: 0.05 + 0.20 * np.clip(x / 24.0, 0, 1)  # noqa: E731
+    z_east = lambda x, y: 0.25 + 0.20 * np.clip((16.0 - y) / 16.0, 0, 1)  # noqa: E731
+    z_south = lambda x, y: 0.35 + 0.10 * np.clip(x / 24.0, 0, 1)  # noqa: E731
+
+    parts += [
+        strip(0, 3, 0, 16, z_west),
+        strip(3, 21, 13, 16, z_north),
+        strip(21, 24, 0, 16, z_east),
+        strip(0, 21, 0, 3, z_south),
+        wall(0, 0, 0, 16, z_west), wall(3, 3, 3, 13, z_west),
+        wall(0, 16, 24, 16, z_north), wall(3, 13, 21, 13, z_north),
+        wall(24, 0, 24, 16, z_east), wall(21, 3, 21, 13, z_east),
+        wall(0, 0, 24, 0, z_south), wall(3, 3, 21, 3, z_south),
+    ]
+    pts = np.concatenate(parts)
+    fm = s2map.build_map(pts, resolution=0.1, up="+z", units="m", yaw=0.0)
+    s2map.write_map(fm, tmp_path / "hall", "hall.ply")
+    map_file = s2model.read_map(tmp_path / "hall.yaml")
+    mpts, _ = s2model.to_map(map_file.matrix, pts.astype(np.float32))
+    model, report = s2model.build_model(mpts, None, map_file, source="hall.ply")
+
+    assert any(line.startswith("drift") for line in report)
+    # True wall height is 1.7 m above local floor; without local floor correction, +0.45 m drift inflates reach to ~2.1 m.
+    assert model["walls_from"]["reach"] < 1.85
+    assert len(model["walls"]) >= 6
+    # The 18 x 10 m central courtyard (180 m^2) must remain a hole, not filled indoor floor.
+    assert len(model["floor"]) == 1 and len(model["floor"][0]["holes"]) >= 1
+    assert not inside(model["floor"][0], np.array([12.0, 8.0]))
+    # Open corridors on all four sides are inside the floor polygon and free of fake things.
+    for pt in ((1.5, 8.0), (12.0, 14.5), (22.5, 8.0), (12.0, 1.5)):
+        assert inside(model["floor"][0], np.array(pt))
+        assert not any(inside(t, np.array(pt)) for t in model["things"])

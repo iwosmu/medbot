@@ -40,6 +40,7 @@ How it works and what the file holds: docs/mapping.md, section 7.
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import math
 import re
@@ -180,6 +181,202 @@ def to_map(matrix: np.ndarray, points: np.ndarray, normals: np.ndarray | None = 
     # A normal goes through the inverse, transposed: it stays square to its surface when the matrix levels the floor.
     turned = normals @ np.linalg.inv(turn).astype(np.float32)
     return moved, turned / np.maximum(np.linalg.norm(turned, axis=1, keepdims=True), 1e-12)
+
+
+def local_floor_offset(
+    points: np.ndarray,
+    *,
+    tile: float = 1.0,
+    bin_size: float = 0.03,
+    max_step: float = 0.09,
+    max_drift: float = 1.2,
+    min_deviation: float = 0.04,
+) -> tuple[np.ndarray, dict] | None:
+    """Per-point local floor height offset in the map frame for scans with non-planar vertical drift.
+
+    Mirrors scan-to-map.py's geodesic floor surface tracker so walls, scan reach, and obstacle heights
+    are measured relative to the local floor rather than a single drifted global plane. Returns
+    (z_offset, info) or None when the floor is already flat within `min_deviation`.
+    """
+    z = points[:, 2].astype(np.float64, copy=False)
+    keep = (z >= -max_drift) & (z <= max_drift)
+    if int(keep.sum()) < 500:
+        return None
+    kx, ky, kz = points[keep, 0].astype(np.float64), points[keep, 1].astype(np.float64), z[keep]
+    x_lo, x_hi = np.percentile(kx, [0.02, 99.98])
+    y_lo, y_hi = np.percentile(ky, [0.02, 99.98])
+    tx0, tx1 = int(np.floor((x_lo - 2 * tile) / tile)), int(np.floor((x_hi + 2 * tile) / tile))
+    ty0, ty1 = int(np.floor((y_lo - 2 * tile) / tile)), int(np.floor((y_hi + 2 * tile) / tile))
+    tw, th = tx1 - tx0 + 1, ty1 - ty0 + 1
+    if tw <= 0 or th <= 0 or tw * th > 4_000_000:
+        return None
+
+    tx = np.floor(kx / tile).astype(np.int64) - tx0
+    ty = np.floor(ky / tile).astype(np.int64) - ty0
+    in_box = (tx >= 0) & (tx < tw) & (ty >= 0) & (ty < th)
+    if int(in_box.sum()) < 500:
+        return None
+    tflat = ty[in_box] * tw + tx[in_box]
+    kz_box = kz[in_box]
+    order = np.argsort(tflat)
+    tflat_s, kz_s = tflat[order], kz_box[order]
+    uniq, starts, counts = np.unique(tflat_s, return_index=True, return_counts=True)
+
+    lo_z = -max_drift
+    nbins = int(math.ceil((2 * max_drift) / bin_size)) + 1
+    min_tile_pts = 15
+    tile_peaks: dict[tuple[int, int], list[tuple[float, int]]] = {}
+    for u, s, c in zip(uniq, starts, counts):
+        if c < min_tile_pts:
+            continue
+        zs = kz_s[s : s + c]
+        bi = np.clip(np.floor((zs - lo_z) / bin_size).astype(np.int32), 0, nbins - 1)
+        h = np.bincount(bi, minlength=nbins)
+        p = np.pad(h, 1)
+        hs = p[:-2] + p[1:-1] + p[2:]
+        peak_thresh = max(min_tile_pts, int(0.15 * c))
+        peaks: list[tuple[float, int]] = []
+        for k in range(1, nbins - 1):
+            if hs[k] >= peak_thresh and hs[k] >= hs[k - 1] and hs[k] >= hs[k + 1]:
+                zc = lo_z + (k + 0.5) * bin_size
+                near = zs[np.abs(zs - zc) <= 0.06]
+                if len(near) >= min_tile_pts:
+                    zmed = float(np.median(near))
+                    if not peaks or abs(zmed - peaks[-1][0]) > 0.14:
+                        peaks.append((zmed, int(len(near))))
+        if peaks:
+            tile_peaks[divmod(int(u), tw)] = peaks
+
+    if not tile_peaks:
+        return None
+
+    visited: dict[tuple[int, int, int], float] = {}
+    heap: list[tuple[float, int, int, int, float]] = []
+    for (r, c), peaks in tile_peaks.items():
+        for pi, (pz, _) in enumerate(peaks):
+            if abs(pz) <= 0.10:
+                heapq.heappush(heap, (abs(pz), r, c, pi, pz))
+    while heap:
+        cost, r, c, pi, zval = heapq.heappop(heap)
+        if (r, c, pi) in visited:
+            continue
+        visited[(r, c, pi)] = zval
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                nr, nc = r + dr, c + dc
+                npeaks = tile_peaks.get((nr, nc))
+                if not npeaks:
+                    continue
+                step_lim = max_step * (1.25 if (dr and dc) else 1.0)
+                for npi, (npz, _) in enumerate(npeaks):
+                    if (nr, nc, npi) not in visited and abs(npz - zval) <= step_lim:
+                        heapq.heappush(heap, (cost + abs(npz - zval), nr, nc, npi, npz))
+
+    if not visited:
+        return None
+
+    tile_sheets: dict[tuple[int, int], list[float]] = {}
+    for (r, c, _), zval in visited.items():
+        tile_sheets.setdefault((r, c), []).append(zval)
+    for zs in tile_sheets.values():
+        zs.sort()
+
+    all_z = [zval for zs in tile_sheets.values() for zval in zs]
+    z_min_f, z_max_f = min(all_z), max(all_z)
+    n_double = sum(1 for zs in tile_sheets.values() if len(zs) >= 2)
+    if n_double == 0 and max(abs(z_min_f), abs(z_max_f)) < min_deviation:
+        return None
+
+    sheet0 = np.full((th, tw), np.nan, dtype=np.float64)
+    sheet1 = np.full((th, tw), np.nan, dtype=np.float64)
+    for (r, c), zs in tile_sheets.items():
+        sheet0[r, c] = zs[0]
+        if len(zs) >= 2:
+            sheet1[r, c] = zs[-1]
+
+    filled0 = sheet0.copy()
+    dist = np.full((th, tw), -1, dtype=np.int32)
+    queue = list(tile_sheets.keys())
+    for r, c in queue:
+        dist[r, c] = 0
+    head = 0
+    while head < len(queue):
+        r, c = queue[head]
+        head += 1
+        if dist[r, c] >= 4:
+            continue
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < th and 0 <= nc < tw and dist[nr, nc] < 0:
+                dist[nr, nc] = dist[r, c] + 1
+                filled0[nr, nc] = filled0[r, c]
+                queue.append((nr, nc))
+    filled0 = np.where(np.isnan(filled0), 0.0, filled0)
+
+    filled1 = sheet1.copy()
+    if n_double > 0:
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                r0s, r1s = max(0, -dr), min(th, th - dr)
+                c0s, c1s = max(0, -dc), min(tw, tw - dc)
+                r0d, r1d = max(0, dr), min(th, th + dr)
+                c0d, c1d = max(0, dc), min(tw, tw + dc)
+                src, dst = sheet1[r0s:r1s, c0s:c1s], filled1[r0d:r1d, c0d:c1d]
+                mask = np.isnan(dst) & np.isfinite(src)
+                dst[mask] = src[mask]
+
+    def _eval(grid: np.ndarray) -> np.ndarray:
+        sm = grid.copy()
+        valid = np.isfinite(sm)
+        if valid.any():
+            for _ in range(2):
+                acc_sum = np.where(valid, sm, 0.0)
+                acc_cnt = valid.astype(np.float64)
+                for dr in (-1, 0, 1):
+                    for dc in (-1, 0, 1):
+                        if dr == 0 and dc == 0:
+                            continue
+                        r0s, r1s = max(0, -dr), min(th, th - dr)
+                        c0s, c1s = max(0, -dc), min(tw, tw - dc)
+                        r0d, r1d = max(0, dr), min(th, th + dr)
+                        c0d, c1d = max(0, dc), min(tw, tw + dc)
+                        nb, cur = sm[r0s:r1s, c0s:c1s], sm[r0d:r1d, c0d:c1d]
+                        ok = np.isfinite(nb) & np.isfinite(cur) & (np.abs(nb - cur) <= 0.12)
+                        acc_sum[r0d:r1d, c0d:c1d] += np.where(ok, nb, 0.0)
+                        acc_cnt[r0d:r1d, c0d:c1d] += ok.astype(np.float64)
+                sm = np.where(valid, acc_sum / np.maximum(acc_cnt, 1.0), np.nan)
+        x, y = points[:, 0].astype(np.float64), points[:, 1].astype(np.float64)
+        fx, fy = x / tile - tx0 - 0.5, y / tile - ty0 - 0.5
+        c0 = np.clip(np.floor(fx).astype(np.int64), 0, tw - 1)
+        r0 = np.clip(np.floor(fy).astype(np.int64), 0, th - 1)
+        c1, r1 = np.clip(c0 + 1, 0, tw - 1), np.clip(r0 + 1, 0, th - 1)
+        wx, wy = np.clip(fx - c0, 0.0, 1.0), np.clip(fy - r0, 0.0, 1.0)
+        cc = np.clip(np.floor(x / tile).astype(np.int64) - tx0, 0, tw - 1)
+        rc = np.clip(np.floor(y / tile).astype(np.int64) - ty0, 0, th - 1)
+        zc = sm[rc, cc]
+
+        def w_of(v: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            ok = np.isfinite(v) & np.isfinite(zc) & (np.abs(v - zc) <= 0.12)
+            return np.where(ok, w, 0.0), np.where(ok, v, 0.0)
+
+        w00, u00 = w_of(sm[r0, c0], (1 - wx) * (1 - wy))
+        w01, u01 = w_of(sm[r0, c1], wx * (1 - wy))
+        w10, u10 = w_of(sm[r1, c0], (1 - wx) * wy)
+        w11, u11 = w_of(sm[r1, c1], wx * wy)
+        wsum = w00 + w01 + w10 + w11
+        return np.where(wsum > 1e-6, (w00 * u00 + w01 * u01 + w10 * u10 + w11 * u11) / np.maximum(wsum, 1e-6), zc)
+
+    z0 = _eval(filled0)
+    if n_double > 0:
+        z1 = _eval(filled1)
+        z_local = np.where(np.isfinite(z1) & (z >= z1 - 0.10), z1, z0)
+    else:
+        z_local = z0
+    return z_local.astype(np.float32), {"tiles": len(tile_sheets), "overlap": n_double, "z_min": z_min_f, "z_max": z_max_f}
 
 
 # --- small geometry ------------------------------------------------------------------------
@@ -391,6 +588,7 @@ def find_faces(
     metres long.
     """
     faces: list[Face] = []
+    reach = max(reach, 0.8 * res)
     way = directions(x, y, res)
     alive = ~np.isnan(way)
     taken = np.zeros(len(x), bool)
@@ -681,7 +879,8 @@ def find_posts(columns: Columns, taken: np.ndarray, walls: list[Wall], map_file:
     rows, cols = np.nonzero(columns.upright)
     left = np.zeros(columns.upright.shape, np.uint8)
     left[rows[~taken], cols[~taken]] = columns.tall[rows[~taken], cols[~taken]]
-    body = cv2.dilate(draw_walls(walls, map_file), np.ones((7, 7), np.uint8))
+    band_k = 2 * max(1, int(round(0.15 / res))) + 1
+    body = cv2.dilate(draw_walls(walls, map_file), np.ones((band_k, band_k), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(left, connectivity=8)
     posts = []
     for label in range(1, count):
@@ -782,8 +981,8 @@ def ring_area(ring: np.ndarray) -> float:
     return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
 
 
-def find_floor(walls: list[Wall], map_file: MapFile, *, fill: float = 0.3, hair: float = 0.15, smallest: float = 1.0, bend: float = 0.12) -> list[dict]:
-    """The floor as polygons with holes: what the map has seen, and what that and the walls enclose."""
+def find_floor(walls: list[Wall], map_file: MapFile, *, fill: float = 0.3, hair: float = 0.15, smallest: float = 1.0, bend: float = 0.12, max_pocket: float = 6.0) -> list[dict]:
+    """The floor as polygons with holes: what the map has seen, and small enclosed pockets (under furniture)."""
     import cv2
 
     res = map_file.resolution
@@ -792,11 +991,15 @@ def find_floor(walls: list[Wall], map_file: MapFile, *, fill: float = 0.3, hair:
     # Small unseen patches (under a table, behind a chair) are floor too.
     area = cv2.morphologyEx(seen, cv2.MORPH_CLOSE, box(fill))
     body = draw_walls(walls, map_file)
-    # What floor and walls enclose is floor: reached from no edge of the picture.
+    # Small enclosed pockets (under cabinets, desks, columns) are floor; large voids (courtyards, unvisited rooms) stay holes.
     outside = (1 - (area | body)).astype(np.uint8)
     padded = cv2.copyMakeBorder(outside, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=1)
     cv2.floodFill(padded, None, (0, 0), 2)
-    area[padded[1:-1, 1:-1] == 1] = 1
+    enclosed = (padded[1:-1, 1:-1] == 1).astype(np.uint8)
+    pockets, labels, stats, _ = cv2.connectedComponentsWithStats(enclosed, connectivity=4)
+    for label in range(1, pockets):
+        if stats[label, cv2.CC_STAT_AREA] * res * res <= max_pocket:
+            area[labels == label] = 1
     # The floor goes on under a wall beside it, to the wall's middle and past it: the wall's body hides where it ends.
     area |= body & cv2.dilate(area, box(2 * res))
     # Hair-thin spikes (a ray through a gap) are cut off.
@@ -897,7 +1100,7 @@ def inside_ring(ring: np.ndarray, x: float, y: float) -> bool:
 
 def find_things(
     walls: list[Wall], columns: Columns, map_file: MapFile, *,
-    merge: float = 0.2, coarse: int = 5, speck: float = 0.05, cap: float = 1.0, robot: float = 0.4, inside: float = 4.0,
+    merge: float = 0.2, coarse: int | None = None, speck: float = 0.05, cap: float = 1.0, robot: float = 0.4, inside: float = 4.0,
 ) -> list[dict]:  # fmt: skip
     """What stands in the way and is no wall, as low solids with squared-off outlines and one height each.
 
@@ -906,16 +1109,19 @@ def find_things(
     together, but never over floor where the robot fits (its radius is
     `robot`); a pocket the scan never saw, with things around it, is the
     inside of one (up to `inside` square metres); the outline is drawn on
-    a grid of `coarse` cells, with its small notches filled and its small
+    a grid of `coarse` cells (0.25 m by default), with its small notches filled and its small
     bumps taken off; blobs under `speck` square metres are dropped. A solid has one height: what
     the scan has there, to 10 cm, `cap` at most. A blob in which the scan saw nothing standing is no thing.
     """
     import cv2
 
     res, (ox, oy) = map_file.resolution, map_file.origin
+    if coarse is None:
+        coarse = max(1, int(round(0.25 / res)))
     body = draw_walls(walls, map_file)
     # The map's cells within 15 cm of a wall are that wall's own: a wall is a few centimetres of noise in the map.
-    band = cv2.dilate(body, np.ones((7, 7), np.uint8))
+    band_k = 2 * max(1, int(round(0.15 / res))) + 1
+    band = cv2.dilate(body, np.ones((band_k, band_k), np.uint8))
     blocked = ((map_file.cells == IN_THE_WAY) & (band == 0)).astype(np.uint8)
     # Where the robot's whole circle is on floor: the twin's rule (docs/panel/CONTRACTS.md §4). Nothing is drawn there.
     fits = cv2.distanceTransform((map_file.cells == FLOOR).astype(np.uint8), cv2.DIST_L2, 5) * res >= robot
@@ -940,7 +1146,8 @@ def find_things(
             grown[r0 : r + h + 1, c0 : c + w + 1] |= pocket
     # A thing beside a wall goes on to the wall, so no crack shows between them.
     core = grown.copy()
-    grown |= cv2.dilate(grown, np.ones((9, 9), np.uint8)) & band & ~fits
+    snap_k = 2 * max(1, int(round(0.20 / res))) + 1
+    grown |= cv2.dilate(grown, np.ones((snap_k, snap_k), np.uint8)) & band & ~fits
     # On a coarser grid, so the outline has few, long sides. A coarse cell is set when a sixth of it is:
     # a rail or a cabinet's face one cell thin still sets the coarse cells it runs through.
     rows, cols = grown.shape
@@ -1026,7 +1233,7 @@ def choose_wall_top(asked: float, reach: float) -> tuple[float, str | None]:
     )
 
 
-def build_model(points: np.ndarray, normals: np.ndarray | None, map_file: MapFile, *, opening: float = 0.7, thickness: float = 0.1, wall_top: float = 2.0, source: str = "") -> tuple[dict, list[str]]:
+def build_model(points: np.ndarray, normals: np.ndarray | None, map_file: MapFile, *, opening: float = 0.7, thickness: float = 0.1, wall_top: float = 2.0, source: str = "", local_floor: bool = True) -> tuple[dict, list[str]]:
     """The model of the building, as the JSON holds it, and what to tell about it. `points` are in the map's frame.
 
     Never fails for want of walls. A scan that does not reach the wall top gets a lower one, measured from
@@ -1036,6 +1243,14 @@ def build_model(points: np.ndarray, normals: np.ndarray | None, map_file: MapFil
     if len(points) == 0:
         raise ModelError("the scan has no points")
     report = []
+    if local_floor:
+        local = local_floor_offset(points)
+        if local is not None:
+            z_off, linfo = local
+            points = points.copy()
+            points[:, 2] = points[:, 2] - z_off
+            overlap_note = f", {linfo['overlap']:,} overlap tiles" if linfo["overlap"] else ""
+            report.append(f"drift      local floor tracked over {linfo['tiles']:,} tiles ({linfo['z_min']:+.2f} to {linfo['z_max']:+.2f} m{overlap_note})")
     asked = wall_top
     reach = scan_reach(points, map_file)
     wall_top, lowered = choose_wall_top(asked, reach)
@@ -1173,6 +1388,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--opening", type=float, default=0.7, help="a hole in a wall this wide or wider stays open, metres (default 0.7)")
     p.add_argument("--thickness", type=float, default=0.1, help="how thick a wall is drawn when the scan saw one side of it only, metres (default 0.1)")
     p.add_argument("--wall-top", type=float, default=2.0, help="a wall stands from the floor to above this height, metres (default 2.0: higher than people and furniture)")
+    p.add_argument("--no-local-floor", action="store_true", help="disable local floor height adjustment before reading walls")
     p.add_argument("--picture", type=Path, help="also draw the model over the map's picture, into this PNG")
     p.add_argument("--compare", type=Path, help="also draw the scan from above beside the model from above, into this PNG")
     a = p.parse_args(argv)
@@ -1182,7 +1398,12 @@ def main(argv: list[str] | None = None) -> int:
         points, normals, info = read_scan(a.scan)
         print(f"scan       {a.scan.name}: {info}, read in {time.monotonic() - clock:.1f} s")
         points, normals = to_map(map_file.matrix, points, normals)
-        model, report = build_model(points, normals, map_file, opening=a.opening, thickness=a.thickness, wall_top=a.wall_top, source=a.scan.name)
+        model, report = build_model(points, normals, map_file, opening=a.opening, thickness=a.thickness, wall_top=a.wall_top, source=a.scan.name, local_floor=not a.no_local_floor)
+        if not a.no_local_floor and a.compare:
+            local = local_floor_offset(points)
+            if local is not None:
+                points = points.copy()
+                points[:, 2] = points[:, 2] - local[0]
         out = write_model(model, a.out or a.map.with_suffix(""))
         if a.picture:
             draw_picture(model, map_file, a.picture)
