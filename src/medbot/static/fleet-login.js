@@ -23,10 +23,10 @@
     byId("step-password").removeAttribute("aria-current");
     byId("step-code").removeAttribute("aria-current");
     byId(verifying ? "step-code" : "step-password").setAttribute("aria-current", "step");
-    byId("login-title").textContent = verifying ? "Enter your verification code" : "Medic sign in";
+    byId("login-title").textContent = verifying ? "Verify your sign-in" : "Medic sign in";
     byId("login-hint").textContent = verifying
       ? "Use the six-digit code for this sign-in."
-      : "Sign in with your enrolled medic account.";
+      : "Use your enrolled medic account to access the fleet.";
   }
 
   async function status() {

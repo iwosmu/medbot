@@ -5,39 +5,68 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="referrer" content="no-referrer">
-  <title>Medic sign in · MedBot</title>
-  <link rel="icon" href="data:,">
+  <title>Medic sign in · Florian</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%231E9E52'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/fleet-login.css">
   <script defer src="/static/fleet-login.js"></script>
 </head>
 <body class="fleet-login">
-  <div class="login-brand"><span class="login-mark" aria-hidden="true"></span>MedBot<span class="login-product">Fleet console</span></div>
   <main class="login-main">
+    <header class="identity" aria-label="Florian medic workspace">
+      <svg class="field-drawing" aria-hidden="true" focusable="false" viewBox="0 0 540 350" fill="none">
+        <defs>
+          <pattern id="field-grid" width="16" height="16" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="0.9" fill="#fff" opacity=".22"/>
+          </pattern>
+          <!-- One section through a medical cross, projected into the same plane as the maps. -->
+          <path id="cross-section" d="M-38-114H38V-38H114V38H38V114H-38V38H-114V-38H-38Z"/>
+        </defs>
+        <rect width="540" height="350" fill="url(#field-grid)"/>
+        <g stroke="#77777c" stroke-width="1" opacity=".65">
+          <path d="M16 32H32V16M508 16V32H524M16 318H32V334M508 334V318H524"/>
+          <path d="M46 277 469 59M62 73 477 285" stroke-dasharray="3 7"/>
+        </g>
+        <g transform="translate(270 155)" stroke-linejoin="round" stroke-width="1.5">
+          <use href="#cross-section" transform="translate(0 53) matrix(1 .51 -1 .51 0 0)" fill="#222225" stroke="#737377"/>
+          <use href="#cross-section" transform="translate(0 41) matrix(1 .51 -1 .51 0 0)" fill="#222225" stroke="#86868b"/>
+          <use href="#cross-section" transform="translate(0 29) matrix(1 .51 -1 .51 0 0)" fill="#222225" stroke="#a4a4a9"/>
+          <use href="#cross-section" transform="translate(0 17) matrix(1 .51 -1 .51 0 0)" fill="#28282b" stroke="#bcbcc1"/>
+          <g transform="matrix(1 .51 -1 .51 0 0)">
+            <use href="#cross-section" fill="#323235" stroke="#e4e4e8" stroke-width="2"/>
+            <use href="#cross-section" fill="url(#field-grid)"/>
+          </g>
+        </g>
+      </svg>
+      <div class="wordmark">
+        <strong>Florian</strong>
+        <span>Medic workspace</span>
+      </div>
+    </header>
     <section class="login-card" aria-labelledby="login-title">
-      <nav class="login-progress" aria-label="Sign-in progress">
-        <span id="step-password" aria-current="step">Password</span>
-        <span id="step-code">Verification</span>
-      </nav>
+      <ol class="login-progress" aria-label="Sign-in steps">
+        <li id="step-password" aria-current="step">Password</li>
+        <li id="step-code">Verification</li>
+      </ol>
       <h1 id="login-title">Medic sign in</h1>
-      <p id="login-hint">Sign in with your enrolled medic account.</p>
+      <p id="login-hint">Use your enrolled medic account to access the fleet.</p>
       <form id="password-form" method="post">
         <fieldset disabled>
           <label for="username">Username</label>
           <input id="username" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="128" required>
           <label for="password">Password</label>
           <input id="password" type="password" name="password" autocomplete="current-password" maxlength="512" required>
-          <button type="submit">Continue</button>
+          <button type="submit">Continue <span aria-hidden="true">→</span></button>
         </fieldset>
       </form>
       <form id="code-form" method="post" hidden>
         <fieldset disabled>
           <label for="code">Six-digit code</label>
           <input id="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" spellcheck="false" required>
-          <button type="submit">Verify and sign in</button>
+          <button type="submit">Verify and sign in <span aria-hidden="true">→</span></button>
         </fieldset>
       </form>
       <p class="login-state" id="login-state" role="status" aria-live="polite"></p>
-      <noscript>Enable JavaScript to sign in to the fleet console.</noscript>
+      <noscript>Enable JavaScript to sign in to the medic workspace.</noscript>
     </section>
   </main>
 </body>
