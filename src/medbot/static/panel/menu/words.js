@@ -66,7 +66,7 @@ const STOPPED = { operator: "stopped", blocked: "stopped: way blocked", silent: 
 const WALK_ENDED = { arrived: "arrived", cancelled: "stopped", blocked: "stopped, blocked", "lost pose": "stopped, position lost" };
 const STATUS_DONE = { open: "reopened", confirmed: "confirmed", resolved: "resolved", false_alarm: "marked a false alarm" };
 // Events the operator should not miss when reading down the log.
-const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low", "search.found", "lead.person_not_seen", "lead.refused", "lead.paused"]);
+const WARN = new Set(["twin.rejected", "twin.blocked", "battery.low", "signal.low", "search.found", "lead.person_not_seen", "lead.refused", "lead.paused", "find.received"]);
 const SEARCH_STOPPED = { operator: "stopped by the operator", blocked: "stopped: the way is blocked", silent: "stopped: no page was watching", replaced: "replaced by a new start", map: "stopped: a new map came" };
 // What only the simulation writes today. Each line says "source": "sim" since 2026-11-28; an older line
 // of these kinds has no source and is the simulation's all the same. A line that names another source
@@ -183,6 +183,12 @@ export function createTeller(labelOf = plain) {
       case "lead.resumed": return d.walked_back ? lead + ": the link is back; the watchdog walked Cerber back" : lead + " goes on" + (d.how ? ": " + d.how.replace(/^the operator: /, "") : "");
       case "lead.arrived": return lead + ": at the exit" + (d.exit ? ", " + d.exit : "");
       case "lead.ended": return lead + (d.reason === "at the exit" ? " done in " + num(d.seconds, 0) + " s" : " ended: " + (d.reason || "stopped"));
+      // What the phone gathered about a person while there was no connection (src/medbot/phonefind.py). Counts, never words.
+      case "find.received": {
+        const answers = d.scene_turns === 1 ? "1 answer" : (Number(d.scene_turns) || 0) + " answers";
+        const pictures = d.pictures === 1 ? "1 picture" : (Number(d.pictures) || 0) + " pictures";
+        return "Person found with no connection: " + answers + ", " + pictures + (d.placed ? ", tagged on the map" : ". Not on the map: " + (d.no_place || "its place is not known"));
+      }
       case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
       case "signal.low": return (sim ? "Simulated signal" : "Signal") + " is weak";
       default: return capital(plain(kind)) || "Something happened";
