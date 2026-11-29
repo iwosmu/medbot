@@ -481,9 +481,9 @@ def create_app(
         if not driver.take(ws):
             await ws.close(code=4409)  # another tab drives
             return
-        s = link.full_stick
-        await ws.send_json({"t": "hello", "full_stick": {"vx": s.vx, "vy": s.vy, "yaw": s.yaw}, "deadman_ms": round(driver.deadman_s * 1000)})
-        try:
+        try:  # from here on every way out lets go: a hello that fails must not keep the robot taken
+            s = link.full_stick
+            await ws.send_json({"t": "hello", "full_stick": {"vx": s.vx, "vy": s.vy, "yaw": s.yaw}, "deadman_ms": round(driver.deadman_s * 1000)})
             while True:
                 raw = await ws.receive_text()
                 try:
