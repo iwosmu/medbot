@@ -290,6 +290,29 @@ def test_a_goal_without_room_is_refused(goal, says):
         plan(w, *goal)
 
 
+@pytest.mark.parametrize("goal", [(5.8, 2.0), (3.0, 9.0), (5.2, 3.0)])
+def test_with_walk_free_a_goal_the_map_refuses_gets_a_straight_line(goal):
+    # --walk-free: the operator sees the floor, the map may not. No plan on the map is no refusal.
+    w, _, _ = a_walk(wk.WalkRules(allowed=True, need_front=False, free=True, margin_per_m=0.0, max_plan_m=50.0))
+    made = plan(w, *goal)
+    start = (made["start"]["x"], made["start"]["y"])
+    assert made["path"][0] == pytest.approx(start, abs=0.01) and made["path"][-1] == pytest.approx(goal, abs=0.01)
+    if goal != (5.2, 3.0):  # that one the planner makes itself: only the room along it is not checked
+        assert made["direct"]
+        assert made["length_m"] == pytest.approx(math.dist(start, goal), abs=0.02)
+    assert w.state == "planned"
+
+
+def test_with_walk_free_a_start_the_map_calls_blocked_is_no_refusal():
+    clock = Clock()
+    phone = Phone(clock)
+    w, _, _ = a_walk(wk.WalkRules(allowed=True, need_front=False, free=True, margin_per_m=0.0, max_plan_m=50.0), phone=phone)
+    w.floor.floor[:, :] = False  # a map that calls every cell a wall
+    w.floor.occupied[:, :] = True
+    made = plan(w, 3.0, 2.0)
+    assert made["direct"].startswith(("start blocked", "goal blocked")) and len(made["path"]) > 2
+
+
 def test_a_refused_click_drops_the_plan_before_it():
     # "Walk here" must never walk to a goal the operator clicked before.
     w, _, _ = a_walk()

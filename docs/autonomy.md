@@ -192,10 +192,13 @@ The old `front` number stays in every pose.
   it plans and walks with no depth reading from the phone at all, and
   `--walk-free` drops the walk's other refusals with it (the odometry's turns,
   the phone and the odometry disagreeing, a slow link, the extra room for
-  positions that read short; paths up to 50 m). Both are the operator's
-  choice to walk with nothing seen ahead: **what stays** is the planner's own
-  room from walls, the ultrasound's stop, the person check, Stop and the
-  watchdog. Not run on Cerber yet (2026-11-29). `--us-stop-m M` sets the ultrasound
+  positions that read short; paths up to 50 m). With `--walk-free` a click the
+  map gives no path to (the start or the goal "blocked", off the map, no path)
+  is no refusal either: the plan is one straight line to the click, and its
+  `direct` field says why the map gave none. Both are the operator's
+  choice to walk with nothing seen ahead: **what stays** is the ultrasound's
+  stop, the person check, Stop and the watchdog; without `--walk-free`, the
+  planner's own room from walls too. Not run on Cerber yet (2026-11-29). `--us-stop-m M` sets the ultrasound
   stop threshold (0 to 2 m, default 0.50; 0 turns the ultrasound stop off;
   refused with `--walk-need-ultrasound`). **Seen on Cerber (2026-11-29):** at
   a start corner (walls 0.72 m side, 0.62 m back) the wide beam reads 0.43 m
