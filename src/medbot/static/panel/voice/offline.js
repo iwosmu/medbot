@@ -5,6 +5,8 @@
 // The switch goes to the phone in medbot's ack (phonepose.py, "talk_when_lost"): the phone acts on it the
 // next time it hears this laptop. The interviews come with their words; they are shown as text, never as
 // HTML: they are words from a microphone, written down by the phone's own speech recognition. No sound is kept.
+// An interview with no answer at all is not shown and not announced: it says nothing the medic can use, and a
+// night of tests leaves a pile of them. Its tag on the map and its pictures in the mission folder stay.
 
 import { h, put } from "../menu/dom.js";
 
@@ -18,8 +20,8 @@ const ENDED = {
 export function createOffline({ said = () => {}, mock = false } = {}) {
   let armed = null, asking = 0, first = true;
   const seen = new Set();
-  const swtch = h("button", { class: "switch", id: "talk-when-lost", type: "button", role: "switch", "aria-checked": "false",
-    title: "The phone on the robot asks the person the fixed questions itself when it does not hear this laptop for 10 s. It writes the answers down (no sound is kept) and sends them here when the link is back.",
+  const TITLE = "The phone on the robot asks the person the fixed questions itself when it does not hear this laptop for 10 s. It writes the answers down (no sound is kept) and sends them here when the link is back.";
+  const swtch = h("button", { class: "switch", id: "talk-when-lost", type: "button", role: "switch", "aria-checked": "false", title: TITLE,
     onclick: (e) => { e.currentTarget.blur(); arm(armed !== true); } }, h("span", { text: "Talk to the person when the link is lost" }), h("i"));
   const quiet = h("p", { class: "call__quiet", id: "offline-note" });
   const list = h("div", { class: "call__offline-list", id: "offline-interviews" });
@@ -60,16 +62,17 @@ export function createOffline({ said = () => {}, mock = false } = {}) {
     if (!s.phone) return;
     armed = s.armed;
     swtch.setAttribute("aria-checked", String(armed === true));
-    const words = [stateWords(s.state), armed === null ? "Not set from here: the phone's own switch decides." : "",
-      s.finds_on ? "" : "medbot takes no interviews from the phone: start it with --phone-find."].filter(Boolean);
+    swtch.title = armed === null ? TITLE + " Not set from here yet: the phone's own switch decides." : TITLE;
+    const words = [stateWords(s.state), s.finds_on ? "" : "medbot takes no interviews from the phone: start it with --phone-find."].filter(Boolean);
     put(quiet, words.join(" "));
     quiet.hidden = !words.length;
-    const ids = s.interviews.map((iv) => iv.id).join(",");
+    const shown = s.interviews.filter((iv) => iv.answers > 0);
+    const ids = shown.map((iv) => iv.id).join(",");
     if (list.dataset.ids !== ids) {
       list.dataset.ids = ids;
-      list.replaceChildren(...s.interviews.map(interview));
+      list.replaceChildren(...shown.map(interview));
     }
-    for (const iv of s.interviews) {
+    for (const iv of shown) {
       if (seen.has(iv.id)) continue;
       seen.add(iv.id);
       if (first) continue; // the ones there when the page opened are shown, not announced

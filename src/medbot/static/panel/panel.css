@@ -33,6 +33,8 @@ body {
 }
 
 h1, h2, p, ul, ol { margin: 0; padding: 0; }
+/* No line in the menu ends with one word alone. */
+#menu :is(p, label, li, summary) { text-wrap: pretty; }
 ul, ol { list-style: none; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -75,52 +77,88 @@ button { cursor: pointer; }
   scrollbar-color: var(--line) transparent;
 }
 
-/* --- the header -------------------------------------------------------------------- */
+/* --- the header: CERBER and one mode badge; the map and the links in one quiet line --- */
 
-.head { position: relative; padding: var(--space-5) var(--pad) var(--space-3); }
+.head { padding: var(--space-5) var(--pad) var(--space-3); }
+.head__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.head h1 { font-size: 20px; font-weight: 700; line-height: 28px; letter-spacing: -0.015em; }
 
-.head h1 { font-size: 22px; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; }
+/* What the panel shows: the simulation, the real robot, or nothing answers. An outlined chip, never filled. */
+.badge {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: default;
+}
+.badge[data-mode="real"] { border-color: var(--text); color: var(--text); }
+.badge[data-mode="off"] { border-style: dashed; color: var(--text-3); }
 
-/* The link to the drive page: beside the name, quiet. */
-.head .head__away { position: absolute; top: var(--space-5); right: var(--pad); line-height: 26px; color: var(--text-2); }
-.head .head__away:hover { color: var(--text); }
-
-.head__status {
+.head__line {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 2px;
-  color: var(--text-2);
-}
-
-.lamp {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-3);
-  transition: background-color var(--slow) var(--ease);
-}
-.lamp.is-on { background: var(--accent); }
-
-/* --- the readings: battery, signal, state ------------------------------------------- */
-
-.readings {
-  display: grid;
-  gap: var(--space-4);
-  padding: var(--space-1) var(--pad) var(--space-2);
-  font-variant-numeric: tabular-nums; /* numbers that change 10 times a second must not shake */
-}
-
-.reading__name {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  min-width: 0;
+  margin-top: var(--space-1);
   color: var(--text-2);
   font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
 }
+.head__map { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
+.head__dot { flex: none; color: var(--text-3); }
+.head__drive { display: inline-block; margin-top: var(--space-2); }
 
-.reading__more { margin-top: 6px; color: var(--text-2); font-size: 12px; }
+/* With only the simulation on the page the badge says so once: the per-reading "simulated" words go. A
+   "measured" word stays (.mark--real), and so does "real robot" (.mark--walk). */
+#menu[data-sim-only] .mark:not(.mark--real, .mark--walk),
+#menu[data-sim-only] .drill-mark { display: none; }
+
+/* --- the status: battery, signal, movement in one strip ------------------------------------------ */
+
+.status {
+  padding: var(--space-4) var(--pad);
+  font-variant-numeric: tabular-nums; /* numbers that change 10 times a second must not shake */
+}
+/* The signal needs the most room (four bars and a number): the middle column is the widest. */
+.status__grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 0.9fr); gap: var(--space-3); }
+.stat { min-width: 0; }
+.stat__label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px var(--space-1);
+  min-height: 16px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+.stat__value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  height: 28px;
+  margin-top: var(--space-1);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.stat__more { margin-top: 14px; color: var(--text-2); font-size: 11px; line-height: 16px; min-height: 32px; }
+.stat .bar { margin-top: var(--space-1); }
+.stat .bar + .stat__more { margin-top: 6px; }
+.battery__more { white-space: pre-line; } /* what is left, then what was used: two short lines */
+.battery__unit, .signal__unit { margin-left: 2px; color: var(--text-2); font-size: 12px; font-weight: 500; letter-spacing: 0; }
+.status__line { margin-top: var(--space-2); color: var(--text-2); font-size: 12px; line-height: 16px; }
+.status__grid + .status__line { margin-top: var(--space-3); }
+.wifi { display: flex; align-items: center; gap: var(--space-2); }
 
 /* "simulated" on what the twin makes up, "measured" on what was read. */
 .mark {
@@ -128,14 +166,13 @@ button { cursor: pointer; }
   border-radius: 99px;
   background: var(--surface-2);
   color: var(--text-2);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 500;
+  line-height: 14px;
+  white-space: nowrap;
 }
 .mark--real { background: var(--accent-soft); color: var(--accent-strong); }
-
-.battery__value { margin: 2px 0 var(--space-2); line-height: 1; }
-.battery__pct { font-size: 44px; font-weight: 600; letter-spacing: -0.03em; }
-.battery__unit { margin-left: 3px; color: var(--text-2); font-size: 20px; font-weight: 500; }
+.mark--walk { background: var(--text); color: #FFFFFF; }
 
 .bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .bar i {
@@ -149,11 +186,8 @@ button { cursor: pointer; }
 .bar[data-level="warn"] i { background: var(--warn); }
 .bar[data-level="bad"] i { background: var(--bad); }
 
-.signal__value { display: flex; align-items: flex-end; gap: 10px; margin-top: 4px; line-height: 1; }
-.signal__dbm { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
-
-.bars { display: flex; align-items: flex-end; gap: 3px; height: 18px; }
-.bars i { width: 5px; border-radius: 1.5px; background: var(--line); transition: background-color var(--slow) var(--ease); }
+.bars { display: flex; flex: none; align-items: flex-end; gap: 2px; height: 18px; }
+.bars i { width: 4px; border-radius: 1px; background: var(--line); transition: background-color var(--slow) var(--ease); }
 .bars i:nth-child(1) { height: 6px; }
 .bars i:nth-child(2) { height: 10px; }
 .bars i:nth-child(3) { height: 14px; }
@@ -163,40 +197,24 @@ button { cursor: pointer; }
 .bars[data-bars="3"] i:nth-child(-n+3),
 .bars[data-bars="4"] i { background: var(--accent); }
 
-.wifi { display: flex; align-items: center; justify-content: space-between; }
-
 /* No twin yet: the dashes that stand for the numbers are light, not loud. */
-.readings.is-waiting :is(.battery__pct, .signal__dbm) { color: var(--text-3); font-weight: 300; }
+.status.is-waiting .stat__value { color: var(--text-3); font-weight: 300; }
 
-.mode { font-size: 15px; font-weight: 600; }
-.mode[data-mode="blocked"]::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 7px;
-  border-radius: 50%;
-  background: var(--warn);
-}
-.doing .mode { margin-top: 4px; }
-.doing .reading__more { margin-top: 2px; }
-
+.mode[data-mode="blocked"] { color: var(--bad-strong); }
 /* The real robot (medbot --robot-odom): a dot before the mode says live, stale or waiting. */
-.doing .reading__name { margin-bottom: 4px; }
 .mode[data-mode^="odom-"]::before {
   content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 7px;
+  flex: none;
+  align-self: center;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--accent);
-  vertical-align: 1px;
 }
 .mode[data-mode="odom-stale"]::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-3); }
 .mode[data-mode="odom-wait"]::before { background: var(--text-3); }
 .mode[data-mode="odom-ask"]::before { background: var(--warn); }
-.doing .odom__why { margin-top: 6px; line-height: 1.45; }
+.odom__why { line-height: 1.45; }
 .odom__why.is-ask { color: var(--text); font-weight: 500; }
 .odom__place { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .button.button--go { border-color: transparent; background: var(--accent-strong); color: #FFFFFF; }
@@ -248,66 +266,124 @@ button { cursor: pointer; }
 .stop:disabled kbd { border-color: var(--line); color: var(--text-3); }
 .seg__one:disabled { color: var(--text-3); cursor: not-allowed; }
 .seg[aria-disabled="true"] .seg__one[aria-checked="true"] { box-shadow: none; color: var(--text-3); }
-/* A real walk (menu/walk.js): set apart from the simulation's readings, and named "real robot". */
-.walk { padding-top: var(--space-3); border-top: 1px solid var(--line); }
-.mark--walk { background: var(--text); color: #FFFFFF; }
-.walk .mode { margin-top: 4px; }
-.walk__line { line-height: 1.45; }
-.walk__line.is-warn { color: var(--bad-strong); }
-.walk__bar { margin-top: var(--space-2); }
-/* Search this room (menu/search.js): with the simulation only. A dot before the mode: searching, found, or still. */
-.search { padding-top: var(--space-3); border-top: 1px solid var(--line); }
-.search .mode { margin-top: 4px; }
-.mode[data-mode^="search-"]::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 7px;
-  border-radius: 50%;
-  background: var(--text-3);
-  vertical-align: 1px;
+/* --- Mission: one row for each thing Cerber does (menu/search.js taskRow, lead.js, walk.js) --------- */
+
+.sec__label { margin-bottom: var(--space-2); color: var(--text-2); font-size: 12px; font-weight: 600; line-height: 16px; }
+.mission { display: grid; }
+.task { padding: var(--space-1) 0; }
+.task__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 36px; }
+.button.task__go { height: 32px; padding: 0 14px; font-size: 13px; font-weight: 600; }
+.task__name { font-size: 13px; font-weight: 600; }
+.task__state {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
-.mode[data-mode="search-live"]::before { background: var(--accent); }
-.mode[data-mode="search-warn"]::before { background: var(--casualty); }
-.mode[data-mode="search-done"]::before { background: var(--accent); }
-.search__line, .search__find, .search__report { line-height: 1.45; }
-.search__find { margin-top: 4px; color: var(--text); font-weight: 500; }
-.search__bar { margin-top: var(--space-2); }
-/* Lead to safety (menu/lead.js): the plan card, then the status card with one big button. */
-.lead { padding-top: var(--space-3); border-top: 1px solid var(--line); }
-.lead .mode { margin-top: 4px; }
-.mode[data-mode^="lead-"]::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 7px;
-  border-radius: 50%;
-  background: var(--text-3);
-  vertical-align: 1px;
+.task__state[data-kind="live"], .task__state[data-kind="ask"] { color: var(--text); font-weight: 600; }
+.task__state[data-kind="warn"] { color: var(--bad-strong); font-weight: 600; }
+.task__state[data-kind="done"] { color: var(--accent-strong); font-weight: 600; }
+.task__more { display: grid; gap: var(--space-1); margin: var(--space-1) 0 var(--space-2); }
+.task__line { color: var(--text-2); font-size: 12px; line-height: 1.45; }
+.task__buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
+.search__find, .lead__person { color: var(--text); font-weight: 500; }
+.lead__note, .walk__line.is-warn { color: var(--bad-strong); }
+.lead__warn { padding: 6px 10px; border-radius: var(--radius-s); background: #FFF4E5; color: var(--text); font-weight: 500; }
+.lead__says { padding: 6px 10px; border-radius: var(--radius-s); background: var(--surface-2); font-size: 12px; line-height: 1.4; }
+.task .bar { margin: var(--space-1) 0; }
+
+/* The options of an action: one small "Options", closed at the start. */
+.task__opts > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+  list-style: none;
+  cursor: pointer;
 }
-.mode[data-mode="lead-live"]::before { background: var(--accent); }
-.mode[data-mode="lead-ask"]::before { background: var(--access-point); }
-.mode[data-mode="lead-warn"]::before { background: var(--warn); }
-.mode[data-mode="lead-done"]::before { background: var(--accent); }
-.lead__line, .lead__person, .lead__note { line-height: 1.45; }
-.lead__person { color: var(--text); }
-.lead__note { color: var(--bad-strong); }
-.lead__warn { padding: 6px 10px; border-radius: var(--radius-s); background: #FFF4E5; color: var(--text); font-weight: 500; line-height: 1.4; }
-.lead__bar { margin-top: var(--space-2); }
-.lead__says { margin-top: var(--space-2); padding: 6px 10px; border-radius: var(--radius-s); background: var(--surface-2); font-size: 13px; line-height: 1.4; }
-.lead__pickrow { display: flex; align-items: center; gap: var(--space-2); }
-.lead__pick { height: 28px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface); font: inherit; font-size: 12px; }
-.lead__buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
-.button.lead__big { flex: 1 1 100%; height: 40px; font-size: 14px; font-weight: 600; }
-.button.lead__big:disabled { background: var(--surface-2); color: var(--text-2); border-color: var(--line); }
+.task__opts > summary::-webkit-details-marker { display: none; }
+.task__opts > summary::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+.task__opts[open] > summary::after { transform: translateY(1px) rotate(-135deg); }
+.task__opts > summary:hover { color: var(--text); }
+.task__optsbody { display: grid; gap: var(--space-2); padding: var(--space-2) 0 var(--space-1); }
+.task__optsbody .sim-row { gap: var(--space-2); }
+.sim-pick { grid-template-columns: 96px minmax(0, 1fr) !important; }
+
+/* --- the sections that open and close (menu/fold.js): one header style -------------------------- */
+
+.sec.fold { padding: 0 var(--pad); }
+.fold__head { margin: 0; }
+.fold__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fold__name { flex: none; white-space: nowrap; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+.fold__aside {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.fold__aside > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fold__chev {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 3px var(--space-1);
+  border-right: 1.5px solid var(--text-2);
+  border-bottom: 1.5px solid var(--text-2);
+  transform: rotate(45deg);
+  transition: transform var(--fast) var(--ease);
+}
+.fold.is-open .fold__chev { margin-bottom: -3px; transform: rotate(-135deg); }
+.fold__toggle:hover .fold__name { text-decoration: underline; text-underline-offset: 3px; }
+.fold__toggle:hover .fold__chev { border-color: var(--text); }
+.fold__body { padding-bottom: var(--space-4); }
+.fold__tools { display: flex; justify-content: flex-end; gap: var(--space-3); margin: calc(-1 * var(--space-1)) 0 var(--space-2); }
+
+/* --- the page links, at the very end ----------------------------------------------------------- */
+
+.menu__foot, .menu__foot.head__links { display: flex; gap: 6px; padding: var(--space-4) var(--pad) var(--space-5); border-top: 1px solid var(--line); color: var(--text-3); font-size: 12px; }
+.menu__foot .link { color: var(--text-2); }
+
 .controls__why { flex-basis: 100%; color: var(--text-2); font-size: 12px; line-height: 1.45; }
 .step-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0; margin: var(--space-3) 0; border: 0; }
 .step-controls legend { margin-bottom: var(--space-2); color: var(--text-2); }
-.steering > label { display: block; margin: var(--space-2) 0; color: var(--text-2); }
-.steering input[type="text"] { width: 100%; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-s); }
-.steering .controls__why { margin-top: var(--space-2); }
 
 .seg { display: flex; height: 44px; padding: 3px; border-radius: var(--radius); background: var(--surface-2); }
 .seg__one {
@@ -387,7 +463,8 @@ button { cursor: pointer; }
 
 /* --- tags: the chips ----------------------------------------------------------------- */
 
-.chips { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.chips > .chip:last-child:nth-child(odd) { grid-column: 1 / -1; } /* an odd one out has the whole row: "Person (simulation)" is long */
 
 .chip {
   display: flex;
@@ -401,14 +478,21 @@ button { cursor: pointer; }
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  cursor: grab;
+  cursor: pointer;
   touch-action: none; /* a finger's drag is the chip's, not the page's */
   user-select: none;
   -webkit-user-select: none;
   transition: box-shadow var(--fast) var(--ease), border-color var(--fast) var(--ease), opacity var(--fast) var(--ease);
 }
 .chip:hover { border-color: transparent; box-shadow: 0 0 0 .5px rgb(0 0 0 / .08), 0 2px 8px rgb(0 0 0 / .1); }
+.chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chip.is-held { opacity: .35; cursor: grabbing; }
+/* Armed: the next click on the map is this tag's (menu/tags.js). The pressed look of "Add place"'s kinds. */
+.chip[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+.tags__hint.is-armed { color: var(--text); font-weight: 600; }
+:root[data-placing-tag] #scene canvas { cursor: crosshair !important; }
+/* A tag chip is armed: the click is the floor's, also over a sign, a room's name, a pin or a route's label. */
+:root[data-placing-tag] :is(.place, .area-label, .pin, .fx-label) { pointer-events: none !important; cursor: crosshair; }
 
 /* The chip in the hand. Over the stage it gives way to the scene's own mark on the floor. */
 .chip--ghost {
@@ -705,6 +789,8 @@ button { cursor: pointer; }
 }
 
 .pin:hover i { scale: 1.1; }
+/* Only the selected pin moves with the pointer (scene/pins.js): the others take a click. */
+.pin:not(.is-selected, .is-dragging) { cursor: pointer; }
 
 /* Selected: a ring in the type's colour, and the label turns dark. */
 .pin.is-selected { z-index: 2; }
@@ -719,6 +805,19 @@ button { cursor: pointer; }
 .pin--ghost { pointer-events: none; opacity: .75; }
 .pin--ghost span { display: none; }
 
+/* Labels that would lie on a more important one give way (scene/declutter.js). The box stays, so the next look
+   measures the same; the pin under the pointer says its name again. */
+.pin span.is-crowded, .fx-label.is-crowded, .area-label.is-crowded, .place.is-crowded { visibility: hidden; }
+/* A name whose own side is taken stands on another side of its dot. */
+.pin span[data-side="left"] { left: auto; right: calc(100% + 8px); }
+.pin.is-selected span[data-side="left"] { left: auto; right: calc(100% + 12px); }
+.pin span[data-side="above"] { left: 50%; top: auto; bottom: calc(100% + 8px); translate: -50% 0; }
+.pin span[data-side="below"] { left: 50%; top: calc(100% + 8px); translate: -50% 0; }
+.pin:hover span.is-crowded { visibility: visible; }
+/* Of the three paths to the nearest, only the one the operator asked for says its length on the map; a pale one
+   speaks only when it must (smoke on it, a closed door). The menu's "nearest" box has all three. */
+.fx-label:not(.is-strong, .is-warn) { display: none !important; }
+
 /* The Labels layer off: only the selected pin, or the one under the pointer, says its name. */
 :root[data-labels="off"] .pin:not(.is-selected, :hover) span { display: none; }
 
@@ -728,9 +827,23 @@ button { cursor: pointer; }
 /* --- unified simulation cards (exploration & link-loss walk-back) --------------------------- */
 
 .head__links { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); }
-.sim-card .reading { display: grid; gap: 6px; }
 .sim-metrics { font-variant-numeric: tabular-nums; }
-.sim-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sim-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; } /* one choice a line: "Reachable floor is searched" does not fit half a menu */
+.place-group > summary { cursor: pointer; }
+.place-group[open] > summary { margin-bottom: 6px; }
+.sim-pick { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: var(--space-2); color: var(--text-2); font-size: 12px; }
+.sim-select, .lead__pick {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px !important;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-2) 50%),
+    linear-gradient(-45deg, transparent 50%, var(--text-2) 50%) !important;
+  background-position: calc(100% - 15px) 50%, calc(100% - 11px) 50% !important;
+  background-size: 4px 4px !important;
+  background-repeat: no-repeat !important;
+}
+.sim-check input { flex: none; margin: 0; accent-color: var(--accent-strong); }
 .sim-select {
   height: 30px;
   padding: 0 8px;
@@ -739,6 +852,8 @@ button { cursor: pointer; }
   background: var(--surface);
   color: var(--text);
   font-size: 12px;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .sim-checks { display: grid; gap: 4px; }
 .sim-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; }
@@ -747,9 +862,9 @@ button { cursor: pointer; }
 .sim-wait { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .sim-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); margin-top: 2px; }
 .sim-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
-.sim-dot--unknown { background: rgb(142 142 147 / .5); }
-.sim-dot--seen { background: rgb(10 132 255 / .65); }
-.sim-dot--searched { background: rgb(30 158 82 / .75); }
+.sim-dot--unknown { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); } /* not seen: the plain floor, nothing drawn */
+.sim-dot--seen { background: rgb(10 132 255 / .35); }
+.sim-dot--searched { background: rgb(30 158 82 / .5); }
 .sim-dot--frontier { background: rgb(255 159 10 / .95); }
 
 /* --- less motion for those who asked for it -------------------------------------------------- */
@@ -762,7 +877,7 @@ button { cursor: pointer; }
 .fleet-panel-note { color: var(--text-2); font-size: 12px; line-height: 1.35; }
 .fleet-view-only .menu__scroll > .controls,
 .fleet-scan-only:not(.fleet-map-walk) .menu__scroll > :not(.layers),
-.fleet-map-walk .menu__scroll > :not(.layers):not(.controls):not(.readings),
+.fleet-map-walk .menu__scroll > :not(.layers):not(.controls):not(.status),
 .fleet-scan-only .layers [hidden] { display: none; }
 
 @media (max-width: 650px) {
@@ -770,9 +885,16 @@ button { cursor: pointer; }
   #stage { grid-row: 1; }
   #menu { grid-row: 2; overflow: auto; border-right: 0; border-top: 1px solid var(--line); }
   #menu .head { padding-top: var(--space-3); }
-  #menu .head__away { top: var(--space-3); }
   #menu .menu__scroll { flex: none; overflow: visible; }
 }
 
 /* The site-scoped scan simulator supports map targets only. */
-.fleet-scan-only .readings.search { display: none; }
+.fleet-scan-only .search { display: none; }
+
+/* Lead to safety: the led person's label on the map (scene/lead.js). A small square mark, not a ring: Cerber is the ring. */
+.lead-person {
+  display: flex; align-items: center; gap: 6px; padding: 2px 8px 2px 6px; white-space: nowrap; pointer-events: none;
+  font: 500 11px/16px var(--font, system-ui); color: var(--text); font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--surface, #FFFFFF) 92%, transparent); border: 1px solid var(--line, #E3E3E8); border-radius: 999px;
+}
+.lead-person__mark { width: 7px; height: 7px; flex: none; background: var(--sim-person); }

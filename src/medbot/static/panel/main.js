@@ -11,15 +11,18 @@
 import { state, on, emit, isReal } from "./state.js";
 import * as api from "./api.js";
 import { createMenu } from "./menu/index.js";
-import { pressClosedNameBox } from "./menu/tags.js";
+import { pressClosedNameBox, tagTakesClick } from "./menu/tags.js";
 import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
 import { createVoice } from "./voice/index.js";
+import { createRecordDrive } from "./record-drive.js";
 import { startPlaces, placeTakesClick } from "./places.js";
 import { startPlanFloor } from "./planfloor.js";
 import { startAreas } from "./areas.js";
+import { startFloors } from "./floors.js";
 import { pressClosedPlaceBox } from "./menu/places.js";
 import { drillTakesClick } from "./drill/index.js";
+import { addThemeSwitch } from "./theme.js";
 
 const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
 
@@ -30,9 +33,11 @@ scene.setRobot(createRobot({ breathe: false }));
 // The call card in the corner of the stage: Cerber's camera, and the voice link to the person it has found (issue #6).
 // On the simulated twin the card's picture is the scene seen from the twin's place: the scene draws it (setEye).
 createVoice(document.getElementById("stage"), { eye: scene.setEye });
+createRecordDrive();
 
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {
+  if (tagTakesClick(x, y)) return; // a tag chip is armed: the click is where the tag goes, nothing walks or is placed
   if (pressClosedNameBox() || pressClosedPlaceBox()) return; // that press said "never mind" to the name box: it is not a wish to walk there
   if (drillTakesClick(x, y)) return; // the fire drill (a simulation): the click is where its fire starts, nothing walks
   if (placeTakesClick(x, y)) return; // "Add place" or "Move": the click is the place's, nothing walks
@@ -74,7 +79,10 @@ on("path", (path) => {
 window.medbotPanel = { state, api, scene };
 
 // The listeners are in place before anything loads, so none of them misses the first events.
-api.start().then(() => Promise.all([startPlaces(), startPlanFloor(), startAreas()])).catch((e) => {
+api.start().then(() => Promise.all([startPlaces(), startPlanFloor(), startAreas(), startFloors()])).catch((e) => {
   console.error(e);
   emit("say", { text: "The panel could not start: " + e.message, kind: "warn" });
 });
+
+// The menu's switch between the light look and the dark ops look (theme.js, ops.css).
+addThemeSwitch(document.querySelector("#menu .head__links"));

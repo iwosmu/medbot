@@ -3,7 +3,7 @@
 import pytest
 
 from medbot import fleet_partners as partners
-from medbot.fleet_calendar import EXAMPLE_CAMPUS
+from medbot.fleet_calendar import DELTA_CAMPUS
 from medbot.fleet_transit import nearby_notice
 
 
@@ -11,9 +11,9 @@ from medbot.fleet_transit import nearby_notice
     "venue, text, stop",
     [
         (
-            EXAMPLE_CAMPUS,
-            "Am U-Bahnhof Zitadelle ist der Aufzug außer Betrieb.",
-            "Zitadelle",
+            DELTA_CAMPUS,
+            "Am U-Bahnhof Rathaus Neukölln ist der Aufzug außer Betrieb.",
+            "Rathaus Neukölln",
         ),
         (
             "Futurium",
@@ -71,7 +71,7 @@ def test_published_stops_match_specific_disruptions(venue, text, stop):
         ),
         (
             "https://www.bvg.de/notice",
-            "Zitadelle lift outage",
+            "Rathaus Neukölln lift outage",
             "The next stop is unavailable.",
         ),
         (

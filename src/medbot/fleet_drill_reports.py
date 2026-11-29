@@ -11,7 +11,8 @@ from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import fleet_partners as partners
-from .fleet_notes import notes_evidence
+from .fleet_handoff_context import mission_timing_evidence, submitted_accounts
+from .fleet_notes import notes_evidence, review_note_provenance
 from .fleet_sites import SITES
 
 TABLES = """
@@ -165,19 +166,53 @@ class DrillReports:
             else None
         )
 
-    def _freeze(self, mission, robot, evidence, finished_at):
+    def _freeze(self, mission, robot, evidence):
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
+            # Commit the finish marker in the same local snapshot as the ledger,
+            # private notebook and venue record. Writers which finish later
+            # cannot slip a note past the event cutoff during the archive read.
+            finished_at = _now()
+            local = self.fleet.recorder.mission_event_evidence(db, mission, robot)
+            timing = mission_timing_evidence(self.fleet, mission, robot, local)
+            evidence = {
+                **evidence,
+                "T2": local.pop("timeline"),
+                "T3": timing,
+                "C1": {"database": "ClickHouse", "status": "pending comparison"},
+            }
+            del local["correlated_timings"]
+            evidence["T1"] = {
+                "exercise_finished_at": finished_at,
+                "transport": timing["transport_mode"],
+                "assigned_site": SITES[robot].location,
+                "robot": robot,
+                "committed_event_count": sum(local["counts"].values()),
+                "distinct_event_kinds": len(local["counts"]),
+                **local,
+            }
+            notes = notes_evidence(db, mission, robot)
+            if notes["N0"]["total"]:
+                accounts = submitted_accounts(db, mission, robot)
+                if accounts["total_notes_with_field"]:
+                    notes["T4"] = accounts
             evidence = {
                 **evidence,
                 **self.fleet.recorder.venue_research_at_finish(db, mission, robot),
-                **notes_evidence(db, mission, robot),
+                **notes,
             }
             db.execute(
                 "INSERT INTO drill_reviews(mission,robot,finished_at,evidence) VALUES(?,?,?,?)",
                 (mission, robot, finished_at, json.dumps(evidence)),
             )
         return evidence
+
+    def _save_archive(self, mission, robot, evidence):
+        with self._db() as db:
+            db.execute(
+                "UPDATE drill_reviews SET evidence=? WHERE mission=? AND robot=?",
+                (json.dumps(evidence), mission, robot),
+            )
 
     def _save_review(self, mission, robot, report):
         with self._db() as db:
@@ -203,26 +238,12 @@ class DrillReports:
             elif mission != active:
                 raise HTTPException(404, "Unknown completed exercise for this robot.")
             else:
-                finished_at = _now()
                 self._finished.add(mission)
                 try:
                     self.fleet.stop_finished_walk(robot_id)
-                    local, cloud = await self.fleet.recorder.drill_metrics(
-                        mission, robot_id
-                    )
+                    await self.fleet.recorder.flush_mission_events()
                     state = await asyncio.to_thread(self._read, mission, robot_id)
-                    evidence = {
-                        "T1": {
-                            "exercise_finished_at": finished_at,
-                            "transport": "simulated"
-                            if self.fleet.site_details(SITES[robot_id])["simulated"]
-                            else "station",
-                            "assigned_site": SITES[robot_id].location,
-                            "robot": robot_id,
-                            **local,
-                        },
-                        "C1": cloud,
-                    }
+                    evidence = {}
                     previous = next(
                         (trial for trial in state["previous"] if trial["after_action"]),
                         None,
@@ -240,10 +261,13 @@ class DrillReports:
                             "scope": "Medic-approved logistics handoff",
                             "summary": handoff["summary"],
                             "unknowns": handoff["unknowns"],
+                            "approved_at": handoff.get("approved_at"),
+                            "revision_id": handoff.get("revision_id"),
+                            "receipt": handoff.get("receipt"),
                         }
                     self._recheck(request, robot_id, grant)
                     evidence = await asyncio.to_thread(
-                        self._freeze, mission, robot_id, evidence, finished_at
+                        self._freeze, mission, robot_id, evidence
                     )
                 except TimeoutError as exc:
                     self._finished.discard(mission)
@@ -262,7 +286,13 @@ class DrillReports:
                     raise
                 self.fleet.emit(robot_id, "drill_finished")
             self._recheck(request, robot_id, grant)
-            generated = await partners.mission_review(evidence)
+            if evidence.get("C1", {}).get("status") == "pending comparison":
+                evidence["C1"] = await self.fleet.recorder.compare_archive(
+                    mission, robot_id, dict(evidence["T1"])
+                )
+                self._recheck(request, robot_id, grant)
+                await asyncio.to_thread(self._save_archive, mission, robot_id, evidence)
+            generated = await partners.mission_review(review_note_provenance(evidence))
             self._recheck(request, robot_id, grant)
             report = {
                 **generated,

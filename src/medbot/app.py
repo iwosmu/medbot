@@ -31,6 +31,7 @@ from .fleet_drill_reports import mount_drill_reports
 from .fleet_scans import mount_scans
 from .fleet_sites import SimulatedLink
 from .fleet_twins import mount_site_twins
+from .files import read_bytes
 from .mapfile import FLOOR, IN_THE_WAY, MAP_PICTURE_MAX_BYTES, NOT_SEEN, PNG_SIGNATURE, load_map, map_cells, read_png  # noqa: F401  the map file, read with no drive: others import it from here
 from .hub import mount_hub
 from .lite3 import Lite3Link
@@ -43,9 +44,11 @@ from .search.real import Frames, RealSearch, SearchRules, add_routes as add_sear
 from .lead.exits import ways_out
 from .lead.machine import LeadRules
 from .lead.real import RealLead, add_routes as add_lead_routes
+from .nav.guard import GuardRules
 from .nav.watch import AheadWatch, PeopleWatch, add_routes as add_ahead_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
+from .recorder import CameraRecorder, mount as mount_recorder
 from .video import SESSION_ID, Video
 from .voice import mount as mount_voice
 
@@ -71,7 +74,7 @@ class BodyLimit:
             return await self.app(scope, receive, send)
         parts = scope["path"].strip("/").split("/")
         if scope.get("method") == "POST" and parts[:2] == ["api", "fleet"]:  # the medic fleet (--fleet, PR #38)
-            if (len(parts) == 4 and parts[3] in {"clips", "brief", "notes"}) or (len(parts) == 5 and parts[3] == "voice" and parts[4] in {"transcribe", "workspace-transcribe"}):
+            if len(parts) == 4 and parts[3] in {"clips", "brief", "notes"}:
                 return await self.app(scope, receive, send)
         declared = dict(scope.get("headers") or []).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > self.limit):
@@ -113,6 +116,20 @@ SECURITY_HEADERS = {
 }
 
 
+class FreshStatic(StaticFiles):
+    """The pages' own files, checked on each load.
+
+    The files change with every pull, and one page is many modules. With no Cache-Control the browser
+    keeps some and takes others new, and the page stops at an import that is not there. "no-cache":
+    the browser asks each time and gets a short 304 when the file has not changed.
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 def create_app(
     link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
     data_dir: Path | None = None,
@@ -130,6 +147,7 @@ def create_app(
     network: Network | None = None,
     teleop_guard: bool = False,
     phone_mount: PhoneMount | None = None,
+    us_stop_m: float = GuardRules.us_stop_m,
 ) -> FastAPI:
     simulation = isinstance(link, SimulatedLink)
     station_scan = map_file  # the real station's scan may also be assigned to the primary fleet site
@@ -238,7 +256,7 @@ def create_app(
         return response
 
     app.add_middleware(BodyLimit)  # outermost: the limit holds before anything reads a body
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", FreshStatic(directory=STATIC), name="static")
 
     if fleet is None:
 
@@ -333,9 +351,18 @@ def create_app(
         return Response(packed["cells"], media_type="application/octet-stream", headers={**private, "Content-Encoding": "gzip"})
 
     @app.get("/api/map/image")
-    async def map_image(request: Request) -> FileResponse:
-        # Not under /static: these routes have the guard.
-        return FileResponse(the_map(request)["file"], media_type="image/png", headers=private)
+    async def map_image(request: Request) -> Response:
+        # Not under /static: these routes have the guard. No request names the file: it is medbot's own map, checked by
+        # load_map at the start. It is checked again as it is read, so this route sends a map-sized PNG or nothing,
+        # also when the file was swapped since (a link to another file, or other bytes).
+        floor = the_map(request)
+        try:
+            png = read_bytes(floor["file"], (".png",), MAP_PICTURE_MAX_BYTES)
+        except (OSError, ValueError):
+            raise HTTPException(404, "the map's picture is not there") from None
+        if not png.startswith(PNG_SIGNATURE):
+            raise HTTPException(404, "the map's picture is not a PNG")
+        return Response(png, media_type="image/png", headers=private)
 
     add_pose_routes(app, guard, phone, map_file, robot)  # the phone's position on the map: /api/pose; by itself on a map from our app
     add_robot_routes(app, guard, robot, phone)  # the robot's own odometry on the map: "The robot is here", "From the phone"
@@ -357,7 +384,7 @@ def create_app(
     # The corridor check's inputs (nav/watch.py): the phone's sectors ahead, the ultrasound, the person detector on
     # the camera while a walk runs. /api/ahead gives the pages the fan and the warning.
     mount = robot.mount if robot else (phone_mount or PhoneMount())  # --phone-mount
-    ahead = AheadWatch(None, robot, mount,  # RealWalk gives it the placed phone
+    ahead = AheadWatch(None, robot, mount, GuardRules(us_stop_m=us_stop_m),  # RealWalk gives it the placed phone
                        people=PeopleWatch(lambda: Frames(search_camera or camera_url), PersonDetector, missing=person_model_missing),
                        teleop_guard=teleop_guard)  # fmt: skip
     if teleop_guard:
@@ -388,6 +415,23 @@ def create_app(
                     allowed=allow_lead, exits=lambda: ways_out(ctx.map_file), emit=lambda kind, data: ctx.emit(kind, data))  # fmt: skip
     walk.lead = lead
     add_lead_routes(app, guard, lead)
+
+    def real_robot() -> str | None:
+        """Why the panel shows or drives the real robot now, or None (ctx.real_robot): what changes the panel's map
+        refuses while it says why. A real walk plans on the map medbot started with; the odometry is placed on it."""
+        if link.relay:
+            return "medbot drives the real robot through the watchdog (--relay)"
+        if robot is not None and not simulation:
+            return "the panel shows the real robot's odometry (--robot-odom)"
+        if (walk_rules or WalkRules()).allowed:
+            return "real walks are allowed (--allow-walk)"
+        if driver.owner is not None or driver.moving:
+            return "a tab drives the real robot"
+        if walk.state in ("planned", "walking") or search.running or lead.running:
+            return "a real walk, search or lead is under way"
+        return None
+
+    ctx.real_robot = real_robot
 
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:
@@ -447,9 +491,9 @@ def create_app(
         if not driver.take(ws):
             await ws.close(code=4409)  # another tab drives
             return
-        s = link.full_stick
-        await ws.send_json({"t": "hello", "full_stick": {"vx": s.vx, "vy": s.vy, "yaw": s.yaw}, "deadman_ms": round(driver.deadman_s * 1000)})
-        try:
+        try:  # from here on every way out lets go: a hello that fails must not keep the robot taken
+            s = link.full_stick
+            await ws.send_json({"t": "hello", "full_stick": {"vx": s.vx, "vy": s.vy, "yaw": s.yaw}, "deadman_ms": round(driver.deadman_s * 1000)})
             while True:
                 raw = await ws.receive_text()
                 try:
@@ -530,6 +574,7 @@ def create_app(
         app, guard, ctx.shutdown, data_dir=ctx.data_dir,
         emit=lambda kind, data: ctx.emit(kind, data), phone=phone, media_enabled=station_media,
     )
+    mount_recorder(app, guard, ctx.shutdown, CameraRecorder(Path(ctx.data_dir) / "recordings"))
     mount_panel(app, ctx, simulated_fleet=fleet is not None and simulation)
     mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     if fleet is not None:

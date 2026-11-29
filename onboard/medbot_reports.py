@@ -16,7 +16,9 @@ every datagram on, unchanged:
     python3 medbot_reports.py                                 # the laptop subscribes
 
 Without --laptop, the laptop is whoever sent the 8 bytes "MBRPsub1" to the
-subscribe port (default 43899) when nobody else was subscribed. Reports go
+subscribe port (default 43899) when nobody else was subscribed. With
+--subscribe-from, only those addresses may subscribe. Each step reads at most
+SUBSCRIBE_READS subscribe datagrams, so a flood cannot starve the reports. Reports go
 back to that sender's address and port. It must ask again every few
 seconds: after --subscribe-timeout (default 5 s) of silence the relay
 forgets it, and only then can another address take its place.
@@ -34,6 +36,7 @@ Tested on a laptop over loopback only; NOT yet run on the robot.
 """
 
 import argparse
+import ipaddress
 import select
 import socket
 import sys
@@ -44,13 +47,18 @@ SUBSCRIBE = b"MBRPsub1"
 SUBSCRIBE_READS = 64
 
 
+def networks(text):
+    """--subscribe-from: IPv4 addresses or networks, comma-separated."""
+    return tuple(ipaddress.IPv4Network(part.strip(), strict=False) for part in text.split(",") if part.strip())
+
+
 def address(text):
     host, _, port = text.rpartition(":")
     return (host, int(port))
 
 
 class Relay:
-    def __init__(self, listen, forward, laptop=None, subscribe=None, subscribe_timeout=5.0):
+    def __init__(self, listen, forward, laptop=None, subscribe=None, subscribe_timeout=5.0, subscribe_from=None):
         self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.rx.bind(listen)
@@ -73,6 +81,8 @@ class Relay:
         self.to_laptop.setblocking(False)
         self.received = self.sent_old = self.sent_laptop = self.failed_old = self.failed_laptop = 0
         self.refused_subscribers = 0  # another address asked while the laptop was still subscribed
+        self.subscribe_from = tuple(subscribe_from) if subscribe_from else None  # None: any address
+        self.strangers = 0  # subscribe datagrams from outside --subscribe-from
 
     def step(self, timeout):
         """Wait up to `timeout` and pass on everything that came."""
@@ -114,10 +124,20 @@ class Relay:
                 continue  # an ICMP error from an earlier send to a laptop that left
             if data != SUBSCRIBE:
                 continue
+            if self.subscribe_from is not None and not self._allowed(sender):
+                self.strangers += 1
+                continue
             if self.laptop is not None and sender != self.laptop and now - self.laptop_at <= self.subscribe_timeout:
                 self.refused_subscribers += 1  # the laptop still asks: nobody else takes its reports
                 continue
             self.laptop, self.laptop_at = sender, now
+
+    def _allowed(self, sender):
+        try:
+            ip = ipaddress.IPv4Address(sender[0])
+        except ValueError:
+            return False
+        return any(ip in net for net in self.subscribe_from)
 
     def close(self):
         for s in {self.rx, self.to_old, self.to_laptop}:
@@ -130,11 +150,22 @@ def main():
     p.add_argument("--forward", default="192.168.5.100:43897", help="the old target: gets every datagram, always")
     p.add_argument("--laptop", default=None, help="HOST:PORT of the laptop; without it the laptop subscribes")
     p.add_argument("--subscribe", default="0.0.0.0:43899", help="where a laptop asks for the reports")
+    p.add_argument("--subscribe-from", default=None, metavar="ADDRESSES",
+                   help="only these IPv4 addresses or networks may subscribe, comma-separated (e.g. the Jetson's inner "
+                        "address for the Tailscale path); default: any address, as before")
     p.add_argument("--subscribe-timeout", type=float, default=5.0, help="forget a subscriber after this many silent seconds")
     p.add_argument("--stats-every", type=float, default=10.0, help="print the counters this often, 0 for never")
     a = p.parse_args()
+    allowed = None
+    if a.subscribe_from is not None:
+        try:
+            allowed = networks(a.subscribe_from)
+        except ValueError:
+            p.error("--subscribe-from takes IPv4 addresses or networks: %r" % a.subscribe_from)
+        if not allowed:
+            p.error("--subscribe-from is empty: leave it out to allow any address")
     relay = Relay(address(a.listen), address(a.forward), address(a.laptop) if a.laptop else None,
-                  address(a.subscribe), a.subscribe_timeout)
+                  address(a.subscribe), a.subscribe_timeout, allowed)
     print("medbot_reports: {} -> {} and {}".format(
         a.listen, a.forward, a.laptop or "whoever subscribes on udp {}".format(a.subscribe)), flush=True)
     next_stats = time.monotonic() + a.stats_every

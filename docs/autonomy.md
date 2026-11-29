@@ -31,7 +31,7 @@ it, too, ran only against the stand-in.
 | `src/medbot/nav/explore.py`, `explore_sim.py`, `explore_bench.py` | Explore an unknown space and find a human (issue #30): growing map, frontiers, mission, report (`explore.py`, no network); simulated world (`explore_sim.py`); stand-in robot bench (`explore_bench.py`). |
 | `src/medbot/drive.py` | New: `engage`, `auto_command`, `release`. Teleop kills the token. |
 | `scripts/fake-robot.py` | New options: a pose, reports in the vendor's format, phone poses, drift. Off by default. `--phone-place TURN,X,Y`: relocalized poses in fake-phone.py's saved place. |
-| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. |
+| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. Anyone on the wifi can send to them, so each has limits: the file stops at `--max-mb` (100 MB for poses, 500 MB for reports), at most `--max-rate` datagrams a second are saved (500 and 5000), a bad datagram is noted and skipped, and text from a datagram is printed with control characters made visible (`\x1b`). The report capture counts at most 64 kinds apart. Bind to one address with `--bind` to keep other networks out. |
 | `onboard/medbot_reports.py` | A relay for the robot's computer: copies the reports to the laptop. Not installed. |
 
 ### The pose-source interface
@@ -91,6 +91,13 @@ cost more, so a path keeps to the middle. The answer is a path in map
 metres, 0.10 m between points, or one of: "start blocked", "goal blocked",
 "no path", "start off the map", "goal off the map".
 
+Every point of a path passed the clearance check. A start that is too
+close to something, but within 0.30 m (`start_snap_m`) of allowed floor, is
+moved: the path starts at the nearest allowed cell's centre, not at the
+start as given. `Plan.moved_start_m` says how far, and `Plan.detail` says
+why. The follower brings the robot onto the path with its usual rules
+(at most 0.60 m off the path).
+
 On the real scan (`scan-13-19-42`): the hall, the east corridor and the
 south corridor are one piece at 0.46 m. Two goals were tried outside it,
 from the east corridor: (-2.5, 5.5) in the upper-left room and (14, 3) at
@@ -131,22 +138,40 @@ The old `front` number stays in every pose.
 - **Slow and stop.** Nearer than 1.0 m along the way: slower, in proportion,
   to 25 % at least. Nearer than 0.5 m: stand still.
 - **Not seen is not clear.** A sector with under 20 % of its pixels trusted
-  (a dark or glass thing can do that) may hold a thing at the phone's near
-  limit, 0.12 m: the check puts one there, so any motion whose path crosses
-  it stops. A report that does not see straight ahead is no reading, and so
-  is one narrower than 40° (ASSUMED; the app's is about 65°). A distance of
-  0 m counts as a thing at the body, never as clear.
+  (a dark or glass thing, or open space past LiDAR range) may hold a thing at
+  the phone's near limit, 0.12 m: the check puts one there, so any motion
+  whose path crosses it stops (`stop: a sector ahead along the way is not
+  seen`). A report that does not see straight ahead is no reading, and so is
+  one narrower than 40° (ASSUMED; the app's is about 65°). A distance of 0 m
+  counts as a thing at the body, never as clear.
+  - **Brief flicker on an edge sector (2026-11-29).** Seen on Cerber: with
+    `--phone-mount 0.3,0,0`, a far open hall at 5–6 m in the leftmost sector
+    flickered under 20 % confidence many times a second, putting its 0.12 m
+    point inside the grown body and latching `"something was 0.00 m ahead"`.
+    Now: (1) a non-centre sector last seen clear past `slow_m` (1.0 m) keeps
+    its last distance (shrunk by `top_speed × dt`) for up to `0.5 s`
+    (`unseen_hold_s`) while the pose frame stays the same and the heading
+    turns at most 2.5 half-widths; straight ahead is never held. (2) A stop
+    that comes **only** from unseen sectors does **not** latch: the robot
+    still stands immediately, and ends `"blocked"` if it stays unseen for
+    3 s, but resumes if the sector reads clear again.
+  - **What stays unprotected:** if a dark or glass object enters a side
+    sector that was clear past 1.0 m less than 0.5 s ago and yields no depth
+    return at all, the robot can continue for up to 0.5 s (0.15 m at 0.3 m/s)
+    before stopping; and an unseen sector that flickers in and out faster
+    than 3 s will pause repeatedly rather than latching permanently.
 - **Blind sides.** Moving where the phone does not look (sideways, back):
   half speed at most. A turn on the spot too: **the phone does not see the
   sides in a turn**, and the body's corners sweep 0.49 m from its centre.
   Things the phone saw are kept for 1.5 s on the pose's frame (ASSUMED), each
   report once, so a turn just after it saw something still counts it. A walk's
   first turn has nothing in that memory.
-- **A near stop holds.** A walk stopped for a thing nearer than the stop
-  distance does not go on by itself: the walk ends "blocked" after 3 s. A thing
-  that near can drop under the view's lower edge while its sector reads the
-  floor beyond as clear (sectors have no height). The operator starts a new
-  walk. A slow-down is not held, and the Drive page's check does not hold.
+- **A near stop holds.** A walk stopped for a thing **seen** nearer than the
+  stop distance does not go on by itself: the walk ends "blocked" after 3 s. A
+  thing that near can drop under the view's lower edge while its sector reads
+  the floor beyond as clear (sectors have no height). The operator starts a new
+  walk. A stop from unseen sectors alone is not held (above), a slow-down is
+  not held, and the Drive page's check does not hold.
 - **A person.** The person detector (`detect/person.py`) runs on the camera
   picture about twice a second while a walk runs. A person within 20° of the
   way of motion (ASSUMED), seen in the last 1.5 s, doubles both distances
@@ -163,7 +188,33 @@ The old `front` number stays in every pose.
   sees glass: the phone's depth sees through it (seen on 2026-11-29). Without
   `--robot-odom` there is no ultrasound: medbot says so at start, and the walk
   says "No ultrasound: the robot does not see glass." `--walk-need-ultrasound`
-  refuses a walk without a fresh reading. Only backing straight away from it is let through. It is taken as
+  refuses a walk without a fresh reading. `--us-stop-m M` sets the ultrasound
+  stop threshold (0 to 2 m, default 0.50; 0 turns the ultrasound stop off;
+  refused with `--walk-need-ultrasound`). **Seen on Cerber (2026-11-29):** at
+  a start corner (walls 0.72 m side, 0.62 m back) the wide beam reads 0.43 m
+  and blocks every start at 0.50 m. **What stays unprotected:** lowering
+  `--us-stop-m` below 0.50 m leaves less than 0.39 m stopping room before
+  glass at 0.3 m/s (and 0 disables the only sensor that sees glass); medbot
+  prints a warning at start whenever `--us-stop-m` is below 0.50 m.
+  **Seen on Cerber (2026-11-29, a search leg):** the robot ended close in
+  front of a glass wall. The phone's sectors read 3.5–6.5 m through the
+  glass, and the ultrasound read 4.5 m (no echo: the glass stood at an
+  angle to the beam). Nothing on the robot saw the glass; only the map
+  could have stopped it, and the operator's placement was more than 1 m
+  wrong. **Near glass, trust only a placement "by place" (the phone
+  relocalised in a saved place).** A placement by hand (matching the
+  sectors to a wall) is still allowed, but it is ambiguous along a plain
+  wall and the sectors see through glass.
+- **After a turn on the spot (today).** The follower turns on the spot while
+  the way is more than 0.7 rad (40°) off its heading, at up to 0.3 rad/s.
+  Within 40° it goes forward at once, at up to 0.3 m/s (times cos² of the
+  error). Before the turn the sectors may not cover the new way at all (the
+  phone sees about ±31°). The first forward command needs a fresh report
+  (0.5 s at most, its own age included) that sees straight ahead; that
+  report can be from the end of the turn. There is no pause for new
+  reports and no slow start. Proposed, not built: stand after a turn until
+  3 fresh reports taken after it have come, then go at most 0.15 m/s for
+  the first 0.5 m. Only backing straight away from it is let through. It is taken as
   pointing straight forward from the robot's front, with readings from 0.03 to
   4.0 m (both ASSUMED: neither is in the repo). A reading older than 0.5 s, or
   outside that range, is no reading.
@@ -375,7 +426,34 @@ and `api.js`.
 - **Slow.** 0.3 m/s forward, 0.3 rad/s turning (the follower's own default
   is 0.5), no sideways. `--walk-speed` lowers the forward speed (for a slow
   link, above); nothing raises it.
-- **The phone is the position source.** The odometry is a cross-check only,
+- **Where the position comes from: `--walk-pose`** (2026-11-29). `phone`
+  (the default) is as below: no change. `odom` (needs `--robot-odom`) walks
+  on the odometry placed on the map (`nav/odom.py` `OdomWithView`), scaled
+  by `--robot-odom-scale`. With `odom`:
+  - the phone still gives the sectors ahead (and the camera to the search).
+    The report keeps its own time and tracking, and the guard ages it from
+    when the phone sent it. No fresh report still means no plan, no start,
+    and a hold, then an end, while walking;
+  - the check against the phone (below) is a **warning** on the page
+    ("Warning: …", `walk.warning` once a walk), never a stop. A plan or a
+    start with the two more than 0.5 m apart is not refused: it warns;
+  - after a walk the odometry is **not** placed again from the phone;
+  - an odometry that is not placed, is stale (1.0 s), or was dropped by a
+    new stand-up refuses a plan and a start; a new stand-up during a walk
+    ends it (a new frame), as before;
+  - **the position grows less certain with the angle turned**: 0.05 m per
+    90° turned since the odometry was placed (ASSUMED, from one measurement
+    below). The plan's margin adds what was turned since the placement and
+    the turns the path will make (to its first heading, then at each bend).
+    Over 0.5 m (`--walk-gap-m`) a plan, a start and a turn are refused:
+    "place the robot again". The page says "Position from the odometry, up
+    to X m off after N° turned";
+  - every stop rule stays: teleop, Stop, the dead-man, the corridor check,
+    the ultrasound, the holds and their limits, the follower's jump check.
+  Why: in a turn on the spot the phone's position is not usable (measured
+  below), and with `phone` the check ends every route with a turn on the
+  spot.
+- **The phone is the position source** (`--walk-pose phone`). The odometry is a cross-check only,
   never fused. Everything counts **from the walk's start**: how far apart
   the two are at the first check is the zero (`nav/walk.py` `CrossCheck`).
   The walk stops:
@@ -475,6 +553,28 @@ the gap was the two scales, not a fault.
   odometry stood still while the phone moved about 0.3 m back toward the
   start. Not explained: a phone that slid back, or odometry that stopped.
 
+- **Turns on the spot (measured 2026-11-29, Cerber, four 360° turns through
+  `/ws/drive`, each closed on the odometry's yaw).** The phone was mounted
+  0.3 m ahead of the centre, so its true path is a circle of 0.3 m.
+
+  | Turn | Rate | Odometry turned | Phone heading turned | Odometry moved | Phone position ended from its start |
+  |---|---|---|---|---|---|
+  | 1 | 0.4 rad/s | 361.0° | 359.6° | 0.06 m | 1.14 m |
+  | 2 | 0.4 rad/s | 360.7° | 361.7° | 0.07 m | 10.87 m (path 47 m, one step of 15 m; tracking "limited: excessive motion" for 3 s) |
+  | 3 | 0.2 rad/s | 360.4° | 354.7° | 0.13 m | 3.25 m (path 30 m, 67 steps over 0.15 m; tracking "normal" all the time) |
+  | 4 | 0.4 rad/s | 360.7° | 357.5° | 0.05 m | 2.12 m |
+
+  Reading: in a turn on the spot the phone's heading stays within 1–6°,
+  but its ARKit **position** is not usable, and its tracking state does not
+  say so. The odometry closes the turn within 1° and 5–13 cm.
+- **But the robot slides more than the odometry says.** After turn 4, the
+  centre of the robot on the floor (measured by hand) had moved 8 cm back
+  and 15 cm to the right: 17 cm. The odometry said 0.051 m. So the odometry
+  under-reads the slide in a turn about 3 times (one measurement). Hence
+  0.05 m per 90° turned (ASSUMED, until measured again).
+- **The odometry's distance scale is ASSUMED** (`--robot-odom-scale`
+  1.0): it read about 30 % short of the phone once (above), 10–25 % before.
+
 **For a first real walk:** 1–2 m, in open floor, a person at the robot with
 the drive page open. Keep the 5 m cap.
 
@@ -495,6 +595,7 @@ a browser.
 | `stale`: the phone stops sending | lost pose | 1.29 m | held 2.5 s, then "the newest good pose is 2.51 s old … did not come back" (2026-11-29) |
 | `gap`: the phone is silent for 1 s at 3 s | arrived | 2.15 m, 8.0 s | `walk.holding`, `walk.resumed`; 0.11 m from the goal (2026-11-29) |
 | `diverge`: the phone's heading drifts 60° a metre | lost pose | 1.45 m | drifted 1.03 m apart, limit 1.01 m (2026-11-29) |
+| `odom`: as `diverge`, with `--walk-pose odom` | arrived | 2.17 m, 7.5 s | 0.09 m from the goal (true); one `walk.warning`, the phone 1.97 m off at most (2026-11-29) |
 | `short`: odometry reads 30 % short | arrived | 2.09 m (phone) | "the odometry reads 69 % of the phone", then placed again (2026-11-29) |
 | `jump`: the phone's position jumps 0.25 m at 3 s | lost pose | | "the phone's position jumped" (2026-11-29) |
 | `depth`: the depth reading stops | blocked | 1.15 m | held, then "no reading ahead from the phone, for 2.5 s" (2026-11-29) |
@@ -654,6 +755,9 @@ on Cerber**: look first.
    anywhere in its home). Start it first, in a terminal that stays open:
    `python3 medbot_reports.py`. It listens on 127.0.0.1:43897, sends every
    datagram on to 192.168.5.100:43897, and to a laptop that subscribes.
+   To let only the laptop subscribe, add `--subscribe-from <laptop address>`
+   (or the Jetson's `192.168.5.100` for the Tailscale path). Default: any
+   address, as before.
 4. The one-line change: the target address in `network.toml` becomes
    `127.0.0.1`. The port stays.
 5. Restart the controller so it reads the file. The vendor's notes use
@@ -661,7 +765,11 @@ on Cerber**: look first.
    no sudo so far. Switching the robot off and on does it too. The robot
    lies down for this: it must not stand when the controller restarts.
 6. Check: the relay prints "received" going up and "to old target" equal to
-   it. On the laptop: `ReportListener.start(subscribe=("192.168.2.1", 43899))`
+   it. On the laptop: `ReportListener().start("0.0.0.0", subscribe=("192.168.2.1", 43899))`.
+   The listener then takes reports from the relay's address only. It binds
+   to loopback by default, and a bind to another address needs one sender:
+   `subscribe` with an IP address, or `only_from`. Otherwise it refuses to
+   start. The reports have no authentication.
    or, with `--laptop <address>:43897` on the relay,
    `python3 scripts/capture-reports.py`.
 7. The relay does not start at boot. After a reboot, with nobody starting

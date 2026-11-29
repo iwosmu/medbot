@@ -8,7 +8,9 @@ medbot drives Cerber and gathers what a rescue drill needs. Kimoworwa's six part
 
 Readers: the team, Kimoworwa, and authors of outside agents. Kimoworwa's guide, [SIDE_CHALLENGES.md](SIDE_CHALLENGES.md), stays the design of each partner integration. This document says where each one plugs in.
 
-**State (2026-11-28):** the hub core is real on the laptop: the plugin registry, the envelope, tokens, the three faces, the built-in plugins and `plugins/medbot-research` (a fixture stand-in). The partner integrations are design. Section 13 says what is real and how it was checked. Nothing here was tried on Cerber.
+**Hub prototype, 2026-11-28.** Laptop checks covered the plugin registry, event envelope, tokens, three faces and built-in plugins. The partner integrations were designs at that point. Section 13 records those checks.
+
+**Research update, 2026-11-29.** The installed `medbot-research` plugin queries Tavily for each venue request. The Hub exposes the same plugin through Python, HTTP and MCP.
 
 ## 1. The picture
 
@@ -72,7 +74,7 @@ uv run medbot hub enable research             # 2. enable it (installed is not e
 uv run medbot hub doctor                      # 3. check its secrets, its service and its state
 ```
 
-Restart medbot. The plugin's tools are now in the MCP tool list, in `/api/v1`, in the OpenAPI schema and on the `/hub` page. The research plugin answers from a fixture until its Tavily client is built, and every answer says `"source": "fixture"`.
+Restart medbot. The plugin's tools are now in the MCP tool list, in `/api/v1`, in the OpenAPI schema and on the `/hub` page. Configure `TAVILY_API_KEY` in the Hub environment or keychain. Each successful research call returns `"source": "live"` and a retrieval time. A missing key or unavailable search returns HTTP 503.
 
 Make a new one: `uv run medbot hub new <name>` writes `plugins/medbot-<name>/` with one tool, one test and a README.
 
@@ -112,7 +114,7 @@ One term for one thing.
 | `drive` | Who drives, STOP, proposals | `Driver`, the nav follower (bench only) | the drive gate | partly: proposals are design only | #2, #7, #11 | `iwosmu` |
 | `reason` | Dialogue drafts, observation requests, medic handoff | none | Gemini | design only | #21 | `Kimoworwa` |
 | `voice` | Speech to text, text to speech, for three channels | none | Gradium | design only | #19, #6 | `Kimoworwa` |
-| `research` | Venue research with citations | none | Tavily | design only | #20 | `Kimoworwa` |
+| `research` | Venue research with source passages and retrieval times | Tavily | Tavily | implemented | #20 | `Kimoworwa` |
 | `access` | Medic login, per-robot grants | the Host/Origin guard | Vonage Verify v2 | design only | #17, #3 | `Kimoworwa` |
 | `security` | The repo's scan state | `security.yml` in CI, Aikido's dashboard | Aikido's API | partly | #16 | `Kimoworwa` |
 
@@ -126,36 +128,20 @@ A plugin is a package with one entry point:
 research = "medbot_research:plugin"
 ```
 
-The entry point names one `Plugin` object:
+The entry point names one `Plugin` object. This example uses the research package's typed handler and availability check.
 
 ```python
-from pydantic import BaseModel
-from medbot.hub.api import Plugin, Tool, Resource, Setting, Status, Call
-
-class VenueQuery(BaseModel):
-    venue: str
-    locality: str
-    date: str                       # YYYY-MM-DD
-
-class Brief(BaseModel):
-    source: Literal["live", "stand_in", "fixture"]
-    claims: list[Claim]
-    unknowns: list[str]
-
-def venue(call: Call, q: VenueQuery) -> Brief:
-    brief = call.state.provider.search(q)               # call.state: what start() returned
-    call.emit("research.brief_made", {"venue": q.venue, "claims": len(brief.claims)})
-    return brief
+from medbot.hub.api import Plugin, Setting, Tool
+from medbot_research import check, venue
 
 plugin = Plugin(
-    name="research", version="0.1.0", summary="Venue research with citations (Tavily)",
+    name="research", version="0.2.0", summary="Live venue research with citations (Tavily)",
     issue=20, owner="Kimoworwa",
     scopes={"research:query": "run a venue search and read its brief"},
     events=["research.brief_made"],
-    settings={"max_results": Setting(int, 5, "results per search")},
+    settings={"max_results": Setting(int, 5, "maximum claims in one brief")},
     secrets=["TAVILY_API_KEY"],
-    tools=[Tool("research.venue", venue, scope="research:query", summary="A cited brief about a public venue")],
-    start=start,                    # (PluginContext) -> state: picks Tavily or the stand-in
+    tools=[Tool("research.venue", venue, scope="research:query", summary="A cited brief about a public venue", blocking=True)],
     check=check,                    # (PluginContext, state) -> Status
 )
 ```
@@ -354,10 +340,9 @@ class ReasonProvider(Protocol):
 
 | Tool | Input | Output | Scope | Event |
 |---|---|---|---|---|
-| `reason.draft` | `{turn_id, frame_ids?, event_ids?, claim_ids?}` | `{reply, draft_intent?, observations, source_ids, unknowns, requested_observation?, model, prompt_version, source}` | `reason:ask` | `reason.drafted` |
+| `reason.draft` | `{turn_id, frame_ids?, event_ids?, claim_ids?}` | `{reply, observations, source_ids, unknowns, requested_observation?, model, prompt_version, source}` | `reason:ask` | `reason.drafted` |
 | `reason.handoff` | `{mission_id}` | `{brief, source_ids, unknowns, approved: false}` | `reason:ask` | `reason.handoff_drafted` |
 
-- `draft_intent` is text for the drive gate as a proposal. It never moves anything.
 - The server checks every id in `source_ids` against the record.
 - Stand-in: a fixed, labelled draft ("model unavailable: here are the source records"). The manual handoff is the source records themselves.
 - Terms: Google's Gemini API terms restrict clinical practice and medical advice. The drill is fictional and staged. A draft is never a diagnosis or a treatment.
@@ -371,27 +356,20 @@ Three channels with different trust. Each transcript carries its channel.
 | `voice.transcribe` | `{channel: station\|scene\|medic, audio_ref, final: bool}` | `{turn_id, text, final, channel}` | `voice:listen` | `voice.turn_finalized` (text id only, no audio) |
 | `voice.speak` | `{channel, text, notice: "AI voice"}` | `{played: bool, caption}` | `voice:speak` | `voice.spoken` |
 
-- Only a final turn from the `station` channel, with the physical enable held, can become a proposal. A `scene` turn never can. A partial turn never can.
+- Finalized turns carry speaker attribution into the interview transcript and the mission handoff.
 - Stand-in: text in and out (typed transcript, on-screen captions).
 - Terms: Gradium's terms (§3.4) restrict emergency healthcare and emergency services. Staged, non-emergency role-play only. Check the provider's retention settings before any privacy claim.
 
-### 6.10 `research` (plugin `medbot-research`, Tavily, #20, stand-in in this repo)
+### 6.10 `research` (plugin `medbot-research`, Tavily, #20)
 
-Provider interface:
-
-```python
-class ResearchProvider(Protocol):
-    source: Literal["live", "fixture"]
-    def venue(self, q: VenueQuery) -> Brief: ...
-```
+`POST /api/v1/research/venue` runs a fresh search for the supplied public venue, locality, calendar date and topics. The Hub reads the research plugin's scoped credential for each call.
 
 | Tool | Input | Output | Scope | Event |
 |---|---|---|---|---|
-| `research.venue` | `{venue, locality, date, topics?: [program, access, layout, notices]}` | `{source: live\|fixture, venue, claims: [{text, url, passage, published_at?, retrieved_at, status: reported\|conflicting\|unknown}], unknowns, retrieved_at}` | `research:query` | `research.brief_made` (venue and counts; no patient data) |
+| `research.venue` | `{venue, locality, date, topics?: [program, access, layout, notices]}` | `{source: live, venue, locality, date, claims: [{topic, text, url, passage, published_at?, retrieved_at, status}], unknowns, retrieved_at, note}` | `research:query` | `research.brief_made` (public venue, counts and source) |
 
-- No patient details and no exact live coordinates go to a third-party search.
-- Stand-in: a fixture venue with a dated event and a named room. Every answer says `"source": "fixture"`.
-- Not verified against the real Tavily service.
+- Callers supply public place names and a date. Each reported claim includes the publication URL, an excerpt and the lookup time. A source can also supply a publication date.
+- Missing evidence appears under `unknowns`. A dated organizer entry supports a scheduled event. Confirm current conditions on site.
 
 ### 6.11 `access` (plugin `medbot-access`, Vonage, #17, design only)
 
@@ -453,7 +431,7 @@ One example per family (`data` only; the envelope fields are as above):
 | incident | `incident.created` | the incident, as the panel writes it today |
 | note | `note.added` | `{"text": "Door B is locked"}` |
 | observation | `observation.requested` | `{"ask": "Show the room sign from a safe position", "why": "the room is not known"}` |
-| research | `research.brief_made` | `{"venue": "Fixture Hall", "claims": 4, "source": "fixture"}` |
+| research | `research.brief_made` | `{"venue": "Futurium", "claims": 2, "unknowns": 0, "source": "live"}` |
 | reason | `reason.drafted` | `{"turn_id": "t_7", "source_ids": ["<event id>"], "unknowns": 2}` |
 | voice | `voice.turn_finalized` | `{"turn_id": "t_7", "channel": "scene", "chars": 42}` |
 | assess | `assess.reported` | `{"report_id": "r_3", "findings": 6, "cannot_tell": 2}` |
@@ -527,7 +505,7 @@ The agent's author connects:
 What happens:
 
 1. `tools/list` shows every enabled tool, each with the scope it needs in its description. The agent calls `hub_plugins` and sees its own scopes.
-2. `research_venue` works. The answer says `"source": "fixture"` until a Tavily key is set.
+2. With the research plugin enabled and a Tavily key configured, `research_venue` returns a freshly retrieved brief labelled `live`.
 3. `record_events` works.
 4. `position_get` answers an error: "needs scope position:read". No position leaves the laptop.
 5. `record_append` answers an error: "needs scope record:append".
@@ -540,7 +518,7 @@ Today medbot listens on 127.0.0.1 only, so an agent on another machine cannot re
 
 - Every plugin's `check` answers `live`, `stand_in`, `unavailable` or `not_wired`, with a reason a person can act on ("TAVILY_API_KEY is not set").
 - Every answer carries its `state` or `source`. A fixture always says `fixture`. The page and agents must show it.
-- A missing partner service picks the stand-in or the manual path. It never blocks local control or STOP.
+- Research reports an unavailable partner service to the caller. Other plugins can provide a labelled stand-in or a manual path. Local control and STOP operate independently.
 - A plugin that fails at start is listed as failed. The others start.
 
 ## 10. Secrets
@@ -570,16 +548,16 @@ Example values in code, tests and docs are placeholders (`<token>`, `<token id>`
 | #16 Aikido | `medbot-security` | scopes `security:read`; tool `security.scan_state`; secrets `AIKIDO_CLIENT_ID`, `AIKIDO_CLIENT_SECRET`; no events | The Aikido API client (scan state per SHA), the stand-in from `security.yml`'s result. The CI side (per-SHA scans, release gate) stays in GitHub, outside the hub. | The read face for agents and the page, the "unavailable" state. |
 | #17 Vonage | `medbot-access` | scopes `access:connect`; HTTP routes `login/start`, `login/check`, `connect/start`, `connect/check`; tool `access.whoami`; events `access.login_*`, `access.granted`, `access.revoked`; secrets `VONAGE_API_KEY`, `VONAGE_API_SECRET` | Verify v2 calls, challenge binding (medic, session, robot, purpose, expiry), rate limits. Built-in privilege: it may issue grants, so it ships inside medbot or is reviewed like the hub. | Tokens, roles, scopes, robot grants, revocation, the events. Guarding `/ws/drive` and media with a grant is a change to `app.py` that follows. |
 | #18 ClickHouse | inside the built-in `record` (an uploader) | setting `clickhouse_url`; secrets `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`; event `record.uploaded` | The uploader loop, the table, the latest-state and timeline queries, the review table. | The envelope, the local log, `event_id`s for de-duplication, `record.events` for agents. |
-| #19 Gradium | `medbot-voice` | scopes `voice:listen`, `voice:speak`; tools `voice.transcribe`, `voice.speak`; events `voice.turn_finalized`, `voice.spoken`; secret `GRADIUM_API_KEY` | Streaming STT and TTS, turn-taking, the AI-voice notice, the channel tag. The audio path from the phone on the robot (`phone/`) is separate work. | The channel rule into the drive gate (only station, final, enable held), events, scopes. |
-| #20 Tavily | `medbot-research` (in this repo, stand-in) | scope `research:query`; tool `research.venue`; event `research.brief_made`; secret `TAVILY_API_KEY` | The Tavily client (Search, Map, Extract), claim status, caching with times. | The package, the stand-in, the faces, the event. |
-| #21 Gemini | `medbot-reason` | scope `reason:ask`; tools `reason.draft`, `reason.handoff`; events `reason.drafted`, `reason.handoff_drafted`; secret `GEMINI_API_KEY` | Structured output, id checks, the case card, the handoff. Reuse `assess/`'s Gemini provider for the call. | Events and claims to cite, `drive.propose` for `draft_intent`, the labelled stand-in. |
+| #19 Gradium | `medbot-voice` | scopes `voice:listen`, `voice:speak`; tools `voice.transcribe`, `voice.speak`; events `voice.turn_finalized`, `voice.spoken`; secret `GRADIUM_API_KEY` | Streaming STT and TTS, turn-taking, the AI-voice notice, the channel tag. The audio path from the phone on the robot (`phone/`) is separate work. | Speaker attribution, interview events and access scopes. |
+| #20 Tavily | `medbot-research` | `research:query`, `research.venue`, `research.brief_made`, `TAVILY_API_KEY` | Live searches by public venue, topic and date, with cited passages, retrieval times and unresolved questions. | Plugin discovery, scoped credentials, the three faces and the event log. |
+| #21 Gemini | `medbot-reason` | scope `reason:ask`; tools `reason.draft`, `reason.handoff`; events `reason.drafted`, `reason.handoff_drafted`; secret `GEMINI_API_KEY` | Structured output, id checks, the case card, the handoff. Reuse `assess/`'s Gemini provider for the call. | Events and claims to cite, the labelled stand-in. |
 
 ## 13. Build order, and what is real
 
 | Step | What | State |
 |---|---|---|
 | 1 | Hub core: plugin registry, manifests, envelope, tokens, three faces; built-ins `hub`, `position`, `map`, `record`, `incidents`; `assess`, `camera` declared not wired; `drive` declared, proposal only | **real**, on the laptop (this PR) |
-| 2 | `plugins/medbot-research`: the install path, fixture stand-in only | **real**, on the laptop (this PR) |
+| 2 | `plugins/medbot-research` installation and venue lookup | Prototype verified with a fixture on 2026-11-28. Live Tavily integration added 2026-11-29. |
 | 3 | ClickHouse uploader (#18) | design |
 | 4 | Vonage login and robot grants (#17); grants guard the drive socket and media | design |
 | 5 | Drive gate: `drive.propose` with confirmation on the page | design |
@@ -587,12 +565,16 @@ Example values in code, tests and docs are placeholders (`<token>`, `<token id>`
 | 7 | `assess` and `camera` wired | design |
 | 8 | A remote gateway for agents on other machines | design |
 
+### Live research check (2026-11-29)
+
+A `research:query` token in an isolated local mission called `POST /api/v1/research/venue` for visitor access at Futurium in Berlin. The endpoint returned HTTP 200, `source: live` and two cited passages from two URLs. The lookup completed at 03:03:05 UTC. The request used the in-process Hub HTTP route and a real connection to Tavily.
+
 ### What was checked (2026-11-28, on the laptop)
 
 - **Tests.** `tests/test_hub.py` (registry rules, broken plugins, grants, tokens, the envelope through the store, config, the CLI, `hub new`) and `tests/test_hub_faces.py` (a real medbot under uvicorn on 127.0.0.1: OpenAPI, the MCP tool list and the registry agree field by field; the three faces give the same answers; a research-only token is refused position on HTTP, MCP and the resource; a real MCP client over streamable HTTP and over stdio through `medbot-mcp`). `plugins/medbot-research/tests` runs the plugin alone.
 - **By hand.** medbot on 127.0.0.1:8040. `medbot hub list` before and after `uv pip install -e plugins/medbot-research`; enable; restart; an MCP client listed `research_venue` and got a brief with `"source": "fixture"`. A package with an import error and one with a `drive.go` tool: medbot started, both were listed as failed with the reason, the other plugins answered. The `/hub` page at 1280 and 390 px wide.
 
-### What is not checked
+### Outside the original 2026-11-28 prototype checks
 
 - Anything on Cerber. The hub reads what medbot already has and never sends to the robot.
 - Any partner service: Tavily, Gemini, Gradium, Vonage, ClickHouse, Aikido.
@@ -616,7 +598,6 @@ Where this design differs from SIDE_CHALLENGES.md, an issue, or the coordinator'
 - **ClickHouse is a copy, not a replacement.** The guide says ClickHouse can take `Store`'s place by giving its six methods. Here the JSONL log stays the local source of truth and ClickHouse gets an upload. Why: the robot's wifi has no internet, so the laptop must keep working with the cloud gone.
 - **IDs come before Vonage.** The guide orders ClickHouse after Vonage, for the robot, mission and actor ids. The hub fixes those ids now (`hub.toml`, token ids), so #18 can start before #17.
 - **Outside agents are a role.** The guide has volunteers, medics and staff, and #18 mentions "authorized agents". Here `agent` is a role with read-only defaults and no way to confirm a movement.
-- **Voice steering is a proposal.** #19 applies a volunteer's spoken intent under local ownership. Here it goes through the same drive gate, with the held physical enable as the confirmation. Same effect, one gate.
 - **`access` is two things.** The brief lists it as a capability. The grant model is the hub's core (it guards every call). The Vonage part is a plugin that issues grants. That plugin has power no other plugin has, so it is reviewed like the hub.
 - **`security` is for staff, not missions.** Aikido scans the repo. Its plugin only reads scan state; the per-commit checks of #16 stay in CI.
 - **Plugins are trusted code.** The brief asks for isolation. In-process Python cannot be sandboxed: the hub enforces its rules on honest plugins, and review decides what gets installed.

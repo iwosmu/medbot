@@ -124,4 +124,4 @@ def test_it_is_python_38_and_standard_library_only():
     tree = ast.parse((ROOT / "onboard" / "medbot_reports.py").read_text(), feature_version=(3, 8))
     imported = {n.names[0].name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)}
     imported |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert imported <= {"argparse", "select", "socket", "sys", "time"}
+    assert imported <= {"argparse", "ipaddress", "select", "socket", "sys", "time"}

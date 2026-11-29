@@ -16,6 +16,9 @@ How it runs (docs/search.md):
   found    three sightings of one person: the leg stops, the find is reported at once when the link is
            fresh, and the robot walks back in legs: to the last pose where the link was fresh when it is
            not fresh now, else to where the search started.
+  approach with --search-approach-m M, after a find that is reported: no walk back. The robot walks toward
+           the person until its front is M metres from the person, and stays there. The distance is the
+           camera's own (the foot of the person's box), read again in every picture while it walks.
   stop     Stop in the panel, Space, the stop routes, the drive page, the dead-man: they end the leg under
            way, and a leg that ends for any reason but its arrival (or the search's own stop at a find)
            ends the search. Any stop but that one ends it too, also one between two legs (Driver.stops:
@@ -49,6 +52,7 @@ from ..nav.walk import Refused
 
 LOOK_FROM_FLOOR_M = 1.0  # the floor to look at: seen floor within this of where the robot may stand (as twin/search.py)
 FOUND = "the search found a person"  # the reason the search gives the walk it stops at a find
+NEAR = "the search is near the person"  # and the one for the walk it stops in an approach
 PICTURE_SUFFIXES = (".jpg", ".jpeg", ".png")
 
 
@@ -62,6 +66,7 @@ class SearchRules:
     plan_moved_m: float = 0.3  # and so must one the robot has moved this far from
     arrive_m: float = 0.3  # a viewpoint this near is reached
     max_legs: int = 40  # to one place: more is a mistake
+    approach_m: float | None = None  # --search-approach-m: after a reported find it walks until its front is this far from the person, and stays
 
 
 class Frames:
@@ -157,7 +162,7 @@ class RealSearch:
         self.frames: Frames | None = None
         self.detector = None
         self.detector_why: str | None = None
-        self.state = "idle"  # idle | planned | searching | returning | done | stopped
+        self.state = "idle"  # idle | planned | searching | returning | approaching | done | stopped
         self.plan: dict | None = None
         self.task: asyncio.Task | None = None
         self.owner: object | None = None
@@ -170,6 +175,7 @@ class RealSearch:
         self.last_link: tuple[float, float] | None = None
         self.link_at: float | None = None
         self.return_to: dict | None = None
+        self.approach: dict | None = None
         self.i = 0
         self.legs = 0
         self.looks = 0
@@ -188,7 +194,7 @@ class RealSearch:
 
     @property
     def running(self) -> bool:
-        return self.state in ("searching", "returning")
+        return self.state in ("searching", "returning", "approaching")
 
     def _log(self, kind: str, data: dict) -> None:
         try:
@@ -258,7 +264,7 @@ class RealSearch:
             raise
         self.owner, self.state, self.halted, self.reason = owner, "searching", None, None
         self._verified = verified
-        self.finds, self.found, self.reported, self.return_to = locate.Finds(), None, None, None
+        self.finds, self.found, self.reported, self.return_to, self.approach = locate.Finds(), None, None, None, None
         self.start_xy, self.last_link, self.link_at = (pose.x, pose.y), None, None
         self.i, self.legs, self.looks, self.skipped = 0, 0, 0, []
         self.t0, self.t_end = self.clock(), None
@@ -302,6 +308,9 @@ class RealSearch:
                 fresh = self._link_fresh()
                 if self.found is not None and fresh:
                     self._report("the link is fresh where it found the person")
+            if not self.halted and self.reported is not None and self.rules.approach_m is not None:
+                await self._approach()  # it stays with the person: no walk back
+            elif not self.halted:
                 to_link = self.found is not None and not fresh and self.last_link is not None
                 back = self.last_link if to_link else self.start_xy
                 why = "the last place with a fresh link" if to_link else "where the search started"
@@ -325,11 +334,12 @@ class RealSearch:
                 self._log("search.stopped", {"reason": self.halted, "seconds": seconds, "found": self.found is not None})
             else:
                 self.state = "done"
-                self._log("search.returned", {"seconds": seconds, "found": self.found is not None, "legs": self.legs, "skipped": self.skipped})
+                self._log("search.returned", {"seconds": seconds, "found": self.found is not None, "legs": self.legs, "skipped": self.skipped,
+                                              "at_person": self.approach is not None})  # fmt: skip
             self.owner = None
             self._verified = None
 
-    async def _go(self, target: tuple[float, float], looking: bool) -> bool:
+    async def _go(self, target: tuple[float, float], looking: bool, watch=None) -> bool:
         """Legs to the target. True when there; False when not (the reason is in self.reason, or the search halted)."""
         for _ in range(self.rules.max_legs):
             if self.halted:
@@ -380,17 +390,104 @@ class RealSearch:
             while self.walk.state == "walking":
                 if looking and self.found is None:
                     await self._look()
+                elif watch is not None:
+                    await watch()
                 else:
                     self._seen_link(None)
                 await asyncio.sleep(self.rules.look_every_s)
             r = self.walk.result or {}
             if r.get("outcome") != "arrived":
-                if self.found is not None and r.get("reason") == FOUND:
+                if self.found is not None and r.get("reason") in (FOUND, NEAR):
                     return True
                 self.halted = self.halted or f"a leg ended: {r.get('reason') or r.get('outcome') or 'no result'}"
                 return False
         self.reason = f"more than {self.rules.max_legs} legs"
         return False
+
+    async def _sightings(self, pose) -> list:
+        """The people in the newest fresh picture, each placed by the foot of its box alone.
+
+        No depth reading: the phone's "front" is the nearest thing straight ahead at its own height, and it can
+        pass over a person who lies on the floor. The foot row is the near edge of the body.
+        """
+        f = self.frames.latest() if self.frames is not None else None
+        if f is None or self.clock() - f[1] > self.rules.link_fresh_s:
+            return []
+        frame = f[0]
+        boxes = await asyncio.to_thread(self.detector.detect, frame)
+        self.looks += 1
+        h, w = frame.shape[:2]
+        placed = [locate.place((pose.x, pose.y, pose.yaw), b, (w, h), self.cam, front_m=None, pose_err_m=0.3) for b in boxes]
+        return [p for p in placed if p is not None]
+
+    async def _approach(self) -> None:
+        """Walk toward the person and stop with the robot's front approach_m from the person, then stay there.
+
+        The distance is the camera's own: the foot of the person's box in the newest picture (_sightings), or
+        the nearest of the find's sightings when the picture shows nobody. While the legs walk, each picture
+        is read again, and a person seen within approach_m ends the walk: an error of the find's place or of
+        the robot's pose cannot walk the robot onto the person. The legs are the walk's own, with its guard
+        (a person in the way doubles the guard's stop distance, nav/guard.py). A leg the guard ends, or a place
+        with no way to it, ends the approach where the robot stands; that is not a failure of the search.
+        A stop from a person ends the search, as in any leg.
+        """
+        f, keep = self.found, float(self.rules.approach_m)
+        try:
+            pose = self.walk.pose_now()
+        except Refused as e:
+            self.halted = str(e)
+            return
+        self.state = "approaching"
+        self.approach = {"keep_m": keep, "from_m": None, "x": None, "y": None, "by": None, "outcome": None, "reason": None}
+        front = (pose.x + self.cam.forward_m * math.cos(pose.yaw), pose.y + self.cam.forward_m * math.sin(pose.yaw))
+        now = await self._sightings(pose)
+        if self.halted:
+            return
+        if now:  # the person nearest to the find's place, as this picture shows it
+            near = min(now, key=lambda p: math.dist((p.x, p.y), (f.x, f.y)))
+            d, to, by = (0.0 if near.how == "cut" else near.range_m), (near.x, near.y), "the picture now"
+        else:  # nobody in the picture now: the nearest the find's own sightings allow
+            spots = [(p.x, p.y) for p in f.sightings] + [(f.x, f.y)]
+            to = min(spots, key=lambda q: math.dist(front, q))
+            d, by = math.dist(front, to), "the find's nearest sighting"
+        self.approach |= {"from_m": round(d, 2), "by": by}
+        go = d - keep
+        if go <= self.rules.arrive_m:
+            self.approach |= {"outcome": "near", "reason": f"its front is {d:.1f} m from the person already"}
+        else:
+            way = math.atan2(to[1] - pose.y, to[0] - pose.x)
+            target = (pose.x + go * math.cos(way), pose.y + go * math.sin(way))
+            self.approach |= {"x": round(target[0], 3), "y": round(target[1], 3)}
+            self._log("search.approaching", {"x": self.approach["x"], "y": self.approach["y"], "keep_m": keep, "from_m": round(d, 2), "by": by})
+            if await self._go(target, looking=False, watch=self._near):
+                if self.approach["outcome"] is None:
+                    self.approach |= {"outcome": "arrived", "reason": f"{keep:.1f} m from where the person was seen"}
+            else:
+                r = self.walk.result or {}
+                by_guard = r.get("outcome") == "blocked" and str(self.halted or "").startswith("a leg ended")
+                if self.halted and not by_guard:
+                    return  # a person's stop, a lost pose, a refused leg: the search ends as stopped
+                self.approach |= {"outcome": "short", "reason": str(r.get("reason") if by_guard else self.reason or "no way there")}
+                self.halted = None
+        self._log("search.approached", dict(self.approach))
+
+    async def _near(self) -> None:
+        """One picture while an approach leg walks: a person within approach_m of the camera, or cut by the picture's bottom, ends the leg."""
+        try:
+            pose = self.walk.pose_now()
+        except Refused:
+            return
+        self._seen_link(pose)
+        keep = float(self.rules.approach_m)
+        for p in await self._sightings(pose):
+            if self.halted or self.walk.state != "walking":
+                return
+            if p.how == "cut" or p.range_m <= keep:
+                seen = "nearer than the picture shows" if p.how == "cut" else f"{p.range_m:.1f} m ahead"
+                self.approach |= {"outcome": "arrived", "reason": f"the camera sees the person {seen}"}
+                if self.walk.stop(NEAR):
+                    self._stops += 1  # the search's own stop
+                return
 
     def _link_fresh(self) -> bool:
         return self.link()
@@ -425,7 +522,10 @@ class RealSearch:
         except Refused:
             return
         self._seen_link(pose)
-        front = self.walk._front  # the phone's depth reading that came with this pose
+        raw_front = getattr(self.walk, "front_m", None)
+        if raw_front is None and isinstance(getattr(self.walk, "_front", None), (int, float)):
+            raw_front = self.walk._front
+        front = float(raw_front) if isinstance(raw_front, (int, float)) else None
         boxes = await asyncio.to_thread(self.detector.detect, frame)
         if self.halted or (self._verified is not None and not self._verified()):
             return
@@ -473,6 +573,7 @@ class RealSearch:
             "find": None if f is None else f.as_dict(),
             "reported": self.reported,
             "return_to": self.return_to,
+            "approach": self.approach,
             "last_link": None if self.last_link is None else {"x": round(self.last_link[0], 3), "y": round(self.last_link[1], 3)},
             "seconds": None if self.t0 is None else round(end - self.t0, 1),
             "detector_ms": None if self.detector is None else round(getattr(self.detector, "last_ms", 0.0), 1),

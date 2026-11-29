@@ -130,7 +130,8 @@ function real() {
     if (ask !== mapAsk) return; // a newer one came meanwhile
     set("cloud", cloud);
     set("map", map);
-    if (map && map.name !== before) say("New map from the phone: " + map.name + ". The model follows when it is made.");
+    const aFloor = map && state.floors && state.floors.floors.some((f) => f.map.name === map.name); // a floor switch says so itself (floors.js)
+    if (map && map.name !== before && !aFloor) say("New map from the phone: " + (map.display_name || map.name) + ". The model follows when it is made.");
   }
   const ask_ = async (path, pick) => pick(await ask("GET", path));
   function mapSaid(version, model) {

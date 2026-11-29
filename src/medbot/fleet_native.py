@@ -26,6 +26,13 @@ INCIDENT_KINDS = {
 }
 
 SIMULATOR_SOURCE = "map_simulator"
+SIMULATED_SEARCH_EVENTS = {
+    "search.started": "simulated_search_started",
+    "search.found": "simulated_person_found",
+    "search.reported": "simulated_person_reported",
+    "search.returned": "simulated_search_completed",
+    "search.stopped": "simulated_search_stopped",
+}
 
 
 class SimulatorTelemetry:
@@ -49,7 +56,17 @@ class SimulatorTelemetry:
     def record(self, twin, kind, data, now):
         if data.get("source") != "sim":
             return
-        if kind == "twin.goto":
+        if kind in SIMULATED_SEARCH_EVENTS:
+            attrs = {}
+            if kind in {"search.found", "search.reported"}:
+                attrs = {"x": data["x"], "y": data["y"]}
+            if kind == "search.reported":
+                # The twin can finish a report after its incident store refused the write.
+                if not data.get("id"):
+                    return
+                attrs["correlation_id"] = data["id"]
+            self.emit(SIMULATED_SEARCH_EVENTS[kind], source=SIMULATOR_SOURCE, **attrs)
+        elif kind == "twin.goto":
             self.emit("simulated_goal", source=SIMULATOR_SOURCE, x=data["x"], y=data["y"])
         elif kind == "twin.rejected" and data.get("what") == "goto":
             self.emit("simulated_goal_rejected", source=SIMULATOR_SOURCE)
@@ -57,7 +74,10 @@ class SimulatorTelemetry:
             self.sample(twin, now)
         elif kind in {"twin.stopped", "twin.blocked", "twin.arrived"}:
             self.sample(twin, now)
-            self.emit("simulated_arrived" if kind == "twin.arrived" else "simulated_stopped", source=SIMULATOR_SOURCE)
+            if kind == "twin.arrived":
+                self.emit("simulated_arrived", source=SIMULATOR_SOURCE, x=twin.pose.x, y=twin.pose.y)
+            else:
+                self.emit("simulated_stopped", source=SIMULATOR_SOURCE)
 
 
 class NativeTelemetry:

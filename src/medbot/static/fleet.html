@@ -54,8 +54,6 @@
             <section id="camera-dock" aria-label="Robot camera" hidden>
               <div class="camera-tools">
                 <button type="button" id="camera-open" hidden>Open station camera</button>
-                <button type="button" id="camera-file" hidden>Open local video</button>
-                <input type="file" id="camera-recording" accept="video/*" hidden />
                 <button type="button" id="camera-close" hidden>Close camera</button>
               </div>
               <div id="camera-screen"></div>
@@ -75,7 +73,6 @@
         </section>
       </div>
       <section class="tools" aria-label="Selected robot workspace">
-        <button type="button" id="quick-voice" class="plain" aria-keyshortcuts="Alt+V" title="Record a command (Option or Alt + V)">Speak a command</button>
         <div role="tablist" aria-label="Robot tools" id="tabs">
           <button
             type="button"
@@ -105,16 +102,6 @@
             tabindex="-1"
           >
             Handoff brief
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="voice"
-            id="tab-voice"
-            tabindex="-1"
-          >
-            Voice commands
           </button>
           <button
             type="button"
@@ -180,7 +167,7 @@
           <div class="form-stack">
             <label for="venue-mode">Location to research</label>
             <select id="venue-mode">
-              <option value="default">Current station fix or assigned pin</option>
+              <option value="default">Station fix or deployment pin</option>
               <option value="manual_pin">Enter public coordinates</option>
             </select>
             <div id="venue-inputs" hidden>
@@ -190,12 +177,11 @@
             <button id="venue-reset" type="button" hidden>Clear coordinates and use station location</button>
             <p id="venue-location" class="coordinate-readout" aria-live="polite"></p>
             <label class="check"><input id="venue-consent" type="checkbox" /><span>Share this public location with the external lookup services and Tavily to research it for this mission.</span></label>
-            <button id="lookup" type="button" class="action" disabled>Research this location</button>
+            <button id="lookup" type="button" class="action" disabled>Search live on Tavily</button>
           </div>
-          <a id="venue-visitor" target="_blank" rel="noopener noreferrer" hidden>Assigned venue visitor guide</a>
           <p class="notice" id="research-status" role="status"></p>
-          <section class="shared-handoff" aria-labelledby="research-heading">
-            <h3 id="research-heading">Saved mission research</h3>
+          <section id="research-result" class="shared-handoff" aria-labelledby="research-heading" hidden>
+            <h3 id="research-heading">Live search results</h3>
             <p id="research-context"></p>
             <div id="research-summary"></div>
             <small id="research-time"></small>
@@ -208,15 +194,24 @@
             <div>
               <p class="overline">Gemini</p>
               <h2>Logistics handoff</h2>
-              <p>Combine the mission log and published venue information with your observations.</p>
+              <p>Each draft researches the location selected in Venue research and brings the latest mission evidence into a new Gemini summary.</p>
             </div>
           </div>
           <article class="shared-handoff" aria-labelledby="approved-title">
             <h3 id="approved-title">Approved mission handoff</h3>
             <p id="approval-state">Loading the mission record…</p>
             <div id="approved-result"></div>
+            <div id="readback-work" hidden>
+              <label class="check"><input type="checkbox" id="readback-confirm" />I heard the receiving medic read back this approved handoff.</label>
+              <button type="button" id="record-readback" disabled>Record read-back</button>
+            </div>
+            <details id="handoff-history" hidden><summary>Approved revisions</summary>
+              <div id="handoff-revisions"></div>
+              <button type="button" id="older-handoffs" hidden>Show older revisions</button>
+            </details>
           </article>
-          <form id="brief-form" class="form-stack">
+          <p id="brief-closed" class="notice" hidden>This mission is closed.</p>
+          <form id="brief-form" class="form-stack" hidden>
             <label for="observation">Medic observation <small>(optional)</small></label
             ><textarea
               id="observation"
@@ -236,10 +231,10 @@
             </figure>
             <label class="check"
               ><input type="checkbox" id="brief-consent" required /><span
-                >Share the selected evidence with Gemini. The notes and image contain no identifying patient information.</span
+                >Share the rounded location with Tavily and mission evidence with Gemini. Verifying this robot includes its notebook and call notes. Approval saves the cited evidence for verified medics. I confirm the shared material contains no identifying patient information.</span
               ></label
             >
-            <button class="action" id="build-brief">Generate handoff</button>
+            <button class="action" id="build-brief">Research and generate handoff</button>
           </form>
           <p id="brief-status" class="notice" role="status"></p>
           <div id="brief-result"></div>
@@ -268,44 +263,13 @@
                 <label class="check"><input type="checkbox" id="note-consent" /><span>Share the selected non-identifying evidence with Gemini for mission notes.</span></label>
                 <button type="button" class="action" id="note-save" disabled>Save a mission note</button>
                 <label class="check"><input type="checkbox" id="note-periodic" disabled /><span>Generate a note about every two minutes while I’m viewing this robot’s workspace.</span></label>
-                <small>Automatic notes use saved conversation outcomes, venue research and telemetry. Save your written changes to include them.</small>
+                <small>Automatic notes use recorded objectives, conversation outcomes and mission events. Save your written changes to include them.</small>
               </fieldset>
               <p id="note-status" class="notice" role="status"></p>
               <small id="note-count"></small>
               <ol id="mission-notes" aria-label="Saved mission notes"></ol>
             </div>
           </section>
-        </section>
-        <section id="voice" class="panel" role="tabpanel" aria-labelledby="tab-voice" hidden>
-          <p class="overline">Gradium · Gemini</p>
-          <h2>Talk to the workspace</h2>
-          <p>Try “show mission activity”, “switch to Cerber two” or “open the planning panel”.</p>
-          <button id="voice-access" type="button" class="plain">Verify robot access</button>
-          <fieldset id="voice-inputs" class="form-stack" disabled>
-            <legend class="sr-only">Voice commands</legend>
-            <label class="check"
-              ><input type="checkbox" id="voice-consent" /><span
-                >Share my command audio with Gradium and command text with Gemini for interpretation.</span
-              ></label
-            >
-            <button type="button" id="capture" class="action" disabled>Record command</button>
-            <label for="readback">Spoken or typed request</label
-            ><textarea
-              id="readback"
-              rows="2"
-              maxlength="350"
-              placeholder="Open the handoff brief"
-            ></textarea>
-            <div class="voice-actions">
-              <button type="button" id="speak" disabled>Read command aloud</button
-              ><button type="button" id="preview-intent">Interpret request</button>
-            </div>
-            <div id="candidate" hidden>
-              <p id="candidate-description"></p>
-              <button type="button" id="apply-intent">Confirm action</button>
-            </div>
-          </fieldset>
-          <p class="notice" id="voice-status" role="status"></p>
         </section>
         <section id="events" class="panel" role="tabpanel" aria-labelledby="tab-events" hidden>
           <div class="section-head">

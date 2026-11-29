@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
+from ..files import out_path
 from .floor import FloorMap
 
 PLAN, BELIEVED, TRUE = (30, 90, 220), (20, 160, 60), (220, 40, 40)
@@ -52,11 +53,15 @@ def render(
     return im
 
 
+PICTURES = (".png", ".jpg", ".jpeg")
+
+
 def save(image: Image.Image, path: str | Path) -> Path:
-    path = Path(path)
+    """Write the picture, and a .gitignore beside it. The path must name a picture (files.out_path)."""
+    path = out_path(path, PICTURES)
     path.parent.mkdir(parents=True, exist_ok=True)
     ignore = path.parent / ".gitignore"
-    if not ignore.exists():
+    if not ignore.exists() and not ignore.is_symlink():  # a dangling link would make write_text write where it points
         ignore.write_text("*\n")  # pictures of a real place: never in git
     image.save(path)
     return path

@@ -105,7 +105,7 @@ export function createTeller(labelOf = plain) {
     const lead = sim ? "Simulated lead" : "Real Cerber's lead";
     switch (kind) {
       case "mission.started": return "Mission started";
-      case "map.changed": return "New map from the phone" + (d.map ? ": " + d.map : "");
+      case "map.changed": return d.from === "floor" ? "The panel shows " + (d.floor_name || "another floor") + " now" : "New map from the phone" + (d.map ? ": " + d.map : "");
       case "incident.created": return d.source === "sim" ? (d.name || "An injured person") + " (simulated) reported by the simulated search" : (d.name || "A tag") + " placed";
       case "incident.updated": {
         const c = changedIn(d);
@@ -152,6 +152,7 @@ export function createTeller(labelOf = plain) {
       case "walk.odom_scale": return "Real Cerber: the odometry reads " + d.percent + " % of the phone over a straight " + num(d.phone_m, 2) + " m"
         + (typeof d.suggest === "number" ? " (now --robot-odom-scale " + d.scale + "; " + d.suggest + " would match the phone; not applied)" : "");
       case "walk.odom_placed": return "Real Cerber: the odometry placed from the phone again after the walk" + (typeof d.gap_m === "number" ? " (they were " + num(d.gap_m, 2) + " m apart)" : "");
+      case "walk.warning": return "Real Cerber: " + (d.reason || "the phone and the odometry disagree") + " (the walk uses the odometry: a warning, not a stop)";
       case "walk.holding": return "Real Cerber holds: " + (d.why || "a gap in the link") + "; it stands and goes on by itself within " + num(d.limit_s) + " s";
       case "walk.resumed": return "Real Cerber goes on after " + num(d.seconds) + " s with " + (d.after || "a gap");
       case "walk.odom_kept": return "Real Cerber: the odometry not placed again" + (d.reason ? ": " + d.reason : "");
@@ -172,8 +173,12 @@ export function createTeller(labelOf = plain) {
         if (!sim) return "Real Cerber goes back, to " + place(d.x, d.y) + (d.to ? " (" + d.to + ")" : "");
         if (typeof d.metres === "number" && d.metres < HERE_M) return "Simulated Cerber reports from where it stands (simulated signal " + num(d.dbm, 0) + " dBm)";
         return "Simulated Cerber goes back to report, to " + place(d.x, d.y) + (d.to === "signal" ? " (simulated signal " + num(d.dbm, 0) + " dBm)" : " (its start)");
+      case "search.approaching": return "Real Cerber walks to the person: it will stop " + num(d.keep_m) + " m short, at " + place(d.x, d.y);
+      case "search.approached":
+        if (d.outcome === "arrived") return "Real Cerber stands by the person" + (typeof d.at_m === "number" ? ", " + num(d.at_m) + " m from where it saw the person" : "");
+        return "Real Cerber stopped on its way to the person" + (typeof d.at_m === "number" ? ", " + num(d.at_m) + " m away" : "") + (d.reason ? ": " + d.reason : "");
       case "search.reported": return (sim ? "Simulated injured person reported" : "Injured person reported") + (typeof d.held_s === "number" ? ", " + num(d.held_s, 0) + " s after the find" : "");
-      case "search.returned": return search + " done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" : "nobody found");
+      case "search.returned": return search + " done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" + (d.at_person ? ", Cerber stays near the person" : "") : "nobody found");
       case "search.stopped": return search + " " + (SEARCH_STOPPED[d.reason] || (!sim && d.reason ? "stopped: " + d.reason : "stopped"));
       // Lead to safety (docs/lead.md): the simulated Cerber (twin/lead.py), or the real one (lead/real.py, "source": "real").
       case "lead.planned": return lead + " planned: " + (d.exit || "an exit") + ", " + num(d.length_m) + " m by path, " + d.legs + (d.legs === 1 ? " leg" : " legs");
@@ -238,7 +243,7 @@ export function searchRefusedWords(reason) {
 // {kind, title, line, find, report, progress, start}: kind is the mode's dot (idle, live, warn, done);
 // start: the two start buttons are shown (no mission under way).
 export function searchWords(s) {
-  const ready = { kind: "idle", title: "Ready", line: "Search this room visits viewpoints on the map. Explore the building follows open passages and checks reachable floor with the camera. A person found along the way is reported from a place with a good signal.", find: null, report: null, progress: null, start: true };
+  const ready = { kind: "idle", title: "Ready", line: "A room search visits the map's viewpoints. Exploring follows open passages and checks the floor by camera. A find is reported where the signal is good.", find: null, report: null, progress: null, start: true };
   if (!isObject(s)) return ready;
   const building = s.area === "building", e = building && isObject(s.explore) ? s.explore : null;
   const what = building ? "Exploration" : "Search";
@@ -296,7 +301,7 @@ export function leadWords(r, real) {
       const why = r.why_off && !/^no exit/.test(r.why_off) ? capital(r.why_off) + "." : "Exits and entries come from the map's places.";
       return { ...off(why), buttons: [["plan", "Add an exit on the map first", true, true]] };
     }
-    return { kind: "idle", title: "Ready", line: "Cerber walks a person who can walk to the nearest exit, slowly, and checks that they follow.",
+    return { kind: "idle", title: "Ready", line: "Cerber walks a person slowly to the nearest exit and checks that they follow.",
       person: null, says: null, progress: null, buttons: [["plan", "Lead to safety", true]] };
   }
   const exit = r.exit ? r.exit.name : "the exit";
@@ -342,4 +347,24 @@ export function nextName(label, incidents) {
     if (Number.isInteger(n) && n > last) last = n;
   }
   return label + " " + (last + 1);
+}
+
+// --- the menu's rows and lines (menu/search.js, lead.js, links.js) -----------------------------------
+
+// The header's links: "1 link up, 5 not set up" (GET /api/links' "links").
+export function linksWords(links) {
+  const n = (s) => (Array.isArray(links) ? links : []).filter((i) => i && i.state === s).length;
+  return n("up") + (n("up") === 1 ? " link up" : " links up") + (n("off") ? ", " + n("off") + " not set up" : "");
+}
+
+// The state at the right of a search row: the running (or last) mission's in its own row, "Ready" in the other.
+export function searchRowState(w, area, row) {
+  if (area !== row) return "Ready";
+  return w.title + (w.progress === null || w.progress === undefined ? "" : " " + Math.round(100 * w.progress) + " %");
+}
+
+// The state at the right of the Lead to safety row: short. Why it cannot start goes under the row.
+export function leadRowState(w) {
+  if (!w.off) return w.title;
+  return w.buttons.some(([what, , , off]) => what === "plan" && off) ? "No exit on the map" : "Off";
 }

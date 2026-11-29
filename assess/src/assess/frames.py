@@ -16,19 +16,40 @@ import av
 from PIL import Image
 
 LIVE_SCHEMES = ("rtsp://", "rtsps://", "rtmp://", "srt://", "http://", "https://")
+# Sources over TLS. FFmpeg does not check the server's certificate unless it is told to,
+# so a machine in the middle could send its own video. These are opened with tls_verify=1:
+# the certificate must be one the system trusts (on macOS, the keychain), for this host.
+TLS_SCHEMES = ("rtsps://", "https://")
 
 
 def public_source(source: str) -> str:
-    """The source as it may be written down: a URL loses its user name and password."""
+    """The source as it may be written down: a URL loses its user name, password, query and fragment.
+
+    A query or a fragment can hold a token (a signed link, ?key=...), so neither is kept.
+    """
     if "://" not in source:
         return source
-    parts = urlsplit(source)
-    if parts.username is None and parts.password is None:
-        return source
-    host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
-    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
+    try:
+        parts = urlsplit(source)
+        host = parts.hostname or ""
+        if ":" in host:  # IPv6
+            host = f"[{host}]"
+        if parts.port:
+            host += f":{parts.port}"
+    except ValueError:  # not a URL urllib can read: say only its scheme
+        return source.split("://", 1)[0] + "://(address not shown)"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def open_options(source: str) -> dict[str, str]:
+    """FFmpeg's options for this source: TCP for RTSP, and a checked certificate for TLS."""
+    lower = source.lower()
+    options: dict[str, str] = {}
+    if lower.startswith(("rtsp://", "rtsps://")):
+        options["rtsp_transport"] = "tcp"
+    if lower.startswith(TLS_SCHEMES):
+        options["tls_verify"] = "1"
+    return options
 
 
 def is_live(source: str) -> bool:
@@ -75,12 +96,15 @@ def read_frames(
     yielded. On a live stream, `decode_ms` includes the wait for the frame.
     """
     stats = stats if stats is not None else ReadStats()
-    options = {"rtsp_transport": "tcp"} if source.lower().startswith(("rtsp://", "rtsps://")) else {}
+    options = open_options(source)
     # FFmpeg's errors name the URL as given, password and all: they are said again without it.
     try:
         container = av.open(source, options=options, timeout=(open_timeout_s, read_timeout_s))
     except av.error.FFmpegError as e:
-        raise OSError(f"cannot open {public_source(source)}: {e.strerror or type(e).__name__}") from None
+        why = e.strerror or type(e).__name__
+        if source.lower().startswith(TLS_SCHEMES):
+            why += " (a TLS source needs a certificate this machine trusts, for this host)"
+        raise OSError(f"cannot open {public_source(source)}: {why}") from None
     try:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:

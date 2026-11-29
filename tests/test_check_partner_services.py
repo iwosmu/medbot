@@ -67,7 +67,8 @@ def test_registered_pins_use_shared_lookup_validate_summary_and_date(
     monkeypatch.setattr(verify.partners, "search_venue", search)
     for place in verify.PUBLIC_PLACES:
         lookup, ok = asyncio.run(verify.check_tavily(place.latitude, place.longitude))
-        assert lookup["venue"] == place.venue and ok
+        assert lookup["venue"] == place.venue
+        assert ok == (matched or place.venue != verify.DELTA_CAMPUS)
     assert seen == [
         (place.venue, (round(place.latitude, 3), round(place.longitude, 3)))
         for place in verify.PUBLIC_PLACES

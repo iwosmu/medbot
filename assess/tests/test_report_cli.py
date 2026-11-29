@@ -30,9 +30,39 @@ class EveryFramePerson:
 
 
 def test_public_source_drops_user_and_password():
-    assert report.public_source("rtsp://viewer:hunter2@192.0.2.5:8554/cam?x=1") == "rtsp://192.0.2.5:8554/cam?x=1"
+    assert report.public_source("rtsp://viewer:hunter2@192.0.2.5:8554/cam?x=1") == "rtsp://192.0.2.5:8554/cam"
     assert report.public_source("rtsp://127.0.0.1:8554/phone") == "rtsp://127.0.0.1:8554/phone"
     assert report.public_source("media/clip.webm") == "media/clip.webm"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://cdn.example/clip.mp4?token=hunter2",  # no user info: the query was kept before the fix
+        "https://cdn.example/clip.mp4#hunter2",
+        "https://u:hunter2@cdn.example/clip.mp4?sig=hunter2#hunter2",
+        "rtsp://[2001:db8::1]:8554/cam?key=hunter2",
+    ],
+)
+def test_public_source_drops_query_and_fragment(url):
+    shown = report.public_source(url)
+    assert "hunter2" not in shown and "?" not in shown and "#" not in shown
+    assert shown.endswith(("/clip.mp4", "/cam"))
+
+
+def test_a_url_urllib_cannot_read_is_not_written_down():
+    assert report.public_source("rtsp://u:hunter2@[::1/cam") == "rtsp://(address not shown)"
+
+
+def test_the_report_and_its_folder_name_hold_no_token(video, tmp_path, monkeypatch):
+    # A file source has no query; read the real video, but write the report as if it came from a signed link.
+    url = "https://cdn.example/clip.mp4?token=hunter2"
+    real = report.read_frames
+    monkeypatch.setattr(report, "read_frames", lambda source, **kw: real(str(video), **kw))
+    out = tmp_path / "r"
+    report.find(url, out, EveryFramePerson(), max_seconds=2)
+    assert "hunter2" not in (out / "report.json").read_text()
+    assert "hunter2" not in str(cli.default_out(url))
 
 
 def test_find_writes_the_report_and_clean_source_images(video, tmp_path):
@@ -137,6 +167,22 @@ def test_cli_reassess_prints_findings(video, tmp_path, monkeypatch, capsys):
     assert cli.main(["reassess", str(out), "--provider", "mlx"]) == 0
     printed = capsys.readouterr().out
     assert "position" in printed and "lying (high)" in printed and "does not replace" in printed
+
+
+def test_model_text_cannot_send_terminal_control_sequences(video, tmp_path, monkeypatch, capsys):
+    out = tmp_path / "r"
+    report.find(str(video), out, EveryFramePerson(), every_s=0.5)
+    raw = answer()
+    raw["seen"][0]["text"] = "fine\x1b[2J\x1b]0;owned\x07\rconscious yes"
+    raw["position"]["reason"] = "lying\nconscious              yes (high)\u202e"
+    monkeypatch.setattr(cli.providers, "get", lambda name, model=None: CannedProvider(json.dumps(raw)))
+    assert cli.main(["reassess", str(out), "--provider", "mlx"]) == 0
+    printed = capsys.readouterr().out
+    assert "\x1b" not in printed and "\r" not in printed and "\x07" not in printed and "\u202e" not in printed
+    assert "fine\\x1b[2J\\x1b]0;owned\\x07\\rconscious yes" in printed  # shown, not run
+    assert "lying\\nconscious" in printed  # one finding stays on one line
+    # The report keeps the model's text as it came: JSON escapes it there.
+    assert json.loads((out / "report.json").read_text())["assessment"]["seen"][0]["text"].startswith("fine\x1b")
 
 
 def test_default_report_directory_is_under_reports_and_has_no_credentials():

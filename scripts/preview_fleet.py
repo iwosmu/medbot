@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import webbrowser
+from importlib.metadata import entry_points
 from pathlib import Path
 from uuid import uuid4
 
@@ -28,7 +29,9 @@ from starlette.config import Config
 from medbot.app import create_app
 from medbot.fleet_auth import FleetAuth, VonageVerify, hash_password
 from medbot.fleet_events import FleetRecorder
-from medbot.fleet_sites import SimulatedLink
+from medbot.fleet_sites import DELTA, SimulatedLink
+from medbot.hub.api import GROUP
+from medbot.hub.config import HubConfig
 
 HOST = "127.0.0.1"
 PREFERRED_PORT = 8766
@@ -41,6 +44,9 @@ SERVICE_SETTINGS = (
     "TAVILY_ALLOWED_DOMAINS",
     "GRADIUM_API_KEY",
     "GRADIUM_VOICE_ID",
+    "MEDBOT_VOICE_VOICE",
+    "MEDBOT_VOICE_MODEL",
+    "MEDBOT_VOICE_LANGUAGE",
     "CLICKHOUSE_URL",
     "CLICKHOUSE_DATABASE",
     "CLICKHOUSE_USER",
@@ -178,6 +184,8 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False, sta
         os.environ.update(settings)
         root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
         os.environ["MEDBOT_EVENTS_DB"] = str(root / "medbot/preview.sqlite3")
+        # Keep consented simulator footage separate from recordings at a physical station.
+        os.environ["MEDBOT_CLIPS_DIR"] = str(root / "medbot/preview-clips")
         recorder = FleetRecorder.from_env()
     else:
         recorder = FleetRecorder(state_dir / "events.sqlite")
@@ -191,22 +199,34 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False, sta
     )
     # Place edits are written beside the selected map. Keep the bundled example
     # pristine and leave a user-selected map's normal station behavior intact.
-    if station_map is None:
+    bundled_floor = station_map is None
+    if bundled_floor:
         panel_dir = state_dir / "station-floor"
         if not panel_dir.is_dir():
             shutil.copytree(DEMO_FLOOR, panel_dir)
         station_map = panel_dir / "demo-floor.yaml"
+    mission_dir = state_dir / "missions"
+    if settings.get("TAVILY_API_KEY") and any(
+        point.value == "medbot_research:plugin" and point.dist.name == "medbot-research"
+        for point in entry_points(group=GROUP, name="research")
+    ):
+        hub_config = HubConfig.load(mission_dir)
+        hub_config.set_enabled("research", builtin=False, on=True)
+        hub_config.save()
     app = create_app(
         SimulatedLink(),
         "",
         port,
         spawn_video=False,
         auth=auth,
-        data_dir=state_dir / "missions",
+        data_dir=mission_dir,
         maps_dir=LOCAL_ENV.parent / "maps",
         simulation_floor=station_map,
         recorder=recorder,
     )
+
+    if bundled_floor:
+        app.state.fleet.station_pose.simulation_place = DELTA
 
     delivery = (
         "real verification codes by SMS"

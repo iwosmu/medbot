@@ -124,10 +124,10 @@ uv run scripts/sim-live.py                                          # space-v1, 
 uv run medbot --host 127.0.0.1 --no-video --map maps/your-map.yaml   # or any map; then http://127.0.0.1:8000/panel
 ```
 
-1. Optional: drag **Person (simulation)** onto the map, one or more. A map
+1. Optional: click **Person (simulation)** under Tags, then the map, one or more. A map
    with a space beside it (docs/mapping.md, section 8) has its own hidden
    test people too; the layer **Hidden people** shows them.
-2. Optional: drag **Access point** away from the robot, so that some of the
+2. Optional: put an **Access point** tag away from the robot, so that some of the
    floor has a weak simulated signal.
 3. Press **Search this room** or **Explore the building** on the Search
    card. Stop, Space and a click on the floor end it. Starting one ends the
@@ -295,7 +295,7 @@ ASSUMED until measured on Cerber (`locate.Camera`):
 ## 6. The real robot: wired, off, not run
 
 ```bash
-uv run medbot … --allow-walk --allow-search [--search-leg-m 2] [--search-camera SOURCE]
+uv run medbot … --allow-walk --allow-search [--search-leg-m 2] [--search-camera SOURCE] [--search-approach-m 1.5]
 ```
 
 - `--allow-search` needs `--allow-walk`; medbot refuses to start
@@ -317,6 +317,24 @@ uv run medbot … --allow-walk --allow-search [--search-leg-m 2] [--search-camer
   camera's picture both under 1 s old) it is reported at once; else the
   robot walks back to the last pose with a fresh link and reports there.
   Then it walks back to where the search started.
+- **The approach** (`--search-approach-m M`, 0.8 to 5, off by default). After a find that
+  is reported, the robot does not walk back. It walks toward the person until its front is
+  M metres from the person, and stays there (state `approaching`, then `done`; log
+  `search.approaching`, `search.approached`). How it keeps the distance:
+  - The distance is the camera's own: the foot of the person's box in the newest picture,
+    which is the near edge of a lying body. The phone's depth reading is not used here: it
+    is taken at the phone's height and can pass over a person on the floor, so the find's
+    place on the map can be too far.
+  - While it walks, every picture is read again (4 a second). A person within M metres of
+    the camera, or cut by the picture's bottom, stops the leg.
+  - The legs are walks with every rule of a walk. A person in the way doubles the guard's
+    stop distance. A leg the guard ends, or a target with no way to it, ends the approach
+    where the robot stands; the search still ends as done.
+  - A find that was not reported at once (no fresh link) is walked back and reported, with
+    no approach.
+  - Limits: the camera's height (0.45 m), pitch and field of view are ASSUMED, so M is right
+    within about 0.3 m at 1.5 m. Under 0.8 m the camera cannot see the foot of the body, so
+    M cannot be less. The robot does not turn to keep the person in the picture.
 - Stop in the panel, Space, `POST /api/search/stop`, `POST /api/walk/stop`,
   the drive page's stop and the dead-man end it. A leg that ends for any
   reason but its arrival ends the search. A stop between two legs ends it

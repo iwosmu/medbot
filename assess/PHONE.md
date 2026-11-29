@@ -21,7 +21,10 @@ What it needs:
   whether that wifi lets two clients talk to each other.
 - **HTTPS.** A phone's browser gives a page the camera only over HTTPS.
   The bench makes a self-signed certificate for the laptop's address. The
-  phone warns once; you accept.
+  phone warns once. Before you accept, compare the certificate's SHA-256
+  fingerprint with the one the script prints. A self-signed certificate
+  proves nothing by itself: another machine on the wifi can show its own.
+  Use the bench only on a network you control.
 - **A password.** The laptop now listens on the network, so publishing
   needs the user `phone` and a password. That user can publish to the path
   `phone` and nothing else. It cannot read any stream.
@@ -56,8 +59,10 @@ open https://127.0.0.1:8899/phone                                   # watch it i
    camera when the screen locks or Safari leaves the foreground.
 3. In Safari, open the address the script printed:
    `https://<mac-ip>:8899/phone/publish`.
-4. Safari says the connection is not private. Tap "Show Details", then
-   "visit this website".
+4. Safari says the connection is not private. Tap "Show Details" and open
+   the certificate. Compare its SHA-256 fingerprint with the one the script
+   printed. If they differ, stop: another machine answered, and it would get
+   the password. If they match, tap "visit this website".
 5. Give the user `phone` and the password.
 6. Allow the camera. Choose the back camera in "video device". Tap **publish**.
 

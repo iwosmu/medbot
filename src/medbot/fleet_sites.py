@@ -4,6 +4,7 @@ import math
 import time
 from dataclasses import dataclass
 
+from .fleet_calendar import DELTA_ADDRESS, DELTA_CAMPUS, DELTA_FACTS
 from .lite3 import FullStick
 
 
@@ -17,6 +18,12 @@ class PublicPlace:
     coordinate_source: str
     point_description: str
 
+
+# CODE's visitor directions link places its shared Delta Campus address at this pin.
+DELTA = PublicPlace(
+    DELTA_CAMPUS, 52.4799051, 13.4394434, DELTA_ADDRESS, DELTA_FACTS,
+    "https://code.berlin/en/university/directions/", "shared campus address pin",
+)
 
 # The two Berlin.de venue pages publish ADR_LOCATION in their "Show on map" link.
 FUTURIUM = PublicPlace(
@@ -37,7 +44,7 @@ TEMPELHOFER_FELD = PublicPlace(
     "https://www.berlin.de/en/tickets/search/venues/tempelhofer-feld-haupteingang-76cda0ee-04a0-41cc-a626-68bca813c7b6/",
     "Columbiadamm public entrance pin",
 )
-PUBLIC_PLACES = (FUTURIUM, TEMPELHOFER_FELD)
+PUBLIC_PLACES = (DELTA, FUTURIUM, TEMPELHOFER_FELD)
 
 
 @dataclass(frozen=True)

@@ -8,8 +8,10 @@ movement command, opens a socket, or touches a Stop path.
 The panel asks `/api/places/nearest` for the nearest AED, Stop the bleed kit and exit, by path, from the
 selected person tag or else from Cerber (docs/places.md). `scene/fx/paths.js` draws these answers.
 
-- All three paths show at once, each in its sign's colour (`--place-route-aed`, `-bleed`, `-exit`).
-- The path whose line the operator clicked in "Nearest …" is strong: a pale lane, a fine core, and chevrons
+- Each path has its sign's colour (`--place-route-aed`, `-bleed`, `-exit`). One route on the map
+  (docs/panel/CONTRACTS.md, section 12): while Cerber walks a plan, leads or searches, none draws. Idle, only
+  the one the operator clicked in "Nearest …" draws; asked from a selected person tag, all three draw.
+- The path whose line the operator clicked is strong: a pale lane, a fine core, and chevrons
   that flow toward the place at walking pace. A soft ring pulses at the place's sign. The others are thin.
 - A new path draws itself from the start to the place in about 600 ms. When the start moves (Cerber walks,
   another person tag is selected), the path slides to its new shape in about 450 ms. It does not blink.

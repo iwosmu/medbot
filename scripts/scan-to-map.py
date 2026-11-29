@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import heapq
 import json
 import re
 import struct
@@ -30,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 # map_server's values for a trinary map. With negate 0 a pixel v means
 # p = (255 - v) / 255: occupied when p > occupied_thresh, free when
@@ -52,6 +54,11 @@ CLOUD_SCHEMA = "medbot.cloud/1"
 MOST_POINTS = 2_000_000  # the panel's budget
 COARSE, MEDIUM = 4, 2  # the first two ranges hold one point for each voxel this many times larger: 0.12 and 0.06 m
 GREY = 200  # the colour of a point from a file with no colours
+
+# Limits on what a scan file can make this script do. A phone scan is well under them.
+MAX_SCAN_BYTES = 8 * 1024**3  # a 20 M point ASCII scan is about 1 GB
+LEVEL_STEP = 0.02  # metres in one bin of the height histogram
+MAX_LEVEL_BINS = 100_000  # 2 km of height: no building is taller; a crafted file could ask for billions
 
 
 class ScanError(Exception):
@@ -109,7 +116,13 @@ def read_ply(path: Path, colours: bool = False) -> Cloud:
             if words[0] == "format":
                 fmt = words[1]
             elif words[0] == "element":
-                elements.append((words[1], int(words[2]), []))
+                try:
+                    n = int(words[2])
+                except (IndexError, ValueError):
+                    raise ScanError(f"{path}: a bad element line in the PLY header") from None
+                if n < 0:
+                    raise ScanError(f"{path}: element {words[1]!r} has a count below 0")
+                elements.append((words[1], n, []))
             elif words[0] == "property" and elements:
                 elements[-1][2].append((words[-1], None if words[1] == "list" else words[1]))
         if fmt not in ("ascii", "binary_little_endian", "binary_big_endian"):
@@ -160,6 +173,9 @@ def read_ply(path: Path, colours: bool = False) -> Cloud:
             if any(kind is None for _, kind in props):
                 raise ScanError(f"{path}: the vertices have a list property; this reader cannot read them in binary")
             dtype = np.dtype([(p, order + PLY_TYPES[kind]) for p, kind in props])
+            left = path.stat().st_size - f.tell() - skip
+            if count * dtype.itemsize > left:  # checked first: numpy would set aside memory for count points
+                raise ScanError(f"{path}: the file ends after {max(0, left) // dtype.itemsize:,} of {count:,} points")
             f.seek(skip, 1)
             data = np.fromfile(f, dtype=dtype, count=count)
             if len(data) != count:
@@ -181,6 +197,10 @@ def read_cloud(path: Path, colours: bool = False) -> Cloud:
     reader = READERS.get(path.suffix.lower())
     if reader is None:
         raise ScanError(f"{path.name}: cannot read {path.suffix or 'this'} files (known: {', '.join(READERS)})")
+    if not path.is_file():  # not a device, a pipe or a folder: those never end or are not a scan
+        raise ScanError(f"{path}: not a regular file")
+    if path.stat().st_size > MAX_SCAN_BYTES:
+        raise ScanError(f"{path}: {path.stat().st_size / 1e9:.1f} GB, more than the {MAX_SCAN_BYTES / 1e9:.1f} GB this reads")
     cloud = reader(path, colours)
     good = np.isfinite(cloud.points).all(axis=1)
     if not good.all():
@@ -309,9 +329,12 @@ def detect_units(height: float) -> str:
 
 def flat_levels(s: np.ndarray) -> tuple[float, float]:
     """The lowest and the highest strong peak of the height histogram (2 cm bins)."""
-    step = 0.02
+    step = LEVEL_STEP
     lo = float(s.min())
-    bins = max(3, int(np.ceil((float(s.max()) - lo) / step)) + 1)
+    span = float(s.max()) - lo
+    if span / step > MAX_LEVEL_BINS:  # checked before numpy sets aside one bin for each 2 cm
+        raise ScanError(f"the scan is {span:,.0f} m tall, more than {MAX_LEVEL_BINS * step:,.0f} m: check --units, or give --floor")
+    bins = max(3, int(np.ceil(span / step)) + 1)
     h = _smooth3(np.histogram(s, bins=bins, range=(lo, lo + bins * step))[0])
     strong = np.flatnonzero(h >= 0.25 * h.max())
     i, j = int(strong[0]), int(strong[-1])
@@ -359,6 +382,348 @@ def fit_floor(xy: np.ndarray, z: np.ndarray, floor: float) -> tuple[float, float
         coef = np.linalg.lstsq(A, zz[keep], rcond=None)[0]
     a, b, c = (float(v) for v in coef)
     return (a, b, c) if np.hypot(a, b) < np.tan(np.radians(5)) else None
+
+
+def local_floor_surface(
+    xy: np.ndarray,
+    height: np.ndarray,
+    *,
+    tile: float = 1.0,
+    bin_size: float = 0.03,
+    max_step: float = 0.09,
+    max_drift: float = 1.2,
+    min_deviation: float = 0.04,
+) -> tuple[np.ndarray, np.ndarray, dict] | None:
+    """Track gradual local floor height drift across large scans without climbing steps or obstacles.
+
+    Tiles the floor at `tile` metres, finds strong horizontal peaks in each tile, and propagates
+    geodesically from peaks near the global floor (|height| <= 0.10 m) along gentle slopes
+    (|dz| <= `max_step` per tile, ~5 deg). In double-pass loop-closure overlap zones where two
+    drifted floor sheets overlap, both smoothly connected sheets are tracked so the return pass
+    does not paint a solid obstacle smear over walkable floor.
+
+    Returns (z0, z1, info) where z0 is the primary local floor offset per point and z1 is an
+    optional secondary sheet offset (NaN where there is only one sheet), or None when the floor
+    is already flat (within `min_deviation` everywhere and no overlap sheets).
+    """
+    keep = (height >= -max_drift) & (height <= max_drift)
+    if int(keep.sum()) < 500:
+        return None
+    kx, ky, kz = xy[keep, 0], xy[keep, 1], height[keep]
+    x_lo, x_hi = np.percentile(kx, [0.02, 99.98])
+    y_lo, y_hi = np.percentile(ky, [0.02, 99.98])
+    tx0, tx1 = int(np.floor((x_lo - 2 * tile) / tile)), int(np.floor((x_hi + 2 * tile) / tile))
+    ty0, ty1 = int(np.floor((y_lo - 2 * tile) / tile)), int(np.floor((y_hi + 2 * tile) / tile))
+    tw, th = tx1 - tx0 + 1, ty1 - ty0 + 1
+    if tw <= 0 or th <= 0 or tw * th > 4_000_000:
+        return None
+
+    tx = np.floor(kx / tile).astype(np.int64) - tx0
+    ty = np.floor(ky / tile).astype(np.int64) - ty0
+    in_box = (tx >= 0) & (tx < tw) & (ty >= 0) & (ty < th)
+    if int(in_box.sum()) < 500:
+        return None
+    tflat = ty[in_box] * tw + tx[in_box]
+    kz_box = kz[in_box]
+    order = np.argsort(tflat)
+    tflat_s, kz_s = tflat[order], kz_box[order]
+    uniq, starts, counts = np.unique(tflat_s, return_index=True, return_counts=True)
+
+    lo_z = -max_drift
+    nbins = int(np.ceil((2 * max_drift) / bin_size)) + 1
+    min_tile_pts = 15
+    tile_peaks: dict[tuple[int, int], list[tuple[float, int]]] = {}
+    for u, s, c in zip(uniq, starts, counts):
+        if c < min_tile_pts:
+            continue
+        zs = kz_s[s : s + c]
+        bi = np.clip(np.floor((zs - lo_z) / bin_size).astype(np.int32), 0, nbins - 1)
+        hs = _smooth3(np.bincount(bi, minlength=nbins))  # 9 cm slab
+        peak_thresh = max(min_tile_pts, int(0.15 * c))
+        peaks: list[tuple[float, int]] = []
+        for k in range(1, nbins - 1):
+            if hs[k] >= peak_thresh and hs[k] >= hs[k - 1] and hs[k] >= hs[k + 1]:
+                zc = lo_z + (k + 0.5) * bin_size
+                near = zs[np.abs(zs - zc) <= 0.06]
+                if len(near) >= min_tile_pts:
+                    zmed = float(np.median(near))
+                    if not peaks or abs(zmed - peaks[-1][0]) > 0.14:
+                        peaks.append((zmed, int(len(near))))
+        if peaks:
+            tile_peaks[divmod(int(u), tw)] = peaks
+
+    if not tile_peaks:
+        return None
+
+    # Geodesic propagation over (row, col, peak_index) starting from peaks on the global floor.
+    visited: dict[tuple[int, int, int], float] = {}
+    heap: list[tuple[float, int, int, int, float]] = []
+    for (r, c), peaks in tile_peaks.items():
+        for pi, (pz, _) in enumerate(peaks):
+            if abs(pz) <= 0.10:
+                heapq.heappush(heap, (abs(pz), r, c, pi, pz))
+    while heap:
+        cost, r, c, pi, zval = heapq.heappop(heap)
+        if (r, c, pi) in visited:
+            continue
+        visited[(r, c, pi)] = zval
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                nr, nc = r + dr, c + dc
+                npeaks = tile_peaks.get((nr, nc))
+                if not npeaks:
+                    continue
+                step_lim = max_step * (1.25 if (dr and dc) else 1.0)
+                for npi, (npz, _) in enumerate(npeaks):
+                    if (nr, nc, npi) not in visited and abs(npz - zval) <= step_lim:
+                        heapq.heappush(heap, (cost + abs(npz - zval), nr, nc, npi, npz))
+
+    if not visited:
+        return None
+
+    tile_sheets: dict[tuple[int, int], list[float]] = {}
+    for (r, c, _), zval in visited.items():
+        tile_sheets.setdefault((r, c), []).append(zval)
+    for zs in tile_sheets.values():
+        zs.sort()
+
+    all_z = [zval for zs in tile_sheets.values() for zval in zs]
+    z_min_f, z_max_f = min(all_z), max(all_z)
+    n_double = sum(1 for zs in tile_sheets.values() if len(zs) >= 2)
+    if n_double == 0 and max(abs(z_min_f), abs(z_max_f)) < min_deviation:
+        return None
+
+    sheet0 = np.full((th, tw), np.nan, dtype=np.float64)
+    sheet1 = np.full((th, tw), np.nan, dtype=np.float64)
+    for (r, c), zs in tile_sheets.items():
+        sheet0[r, c] = zs[0]
+        if len(zs) >= 2:
+            sheet1[r, c] = zs[-1]
+
+    # Propagate sheet0 to adjacent unvisited wall/edge tiles (up to 4 tiles) via BFS.
+    filled0 = sheet0.copy()
+    dist = np.full((th, tw), -1, dtype=np.int32)
+    queue = list(tile_sheets.keys())
+    for r, c in queue:
+        dist[r, c] = 0
+    head = 0
+    while head < len(queue):
+        r, c = queue[head]
+        head += 1
+        if dist[r, c] >= 4:
+            continue
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < th and 0 <= nc < tw and dist[nr, nc] < 0:
+                dist[nr, nc] = dist[r, c] + 1
+                filled0[nr, nc] = filled0[r, c]
+                queue.append((nr, nc))
+    filled0 = np.where(np.isnan(filled0), 0.0, filled0)
+
+    # Extend sheet1 by 1 tile around double-sheet tiles so boundary points stay on their sheet.
+    filled1 = sheet1.copy()
+    if n_double > 0:
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                r0s, r1s = max(0, -dr), min(th, th - dr)
+                c0s, c1s = max(0, -dc), min(tw, tw - dc)
+                r0d, r1d = max(0, dr), min(th, th + dr)
+                c0d, c1d = max(0, dc), min(tw, tw + dc)
+                src, dst = sheet1[r0s:r1s, c0s:c1s], filled1[r0d:r1d, c0d:c1d]
+                mask = np.isnan(dst) & np.isfinite(src)
+                dst[mask] = src[mask]
+
+    def _eval(grid: np.ndarray) -> np.ndarray:
+        sm = grid.copy()
+        valid = np.isfinite(sm)
+        if valid.any():
+            for _ in range(2):
+                acc_sum = np.where(valid, sm, 0.0)
+                acc_cnt = valid.astype(np.float64)
+                for dr in (-1, 0, 1):
+                    for dc in (-1, 0, 1):
+                        if dr == 0 and dc == 0:
+                            continue
+                        r0s, r1s = max(0, -dr), min(th, th - dr)
+                        c0s, c1s = max(0, -dc), min(tw, tw - dc)
+                        r0d, r1d = max(0, dr), min(th, th + dr)
+                        c0d, c1d = max(0, dc), min(tw, tw + dc)
+                        nb, cur = sm[r0s:r1s, c0s:c1s], sm[r0d:r1d, c0d:c1d]
+                        ok = np.isfinite(nb) & np.isfinite(cur) & (np.abs(nb - cur) <= 0.12)
+                        acc_sum[r0d:r1d, c0d:c1d] += np.where(ok, nb, 0.0)
+                        acc_cnt[r0d:r1d, c0d:c1d] += ok.astype(np.float64)
+                sm = np.where(valid, acc_sum / np.maximum(acc_cnt, 1.0), np.nan)
+        x, y = xy[:, 0], xy[:, 1]
+        fx, fy = x / tile - tx0 - 0.5, y / tile - ty0 - 0.5
+        c0 = np.clip(np.floor(fx).astype(np.int64), 0, tw - 1)
+        r0 = np.clip(np.floor(fy).astype(np.int64), 0, th - 1)
+        c1, r1 = np.clip(c0 + 1, 0, tw - 1), np.clip(r0 + 1, 0, th - 1)
+        wx, wy = np.clip(fx - c0, 0.0, 1.0), np.clip(fy - r0, 0.0, 1.0)
+        cc = np.clip(np.floor(x / tile).astype(np.int64) - tx0, 0, tw - 1)
+        rc = np.clip(np.floor(y / tile).astype(np.int64) - ty0, 0, th - 1)
+        zc = sm[rc, cc]
+
+        def w_of(v: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            ok = np.isfinite(v) & np.isfinite(zc) & (np.abs(v - zc) <= 0.12)
+            return np.where(ok, w, 0.0), np.where(ok, v, 0.0)
+
+        w00, u00 = w_of(sm[r0, c0], (1 - wx) * (1 - wy))
+        w01, u01 = w_of(sm[r0, c1], wx * (1 - wy))
+        w10, u10 = w_of(sm[r1, c0], (1 - wx) * wy)
+        w11, u11 = w_of(sm[r1, c1], wx * wy)
+        wsum = w00 + w01 + w10 + w11
+        return np.where(wsum > 1e-6, (w00 * u00 + w01 * u01 + w10 * u10 + w11 * u11) / np.maximum(wsum, 1e-6), zc)
+
+    z0 = _eval(filled0)
+    z1 = _eval(filled1) if n_double > 0 else np.full(len(xy), np.nan, dtype=np.float64)
+    return z0, z1, {"tiles": len(tile_sheets), "overlap": n_double, "z_min": z_min_f, "z_max": z_max_f}
+
+
+def _dilate_bin(mask: np.ndarray, radius: int) -> np.ndarray:
+    """Separable square (2*radius+1) binary dilation in pure NumPy."""
+    if radius <= 0:
+        return mask.copy()
+    k = 2 * radius + 1
+    p = np.pad(mask, ((0, 0), (radius, radius)), constant_values=False)
+    horiz = np.zeros_like(mask, dtype=bool)
+    for dx in range(k):
+        horiz |= p[:, dx : dx + mask.shape[1]]
+    p2 = np.pad(horiz, ((radius, radius), (0, 0)), constant_values=False)
+    out = np.zeros_like(mask, dtype=bool)
+    for dy in range(k):
+        out |= p2[dy : dy + mask.shape[0], :]
+    return out
+
+
+def _components(mask: np.ndarray, connectivity: int = 4) -> tuple[np.ndarray, np.ndarray]:
+    """Label connected components of a bool 2D array in pure Python/NumPy."""
+    h, w = mask.shape
+    ys, xs = np.nonzero(mask)
+    if len(ys) == 0:
+        return np.zeros((h, w), dtype=np.int32), np.array([0], dtype=np.int32)
+    nbrs = ((-1, 0), (1, 0), (0, -1), (0, 1)) if connectivity == 4 else (
+        (-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)
+    )
+    m_list = mask.tolist()
+    lab = [[0] * w for _ in range(h)]
+    sizes = [0]
+    cur = 0
+    for y0, x0 in zip(ys.tolist(), xs.tolist()):
+        if lab[y0][x0] != 0:
+            continue
+        cur += 1
+        lab[y0][x0] = cur
+        q = [(y0, x0)]
+        head = 0
+        while head < len(q):
+            y, x = q[head]
+            head += 1
+            for dy, dx in nbrs:
+                ny, nx = y + dy, x + dx
+                if 0 <= ny < h and 0 <= nx < w and m_list[ny][nx] and lab[ny][nx] == 0:
+                    lab[ny][nx] = cur
+                    q.append((ny, nx))
+        sizes.append(len(q))
+    return np.array(lab, dtype=np.int32), np.array(sizes, dtype=np.int32)
+
+
+def clean_grid(
+    grid: np.ndarray,
+    walls: np.ndarray,
+    resolution: float,
+    *,
+    min_points: int = 3,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """Remove isolated noise specks, tiny floor pinholes, and ragged floor fringes without eroding walls or doorways.
+
+    1. Isolated low-support OCCUPIED specks (<= 0.02 m^2, strictly surrounded by FREE, total slice points
+       <= 2 * min_points) become FREE. Real table legs, posts, walls and glass boundaries stay OCCUPIED.
+    2. Tiny UNKNOWN pinholes (<= 0.04 m^2, strictly surrounded by FREE, no OCCUPIED 8-neighbors, off border)
+       become FREE so sparse floor sampling does not create bogus A* blocks.
+    3. Thin FREE fringes protruding into UNKNOWN (width <= ~0.24 m) are trimmed to UNKNOWN by opening
+       `seen = (grid != UNKNOWN)` and updating FREE cells only; OCCUPIED cells are never touched.
+    4. Tiny disconnected FREE puddles (< 0.25 m^2) floating in UNKNOWN are dropped when a main floor
+       (>= 1.0 m^2) exists.
+    """
+    out = grid.copy()
+    cell_area = resolution * resolution
+    border = np.zeros_like(out, dtype=bool)
+    border[0, :] = border[-1, :] = border[:, 0] = border[:, -1] = True
+
+    # 1. Isolated low-support occupied specks surrounded only by FREE.
+    occ = out == OCCUPIED
+    occ_lab, occ_sizes = _components(occ, connectivity=8)
+    max_speck = max(1, int(round(0.02 / cell_area)))
+    unk_dil = _dilate_bin(out == UNKNOWN, 1)
+    keep_occ = set(np.unique(occ_lab[unk_dil | border]).tolist())
+    comp_pts = np.bincount(occ_lab.ravel(), weights=walls.ravel(), minlength=len(occ_sizes))
+    drop_occ = np.zeros(len(occ_sizes), dtype=bool)
+    for lbl in range(1, len(occ_sizes)):
+        if lbl not in keep_occ and occ_sizes[lbl] <= max_speck and comp_pts[lbl] <= 2 * min_points:
+            drop_occ[lbl] = True
+    n_specks = int(drop_occ.sum())
+    if n_specks:
+        out[drop_occ[occ_lab]] = FREE
+
+    # 2. Tiny UNKNOWN floor pinholes strictly surrounded by FREE.
+    unk = out == UNKNOWN
+    unk_lab, unk_sizes = _components(unk, connectivity=4)
+    max_hole = max(1, int(round(0.04 / cell_area)))
+    occ_dil = _dilate_bin(out == OCCUPIED, 1)
+    keep_unk = set(np.unique(unk_lab[occ_dil | border]).tolist())
+    fill_unk = np.zeros(len(unk_sizes), dtype=bool)
+    for lbl in range(1, len(unk_sizes)):
+        if lbl not in keep_unk and unk_sizes[lbl] <= max_hole:
+            fill_unk[lbl] = True
+    n_holes = int(fill_unk.sum())
+    if n_holes:
+        out[fill_unk[unk_lab]] = FREE
+
+    # 3. Trim ragged 1-cell FREE fringes/whiskers protruding into UNKNOWN (never modifies OCCUPIED
+    # or real corners/corridors: requires >= 3 UNKNOWN 4-neighbors and >= 6 UNKNOWN 8-neighbors).
+    occ_near = _dilate_bin(out == OCCUPIED, 1)
+    n_fringe = 0
+    for _ in range(3):
+        unk = out == UNKNOWN
+        p = np.pad(unk, 1, constant_values=True)
+        unk4 = (
+            p[:-2, 1:-1].astype(np.uint8)
+            + p[2:, 1:-1].astype(np.uint8)
+            + p[1:-1, :-2].astype(np.uint8)
+            + p[1:-1, 2:].astype(np.uint8)
+        )
+        unk8 = (
+            unk4
+            + p[:-2, :-2].astype(np.uint8)
+            + p[:-2, 2:].astype(np.uint8)
+            + p[2:, :-2].astype(np.uint8)
+            + p[2:, 2:].astype(np.uint8)
+        )
+        fringe = (out == FREE) & ~occ_near & (unk4 >= 3) & (unk8 >= 6)
+        cnt = int(fringe.sum())
+        if cnt == 0:
+            break
+        out[fringe] = UNKNOWN
+        n_fringe += cnt
+
+    # 4. Drop tiny detached FREE puddles floating in UNKNOWN when a main floor exists.
+    free_lab, free_sizes = _components(out == FREE, connectivity=4)
+    n_islands = 0
+    if len(free_sizes) > 1 and float(free_sizes[1:].max()) * cell_area >= 1.0:
+        min_island = max(1, int(round(0.25 / cell_area)))
+        drop_free = np.zeros(len(free_sizes), dtype=bool)
+        for lbl in range(1, len(free_sizes)):
+            if free_sizes[lbl] < min_island:
+                drop_free[lbl] = True
+        n_islands = int(drop_free.sum())
+        if n_islands:
+            out[drop_free[free_lab]] = UNKNOWN
+
+    return out, {"specks": n_specks, "holes": n_holes, "fringe": n_fringe, "islands": n_islands}
 
 
 def detect_yaw(xy: np.ndarray, resolution: float) -> float:
@@ -431,6 +796,8 @@ def build_map(
     min_points: int = 3,
     floor_min: int | None = None,
     level: bool = True,
+    local_floor: bool = True,
+    smooth: bool = True,
     margin: float = 0.5,
 ) -> FloorMap:
     """The floor map of a cloud. floor is in the file's units along the up axis; yaw in degrees, None = find it."""
@@ -496,12 +863,30 @@ def build_map(
         tilt_text = f", leaning {np.degrees(np.arctan(np.hypot(a, b))):.2f} deg, levelled"
         floor_z = c
     said("floor", f"{sign * floor_z / scale:.4g} in file units along {'xyz'[axis]} ({floor_why}){tilt_text}")
-    top = float(np.percentile(_sample(height), 99.5))
-    said("height", f"the cloud reaches {top:.2f} m above the floor")
     del z
 
-    in_slice = (height >= z_min) & (height <= z_max)
-    on_floor = np.abs(height) <= 0.07
+    # 4b. Smooth local floor tracking for large scans with non-planar vertical drift (e.g. ARKit loop drift).
+    # Keeps fm.matrix exact (global rigid + plane) so saved-place alignment never shifts.
+    local = local_floor_surface(xy, height) if (level and local_floor and floor is None) else None
+    if local is None:
+        top = float(np.percentile(_sample(height), 99.5))
+        said("height", f"the cloud reaches {top:.2f} m above the floor")
+        in_slice = (height >= z_min) & (height <= z_max)
+        on_floor = np.abs(height) <= 0.07
+    else:
+        z0, z1, linfo = local
+        has1 = np.isfinite(z1)
+        d0 = height - z0
+        d1 = np.where(has1, height - z1, np.nan)
+        rel = np.where(has1 & (height >= z1 - 0.10), d1, d0)
+        top = float(np.percentile(_sample(rel), 99.5))
+        said("height", f"the cloud reaches {top:.2f} m above the local floor")
+        overlap_note = f", {linfo['overlap']:,} overlap tiles" if linfo["overlap"] else ""
+        said("drift", f"local floor tracked over {linfo['tiles']:,} tiles ({linfo['z_min']:+.2f} to {linfo['z_max']:+.2f} m{overlap_note})")
+        on_floor = (np.abs(d0) <= 0.07) | (has1 & (np.abs(d1) <= 0.07))
+        near_any_floor = (np.abs(d0) <= 0.09) | (has1 & (np.abs(d1) <= 0.09))
+        in_slice = (((d0 >= z_min) & (d0 <= z_max)) | (has1 & (d1 >= z_min) & (d1 <= z_max))) & ~near_any_floor
+        del z0, z1, has1, d0, d1, rel, near_any_floor
     if int(in_slice.sum()) < min_points:
         raise ScanError(f"no points between {z_min} and {z_max} m above the floor: check --up, --units and --floor")
 
@@ -541,6 +926,10 @@ def build_map(
     grid[floors >= (min_points if floor_min is None else floor_min)] = FREE
     grid[walls >= min_points] = OCCUPIED
 
+    cleaned_info = None
+    if smooth:
+        grid, cleaned_info = clean_grid(grid, walls, resolution, min_points=min_points)
+
     # 7. Cut the frame down to what was seen, with a margin.
     seen = np.argwhere(grid != UNKNOWN)
     if len(seen) == 0:
@@ -556,6 +945,12 @@ def build_map(
     said("slice", f"{z_min} to {z_max} m above the floor, {int(wall.sum()):,} points")
     said("map", f"{grid.shape[1]} x {grid.shape[0]} cells of {resolution} m = {grid.shape[1] * resolution:.2f} x {grid.shape[0] * resolution:.2f} m")
     said("cells", f"{n_occ:,} occupied, {n_free:,} free ({n_free * resolution**2:.1f} m2), {grid.size - n_occ - n_free:,} unknown")
+    if cleaned_info and any(cleaned_info.values()):
+        said(
+            "cleaned",
+            f"{cleaned_info['specks']} noise specks, {cleaned_info['holes']} floor pinholes, "
+            f"{cleaned_info['fringe']} fringe cells, {cleaned_info['islands']} detached puddles",
+        )
     said("origin", f"[{origin[0]:.3f}, {origin[1]:.3f}, 0]: the map's lower-left corner; map (0, 0) is the scan's own origin")
     axis_name = lambda a, sg: ("+" if sg > 0 else "-") + "xyz"[a]  # noqa: E731
     axes = {"up": up_name, "map_x": axis_name(ax, sx), "map_y": axis_name(ay, sy), "turn": turn, "scale": scale}
@@ -764,11 +1159,24 @@ def place_lines(fm: FloorMap, app: AppScan) -> list[str]:
     ] + ["    - [" + ", ".join(f"{v:.9f}" for v in row) + "]" for row in fm.matrix]
 
 
+def _yaml_line(key: str, value: str) -> str:
+    """'key: value' as the YAML library writes it: quoted and escaped when the value needs it, on one line."""
+    line = yaml.safe_dump({key: value}, default_flow_style=False, allow_unicode=False, width=2**31).rstrip("\n")
+    if "\n" in line:  # a value with a line break: double quotes, where \n is an escape, keep it on one line
+        line = yaml.safe_dump({key: value}, default_style='"', allow_unicode=False, width=2**31).rstrip("\n")
+    return line
+
+
+def _one_line(text: str) -> str:
+    """text for a comment line: control characters (a new line would end the comment) written as escapes."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
 def yaml_text(fm: FloorMap, image: str, source: str = "", app: AppScan | None = None) -> str:
     num = lambda v: f"{v:.6f}".rstrip("0").rstrip(".") or "0"  # noqa: E731
     lines = [
         "# A floor map for ROS map_server and for medbot (uv run medbot --map <this file>).",
-        f"# Made by scripts/scan-to-map.py{' from ' + source if source else ''}.",
+        f"# Made by scripts/scan-to-map.py{' from ' + _one_line(source) if source else ''}.",
         "# Black: something in the way. White: floor seen, nothing in the way. Grey: not seen.",
         "# origin is the lower-left corner of the picture, in metres. The frame is right-handed:",
         "# x to the right, y up the picture, z up from the floor.",
@@ -777,7 +1185,7 @@ def yaml_text(fm: FloorMap, image: str, source: str = "", app: AppScan | None = 
     lines += ["# From a point in the scan to the map: [x, y, height, 1] = M @ [scan x, scan y, scan z, 1], M ="]
     lines += ["#   [" + ", ".join(f"{v: .6f}" for v in row) + "]" for row in fm.matrix]
     lines += [
-        f"image: {image}",
+        _yaml_line("image", image),  # a file name can hold any character: written by the YAML library, quoted
         f"resolution: {num(fm.resolution)}",
         f"origin: [{num(fm.origin[0])}, {num(fm.origin[1])}, {num(fm.origin[2])}]",
         "negate: 0",
@@ -825,7 +1233,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--floor", type=float, help="the floor's place along the up axis, in the file's units (default: detect)")
     p.add_argument("--yaw", type=float, help="turn the map by this many degrees about up; 0 keeps the scan's x and y (default: put the walls square)")
     p.add_argument("--min-points", type=int, help="points a cell needs to count as seen (default 3; a floor cell of an app scan thinned coarser than 2 cm needs fewer, see floor_points)")
-    p.add_argument("--no-level", action="store_true", help="do not correct a leaning floor")
+    p.add_argument("--no-level", action="store_true", help="do not correct a leaning or drifting floor")
+    p.add_argument("--no-local-floor", action="store_true", help="disable local floor surface tracking (use only the global floor plane)")
+    p.add_argument("--no-smooth", action="store_true", help="disable isolated speck, pinhole, and fringe cleaning")
     p.add_argument("--cloud", action="store_true", help="also write <out>.cloud.json and <out>.points.bin: the scan as a small coloured point cloud in the map's frame, for the 3D panel")
     p.add_argument("--cloud-voxel", type=float, default=0.03, help="with --cloud: keep one point for each cube of this many metres (default 0.03)")
     p.add_argument("--ceiling", type=float, default=2.2, help="with --cloud: points at or above this height, metres above the floor, go last, so the panel can leave the ceiling out (default 2.2)")
@@ -849,6 +1259,7 @@ def main(argv: list[str] | None = None) -> int:
         fm = build_map(
             cloud.points, resolution=a.resolution, z_min=a.z_min, z_max=a.z_max, up=a.up, units=a.units,
             floor=a.floor, yaw=a.yaw, min_points=wall_min, floor_min=floor_min, level=not a.no_level,
+            local_floor=not a.no_local_floor, smooth=not a.no_smooth,
         )  # fmt: skip
         if floor_min != wall_min:
             fm.report.append(f"{'seen':<11}a wall cell needs {wall_min} points, a floor cell {floor_min}: the scan keeps one point in each {app.voxel:g} m cube")

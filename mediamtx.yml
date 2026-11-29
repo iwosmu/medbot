@@ -1,13 +1,16 @@
 # MediaMTX for medbot: it takes the robot's H.264 over RTSP and hands it to
 # the browser over WebRTC. medbot starts it and sets paths.cam.source to the
 # camera's address (env MTX_PATHS_CAM_SOURCE). Everything listens on loopback
-# except the WebRTC media itself, UDP 8189.
+# except the WebRTC media itself, UDP 8189, and RTSP, TCP 8554: the phone's
+# voice link (phone/README.md, "Voice link") reaches its three sound paths
+# there, and nothing else (authInternalUsers below). The API needs medbot's
+# password for this run, also on loopback.
 
 logLevel: warn
 
 rtsp: yes
 rtspTransports: [tcp]
-rtspAddress: 127.0.0.1:8554
+rtspAddress: :8554
 
 webrtc: yes
 webrtcAddress: 127.0.0.1:8889
@@ -17,6 +20,11 @@ webrtcIPsFromInterfaces: yes
 
 api: yes
 apiAddress: 127.0.0.1:9997
+# No web page may call the API or open a WebRTC session here: medbot's own
+# server is the one client, and it sends no Origin. A page that tries gets no
+# CORS answer, so the browser drops the reply.
+apiAllowOrigins: []
+webrtcAllowOrigins: []
 
 rtmp: no
 hls: no
@@ -28,13 +36,44 @@ playback: no
 
 authMethod: internal
 authInternalUsers:
+  # The API (it can rewrite this config and start commands) needs a password,
+  # also on loopback: else any local program, or a web page that posts to
+  # 127.0.0.1:9997, could do the same (Aikido 1241658529). medbot makes a new
+  # password each run and gives it to MediaMTX in MTX_AUTHINTERNALUSERS_0_PASS
+  # (src/medbot/video.py). The hash below belongs to no known password: a
+  # MediaMTX started by hand with this file has an API nobody can use.
+  # Keep this user first: the variable names it by its place, 0.
+  - user: medbot
+    pass: sha256:kdkgL5CddZ9Y3ncLzYk50o9Co1VBfTZvGPWdBdhVEGg=
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: api
+  # Programs on this laptop may read every path and publish on the paths that
+  # take a publisher, with no password: medbot's recorder and voice link, and
+  # scripts/fake-robot.py. A program here can read the robot's camera straight
+  # from the robot too (docs/security.md), so a password on "cam" adds nothing.
   - user: any
     pass:
     ips: ["127.0.0.1", "::1"]
     permissions:
       - action: publish
+        path: "~^(fake|phone-mic|phone-speaker|phone-robot)$"
       - action: read
-      - action: api
+  # The phone's voice link, from a private network: the wifi, the phone's cable
+  # (Personal Hotspot), link-local, or the tailnet (100.64.0.0/10, fd00::/8).
+  # It may send its microphone and hear the operator and the robot. Nothing
+  # else: not the camera, not the API, not the other paths. There is no
+  # password: anyone on these networks can do the same (docs/security.md).
+  - user: any
+    pass:
+    ips: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fd00::/8", "fe80::/10"]
+    permissions:
+      - action: publish
+        path: phone-mic
+      - action: read
+        path: phone-speaker
+      - action: read
+        path: phone-robot
 
 paths:
   # The robot's camera. Opened when the first viewer comes, closed after the last.

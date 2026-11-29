@@ -21,6 +21,12 @@ from .fleet_sites import SITES
 PERIOD_SECONDS = 60
 LIST_LIMIT = 50
 PIXEL_LIMIT = 16_777_216
+ACCOUNT_LABEL = "Submitted encounter account with source attribution"
+NOTE_PROVENANCE = (
+    "The notebook preserves the submitted account and its named sources. Any interpretation of "
+    "a selected frame comes from the note model. A quoted transcript or an observation from a "
+    "separate recording retains its source attribution and may require independent confirmation."
+)
 TABLE = """
 CREATE TABLE IF NOT EXISTS mission_notes (
     id INTEGER PRIMARY KEY, mission TEXT NOT NULL, robot TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -41,6 +47,13 @@ EVENT_KINDS = (
     "camera_view_ended",
     "simulated_goal",
     "simulated_arrived",
+    "simulated_search_started",
+    "simulated_person_found",
+    "simulated_person_reported",
+    "simulated_search_completed",
+    "simulated_search_stopped",
+    "exercise_dialogue",
+    "camera_clip_saved",
     "camera_ready",
     "camera_unavailable",
     "handoff_reviewed",
@@ -175,7 +188,48 @@ def _finished(db, mission, robot):
     )
 
 
-def notes_evidence(db, mission, robot):
+def _frame_label(source):
+    return (
+        f"Selected frame ({source}, operator label). The notebook saves its fingerprint "
+        "and the model's available description. A separately saved clip has its own record."
+    )
+
+
+def _account_label(text):
+    old = "Operator-reported conversation outcome (no transcript)"
+    if text.startswith((old + ":", old + " from ")):
+        return ACCOUNT_LABEL + text[len(old):]
+    return text
+
+
+def review_note_provenance(evidence):
+    """Relabel only boilerplate in a review copy of a frozen record; preserve submitted and generated text."""
+    updated = dict(evidence)
+    legacy_basis = (
+        "Operator-reported statements and model interpretations require confirmation; "
+        "no independent transcript or confidence score."
+    )
+    for key, note in evidence.items():
+        if not (key.startswith("N") and key[1:].isdigit() and key != "N0" and isinstance(note, dict)):
+            continue
+        new_note = dict(note)
+        if note.get("confidence_basis") == legacy_basis:
+            new_note["confidence_basis"] = NOTE_PROVENANCE
+        if "cited_evidence" in note:
+            cites = dict(note["cited_evidence"])
+            source = note.get("operator_selected_frame_source")
+            legacy_frame = f"Explicitly selected frame ({source}), as labelled by the operator. Camera pixels are not retained."
+            for ref, text in cites.items():
+                if ref == "F1" and source and text == legacy_frame:
+                    cites[ref] = _frame_label(source)
+                elif ref.startswith("O"):
+                    cites[ref] = _account_label(text)
+            new_note["cited_evidence"] = cites
+        updated[key] = new_note
+    return updated
+
+
+def notes_evidence(db, mission, robot, *, coverage_only=False):
     """Read a bounded sample inside the caller's mission-freeze transaction, including older databases."""
     counts = {
         "total": 0,
@@ -204,6 +258,8 @@ def notes_evidence(db, mission, robot):
     ).fetchone()
     if objective:
         counts.update(objective=objective[0], objective_at=objective[1])
+    if coverage_only:
+        return evidence
     # Whole literal queries: every value is a bound parameter (the CI semgrep check, sqlalchemy-execute-raw-query).
     first = cur.execute(
         "SELECT * FROM mission_notes WHERE mission=? AND robot=? ORDER BY id LIMIT 1", where
@@ -238,9 +294,9 @@ def notes_evidence(db, mission, robot):
                 for k in item["source_ids"][:6]
                 if k in item["evidence"]
             },
-            "confidence_basis": "Operator-reported statements and model interpretations require confirmation; no independent transcript or confidence score.",
+            "confidence_basis": NOTE_PROVENANCE,
         }
-    return evidence
+    return review_note_provenance(evidence)
 
 
 class MissionNotes:
@@ -318,7 +374,7 @@ class MissionNotes:
                 ):
                     raise HTTPException(
                         409,
-                        "Retry with the same selected frame and source. The gateway retains no frame bytes.",
+                        "Retry with the same selected frame and source. The notebook uses the saved frame fingerprint.",
                     )
                 return "generate", row, None
 
@@ -347,7 +403,7 @@ class MissionNotes:
             for label, value, field in (
                 ("Operator-stated mission objective", body.objective, "objective"),
                 (
-                    "Operator-reported conversation outcome (no transcript)",
+                    ACCOUNT_LABEL,
                     body.conversation_outcome,
                     "conversation_outcome",
                 ),
@@ -377,52 +433,19 @@ class MissionNotes:
                         :500
                     ]
                 )
-            venue = self.fleet.recorder.venue_research_at_finish(db, mission, robot)
-            sources = [
-                {
-                    "id": f"S{i}",
-                    "url": r["url"],
-                    "title": r["title"],
-                    "snippet": r["quoted_excerpt"],
-                    "kind": r.get("category"),
-                    "published_at": r.get("page_publication_date"),
-                }
-                for i, r in enumerate(
-                    (
-                        r
-                        for key, r in venue.items()
-                        if key != "R0"
-                        and r.get("url")
-                        and r.get("title")
-                        and r.get("quoted_excerpt")
-                    ),
-                    1,
-                )
-                if i <= 5
-            ]
-            if not observations and not sources and not body.source:
+            if not observations and not body.source:
                 return "skipped", None, "No mission evidence yet"
             refs = {f"O{i}": value for i, value in enumerate(observations, 1)}
-            refs.update(
-                {
-                    s["id"]: (
-                        "Published venue information: " + s["title"] + " " + s["url"]
-                    )[:500]
-                    for s in sources
-                }
-            )
             if body.source:
-                refs["F1"] = (
-                    f"Explicitly selected frame ({body.source}), as labelled by the operator. Camera pixels are not retained."
-                )
+                refs["F1"] = _frame_label(body.source)
             inputs = {
-                "venue": venue.get("R0", {}).get("venue") or SITES[robot].location,
+                "venue": SITES[robot].location,
                 "objective": body.objective,
                 "conversation_outcome": body.conversation_outcome,
                 "frame_source": body.source,
                 "frame_hash": image_hash,
                 "observations": observations,
-                "sources": sources,
+                "sources": [],
                 "evidence": refs,
             }
             packed = json.dumps(inputs, ensure_ascii=False, sort_keys=True)
@@ -519,11 +542,20 @@ class MissionNotes:
             if status != "generate":
                 return response
             inputs = json.loads(row["inputs"])
+            # Older pending notes can have venue results frozen alongside their mission
+            # evidence. A retry uses only the original observations and selected frame.
+            observations = [_account_label(value) for value in inputs["observations"]]
+            if not observations and jpeg is None:
+                return {
+                    **response,
+                    "status": "skipped",
+                    "reason": "This note contains only historical venue research. Add a new note with a mission observation or frame.",
+                }
             try:
                 result = await partners.logistics_brief(
-                    inputs.get("venue") or SITES[robot_id].location,
-                    inputs["observations"],
-                    inputs["sources"],
+                    SITES[robot_id].location,
+                    observations,
+                    [],
                     image_jpeg=jpeg,
                 )
             except partners.PartnerError as error:

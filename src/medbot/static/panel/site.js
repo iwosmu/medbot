@@ -4,7 +4,6 @@ import { createRobot } from "./robot/index.js";
 import { readSiteScan, displaySiteScan } from "./site-scan.js";
 import { connectSiteWalk } from "./site-walk.js";
 import { on } from "./state.js";
-import { mountSteering } from "./steering.js";
 
 const byId = (id) => document.getElementById(id);
 const siteId = new URLSearchParams(location.search).getAll("site").at(-1);
@@ -49,7 +48,6 @@ async function open() {
   if (!bundle.map) return notify("A scan is needed to plan a walk for this robot.");
   notify("Connecting to the simulator…");
   walk = connectSiteWalk(siteId, notify);
-  mountSteering(document.querySelector(".menu__scroll"), siteId, walk);
 }
 window.addEventListener("pagehide", () => {
   request.abort();

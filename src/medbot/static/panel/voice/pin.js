@@ -27,7 +27,7 @@ export function pinFor({ real, look, robot, twin, incidents }) {
   let at, simulated = false, stale = false;
   if (real) {
     if (!robot || !look || look === "none" || !Number.isFinite(robot.x) || !Number.isFinite(robot.y)) {
-      return { why: "No tag for this conversation: the robot is not on the map. Place it, or drag an Injured person tag yourself." };
+      return { why: "No tag for this conversation: the robot is not on the map. Place it, or place an Injured person tag yourself." };
     }
     at = robot;
     stale = look !== "live";

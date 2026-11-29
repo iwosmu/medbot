@@ -3,13 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light"><!-- light only (tokens.css): a dark system must not darken the fields -->
+  <meta name="color-scheme" content="light"><!-- light (tokens.css): a dark system must not darken the fields; the ops look sets "dark" below -->
   <title>medbot · panel</title>
   <link rel="icon" href="data:,">
+  <!-- The look: light (tokens.css) unless asked for the dark "ops" one (ops.css). ?theme=ops turns it on and keeps it
+       in this browser, ?theme=light turns it off. Here, before the stylesheets and main.js: the scene reads the colours
+       once, when it is built, so the look must be set before anything is drawn. -->
+  <script>
+    (() => {
+      const asked = new URLSearchParams(location.search).get("theme");
+      let kept = null;
+      try {
+        if (asked === "ops") localStorage.setItem("medbot.theme", "ops");
+        else if (asked === "light") localStorage.removeItem("medbot.theme");
+        kept = localStorage.getItem("medbot.theme");
+      } catch { /* no storage here: the address alone decides */ }
+      if (asked !== "ops" && kept !== "ops") return;
+      document.documentElement.dataset.theme = "ops";
+      document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", "dark");
+    })();
+  </script>
   <link rel="stylesheet" href="/static/panel/tokens.css">
   <link rel="stylesheet" href="/static/panel/panel.css">
   <link rel="stylesheet" href="/static/ahead.css">
   <link rel="stylesheet" href="/static/places.css">
+  <link rel="stylesheet" href="/static/panel/ops.css">
   <!-- three.js is in this repo (static/vendor/three/README.md): the robot's wifi has no internet. Only scene/ and robot/ import it. -->
   <script type="importmap">
     {"imports": {"three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/"}}

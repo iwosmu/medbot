@@ -1,18 +1,17 @@
 # medbot-research
 
-Venue research with citations for medbot's hub: Kimoworwa's Tavily design (#20, `docs/SIDE_CHALLENGES.md` §5) as a plugin. See `docs/ARCHITECTURE.md` §2 and §6.10.
+The Hub tool `research.venue` runs a fresh Tavily search on each call. Supply a public venue, town or district, calendar date and any of the topics `program`, `access`, `layout` and `notices`. The response includes cited source passages, publication dates when provided, retrieval time and gaps in the evidence. Dated organizer entries receive a separate verification check for supported venues.
 
-```bash
-uv pip install -e plugins/medbot-research   # into medbot's environment
-uv run medbot hub enable research
-uv run medbot hub doctor
+Install the package into the MedBot environment and enable it for the station.
+
+```sh
+uv pip install -e plugins/medbot-research
+uv run --no-sync medbot hub enable research
+uv run --no-sync medbot hub doctor
 ```
 
-Restart medbot. The tool `research.venue` (MCP `research_venue`, HTTP `POST /api/v1/research/venue`) needs the scope `research:query`.
+Set `TAVILY_API_KEY` in the station environment or its Hub keychain and restart MedBot. The tool uses the `research:query` scope across Python, MCP (`research_venue`) and HTTP (`POST /api/v1/research/venue`). A missing credential or provider outage yields an unavailable error. The plugin setting `max_results` bounds the number of claims.
 
-- **Today: a fixture.** `fixture_venue.json` holds a made-up venue ("Fixture Hall", links on example.org). Every answer says `"source": "fixture"`. Any other venue answers "unknown", never an invented brief.
-- **The Tavily client is not built.** It goes in `TavilyProvider`. It reads `TAVILY_API_KEY` from the environment or the keychain through `ctx.secret`, never from a file. Nothing here was checked against Tavily.
-- **Never sent to a search:** patient details and exact live coordinates. A query with coordinates is refused.
-- `uv sync` removes a package installed with `uv pip`: install it again after a sync.
+Enter public place names only. Keep personal details, phone numbers and live coordinates out of venue queries. The mission log records the venue and result counts.
 
-Tests: `uv run pytest plugins/medbot-research/tests` (with the plugin installed).
+Run the offline tests with `PYTHONPATH=plugins/medbot-research/src uv run pytest plugins/medbot-research/tests`.

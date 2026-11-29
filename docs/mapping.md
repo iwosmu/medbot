@@ -234,7 +234,20 @@ uv run scripts/scan-to-map.py scans/room.ply    # writes maps/room.png and maps/
 ```
 
 The script prints what it found. Read it: it is the check that the map is
-of the right thing. For the first scan:
+of the right thing.
+
+The script reads a regular file only (not a device or a pipe), at most
+8 GB, and a binary PLY whose header promises more points than the file
+holds is refused before any memory is set aside. A cloud more than 2 km
+tall is refused before the floor search: check `--units`, or give
+`--floor`. The PNG's file name goes into the YAML through the YAML
+library, quoted when it needs to be, so a name cannot add a key.
+medbot reads the picture only from the YAML file's folder or a folder
+below it; a map inside `maps/` may also name a picture elsewhere in
+`maps/`. An absolute path, `..` out of that folder, or a link that
+points out is refused, and so is anything but a regular file.
+
+For the first scan:
 
 ```
 file       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points, properties: x y z red green blue nx ny nz curvature
@@ -264,14 +277,32 @@ That run took 7 to 10 s and 2.4 GB of memory on the laptop. The PNG is 8 kB.
    high as a room.
 4. **Finds the floor.** The lowest strong flat level, not the lowest point.
    Then it fits a plane to the floor points, so a scan that leans a little
-   is levelled.
-5. **Cuts** the cloud between `--z-min` and `--z-max` above the floor (the
-   robot's height) and looks at it from above.
+   is levelled. On large scans where ARKit drifts vertically in a loop (not
+   one flat plane), it also tracks a smooth local floor surface on 1 m tiles
+   from the global floor along gentle slopes (at most 9 cm per 1 m tile,
+   about 5°). Steps, curbs, stairs, benches, tables and cabinets jump faster
+   than that and stay obstacles. In double-pass loop-closure overlap zones,
+   both smoothly connected floor sheets are tracked so the return pass does
+   not turn walkable floor black. The 4×4 matrix in `medbot_place` stays the
+   exact rigid + plane transform, so saved-place alignment never shifts.
+5. **Cuts** the cloud between `--z-min` and `--z-max` above the local floor
+   (the robot's height) and looks at it from above.
 6. **Turns** the map so the walls are square to the picture's edges.
 7. **Marks each cell** (5 cm by default):
    - **occupied** (black, 0): 3 or more points in the cut;
-   - **free** (white, 254): 3 or more floor points and not occupied;
+   - **free** (white, 254): 3 or more floor points (1 on 4 cm app scans) and not occupied;
    - **unknown** (grey, 205): the rest. Nobody saw it.
+8. **Cleans noise safely** (disable with `--no-smooth`):
+   - removes isolated low-support occupied specks (at most 0.02 m², strictly
+     surrounded by free floor, total slice points at most `2 × --min-points`)
+     so stray points do not block A* planning; real walls, glass frames,
+     posts and table legs have higher support or touch unknown and stay occupied;
+   - fills tiny unknown floor pinholes (at most 0.04 m², strictly surrounded
+     by free floor, no occupied neighbours);
+   - trims ragged 1-cell free whiskers protruding into unknown (at least 3
+     unknown 4-neighbours and 6 unknown 8-neighbours, no occupied neighbours)
+     and tiny detached free puddles under 0.25 m²; occupied cells, walls and
+     doorways are never eroded.
 
 ### Options
 
@@ -285,7 +316,9 @@ That run took 7 to 10 s and 2.4 GB of memory on the laptop. The PNG is 8 kB.
 | `--floor` | detect | The floor's place along the up axis, in the file's units |
 | `--yaw` | detect | Turn the map by this many degrees. `--yaw 0` keeps the scan's own x and y |
 | `--min-points` | 3 | Points a cell needs to count |
-| `--no-level` | off | Do not correct a leaning floor |
+| `--no-level` | off | Do not correct a leaning or drifting floor |
+| `--no-local-floor` | off | Disable local floor surface tracking (use only the global floor plane) |
+| `--no-smooth` | off | Disable isolated speck, pinhole and fringe cleaning |
 | `--cloud` | off | Also write the point cloud for the 3D panel (section 5) |
 | `--cloud-voxel` | 0.03 | With `--cloud`: one point is kept for each cube of this many metres |
 | `--ceiling` | 2.2 | With `--cloud`: points at or above this height (metres above the floor) go last in the file |
@@ -806,8 +839,12 @@ things are the map's own cells, redrawn.
 
 **Walls, from the scan.**
 
-1. The points go through the map's matrix (the comments of `room.yaml`)
-   and are sorted into the map's cells and into steps of 10 cm of height.
+1. The points go through the map's matrix (the comments of `room.yaml`).
+   On large scans with non-planar vertical drift, the script subtracts the
+   same smooth local floor offset as `scan-to-map.py` (`--no-local-floor`
+   disables it), so scan reach, wall tops and thing heights stay true to the
+   local floor. The points are then sorted into the map's cells and into
+   steps of 10 cm of height.
    Only how upright a surface is, is taken from the normals (`nx ny nz`):
    a floor, a table top and the ceiling are no walls. A file without
    normals works too; every point then counts as upright.
@@ -874,17 +911,19 @@ low scan, a cabinet that is taller than the scan reaches looks like a wall:
 nothing tells the two apart below the reach.
 
 **Floor, from the map.** Every cell the map has seen, with unseen patches
-under 0.6 m closed, plus what floor and walls enclose. Its edge is traced,
-simplified, and put straight: a side that runs along a wall goes onto the
-wall's middle line (the floor ends under the wall), any other long side
-that is nearly along an axis is put along it.
+under 0.6 m closed, plus small enclosed unseen pockets (up to 6 m², such as
+under cabinets or columns; larger voids like central courtyards or unvisited
+rooms stay holes). Its edge is traced, simplified, and put straight: a side
+that runs along a wall goes onto the wall's middle line (the floor ends under
+the wall), any other long side that is nearly along an axis is put along it.
 
 **Things, from the map.** The cells the map calls "in the way" that are
 not within 15 cm of a wall. Cells closer than 0.4 m grow together; a
 pocket the scan never saw with things around it is the inside of one (a
 cabinet); nothing is ever drawn over a cell where the robot fits (0.4 m
 of floor all round, the twin's own rule). The outline is drawn on a grid
-of 0.25 m, squared off, and stops at walls. Each solid has one height:
+of about 0.25 m (scaled to the map's resolution), squared off, and stops at
+walls. Each solid has one height:
 what the scan has there (the lower third of it: a desk's top, not the
 screen on it), to 10 cm, 1 m at the most. Blobs under 0.05 m² are dropped:
 a chair's leg is not drawn. A blob in which the scan saw nothing standing
@@ -915,7 +954,8 @@ picture):
   `asked` the one asked for (`--wall-top`, 2.0 by default), `reach` how
   high the scan reaches, `why` why they differ (null when they do not).
 - `note`: only in a fallback model (a low scan, or no walls). One plain
-  sentence, which the panel shows.
+  sentence. The panel gives it as the hint on its Model and Points
+  buttons, not as text over the map.
 
 medbot serves it behind the same guard as the map: `GET /api/map/model`
 gives `{"model": <the JSON>}`, or `{"model": null}` when there is none. A
@@ -1229,10 +1269,12 @@ reaches 91 m²). Not checked against the building.
   floor, how far apart two sessions' frames come out (a few centimetres, or
   more on a long walk) is not measured: compare a wall seen in both scans on
   the map before you trust the join.
-- **Vertical drift on a real floor scan.** The first floor scan's floor
-  points spread over about 30 cm of height (-0.95 to -0.65 m) in 2 minutes.
-  The map's cut (0.2 to 0.5 m above the floor) may then catch the floor at one
-  end and miss the wall feet at the other. Not measured further.
+- **Drift on a large floor scan.** Non-planar vertical drift (up to ~0.9 m
+  over a 55 × 40 m loop) and double-pass vertical floor overlap are tracked
+  and corrected by the local floor surface in `scan-to-map.py` and
+  `scan-to-model.py`. Horizontal (x/y) loop-closure drift on a second pass
+  is not corrected: a wall scanned twice after a long loop can appear as a
+  double line a few decimetres apart, and both stay occupied for safety.
 
 ## Try it without a scan
 

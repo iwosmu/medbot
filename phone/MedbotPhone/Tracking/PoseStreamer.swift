@@ -75,8 +75,8 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     /// The id of the saved place this session loaded or saved; it is the
     /// place's frame only once place == .found.
     var placeID: UUID?
-    /// See StreamSnapshot.floorY.
-    var floorY: Float?
+    /// The floor planes ARKit holds now; their lowest is StreamSnapshot.floorY.
+    var floor = FloorLevel()
     var place = Place.none
     var snapshot = StreamSnapshot()
     /// The last frame's time, position and look, for speed and turn.
@@ -253,7 +253,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     state.ahead = nil
     state.snapshot.speed = 0
     state.snapshot.turn = 0
-    state.floorY = nil
+    state.floor = FloorLevel()
     state.snapshot.floorY = nil
     state.snapshot.failure = nil
     state.snapshot.interrupted = false
@@ -283,6 +283,10 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
         if seen == .normal {
           // With a saved map loaded, ARKit says "normal" only after it has found the place.
           state.place = .found
+          // The world frame jumped to the saved place's: a floor height from before means nothing now.
+          // Take the floor again from the planes the session holds, whose transforms are in the new frame.
+          state.floor.reset(to: Self.floorPlanes(frame.anchors))
+          state.snapshot.floorY = state.floor.y
         } else if seen != .notAvailable {
           // Until then the pose is in no agreed frame. Say so in one way.
           track = .limitedRelocalizing
@@ -320,7 +324,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       }
       // The ahead report about 10 a second, on a frame that goes out.
       let aheadDue = isDue && ts - (state.ahead?.ts ?? 0) >= 0.095
-      return (state.session, state.corridor, state.floorY, track, map, isDue, state.place == .looking, aheadDue)
+      return (state.session, state.corridor, state.floor.y, track, map, isDue, state.place == .looking, aheadDue)
     }
     guard let due = now else { return }
 
@@ -389,7 +393,10 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     meshes(added: anchors, removed: [])
   }
   func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { floorSeen(in: anchors) }
-  func session(_ session: ARSession, didRemove anchors: [ARAnchor]) { meshes(added: [], removed: anchors) }
+  func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
+    floorGone(anchors)
+    meshes(added: [], removed: anchors)
+  }
 
   private func meshes(added: [ARAnchor], removed: [ARAnchor]) {
     let new = added.compactMap { ($0 as? ARMeshAnchor)?.identifier }
@@ -402,21 +409,32 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     }
   }
 
-  private func floorSeen(in anchors: [ARAnchor]) {
-    var lowest: Float?
-    for case let plane as ARPlaneAnchor in anchors where plane.classification == .floor && plane.alignment == .horizontal {
-      // A small patch can be a low shelf called floor by mistake.
-      let extent = plane.planeExtent
-      guard extent.width * extent.height >= 0.5 else { continue }
-      let y = plane.transform.columns.3.y
-      lowest = min(lowest ?? y, y)
+  /// The horizontal planes among these anchors, as FloorLevel takes them.
+  private static func floorPlanes(_ anchors: [ARAnchor]) -> [FloorLevel.Plane] {
+    anchors.compactMap { anchor -> FloorLevel.Plane? in
+      guard let plane = anchor as? ARPlaneAnchor, plane.alignment == .horizontal else { return nil }
+      return FloorLevel.Plane(
+        id: plane.identifier, y: plane.transform.columns.3.y, isFloor: plane.classification == .floor,
+        area: plane.planeExtent.width * plane.planeExtent.height)
     }
-    guard let lowest else { return }
+  }
+
+  private func floorSeen(in anchors: [ARAnchor]) {
+    let planes = Self.floorPlanes(anchors)
+    guard !planes.isEmpty else { return }
     state.withLock { state in
-      // The lowest floor seen in this run. Anchors of an old run do not come here (freshStart removes them).
-      let floor = min(state.floorY ?? lowest, lowest)
-      state.floorY = floor
-      state.snapshot.floorY = floor
+      // Anchors of an old run do not come here (freshStart removes them).
+      planes.forEach { state.floor.update($0) }
+      state.snapshot.floorY = state.floor.y
+    }
+  }
+
+  private func floorGone(_ anchors: [ARAnchor]) {
+    let gone = anchors.compactMap { ($0 as? ARPlaneAnchor)?.identifier }
+    guard !gone.isEmpty else { return }
+    state.withLock { state in
+      gone.forEach { state.floor.remove($0) }
+      state.snapshot.floorY = state.floor.y
     }
   }
 

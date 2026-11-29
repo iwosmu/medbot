@@ -18,7 +18,7 @@ from medbot import phonepose
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "phone" / "MedbotPhone"
-SOURCES = [APP / "Wire" / "Wire.swift", APP / "Wire" / "FrontCorridor.swift", APP / "Wire" / "AheadSectors.swift",
+SOURCES = [APP / "Wire" / "Wire.swift", APP / "Wire" / "FrontCorridor.swift", APP / "Wire" / "AheadSectors.swift", APP / "Wire" / "FloorLevel.swift",
            APP / "Scan" / "PointCloud.swift", APP / "Video" / "RTP.swift", ROOT / "phone" / "Tests" / "AheadSample" / "main.swift"]  # fmt: skip
 
 pytestmark = pytest.mark.skipif(
@@ -34,9 +34,10 @@ def out(tmp_path_factory) -> tuple[dict[str, dict[str, str]], list[str]]:
     lines = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout.splitlines()
     sectors = {}
     for line in lines:
-        if line.startswith("sectors "):
-            name, *fields = line.removeprefix("sectors ").split(" | ")
-            sectors[name] = dict(f.split("=", 1) for f in fields)
+        for kind in ("sectors ", "floorlevel "):
+            if line.startswith(kind):
+                name, *fields = line.removeprefix(kind).split(" | ")
+                sectors[name] = dict(f.split("=", 1) for f in fields)
     return sectors, [line for line in lines if line.startswith("{")], lines
 
 
@@ -73,7 +74,7 @@ def test_it_says_when_it_cannot_be_trusted(out, name, why):
 
 
 def test_the_laptop_reads_the_report_in_the_pose(out):
-    good, bad = (phonepose.parse(line.encode()) for line in out[1])
+    good, bad, _ = (phonepose.parse(line.encode()) for line in out[1])
     a = good.ahead
     assert a is not None and a.ok and a.why is None and good.front == 1.5  # the old "front" stays
     assert (a.left_deg, a.right_deg) == (32.6, -32.6) and len(a.d) == 9
@@ -108,3 +109,45 @@ def test_a_small_thing_needs_fewer_pixels_the_farther_it_is(out):
 
 def subprocess_lines(out) -> list[str]:
     return out[2]
+
+
+def test_the_report_says_the_height_its_sectors_used(out):
+    good, bad, unknown = (phonepose.parse(line.encode()) for line in out[1])
+    assert (good.ahead.height, good.ahead.floor) == (0.4, "plane")
+    assert (bad.ahead.height, bad.ahead.floor) == (None, None)  # an untrusted report has none
+    assert (unknown.ahead.height, unknown.ahead.floor) == (0.4, "floor_unknown") and unknown.ahead.ok  # the sectors stay usable
+    assert '"h":0.4,"floor":"plane"}' in out[1][0]
+
+
+@pytest.mark.parametrize("raw, height, floor", [
+    ({"h": 0.41, "floor": "plane"}, 0.41, "plane"),
+    ({"h": "x", "floor": "the moon"}, None, None),  # broken: no height, the report is kept
+    ({"h": -1}, None, None),
+    ({}, None, None),  # an app from before
+], ids=["good", "broken", "negative", "older-app"])  # fmt: skip
+def test_the_laptop_reads_the_height_leniently(raw, height, floor):
+    ahead = {"v": 1, "age": 0.05, "span": [32.6, -32.6], "d": [None] * 9, "seen": [3.0] * 9, "c": [0.9] * 9, "ok": True, "why": None} | raw
+    pose = {"v": 1, "t": "pose", "seq": 1, "session": "3F2504E0-4F89-41D3-9A0C-0305E82C3301", "ts": 1.0, "wall": 1.0,
+            "p": [0.0, 0.0, 0.0], "q": [0.0, 0.0, 0.0, 1.0], "track": "normal", "map": "none", "ahead": ahead}  # fmt: skip
+    got = phonepose.parse(__import__("json").dumps(pose).encode()).ahead
+    assert got is not None and got.ok and (got.height, got.floor) == (height, floor)
+
+
+def test_the_floor_is_the_lowest_plane_held_now_not_the_lowest_ever(out):
+    f = out[0]
+    assert (f["none"]["h"], f["none"]["from"]) == ("0.40", "setting")
+    assert (f["one-plane"]["y"], f["one-plane"]["from"]) == ("-0.40", "plane")
+    assert f["small-patch"]["y"] == "-0.40"  # under 0.5 m²: not a floor
+    assert f["stale"]["y"] == "-1.30" and f["moved-back"]["y"] == "-0.40"  # ARKit moved the plane back: the old -1.30 is gone
+
+
+def test_after_the_frame_jumps_only_the_planes_held_now_count(out):
+    f = out[0]
+    assert (f["below"]["h"], f["below"]["from"]) == ("0.40", "floor_unknown")  # the phone 0.26 m under the floor: not believed
+    assert (f["after-jump"]["y"], f["after-jump"]["h"], f["after-jump"]["from"]) == ("-0.41", "0.41", "plane")  # c is not a floor any more
+    assert (f["removed"]["y"], f["removed"]["from"]) == ("-", "setting")
+
+
+@pytest.mark.parametrize("name", ["too-high", "too-near"])
+def test_a_height_that_cannot_be_right_uses_the_setting(out, name):
+    assert (out[0][name]["h"], out[0][name]["from"]) == ("0.40", "floor_unknown")

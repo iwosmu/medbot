@@ -17,7 +17,7 @@ export function createDrillCard() {
   document.head.append(h("style", { text: CARD_STYLE }));
 
   // --- not running ---------------------------------------------------------------------------
-  const intro = h("p", { class: "drill-intro", text: "The building's fire systems, simulated: a fire grows, smoke and heat spread, smoke detectors trip, sprinkler heads open one by one, the alarm sounds. The way out goes round the smoke." });
+  const intro = h("p", { class: "drill-intro", text: "The building's fire systems, simulated: fire, smoke and heat spread, detectors trip, sprinklers open, the alarm sounds. The way out avoids the smoke." });
   const startBtn = h("button", { class: "button", type: "button", text: "Start a fire drill", onclick: () => placeFire() });
   const asking = h("p", { class: "drill-ask", role: "status" });
   const cancelBtn = h("button", { class: "button", type: "button", text: "Cancel", onclick: () => cancel() });
@@ -51,9 +51,12 @@ export function createDrillCard() {
   const logNote = h("p", { class: "drill-note", text: "The panel cannot write to the mission log from the page, so the drill's log (drill.started, drill.event, drill.ended, each simulated) stays here. Nothing of it reaches the robot or the hub." });
   const logBox = h("details", { class: "drill-logbox", hidden: true }, h("summary", { text: "Drill log" }), logList, logNote);
 
+  // The state at the right of the section's header (fold.js): off, placing, running.
+  const phaseWord = h("span", { class: "sec__aside drill-state", text: "Off" });
   let shownEvents = null, shownLog = 0;
   function show() {
     const d = state.drill, phase = d.phase;
+    put(phaseWord, { off: "Off", placing: "Place the fire", working: "Working…", failed: "Failed" }[phase] || (phase === "ready" ? (d.playing ? "Running " : "Paused ") + clock(d.t) : phase));
     intro.hidden = startBtn.hidden = !(phase === "off" || phase === "failed");
     startBtn.textContent = phase === "failed" ? "Try again" : "Start a fire drill";
     askRow.hidden = !(phase === "placing" || phase === "working");
@@ -115,6 +118,6 @@ export function createDrillCard() {
   show();
 
   return h("section", { class: "sec drill-sec" },
-    h("div", { class: "sec__head" }, h("h2", { text: "Fire drill" }), mark()),
+    h("div", { class: "sec__head" }, h("h2", { text: "Fire drill" }), mark(), phaseWord),
     intro, startBtn, askRow, why, running, logBox);
 }

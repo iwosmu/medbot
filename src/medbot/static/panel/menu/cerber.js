@@ -18,7 +18,7 @@ import * as api from "../api.js";
 import { h, put, typing } from "./dom.js";
 import { num, place, MODES } from "./words.js";
 import { odomWords } from "../odom.js";
-import { watchLinks } from "./links.js";
+import { watchLinks, createLinksBar } from "./links.js";
 
 const SCALES = [1, 2, 4, 8];
 
@@ -34,36 +34,47 @@ function mark(source = "sim") {
   return node;
 }
 
-// --- the header: one name, one quiet line -------------------------------------------
+// --- the header: CERBER and one mode badge; the map and the links in one quiet line ------------
+
+// What the panel shows now, for the badge: the simulation, or the real robot (medbot --robot-odom, --allow-walk).
+function modeOf() {
+  if (isReal()) return { mode: "real", word: "Real robot", title: "The panel shows the real robot. Readings the twin makes up still say \"simulated\"." };
+  if (!state.online) return { mode: "off", word: "Not connected", title: "The simulation in medbot does not answer this page." };
+  return { mode: "sim", word: "Simulation", title: "Everything here is the simulation, unless it is marked \"measured\". Nothing here knows where the real Cerber is." };
+}
 
 export function createHeader() {
-  const lamp = h("i", { class: "lamp" });
-  const line = h("span");
-  // Home is the fleet workspace when sign-in is enabled and the drive page otherwise.
-  const away = h("span", { class: "head__away head__links" },
+  const badge = h("span", { class: "badge", text: "Simulation" });
+  const where = h("span", { class: "head__map" });
+  const drive = h("a", { class: "link head__drive", href: "/console", text: "Open drive console", hidden: true });
+  watchLinks((links, old) => { drive.hidden = old || !links?.drive_console; });
+  const head = h("header", { class: "head" },
+    h("div", { class: "head__row" }, h("h1", { text: "Cerber" }), badge),
+    h("p", { class: "head__line" }, where, h("span", { class: "head__dot", "aria-hidden": "true", text: "·" }), createLinksBar()),
+    drive);
+
+  function show() {
+    const m = modeOf();
+    put(badge, m.word);
+    badge.dataset.mode = m.mode;
+    badge.title = m.title;
+    // With only the simulation on the page the badge says so once, and the "simulated" marks of each reading go
+    // (ops.css, panel.css: #menu[data-sim-only]). "measured" always stays: nothing simulated may look measured.
+    document.getElementById("menu")?.toggleAttribute("data-sim-only", m.mode !== "real");
+    put(where, state.map ? state.map.display_name || state.map.name : "No map");
+  }
+  for (const name of ["online", "map", "odom", "walk"]) on(name, show);
+  show();
+  return head;
+}
+
+// --- the page links, at the very end of the menu ----------------------------------------------
+export function createFooter() {
+  // Home is the fleet workspace when sign-in is enabled and the drive page otherwise. theme.js adds Light / Dark here.
+  return h("footer", { class: "menu__foot head__links" },
     h("a", { class: "link", href: "/", text: "MedBot home" }),
     " · ",
     h("a", { class: "link", href: "/hub", text: "Hub", title: "Capability hub & plugins" }));
-  const drive = h("a", { class: "link", href: "/console", text: "Open drive console", hidden: true });
-  watchLinks((links, old) => { drive.hidden = old || !links?.drive_console; });
-  const head = h("header", { class: "head" },
-    h("h1", { text: "Cerber" }),
-    away,
-    h("p", { class: "head__status" }, lamp, line), drive);
-
-  // The lamp is this page's socket to the simulation, and says only that. Whether the real Cerber is
-  // switched on, where it is and how its link is, nothing here knows.
-  const status = head.querySelector(".head__status");
-  status.title = "The simulation in medbot answers this page. Nothing here knows where the real Cerber is.";
-
-  function show() {
-    lamp.classList.toggle("is-on", state.online);
-    put(line, (state.online ? "Simulation running" : "Simulation not connected") + " · " + (state.map ? state.map.name : "no map"));
-  }
-  on("online", show);
-  on("map", show);
-  show();
-  return head;
 }
 
 // --- battery, signal, state ----------------------------------------------------------
@@ -73,37 +84,40 @@ export function createReadings() {
   const pct = h("span", { class: "battery__pct", text: "–" });
   const fill = h("i");
   const bar = h("div", { class: "bar", role: "img", "aria-label": "Battery" }, fill);
-  const used = h("p", { class: "reading__more", text: " " });
+  // Two short lines, never one long one that leaves a word alone: what is left first, then what was used.
+  const used = h("p", { class: "stat__more battery__more", text: " \n " });
   const batteryMark = mark(), signalMark = mark(), wifiMark = mark(), doingMark = mark();
-  const battery = h("div", { class: "reading battery" },
-    h("p", { class: "reading__name" }, "Battery", batteryMark),
-    h("p", { class: "battery__value" }, pct, h("span", { class: "battery__unit", text: "%" })),
+  const battery = h("div", { class: "stat battery" },
+    h("p", { class: "stat__label" }, h("span", { text: "Battery" }), batteryMark),
+    h("p", { class: "stat__value battery__value" }, pct, h("span", { class: "battery__unit", text: "%" })),
     bar, used);
 
   // Signal: four bars, the dBm, the walls between Cerber and the access point.
   const bars = h("span", { class: "bars", role: "img" }, h("i"), h("i"), h("i"), h("i"));
   const dbm = h("span", { class: "signal__dbm", text: "–" });
-  const walls = h("p", { class: "reading__more", text: " " });
-  const wifi = h("p", { class: "reading__more wifi", hidden: true });
+  const dbmUnit = h("span", { class: "signal__unit", text: "dBm" });
+  const walls = h("p", { class: "stat__more", text: " " });
+  const wifi = h("p", { class: "status__line wifi", hidden: true });
   const wifiText = h("span");
+  wifi.title = "This laptop's own wifi, read from macOS";
   wifi.append(wifiText, wifiMark);
-  const signal = h("div", { class: "reading signal" },
-    h("p", { class: "reading__name" }, "Signal", signalMark),
-    h("p", { class: "signal__value" }, bars, dbm),
-    walls, wifi);
+  const signal = h("div", { class: "stat signal" },
+    h("p", { class: "stat__label" }, h("span", { text: "Signal" }), signalMark),
+    h("p", { class: "stat__value signal__value" }, bars, h("span", {}, dbm, dbmUnit)),
+    walls);
 
   // Movement: what the twin does, in a word; where it is; how far it has walked. All of it is the
   // simulation's, and marked so as the battery and the signal are: "Walking" must not read as Cerber walking.
   // With the real robot (state.odom) the block is the real robot's: "Real robot", "measured", why, and the placing.
-  const mode = h("p", { class: "mode", text: "Waiting for the simulation" });
-  const where = h("p", { class: "reading__more", text: " " });
-  const simName = h("p", { class: "reading__name" }, "Movement", doingMark);
-  const realName = h("p", { class: "reading__name", hidden: true }, "Real robot", mark("measured"));
-  const why = h("p", { class: "reading__more odom__why", hidden: true });
+  const mode = h("p", { class: "stat__value mode", text: "–" });
+  const where = h("p", { class: "status__line", text: " " });
+  const simName = h("p", { class: "stat__label" }, h("span", { text: "Movement" }), doingMark);
+  const realName = h("p", { class: "stat__label", hidden: true }, h("span", { text: "Real robot" }), mark("measured"));
+  const why = h("p", { class: "status__line odom__why", hidden: true });
   const here = h("button", { class: "button", type: "button", onclick: hereClick });
   const fromPhone = h("button", { class: "button", type: "button", text: "From the phone", title: "Take the phone's place on the map: the phone fixed on the robot", onclick: () => api.placeRobotFromPhone() });
   const placing = h("div", { class: "odom__place", hidden: true }, here, fromPhone);
-  const doing = h("div", { class: "reading doing" }, simName, realName, mode, where, why, placing);
+  const doing = h("div", { class: "stat doing" }, simName, realName, mode);
 
   function hereClick() {
     if (state.placing) return api.setPlacing(null);
@@ -149,11 +163,11 @@ export function createReadings() {
     fill.style.width = Math.max(0, Math.min(100, b.pct)) + "%";
     // Green is "fine". The log says "Battery under 20 %" once; the bar says it for as long as it is true.
     bar.dataset.level = b.pct < 10 ? "bad" : b.pct < 20 ? "warn" : "fine";
-    put(used, "used " + num(b.used_wh) + " Wh" + (Number.isFinite(b.eta_min) ? " · about " + Math.round(b.eta_min) + " min left" : ""));
+    put(used, (Number.isFinite(b.eta_min) ? Math.round(b.eta_min) + " min left" : "–") + "\n" + num(b.used_wh) + " Wh used");
 
     bars.dataset.bars = String(s.bars);
     bars.setAttribute("aria-label", s.bars + " of 4 bars");
-    put(dbm, num(s.rssi, 0) + " dBm");
+    put(dbm, num(s.rssi, 0));
     // The map knows what is in the way, not what is a wall: more than the model counts are said as what they are.
     const counted = s.walls_counted ?? s.walls;
     put(walls, s.walls === 0 ? "no walls crossed"
@@ -165,19 +179,20 @@ export function createReadings() {
     if (isReal()) return; // the state block is the real robot's
     put(mode, MODES[t.mode] || t.mode);
     mode.dataset.mode = t.mode;
-    put(where, "at " + place(t.pose.x, t.pose.y) + " m" + inWords(t.pose.x, t.pose.y) + " · walked " + num(t.odometer_m) + " m");
+    put(where, "At " + place(t.pose.x, t.pose.y) + " m" + inWords(t.pose.x, t.pose.y) + " · walked " + num(t.odometer_m) + " m");
   }
 
   function showWifi() {
     const w = state.wifi;
     wifi.hidden = !w;
     if (!w) return;
-    put(wifiText, "Laptop wifi " + num(w.rssi, 0) + " dBm");
+    put(wifiText, "Laptop " + num(w.rssi, 0) + " dBm");
     wifiMark.say(w.source);
   }
 
   // Until the twin has spoken the numbers are dashes, and drawn quietly.
-  const readings = h("section", { class: "readings is-waiting", "aria-label": "Cerber" }, battery, signal, doing);
+  const readings = h("section", { class: "status is-waiting", "aria-label": "Cerber" },
+    h("div", { class: "status__grid" }, battery, signal, doing), where, wifi, why, placing);
   on("twin", showTwin);
   on("wifi", showWifi);
   on("odom", showOdom);

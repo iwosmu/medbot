@@ -14,6 +14,8 @@
 // but not panel.css.
 
 import { h, put } from "./dom.js";
+import { askOpen } from "./fold.js";
+import { linksWords } from "./words.js";
 
 const ASK_MS = 1000;
 const FRESH_MS = 2000; // an answer older than this is not shown as true
@@ -59,18 +61,26 @@ export function watchLinks(view) {
 
 const NO_ANSWER = "medbot does not answer: is it still running on this laptop?";
 
-// The panel's one line under its header: the first problem, or how many links are up. A press shows the card.
+// "1 link up, 5 not set up", or the first problem: in the header's second line. A press opens the Links section.
+const linksSummary = (answer) => linksWords(answer.links);
+
+function showLinks() {
+  const node = document.getElementById("links");
+  if (!node) return;
+  askOpen(node);
+  node.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+}
+
 export function createLinksBar() {
   installStyle();
   const mark = h("i", { class: "links__mark", "aria-hidden": "true" });
-  const text = h("span", { class: "links__bartext", text: "Connections: asking…" });
-  const bar = h("button", { class: "links__bar", type: "button", title: "Show Connections",
-    onclick: () => document.getElementById("links")?.scrollIntoView({ behavior: "smooth", block: "start" }) }, mark, text);
+  const text = h("span", { class: "links__bartext", text: "Links: asking…" });
+  const bar = h("button", { class: "links__bar", type: "button", title: "Show the links", onclick: showLinks }, mark, text);
   if (MOCK) { bar.hidden = true; return bar; }
   watch((answer, old, since) => {
     if (old) {
       bar.dataset.state = answer || since > FRESH_MS ? "down" : "unknown";
-      put(text, answer || since > FRESH_MS ? "No answer from medbot" : "Connections: asking…");
+      put(text, answer || since > FRESH_MS ? "No answer from medbot" : "Links: asking…");
       return;
     }
     const f = answer.first;
@@ -80,9 +90,8 @@ export function createLinksBar() {
       put(text, f.name + ": " + item.word);
       return;
     }
-    const n = (s) => answer.links.filter((i) => i.state === s).length;
-    bar.dataset.state = n("up") ? "up" : "unknown";
-    put(text, n("up") + " connected" + (n("off") ? " · " + n("off") + " not set up" : ""));
+    bar.dataset.state = answer.links.some((i) => i.state === "up") ? "up" : "unknown";
+    put(text, linksSummary(answer));
   });
   return bar;
 }
@@ -100,7 +109,7 @@ export function createLinks({ compact = false } = {}) {
   const node = compact
     ? h("div", { class: "links links--compact", "aria-label": "Connections" }, lines, todo)
     : h("section", { class: "sec links", "aria-label": "Connections" },
-        h("div", { class: "sec__head" }, h("h2", { text: "Connections" }), age), map, todo);
+        h("div", { class: "sec__head" }, h("h2", { text: "Links" }), age), map, todo);
   if (!compact) node.id = "links";
 
   if (MOCK) {
@@ -151,7 +160,7 @@ export function createLinks({ compact = false } = {}) {
   watch((answer, old, since) => {
     if (answer) draw(answer, old);
     else if (since > FRESH_MS) { put(todo, NO_ANSWER); todo.hidden = false; todo.dataset.state = "down"; }
-    put(age, !answer ? "asking…" : old ? "no answer for " + Math.round(since / 1000) + " s" : "now");
+    put(age, !answer ? "asking…" : old ? "no answer for " + Math.round(since / 1000) + " s" : linksSummary(answer).replace(/ links? up/, " up"));
     node.classList.toggle("is-old", old);
   });
   return node;
@@ -211,19 +220,18 @@ const STYLE = `
 .links__empty { color: var(--text-2); font-size: 12px; line-height: 1.45; }
 .links.is-old .links__laptop { border-style: dashed; }
 
-/* The panel's line under its header. */
+/* The links in the header's second line (menu/cerber.js): quiet text that opens the Links section. */
 .links__bar {
-  display: flex; align-items: center; gap: 7px; width: calc(100% - 2 * var(--pad, 20px)); margin: 0 var(--pad, 20px) var(--space-3);
-  padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--surface);
-  color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-.links__bar:hover { background: var(--surface-2); }
+.links__bar:hover .links__bartext { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .links__bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .links__bartext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.links__bar .links__mark { width: 6px; height: 6px; }
 .links__bar[data-state="up"] .links__mark { border-color: var(--accent); background: var(--accent); }
 .links__bar[data-state="stale"] .links__mark { border-color: var(--warn); background: linear-gradient(90deg, var(--warn) 50%, transparent 50%); }
-.links__bar[data-state="down"] { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
-.links__bar[data-state="down"] .links__mark { border-color: var(--bad); background: var(--bad); border-radius: 2px; }
+.links__bar[data-state="down"] .links__mark { border-color: var(--bad); background: var(--bad); border-radius: 1px; }
 .links__bar[data-state="down"] .links__bartext { color: var(--bad-strong); font-weight: 600; }
 .links__bar[data-state="unknown"] .links__mark { height: 2px; border: 0; border-radius: 1px; background: var(--text-3); }
 

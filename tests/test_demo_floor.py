@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from medbot.areas import Areas
+from medbot.floors import Floors
 from medbot.mapfile import load_map
 from medbot.panel import load_cloud
 from medbot.panel.model import load_model
@@ -40,3 +41,15 @@ def test_every_name_in_the_demo_floor_is_made_up():
     places = json.loads((folder / "demo-floor.places.json").read_text())["places"]
     assert all(p["name"].startswith(("Exit, ", "Elevators, ")) and p["note"] == "Made-up demo place." for p in places)
     assert not list(folder.glob("*.jp*g")) and not list(folder.glob("*.plan.*"))  # no photo, no plan picture
+
+
+def test_the_second_floor_is_made_up_too():
+    folder = DEMO.parent
+    level1 = folder / "demo-floor-1.yaml"
+    assert [f.name for f in Floors.load(DEMO).all()] == ["Level 0", "Level 1"]
+    areas = json.loads((folder / "demo-floor-1.areas.json").read_text())["areas"]
+    kinds = ("Room", "Office", "Elevators", "Corridor", "Atrium", "Gallery", "Library", "Workshop", "Kitchen", "Restrooms", "Entrance hall", "Stairs", "Zone")
+    assert all(a["name"].startswith(kinds) and a["note"] == "Made-up demo room: invented shape and name." for a in areas)
+    assert len(Areas.load(level1).all()) == len(areas) and load_model(level1)["walls"]
+    places = json.loads((folder / "demo-floor-1.places.json").read_text())["places"]
+    assert all(p["note"] == "Made-up demo place." for p in places) and {p["kind"] for p in places} >= {"stairs", "elevator"}

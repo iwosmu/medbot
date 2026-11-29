@@ -68,6 +68,9 @@ nonisolated struct AheadSectors: Sendable, Equatable {
     var confidence: [Float]
     /// nil: the report can be trusted.
     var why: Why?
+    /// The phone's height above the floor the sectors used (m), and where it came from. nil: not known (an untrusted report).
+    var height: Float? = nil
+    var floor: FloorLevel.Source? = nil
 
     static func untrusted(_ why: Why, count: Int) -> Report {
       Report(left: 0, right: 0, distance: Array(repeating: nil, count: count), seen: Array(repeating: 0, count: count),
@@ -203,6 +206,8 @@ nonisolated struct AheadMessage: Sendable, Equatable {
       + #""d":[\#(report.distance.map { number($0) }.joined(separator: ","))],"#
       + #""seen":[\#(report.seen.map { number($0) }.joined(separator: ","))],"#
       + #""c":[\#(report.confidence.map { number($0) }.joined(separator: ","))],"#
-      + #""ok":\#(report.why == nil),"why":\#(why)}"#
+      + #""ok":\#(report.why == nil),"why":\#(why)"#
+      + (report.height.map { #","h":\#(number($0))"# } ?? "")
+      + (report.floor.map { #","floor":"\#($0.rawValue)""# } ?? "") + "}"
   }
 }

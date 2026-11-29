@@ -214,6 +214,15 @@ def test_the_context_and_its_startup_and_shutdown(tmp_path, map_file):
     assert scratch.data_dir.is_dir() and Path.home() / "medbot-data" not in scratch.data_dir.parents
 
 
+def test_the_pages_files_are_checked_on_each_load():
+    """A pull changes many modules at once: the browser must not mix kept ones with new ones."""
+    with TestClient(app(), base_url=BASE) as client:
+        first = client.get("/static/panel/main.js")
+        assert first.status_code == 200 and first.headers["cache-control"] == "no-cache"
+        again = client.get("/static/panel/main.js", headers={"If-None-Match": first.headers["etag"]})
+        assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
 def test_the_vendored_three_needs_nothing_from_outside():
     """Every import in the vendor folder is 'three' (the page's import map) or a file in that folder."""
     three = STATIC / "vendor" / "three"
@@ -228,7 +237,11 @@ def test_the_vendored_three_needs_nothing_from_outside():
 
 
 def test_the_panel_is_a_viewer_and_cannot_move_the_robot():
-    """No send code in the panel's packages, and the page never opens the drive socket."""
+    """No send code in the panel's packages, and the page never opens the drive socket.
+
+    One file of the page may: record-drive.js, the Focus view's drive bar and the plain panel's drive keys, which
+    the operator asked for. test_panel_safety.py holds that it does so only while the Focus view is up or at a drive
+    key, never by loading the page (docs/panel/CONTRACTS.md)."""
     for package in ("panel", "twin", "incidents"):
         for f in (ROOT / "src" / "medbot" / package).rglob("*.py"):
             for node in ast.walk(ast.parse(f.read_text())):
@@ -241,5 +254,8 @@ def test_the_panel_is_a_viewer_and_cannot_move_the_robot():
                 assert not any(part in ("drive", "lite3") for name in names for part in name.split(".")), f"{f}: line {node.lineno}"
     for f in (STATIC / "panel").rglob("*.js"):
         code = "\n".join(line for line in f.read_text().splitlines() if not line.lstrip().startswith("//"))
+        drive_bar = f.name == "record-drive.js"
         for never in ("/ws/drive", "/api/stand-sit", "/api/stop", "http://", "https://"):  # the robot's addresses, and the network
+            if drive_bar and never.startswith("/"):
+                continue
             assert never not in code, f"{f} has {never}"

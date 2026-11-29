@@ -1,5 +1,6 @@
 # A made-up demo floor for the panel (issue #56): the closed map, scan plus plan floor. Not a real building; shapes and names are invented.
 # For simulations and the plan floor layer. uv run medbot --host 127.0.0.1 --no-video --map examples/demo-floor/demo-floor.yaml
+display_name: The Delta Campuss
 image: demo-floor.closed.png
 resolution: 0.05
 origin: [-10.125, -38.523, 0]

@@ -116,8 +116,18 @@ def test_many_rejected_fixes_in_a_row_mean_lost_and_the_pose_is_not_reset_silent
     assert not f.estimate().lost
 
 
-def test_no_start_pose_the_first_whole_fix_gives_one():
+def test_no_start_pose_a_tag_alone_does_not_give_one():
+    """Aikido 1241658547: anyone can print a tag of the map; by default the operator gives the start pose."""
     f = PoseFilter()
+    res = f.update_tag(fix_for((2.0, 1.0, 0.5), (4.0, 1.5, math.pi), 1.0))
+    assert not res.accepted and "operator" in res.reason
+    assert not f.estimate().ok and not f.estimate().lost and f.rejected == 0
+    f.reset(2.0, 1.0, 0.5, stamp=1.0)  # the operator's start pose
+    assert f.update_tag(fix_for((2.0, 1.0, 0.5), (4.0, 1.5, math.pi), 1.1)).accepted
+
+
+def test_no_start_pose_the_first_whole_fix_gives_one_when_tags_may_start():
+    f = PoseFilter(tag_may_start=True)
     assert not f.estimate().ok
     walk(f, 5)                            # dropped: there is nothing to move yet
     assert not f.estimate().ok

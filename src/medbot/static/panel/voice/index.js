@@ -45,7 +45,7 @@ const ROBOT = {
 const LEVELS_MS = 80; // how often the two bars are drawn while the link is on; nothing is drawn while it is off
 const SOURCE_WAIT_MS = 2000; // how long the camera waits for the first word on whose picture it is, before it just watches
 // The simulated view's size in pixels, small and large: 16:9 as the camera's picture. Scaled to the card by CSS.
-const EYE_SIZE = [384, 216], EYE_SIZE_LARGE = [768, 432];
+const EYE_SIZE = [640, 360], EYE_SIZE_LARGE = [1280, 720]; // the card is about 340 px wide: enough for a screen of two device pixels a pixel
 
 const HEARS = {
   off: ["off", ""], starting: ["connecting…", ""], on: ["live", "ok"],
@@ -77,13 +77,19 @@ export function createVoice(stage, { eye = null } = {}) {
   let levels = 0;
   let robot = null;    // what the server says Cerber's own side of the conversation is doing; null: nothing known
   let told = "";       // the last thing about it that was said on the panel's line
+  // X with no voice link on: Cerber alone has the conversation. No link from this page, no microphone, no sound
+  // here, no tag: the server's interview and the robot's voice only (/voice/operator/handover starts both).
+  let solo = false;
+  let soloHeard = false; // the server has said that Cerber is on: when it is off again, the conversation is over
 
   // --- the head and the picture ---------------------------------------------------------
-  // A title and two quiet links, as the menu's sections have. Nothing is laid over the picture but the
+  // A title and quiet links, as the menu's sections have. Nothing is laid over the picture but the
   // words "Simulated view", when it is the simulation's.
+  let focused = false;
+  const focusBtn = h("button", { class: "link", id: "voice-focus", type: "button", text: "Focus", onclick: () => setFocus(!focused) });
   const larger = h("button", { class: "link", type: "button", text: "Larger", onclick: () => { card.classList.toggle("is-large"); put(larger, card.classList.contains("is-large") ? "Smaller" : "Larger"); showSim(); } });
   const hide = h("button", { class: "link", type: "button", text: "Hide", onclick: () => fold(true) });
-  const head = h("div", { class: "call__head" }, h("h2", { text: "Cerber's camera" }), larger, hide);
+  const head = h("div", { class: "call__head" }, h("h2", { text: "Cerber's camera" }), focusBtn, larger, hide);
   // With no picture the place is a quiet grey with a camera on it, and one line that says why.
   const note = h("p", { class: "call__note", id: "note", text: MOCK ? "No camera in mock mode." : "Starting the camera…" });
   // The simulated view: a canvas the scene draws into, and the words that say what it is, on the picture itself.
@@ -106,7 +112,12 @@ export function createVoice(stage, { eye = null } = {}) {
   const person = line("The person", "in"), you = line("You", "out"), cerber = line("Cerber", "robot");
   // What both say, as text (issue #6: "their answer appears as text on the operator's screen").
   const transcript = createTranscript({ said: (text, kind) => emit("say", { text, kind }), interview: (id) => { interviewId = id; noteTheInterview(); },
-    robot: (r) => { robot = r; link.hearRobot(r.on); tellAbout(r); show(); } });
+    robot: (r) => {
+      robot = r; link.hearRobot(r.on); tellAbout(r);
+      if (solo && r.on) soloHeard = true;
+      if (solo && soloHeard && !r.on) endSolo(); // Cerber ended by itself: save the interview, show the card as it was
+      show();
+    } });
 
   const talkLabel = h("span", { id: "talk-label", text: "Hold to talk" });
   const talk = h("button", { class: "call__talk", id: "talk", type: "button", "aria-keyshortcuts": "T" }, talkLabel, h("kbd", { text: "T" }));
@@ -117,9 +128,9 @@ export function createVoice(stage, { eye = null } = {}) {
   const open = h("button", { class: "switch", id: "open", type: "button", role: "switch", "aria-checked": "false", title: "Both of you can talk at once. Wear headphones.",
     onclick: () => link.setOpen(!link.open) }, h("span", { text: "Keep microphone open" }), h("i"));
   // The second switch hands the conversation over. Talk still works: holding it stops Cerber in the middle of its word.
-  const hand = h("button", { class: "switch", id: "handover", type: "button", role: "switch", "aria-checked": "false",
-    title: "When you stop talking, Cerber asks the person the interview's questions in an automatic voice. Hold Talk at any moment to take the conversation back.",
-    onclick: (e) => { e.currentTarget.blur(); transcript.handover(!(robot && robot.on)); } }, h("span", { text: "Let Cerber talk" }), h("i"));
+  const hand = h("button", { class: "switch", id: "handover", type: "button", role: "switch", "aria-checked": "false", "aria-keyshortcuts": "X",
+    title: "When you stop talking, Cerber asks the person the interview's questions in an automatic voice (shortcut: X). Hold Talk at any moment to take the conversation back.",
+    onclick: (e) => { e.currentTarget.blur(); transcript.handover(!(robot && robot.on)); } }, h("span", {}, "Let Cerber talk ", h("kbd", { text: "X" })), h("i"));
   const facts = h("p", { class: "call__facts", id: "facts", hidden: true });
   const more = h("button", { class: "link", type: "button", text: "Details", onclick: () => { facts.hidden = !facts.hidden; } });
   const end = h("button", { class: "link link--bad", id: "end", type: "button", text: "End the voice link", onclick: finish });
@@ -162,7 +173,7 @@ export function createVoice(stage, { eye = null } = {}) {
       }
     }
     // The scene draws only while the view is shown: not for a folded card, not for the robot's camera.
-    const [w, h_] = card.classList.contains("is-large") ? EYE_SIZE_LARGE : EYE_SIZE;
+    const [w, h_] = card.classList.contains("is-large") || focused ? EYE_SIZE_LARGE : EYE_SIZE;
     const key = sim && !card.hidden ? w + "x" + h_ : "";
     if (key === eyeKey) return;
     eyeKey = key;
@@ -231,16 +242,38 @@ export function createVoice(stage, { eye = null } = {}) {
   }
 
   // --- start, end, Talk -------------------------------------------------------------------
-  function begin(e) {
-    e.currentTarget.blur(); // Space is Stop on this page: a button that kept the focus would take it as a press
+  // A new conversation: the link to the phone, and the transcript. Resolves when the server has the conversation.
+  function startLink() {
     startedAt = Date.now();
     spoken = false;
     pinned = false; tagId = null; interviewId = null; origin = "";
     robot = null; told = "";
     link.start();
-    transcript.start();
+    return transcript.start();
+  }
+  // Cerber alone: the interview and the robot's voice, nothing from this page but the two requests.
+  async function startSolo() {
+    solo = true; soloHeard = false;
+    robot = null; told = "";
+    show();
+    await transcript.start();
+    if (solo) await transcript.handover(true);
+    show();
+  }
+  async function endSolo() {
+    if (!solo) return;
+    solo = false; soloHeard = false;
+    await transcript.handover(false);
+    await transcript.stop(true); // the interview is this page's: end and save it
+    robot = null;
+    show();
+  }
+  function begin(e) {
+    e.currentTarget.blur(); // Space is Stop on this page: a button that kept the focus would take it as a press
+    startLink();
   }
   function finish() {
+    if (solo && !link.on) return void endSolo();
     if (Date.now() - startedAt <= 800) return; // sooner is the second half of a double click on Start
     transcript.stop(link.heard === "on");
     robot = null;
@@ -250,9 +283,21 @@ export function createVoice(stage, { eye = null } = {}) {
   talk.addEventListener("pointerdown", (e) => { talk.setPointerCapture(e.pointerId); link.hold("button"); });
   for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) talk.addEventListener(name, () => link.release("button"));
   // T from anywhere on the page, except while the operator types: a tag's name with a "t" in it
-  // must not open the microphone. Not Space: Space is Stop, and one key must not mean two things.
+  // must not open the microphone. X starts and ends Cerber's Gemini interview: alone when no voice link is on, as the switch when one is.
+  // Not Space: Space is Stop, and one key must not mean two things.
   document.addEventListener("keydown", (e) => {
-    if (e.code === "KeyT" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target)) link.hold("key");
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+    if (e.code === "KeyT") link.hold("key");
+    if (e.code === "KeyX" && !MOCK) {
+      e.preventDefault();
+      if (!link.on) {
+        // No link from this page: Cerber alone talks with the person. X again ends it.
+        if (solo) endSolo();
+        else startSolo();
+      } else {
+        transcript.handover(!(robot && robot.on));
+      }
+    }
   });
   document.addEventListener("keyup", (e) => { if (e.code === "KeyT") link.release("key"); });
   // A key let go in another window never reaches this page: let Talk go when the page loses focus.
@@ -283,11 +328,34 @@ export function createVoice(stage, { eye = null } = {}) {
     return ["You hear the person. Hold Talk to speak.", "ok"];
   }
 
+  // Cerber alone: one sentence, Cerber's line, what is said, and the way to end it. Nothing of the operator's link.
+  function showSolo() {
+    start.hidden = true;
+    now.hidden = false;
+    live.hidden = false;
+    for (const part of [person.row, you.row, take, talk, hint, open, hand, more, facts]) part.hidden = true;
+    cerber.row.hidden = false;
+    put(end, "End Cerber's interview (X)");
+    const r = robot;
+    const [text, kind] = r && r.on ? ROBOT[r.state] || ROBOT.off : r && r.problem ? ["cannot talk", "bad"] : ROBOT.starting;
+    put(cerber.state, text);
+    cerber.state.dataset.kind = kind;
+    const words = r && r.problem ? r.problem : r && r.wants_medic ? "The person asks for a human." : r && r.on ? "Cerber is talking with the person. Press X to end." : "Starting Cerber's interview…";
+    put(nowText, words);
+    lamp.className = "lamp" + (r && (r.problem || r.wants_medic) ? " is-warn" : r && r.on ? " is-on" : "");
+    pillLamp.className = lamp.className;
+    put(pillText, "Cerber talks · X to end");
+  }
+
   function show() {
+    card.classList.toggle("is-solo", solo && !link.on);
+    if (solo && !link.on) return showSolo();
     const live_ = link.on;
     start.hidden = live_;
     now.hidden = !live_;
     live.hidden = !live_;
+    for (const part of [person.row, you.row, talk, open, hand, more]) part.hidden = false; // what Cerber alone hid
+    put(end, "End the voice link");
     if (live_) {
       const [words, kind] = sentence();
       put(nowText, words);
@@ -331,7 +399,25 @@ export function createVoice(stage, { eye = null } = {}) {
     setLevel(cerber.level, l.robot);
   }
 
+  function setFocus(on_) {
+    focused = !!on_;
+    if (focused) fold(false);
+    card.classList.toggle("is-focus", focused);
+    document.body.classList.toggle("is-interview-focus", focused);
+    larger.hidden = focused;
+    hide.hidden = focused;
+    put(focusBtn, focused ? "Show map" : "Focus");
+    try {
+      const url = new URL(location.href);
+      if (focused) url.searchParams.set("view", "interview");
+      else url.searchParams.delete("view");
+      history.replaceState(null, "", url);
+    } catch {}
+    showSim();
+  }
+
   stage.append(card, pill);
+  if (new URLSearchParams(location.search).get("view") === "interview") setFocus(true);
   if (!MOCK) camera = createCamera(view, note, { allowed: cameraAllowed });
   showSim();
   show();

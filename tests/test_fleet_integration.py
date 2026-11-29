@@ -239,17 +239,26 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
     }
     observation = "The test participant reports a closed gate."
 
+    lookups = []
+
     async def search(venue, *, public_pin):
         assert venue == SITES[SIM].location
         assert public_pin == (round(SITES[SIM].latitude, 3), round(SITES[SIM].longitude, 3))
-        return {"sources": [source], "venue": venue}
+        count = len(lookups) + 1
+        row = {**source, "title": f"Park update {count}"}
+        lookups.append(row)
+        if count == 4:
+            raise fleet_partners.PartnerError(503, "Live research unavailable")
+        return {"sources": [row], "venue": venue, "retrieved_at": f"2026-11-29T10:00:0{count}+00:00"}
 
-    async def generate(venue, observations, sources, *, image_jpeg=None):
+    async def generate(venue, observations, sources, *, image_jpeg=None, mission_context):
         assert (
-            venue == SITES[SIM].location and sources == [source] and image_jpeg is None
+            venue == SITES[SIM].location and sources == [lookups[-1]] and image_jpeg is None
         )
         assert len(observations) <= 12 and observation in observations
-        assert any("drive_commanded" in event for event in observations)
+        assert mission_context["A1"]["counts"]["drive_commanded"] == 15
+        assert mission_context["A10"]["researched_at"].endswith(f"0{len(lookups)}+00:00")
+        assert "A6" in mission_context
         return {
             "summary": "Verify the gate.",
             "unknowns": ["Current access"],
@@ -262,7 +271,7 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
     with assembled(enrolled_medic, db) as (_app, client, _link):
         enrolled_medic.login(client)
         enrolled_medic.connect(client, SIM)
-        assert client.post(f"/api/fleet/{SIM}/research").json()["sources"] == [source]
+        assert client.post(f"/api/fleet/{SIM}/research").json()["sources"] == [lookups[0]]
         with client.websocket_connect(f"{SOCKET}/ws/fleet/{SIM}/drive") as ws:
             assert ws.receive_json()["t"] == "hello"
             for _ in range(15):
@@ -278,6 +287,7 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
                 endpoint, json={"observation": observation, "drill_consent": True}
             )
             assert r.status_code == 200 and r.json()["source_ids"] == ["S1"]
+            assert r.headers["cache-control"] == "no-store"
             assert (
                 client.get(f"/api/fleet/{SIM}/overview").json()["approved_handoff"]
                 is None
@@ -286,9 +296,17 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
                 endpoint + "/approve", json={"draft_id": r.json()["draft_id"]}
             )
             assert accepted.status_code == 200
+            assert accepted.json()["sources"][0]["title"] == "Park update 2"
+            assert accepted.json()["researched_at"] == r.json()["researched_at"]
+            other = client.post(endpoint, json={"drill_consent": True, "observation": observation})
+            assert other.is_success
+            assert other.json()["sources"][0]["title"] == "Park update 3"
+            assert other.json()["researched_at"] != r.json()["researched_at"]
+            failed = client.post(endpoint, json={"drill_consent": True})
+            assert failed.status_code == 503 and "draft_id" not in failed.json()
         overview = client.get(f"/api/fleet/{SIM}/overview").json()
         mission_id = overview["mission_id"]
-        assert overview["research"]["sources"] == [source]
+        assert overview["research"] is None
         assert overview["approved_handoff"]["sources"][0]["url"] == source["url"]
 
     # Reopen the spool after application shutdown. Commands remain numeric, scoped and free of text.
@@ -312,6 +330,17 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
         "handoff_ready",
         "simulated_position",
     } <= {e["kind"] for e in events}
+    reviewed = next(e for e in events if e["kind"] == "handoff_reviewed")
+    correlated = [e for e in events if e["correlation_id"] == reviewed["correlation_id"]]
+    assert [e["kind"] for e in correlated] == [
+        "handoff_requested", "reference_requested", "reference_returned",
+        "handoff_generation_started", "handoff_ready", "handoff_reviewed",
+    ]
+    assert all(e["duration_ms"] is not None for e in correlated if e["kind"] in {"reference_returned", "handoff_ready"})
+    failed_id = next(e["correlation_id"] for e in events if e["kind"] == "provider_error")
+    assert [e["kind"] for e in events if e["correlation_id"] == failed_id] == [
+        "handoff_requested", "reference_requested", "provider_error",
+    ]
     assert observation not in json.dumps(events)
 
 
@@ -382,6 +411,21 @@ def test_station_measurement_and_trial_history_use_independent_credentials(
         assert client.get("/static/index.html").status_code == 403
 
 
+def test_verified_simulator_has_no_operator_voice_command_routes(enrolled_medic, tmp_path):
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (_app, client, _link):
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, SIM)
+        for method, route in (
+            ("GET", "access"),
+            ("POST", "intent"),
+            ("POST", "workspace-transcribe"),
+            ("POST", "transcribe"),
+            ("POST", "speak"),
+        ):
+            path = f"/api/fleet/{SIM}/voice/{route}"
+            assert client.request(method, path).status_code == 404, path
+
+
 def test_native_exercise_panel_separates_observation_from_control(enrolled_medic, tmp_path):
     def receive_message(ws, kinds):
         for _ in range(25):
@@ -414,7 +458,7 @@ def test_native_exercise_panel_separates_observation_from_control(enrolled_medic
             assert frame["t"] == "rejected" and frame["reason"] == "verify_robot"
             enrolled_medic.connect(client, PRIMARY)
             page = client.get("/panel").text
-            assert "/static/panel/main.js" in page and "/static/panel/fleet-simulation.js" in page
+            assert "/static/panel/main.js" in page
             assert client.post("/api/twin/stop").json()["t"] == "stopped"
             observer.send_json({"t": "goto", "id": 6, "x": 1, "y": 1})
             frame = receive_message(observer, {"path", "rejected"})
@@ -492,10 +536,8 @@ def test_location_research_follows_moving_station_fix_and_stores_coarse_provenan
             assert (location["latitude"], location["longitude"]) == safe_pin
             assert location["source_url"] == site.public()["coordinate_source"]
             assert payload["summary"]["source_ids"] == ["S1"]
-            assert (
-                client.get(f"/api/fleet/{PRIMARY}/overview").json()["research"]
-                == payload
-            )
+            assert research.headers["cache-control"] == "no-store"
+            assert client.get(f"/api/fleet/{PRIMARY}/overview").json()["research"] is None
             with sqlite3.connect(db) as conn:
                 evidence = FleetRecorder.venue_research_at_finish(
                     conn, mission, PRIMARY
@@ -569,7 +611,7 @@ def test_manual_research_uses_only_coordinates_and_keeps_previous_evidence_on_fa
         monkeypatch.setattr(fleet_geography, "_nearby", offline)
         assert client.post(endpoint, json=fix).status_code == 503
         assert len(calls) == 1 and not link.commands
-        assert client.get(f"/api/fleet/{SIM}/overview").json()["research"] == payload
+        assert client.get(f"/api/fleet/{SIM}/overview").json()["research"] is None
         with sqlite3.connect(db) as conn:
             stored = FleetRecorder.venue_research_at_finish(
                 conn, app.state.fleet.missions[SIM], SIM
@@ -580,3 +622,58 @@ def test_manual_research_uses_only_coordinates_and_keeps_previous_evidence_on_fa
             stored["summary"] == payload["summary"]
             and stored["summary"]["source_ids"] == []
         )
+
+
+def test_live_venue_lookup_does_not_depend_on_retrospective_storage(enrolled_medic, tmp_path, monkeypatch):
+    searches = []
+
+    async def lookup(pin):
+        searches.append(pin["origin"])
+        return {
+            "venue": "Example venue",
+            "retrieved_at": f"2026-11-29T12:00:0{len(searches)}Z",
+            "sources": [{"id": "S1", "url": "https://example.org/venue", "title": f"Live {len(searches)}"}],
+        }
+
+    async def unavailable(*args):
+        raise sqlite3.OperationalError("unavailable")
+
+    monkeypatch.setattr(fleet_partners, "research_location", lookup)
+    with assembled(enrolled_medic, tmp_path / "mission.sqlite") as (app, client, _):
+        monkeypatch.setattr(app.state.fleet.recorder, "save_venue_research", unavailable)
+        enrolled_medic.login(client)
+        for index in (1, 2):
+            reply = client.post(f"/api/fleet/{SIM}/research")
+            assert reply.is_success
+            assert reply.json()["sources"][0]["title"] == f"Live {index}"
+            assert reply.json()["archive_status"] == "unavailable"
+            assert client.get(f"/api/fleet/{SIM}/overview").json()["research"] is None
+        assert len(searches) == 2
+
+
+def test_operator_device_location_is_fresh_scoped_and_distinct_from_a_station_fix(enrolled_medic, tmp_path, monkeypatch):
+    from medbot.fleet_sites import DELTA
+
+    queries = []
+
+    async def search(venue, *, public_pin):
+        queries.append((venue, public_pin))
+        return {"venue": venue, "sources": []}
+
+    monkeypatch.setattr(fleet_partners, "search_venue", search)
+    fix = {"origin": "device_gps", "latitude": DELTA.latitude, "longitude": DELTA.longitude,
+           "accuracy_m": 8.5, "observed_ms": round(datetime.now(UTC).timestamp() * 1000)}
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (_app, client, link):
+        enrolled_medic.login(client)
+        endpoint = "/api/fleet/cerber/research"
+        for bad in ({"accuracy_m": 500}, {"observed_ms": fix["observed_ms"] - 130_000},
+                    {"observed_ms": fix["observed_ms"] + 15_000}, {"origin": "station_gps"}):
+            assert client.post(endpoint, json={**fix, **bad}).status_code == 422
+        result = client.post(endpoint, json=fix)
+        assert result.status_code == 200, result.text
+        loc = result.json()["location_context"]
+        assert loc["origin"] == "device_gps" and loc["accuracy_m"] == 8.5 and loc["observed_at"]
+        assert (loc["latitude"], loc["longitude"]) == (52.480, 13.439)
+        assert queries == [(DELTA.venue, (52.480, 13.439))]
+        assert client.get("/api/fleet/cerber/overview").json()["location_context"]["origin"] == "unknown"
+        assert not link.commands

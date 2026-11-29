@@ -437,6 +437,7 @@
   display: flex;
   gap: 1.2rem;
   align-items: baseline;
+  overflow-wrap: anywhere;
 }
 .fleet-app .event-list time {
   font-size: 0.74rem;
@@ -510,20 +511,6 @@
     padding: 0.72rem 0.68rem;
     font-size: 0.82rem;
   }
-}
-.fleet-app .voice-actions {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-.fleet-app #candidate {
-  background: #e9f0e8;
-  border: 1px solid #c2d6c1;
-  border-radius: 0.55rem;
-  padding: 0.7rem;
-}
-.fleet-app #candidate p {
-  margin: 0 0 0.5rem;
 }
 .fleet-app .trials-title {
   margin: 1.45rem 0 0.5rem;
@@ -615,3 +602,5 @@
 .fleet-app #mission-notes small { display: block; color: var(--muted); }
 .fleet-app #mission-notes details { margin-top: .4rem; }
 .fleet-app #notebook-inputs { margin-top: 1rem; }
+
+#handoff-revisions pre { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -3,10 +3,17 @@
 The panel is a simulation and a viewer (docs/panel/CONTRACTS.md). Four
 things must hold whatever is built on it later:
 
-  1. the page never opens /ws/drive: everything the page loads is read here.
-     Its one way to move the real robot is /ws/walk, a walk to a clicked point,
+  1. the page never opens /ws/drive, but for one file: everything the page loads is read here.
+     Its way to move the real robot is /ws/walk, a walk to a clicked point,
      and medbot takes it only when started with --allow-walk (docs/autonomy.md;
-     tests/test_nav_walk.py holds that walk's rules);
+     tests/test_nav_walk.py holds that walk's rules).
+     The one file is panel/record-drive.js: the drive bar of the Focus view
+     (/panel?view=interview), and the same keys on the plain panel (W A S D, Q E), with nothing
+     shown: the operator asked to drive from the page that shows the map, the camera and the
+     interview. It takes the drive socket while the Focus view is up, or at a drive key or the
+     bar's button, never by loading the page: a panel nobody drives from still leaves the
+     drive page alone (3.). The server's rules for the socket are the drive page's: one owner,
+     the dead-man, the watchdog;
   2. a whole session of twin commands sends the robot no datagram;
   3. the drive page (/) still drives with the panel open in another tab;
   4. every route that changes anything refuses a wrong Origin, and a wrong Host;
@@ -45,7 +52,7 @@ CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
 # /api/links: what is connected now, read only (src/medbot/links.py, tests/test_links.py).
 # /api/places: the map's exits, ways in and AEDs (medbot/places.py), information only: it imports no drive code (tests/test_places.py).
 # /api/lead: a real lead, as /api/walk, behind --allow-lead.
-PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk", "/api/lead", "/api/links", "/api/places", "/api/areas", "/api/ahead")
+PANEL_ADDRESSES = ("/api/map", "/api/twin/", "/api/incident-types", "/api/incidents", "/api/events", "/api/wifi", "/ws/twin", "/api/pose", "/api/walk", "/ws/walk", "/api/lead", "/api/links", "/api/places", "/api/areas", "/api/ahead", "/api/floors")
 DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/whep")
 # The call card (issue #6, static/panel/voice/) is the one part of the page that opens WebRTC connections: the
 # voice link's sound to and from the phone on the robot, and the robot's camera picture. That is a change to
@@ -54,6 +61,10 @@ DRIVE_ADDRESSES = ("/ws/drive", "/api/stop", "/api/stand-sit", "/api/status", "/
 #   - they name the voice routes only (/voice/...). /voice/operator/watch gives the same picture as the drive
 #     page's /whep (the same MediaMTX path), as a viewer; the drive page's own addresses stay banned here too;
 #   - the routes behind them reach MediaMTX only: src/medbot/voice/ imports no drive code (tests/test_voice.py).
+# The drive bar of the Focus view (see 1. above): the one file of the page that names the drive page's addresses,
+# and these only. /api/record is its own: the camera recorder (src/medbot/recorder.py), which sends the robot nothing.
+DRIVE_BAR = "/static/panel/record-drive.js"
+DRIVE_BAR_ADDRESSES = ("/api/stop", "/api/stand-sit", "/api/record")
 VOICE_FILES = "/static/panel/voice/"
 VOICE_ADDRESSES = ("/voice/",)
 
@@ -156,12 +167,23 @@ def test_the_page_never_opens_the_drive_socket(made):
     sockets = []
     for address, text in loaded.items():
         code = code_of(text) if "/vendor/" not in address else text
+        bar = address == DRIVE_BAR
         for never in DRIVE_ADDRESSES:
-            assert never not in code, f"{address} names {never}"
+            assert bar or never not in code, f"{address} names {never}"
         assert "/vendor/" in address or not re.search(r"https?://", code), f"{address} names the network"
-        # Every address of this server the page names is one of the panel's own.
+        # Every address of this server the page names is one of the panel's own (the drive bar: its own few).
         for named in re.findall(r"""["'`](/(?:api|ws|whep)\b[^"'`?]*)""", code):
-            assert named.startswith(PANEL_ADDRESSES), f"{address} asks for {named}"
+            assert named.startswith(DRIVE_BAR_ADDRESSES if bar else PANEL_ADDRESSES), f"{address} asks for {named}"
+        if bar:  # it names no other socket and no walk, and takes the drive socket in three places only
+            assert code.count("new WebSocket") == 1 and "/ws/drive" in code and "/ws/walk" not in code and "/whep" not in code
+            # 1, 2: while the Focus view is up. 3: in pressMove, at a drive key or the bar's button. Not at load.
+            assert re.search(r"if \(inFocus\(\)[^\n]*\) ensureWs\(\)", code) and len(re.findall(r"(?<!function )ensureWs\(\);", code)) == 3
+            assert re.search(r"function pressMove\(move\) \{\s+ensureWs\(\);", code)
+            # On the plain panel only the letters drive: the arrows are the page's own there. Space lets the keys go.
+            assert "if (!inFocus() && !PLAIN_KEYS.has(e.code)) return;" in code and "if (inFocus() || ws) stopDrive();" in code
+            assert re.search(r'PLAIN_KEYS = new Set\(\["KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE"\]\)', code)
+            # No key both records and moves the robot: R records, and R is no drive key.
+            assert 'e.code === "KeyR"' in code and "KeyR:" not in code and 'e.code === "KeyS"' not in code
         # Other ways out of a page: none is used.
         for way in ("EventSource", "sendBeacon", "RTCPeerConnection", "XMLHttpRequest"):
             if way == "RTCPeerConnection" and address.startswith(VOICE_FILES):
@@ -175,9 +197,10 @@ def test_the_page_never_opens_the_drive_socket(made):
         else:
             assert not voice_named, f"{address} names {voice_named}: the voice routes are the card's"
         sockets += [(address, line.strip()) for line in code.splitlines() if "new WebSocket" in line]
-    # Two sockets in the whole page, both in api.js: the twin's, and the real walk's (refused without --allow-walk).
-    assert [a for a, _ in sockets] == ["/static/panel/api.js"] * 2, sockets
-    assert sorted(re.search(r'"(/ws/\w+)"', line).group(1) for _, line in sockets) == ["/ws/twin", "/ws/walk"], sockets
+    # Three sockets in the whole page. Two in api.js: the twin's, and the real walk's (refused without --allow-walk).
+    # One in the drive bar: the drive socket, in the Focus view or at a drive key.
+    assert sorted(a for a, _ in sockets) == ["/static/panel/api.js"] * 2 + [DRIVE_BAR], sockets
+    assert sorted(re.search(r'"(/ws/\w+)"', line).group(1) for a, line in sockets if a != DRIVE_BAR) == ["/ws/twin", "/ws/walk"], sockets
 
 
 # --- 2. a session of twin commands --------------------------------------------------------

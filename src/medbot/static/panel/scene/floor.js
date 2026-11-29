@@ -15,6 +15,40 @@ import { rgbOf, mix } from "./util.js";
 const GLASS = 34;            // of 255: how much of the green lies over the model's floor
 const TINT_LIFT_M = 0.006;   // and how high: over the model's floor, which mesh.js presses flat under 0.004 m
 export const BLOCK_M = 0.25; // how high a block is: low, so it hides neither the floor behind it nor the robot
+const SOFT_M = 0.2;          // the tint's edge is rounded over this far: the mask's stairs become a line
+const SOFT_AT = 0.38;        // the share of walkable cells around a point where the tint's edge is drawn (under a half: a strip two cells wide stays)
+
+// The walkable mask as the tint's alpha, its edge made round: each cell says how much of the floor around it is
+// walkable (two passes of a box blur), and the shader draws the edge where that share is SOFT_AT. A walkable cell too
+// thin to reach that share alone is kept. Only the picture: a click is still tested against the mask itself.
+export function softMask(walkable, W, H, radius) {
+  const n = W * H, on = new Float32Array(n);
+  for (let i = 0; i < n; i++) on[i] = walkable[i] === 2 ? 1 : 0;
+  const span = 2 * radius + 1;
+  const box = (src, dst, count, step, lines, lineStep) => {
+    for (let l = 0; l < lines; l++) {
+      const base = l * lineStep;
+      let sum = 0;
+      for (let k = 0; k < count + radius; k++) {
+        if (k < count) sum += src[base + k * step];
+        if (k - span >= 0) sum -= src[base + (k - span) * step];
+        if (k - radius >= 0) dst[base + (k - radius) * step] = sum / span;
+      }
+    }
+  };
+  let a = on, b = new Float32Array(n), c = new Float32Array(n);
+  for (let pass = 0; pass < 2; pass++) {
+    box(a, b, W, 1, H, W); // along each row
+    box(b, c, H, W, W, 1); // along each column
+    a = c; c = pass ? c : new Float32Array(n);
+  }
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const share = on[i] && a[i] < SOFT_AT ? SOFT_AT * 1.2 : a[i];
+    out[i] = Math.round(255 * Math.min(1, share / (2 * SOFT_AT)));
+  }
+  return out;
+}
 
 // The tint over a model's floor. The same cells, but their edge is drawn where the picture, read smoothly, is
 // half-way between "walkable" and "not": on the cells' own edges along a straight side, and round a corner
@@ -31,10 +65,17 @@ const TINT_FRAGMENT = /* glsl */ `
   uniform float uGlass;     // how much of the colour lies over the floor, 0 to 1
   varying vec2 vUv;
   void main() {
-    float share = texture2D(map, vUv).a / uGlass;          // 1 inside the walkable area, 0 outside, between at its edge
+    float share = texture2D(map, vUv).a;                   // 1 inside the walkable area, 0 outside, between at its edge
     float soft = max(fwidth(share), 0.0001);
     gl_FragColor = vec4(uColour, uGlass * smoothstep(0.5 - soft, 0.5 + soft, share));
   }`;
+
+// How strong the tint is: the look's own (--scene-walkable, 0 to 1), else the usual. A dark look with walls all
+// round its rooms wants it faint: there the floor is one plate, and the tint only a hint of where the robot can go.
+function glassOf() {
+  const said = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--scene-walkable"));
+  return Number.isFinite(said) ? Math.min(1, Math.max(0, said)) : GLASS / 255;
+}
 
 export function createFloor(maxAnisotropy = 1) {
   const object = new Group();
@@ -44,7 +85,7 @@ export function createFloor(maxAnisotropy = 1) {
   object.add(plane);
   const tinted = new ShaderMaterial({
     vertexShader: TINT_VERTEX, fragmentShader: TINT_FRAGMENT, transparent: true, depthWrite: false,
-    uniforms: { map: { value: null }, uColour: { value: new Vector3(...rgbOf("--accent", "#1E9E52")) }, uGlass: { value: GLASS / 255 } },
+    uniforms: { map: { value: null }, uColour: { value: new Vector3(...rgbOf("--accent", "#1E9E52")) }, uGlass: { value: glassOf() } },
   });
   let blocks = null;      // an InstancedMesh, made when first shown
   let map = null, cells = null, walkable = null, tint = true, glass = false;
@@ -62,6 +103,7 @@ export function createFloor(maxAnisotropy = 1) {
     if (!map || !cells) return;
     const { width: W, height: H } = map;
     const data = picture.map.image.data;
+    const soft = glass && tint && walkable ? softMask(walkable, W, H, Math.max(1, Math.round(SOFT_M / map.resolution))) : null;
     for (let r = 0; r < H; r++) {
       // The cells have the top row first; a texture has its first row at the bottom.
       const out = 4 * (H - 1 - r) * W;
@@ -71,7 +113,7 @@ export function createFloor(maxAnisotropy = 1) {
         data[out + 4 * c] = byte(paint.glass[0]);
         data[out + 4 * c + 1] = byte(paint.glass[1]);
         data[out + 4 * c + 2] = byte(paint.glass[2]);
-        data[out + 4 * c + 3] = tint && walkable && walkable[i] === 2 ? GLASS : 0;
+        data[out + 4 * c + 3] = soft ? soft[i] : 0; // the share itself: how strong the tint is, the shader says (uGlass)
       }
       for (let c = 0; c < W && !glass; c++) {
         const i = r * W + c;

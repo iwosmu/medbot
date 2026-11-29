@@ -25,7 +25,7 @@
 // moves. pickFloor is plane math: a line from the eye against z = 0, never
 // a test against the points. The pixel ratio is 2 at most.
 
-import { Color, DirectionalLight, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
+import { Color, DirectionalLight, Fog, Group, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
 import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit, isReal } from "../state.js";
 import { createCloud } from "./cloud.js";
@@ -43,6 +43,9 @@ import { createPlaceSigns } from "./places.js";
 import { createPathFx } from "./fx/paths.js";
 import { createDrillFx } from "./fx/drill.js";
 import { createRig, FOV } from "./camera.js";
+import { createFloorStack } from "./floors.js";
+import { createDeclutter } from "./declutter.js";
+import { switchFloor } from "../floors.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
 import { odomNow } from "../odom.js";
@@ -68,9 +71,9 @@ export function createScene(container, { viewOnly = false } = {}) {
   const canvas = el("canvas", "scene-canvas");
   const labelLayer = el("div", "scene-labels");
   const note = el("p", "scene-note");
-  // One plain sentence under the clean model when it is a fallback: a low scan, or no walls (the file's "note").
+  // One plain sentence about the clean model when it is a fallback: a low scan, or no walls (the file's "note").
+  // Kept for screen readers and the probe; sighted, it is the hint on the Model / Points buttons.
   const caption = el("p", "scene-caption", { hidden: true });
-  caption.setAttribute("role", "status");
   const corner = el("div", "scene-corner");
   const looks = el("div", "scene-views", { hidden: true });
   looks.setAttribute("role", "group");
@@ -91,7 +94,11 @@ export function createScene(container, { viewOnly = false } = {}) {
     note.textContent = "This browser cannot draw the 3D view (no WebGL).";
     return { pickFloor: () => null, setRobot() {}, dispose: removeDom };
   }
-  renderer.setClearColor(colourOf("--stage", "#FAFAFA"));
+  const stageColour = colourOf("--stage", "#FAFAFA");
+  renderer.setClearColor(stageColour);
+  // The simulated view's sky, when the look names one (ops.css: a tone between its floor and its walls, so
+  // dark walls stand against it). No token: the stage's colour, as the main view.
+  const eyeSky = getComputedStyle(document.documentElement).getPropertyValue("--eye-sky").trim() ? colourOf("--eye-sky") : null;
   const labels = new CSS2DRenderer({ element: labelLayer });
 
   const scene = new Scene();
@@ -116,7 +123,9 @@ export function createScene(container, { viewOnly = false } = {}) {
   const requestRender = () => { eyeDirty = true; askFrame(); };
   const exploreOverlay = createExploreOverlay(requestRender);
   const rig = createRig(canvas, { onChange: askFrame, onRest: askFrame });
-  const placeLabels = () => labels.render(scene, rig.camera);
+  // The labels on their places, and then a look at which of them lie on one another (declutter.js).
+  const declutter = createDeclutter(labels.domElement);
+  const placeLabels = () => { labels.render(scene, rig.camera); declutter.ask(); };
 
   let width = 1, height = 1, ratio = 1;
 
@@ -125,8 +134,10 @@ export function createScene(container, { viewOnly = false } = {}) {
   // canvas's own picture just before the main view is drawn over it, and copied from there into the
   // card's canvas: no second renderer, nothing uploaded twice, the same colours as the main view.
   // The robot's own model is hidden for it (the camera is inside it); the pins are HTML, so not drawn.
-  const eyeCamera = new PerspectiveCamera(EYE_FOV_DEG, EYE_ASPECT, 0.05, 120);
+  // Near plane 0.3 m: a wall closer than that is not cut open into a bright wedge (its light top) at the picture's edge.
+  const eyeCamera = new PerspectiveCamera(EYE_FOV_DEG, EYE_ASPECT, 0.3, 120);
   let eyeTo = null, eyeAt = 0, eyeLate = 0; // eyeTo: { canvas, context, drawn } while the card shows the view
+  const eyeFog = new Fog(eyeSky || stageColour, 2.5, 18);
 
   // Called in each picture, before the main view. Draws when the eye view is due; else asks for a later picture.
   function drawEye() {
@@ -154,9 +165,20 @@ export function createScene(container, { viewOnly = false } = {}) {
     eyeCamera.lookAt(pose.x + Math.cos(pose.yaw), EYE_HEIGHT_M, -pose.y - Math.sin(pose.yaw));
     const hidden = robot && robot.object.visible;
     if (hidden) robot.object.visible = false;
+    // A camera sees the floor, not the map drawn on it: the exploration's cells, the path and its goal, the
+    // search's rings and fan, the lead's marks, the rooms' outlines and the path's effects are left out.
+    const flatMarks = [exploreOverlay.object, marks.object, searchMarks.object, leadMarks.object, areas.object, ...fx.map((f) => f.object)];
+    const wasShown = flatMarks.map((o) => o.visible);
+    for (const o of flatMarks) o.visible = false;
+    // Fog the colour of the sky: far walls fade into it, so the floor, the near walls and the horizon read apart.
+    scene.fog = eyeFog;
+    if (eyeSky) renderer.setClearColor(eyeSky);
     cloud.resize(h, EYE_FOV_DEG, ratio);
     renderer.setViewport(0, 0, w / ratio, h / ratio);
     renderer.render(scene, eyeCamera);
+    if (eyeSky) renderer.setClearColor(stageColour);
+    scene.fog = null;
+    flatMarks.forEach((o, i) => { o.visible = wasShown[i]; });
     // Read in the same task as the drawing: the buffer is still whole (no preserveDrawingBuffer needed).
     eyeTo.context.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, out.width, out.height);
     renderer.setViewport(0, 0, width, height);
@@ -190,7 +212,10 @@ export function createScene(container, { viewOnly = false } = {}) {
   const fx = [createPathFx({ placeLabels, requestRender })];
   if (state.drill) fx.push(createDrillFx({ placeLabels, requestRender, container, model }));
   let fxWait = -1, fxTimer = 0;
-  scene.add(floor.object, planFloor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object, areas.object, ...fx.map((f) => f.object));
+  // `here`: the current floor, all of it. At rest it is the scene's frame; in the Stack view and a floor switch it rides its plate (floors.js).
+  const here = new Group();
+  scene.add(here);
+  here.add(floor.object, planFloor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object, areas.object, ...fx.map((f) => f.object));
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -198,6 +223,15 @@ export function createScene(container, { viewOnly = false } = {}) {
     buttons[name] = el("button", "", { type: "button", textContent: text, title, onclick: () => rig.view(name) });
     views.append(buttons[name]);
   }
+  // The building's other floors: the floor switch, the Stack button, the ghost plates (floors.js). Nothing without a floors file.
+  const stack = createFloorStack({
+    container, views, here, rig, requestRender,
+    contentReady: () => floor.ready,
+    contentBox: () => union(floor.bounds(), planFloor.bounds()),
+    onSettle: (home) => { if (home) { refit(); rig.view("home"); } },
+  });
+  scene.add(stack.object);
+  fx.push(stack);
   let shownTop = null;
   function markView() {
     const top = rig.top;
@@ -258,6 +292,7 @@ export function createScene(container, { viewOnly = false } = {}) {
   // Two boxes [x0, y0, x1, y1] as one; either may be null.
   const union = (a, b) => (a && b ? [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])] : a || b);
   function refit() {
+    if (stack.on && stack.box()) return rig.setBox(stack.box(union(floor.bounds(), planFloor.bounds()))); // the Stack view: every floor in the picture
     const m = state.map, c = cloud.loaded ? state.cloud : null;
     const b = union(floor.bounds(), planFloor.bounds())
       || (m && [m.origin[0], m.origin[1], m.origin[0] + m.width * m.resolution, m.origin[1] + m.height * m.resolution])
@@ -268,7 +303,7 @@ export function createScene(container, { viewOnly = false } = {}) {
 
   async function loadMap() {
     const m = state.map;
-    rig.reset();
+    if (!stack.holdsCamera()) rig.reset(); // a floor switch: the camera follows the floors, it does not start again
     lookWanted = null;
     floor.setMap(null);
     searchMarks.setMap(null);
@@ -534,6 +569,7 @@ export function createScene(container, { viewOnly = false } = {}) {
     if (robot) robot.object.visible = there;
     if (!there) {
       marks.setRobot(null);
+      leadMarks.setRobot(null);
       return false;
     }
     let gliding = false;
@@ -551,6 +587,7 @@ export function createScene(container, { viewOnly = false } = {}) {
     setLook(ghost ? "ghost" : odom && odomNow(odom, performance.now()).look !== "live" ? "stale" : "live");
     marks.setRobot(pose, state.robot ? state.robot.radius : 0.4);
     searchMarks.setRobot(realNow || ghost ? null : pose);
+    leadMarks.setRobot(ghost ? null : pose); // the lead's line starts where Cerber stands
     let alive = false;
     if (robot) {
       robot.setPose(pose.x, pose.y, pose.yaw);
@@ -578,12 +615,14 @@ export function createScene(container, { viewOnly = false } = {}) {
     floor.setGlass(solid || clean || measuredFloor);
     markLook(look);
     const said = clean ? modelNote : "";
-    if (caption.textContent !== said) caption.textContent = said;
-    caption.hidden = !said;
+    // Said as the hint of the look's buttons, not as a paragraph over the map: it is a fact about the file, not about now.
+    if (caption.textContent !== said) { caption.textContent = said; looks.title = said; }
     cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready && !measuredFloor });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
+    leadMarks.update(rig.camera, height * ratio, ratio);
+    searchMarks.update(rig.camera); // the find's halo keeps its size on the screen (search.js)
     places.update(rig.camera, height * ratio, ratio);
     areas.update(rig.camera, width, height);
     fxWait = -1;
@@ -647,10 +686,45 @@ export function createScene(container, { viewOnly = false } = {}) {
     const p = press;
     press = null;
     if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_PX || e.timeStamp - p.at > CLICK_MS) return;
+    const plate = stack.pick(e.clientX, e.clientY, rig.camera); // the Stack view: a click on another floor's plate shows that floor
+    if (plate) return void switchFloor(plate);
     const at = pickFloor(e.clientX, e.clientY);
     if (at) emit("floor-click", at);
   };
   const onCancel = () => { press = null; };
+  // A drag that starts on a sign, a room's name or a pin that is not selected is the camera's, as on the floor
+  // beside it: only the selected pin moves with the pointer (pins.js). Once the pointer has gone farther than a
+  // click, the press is given to the canvas, where the camera's controls listen; the release is theirs too.
+  const onLabelDown = (down) => {
+    if (!down.isPrimary || (down.button !== 0 && down.button !== 2)) return;
+    const el = down.target.closest ? down.target.closest(".pin, .place, .area-label") : null;
+    if (!el || (el.classList.contains("pin") && (el.classList.contains("is-selected") || el.classList.contains("pin--ghost")))) return;
+    const done = () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", done, true);
+      window.removeEventListener("pointercancel", done, true);
+    };
+    const move = (e) => {
+      if (e.pointerId !== down.pointerId || Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) <= CLICK_PX) return;
+      done();
+      canvas.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, pointerId: down.pointerId, pointerType: down.pointerType, isPrimary: true,
+        button: down.button, buttons: down.buttons || 1, clientX: down.clientX, clientY: down.clientY,
+        ctrlKey: down.ctrlKey, metaKey: down.metaKey, shiftKey: down.shiftKey, altKey: down.altKey,
+      }));
+      // Not a click on what the drag began on, wherever the browser sends it.
+      const eat = (click) => { click.stopPropagation(); click.preventDefault(); };
+      const up = () => {
+        window.removeEventListener("pointerup", up, true);
+        window.addEventListener("click", eat, true);
+        setTimeout(() => window.removeEventListener("click", eat, true), 0);
+      };
+      window.addEventListener("pointerup", up, true);
+    };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", done, true);
+    window.addEventListener("pointercancel", done, true);
+  };
   // The pointer's look says where a click sends the robot: a hand over its area, an arrow elsewhere.
   const onMove = (e) => {
     if (e.pointerType !== "mouse") return;
@@ -662,6 +736,7 @@ export function createScene(container, { viewOnly = false } = {}) {
     }
     // With the real robot a click walks nothing: no hand.
     const walks = isReal() ? !!(state.walk && state.walk.allowed) : true; // a click plans a real walk, or walks the twin
+    if (!e.buttons && stack.pick(e.clientX, e.clientY, rig.camera)) { canvas.style.cursor = "pointer"; return; }
     canvas.style.cursor = e.buttons ? "grabbing" : walks && at && floor.walkableAt(at.x, at.y) === 2 ? "pointer" : "default";
   };
   // The wheel over a pin or its name is the camera's too: the pins lie over the canvas, and on a map
@@ -681,6 +756,7 @@ export function createScene(container, { viewOnly = false } = {}) {
   const onVisible = () => { if (document.hidden) clearTimeout(fxTimer); else requestRender(); };
   document.addEventListener("visibilitychange", onVisible);
   labelLayer.addEventListener("wheel", onPinWheel, { passive: false });
+  labelLayer.addEventListener("pointerdown", onLabelDown);
 
   // --- what the scene listens to -------------------------------------------------------------
   // With the real robot the path is the real walk's plan; the twin's is not shown.
@@ -703,9 +779,14 @@ export function createScene(container, { viewOnly = false } = {}) {
     if (key === leadShown) return;
     leadShown = key;
     leadMarks.setLead(r);
-    requestRender();
+    showPath();
   }
-  const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
+  // During a lead its own line is the route: the walk's path to each leg's end would lie beside it (lead.js).
+  const showPath = () => {
+    const r = isReal() ? (state.walk ? state.walk.lead : null) : (state.twin ? state.twin.lead : null);
+    marks.setPath(leadMarks.leadLive(r) ? null : isReal() ? realPath : state.path, state.layers.path);
+    requestRender();
+  };
   const searchLayers = () => exploreOverlay.setSearch(state.twin ? state.twin.search : null, state.spacePeople,
     { visible: state.layers.explore !== false, showHiddenPeople: !!state.layers.hiddenPeople, real: isReal() });
   const showSimOverlays = () => {
@@ -769,12 +850,12 @@ export function createScene(container, { viewOnly = false } = {}) {
 
     // What createRobot() returns. The scene owns its motion: setPose, setMotion and update(dt), each frame while it moves.
     setRobot(next) {
-      if (robot) scene.remove(robot.object);
+      if (robot) here.remove(robot.object);
       robot = next;
       if (robot) {
         keepMaterials(robot.object);
         robot.object.visible = !!(state.twin && shown);
-        scene.add(robot.object);
+        here.add(robot.object);
       }
       lastWalk = performance.now(); // a new model may settle too
       requestRender();
@@ -807,12 +888,14 @@ export function createScene(container, { viewOnly = false } = {}) {
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("webglcontextrestored", requestRender);
       labelLayer.removeEventListener("wheel", onPinWheel);
+      labelLayer.removeEventListener("pointerdown", onLabelDown);
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
       places.dispose();
       areas.dispose();
       rig.dispose();
       exploreOverlay.dispose();
+      declutter.dispose();
       cloud.dispose();
       mesh.dispose();
       model.dispose();
@@ -835,7 +918,7 @@ export function createScene(container, { viewOnly = false } = {}) {
       draw,                                     // one picture, now
       setLook: (name) => { lookWanted = name; wantMesh(); draw(); },      // "clean", "solid" or "points", as the buttons
       looks: () => ({ ...has(), now: lookNow() }),
-      caption: () => (caption.hidden ? "" : caption.textContent),  // the sentence under a fallback model, or ""
+      caption: () => caption.textContent,  // the sentence under a fallback model, or ""
       fx: () => fx.map((f) => (f.probe ? f.probe() : null)),
       stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, fxMs: counts.fxMs, points: cloud.drawn, triangles: mesh.drawn, clean: model.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },

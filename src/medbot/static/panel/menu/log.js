@@ -11,6 +11,7 @@ export function createLog() {
   const list = h("ol", { class: "log" });
   const empty = h("p", { class: "empty", text: "Nothing has happened yet." });
   const more = h("button", { class: "link", type: "button", hidden: true, onclick: () => { whole = true; draw(); } });
+  const count = h("span", { class: "sec__count" });
   const exportLink = h("a", { class: "link", href: "/api/events/export", download: "", text: "Export" });
 
   // In mock mode the server's log is not this page's: the file is made here, from what the page has.
@@ -41,6 +42,7 @@ export function createLog() {
     list.hidden = !lines.length;
     more.hidden = whole || lines.length <= FIRST;
     more.textContent = "Show all " + lines.length;
+    count.textContent = lines.length ? String(lines.length) : "";
   }
 
   function read() {
@@ -58,6 +60,6 @@ export function createLog() {
   read();
 
   return h("section", { class: "sec" },
-    h("div", { class: "sec__head" }, h("h2", { text: "Mission log" }), exportLink),
+    h("div", { class: "sec__head" }, h("h2", { text: "Mission log" }), count, exportLink),
     list, empty, more);
 }

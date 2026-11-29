@@ -1,5 +1,5 @@
-// The rooms and zones of the floor (src/medbot/areas.py, docs/places.md), read only: "Rooms (N)", closed at the
-// start, with a search box and the list; a click on a room (here or its label on the map) opens its card: the name,
+// The rooms and zones of the floor (src/medbot/areas.py, docs/places.md), read only: "Rooms  N", a section that
+// opens and closes (fold.js), closed at the start, with a search box and the list; a click on a room (here or its label on the map) opens its card: the name,
 // the code, the kind, where it comes from, its note, its facts as a small table, and the places in it.
 //
 // Every name, code, note and fact comes from a file: it goes in as text (textContent), never as HTML.
@@ -9,29 +9,21 @@ import { selectArea, inside, SOURCE } from "../areas.js";
 import { selectPlace, labelOf, groupOf } from "../places.js";
 import { sign } from "../../places-icons.js";
 import { h, put } from "./dom.js";
+import { askOpen } from "./fold.js";
 
 const fold = (s) => String(s || "").toLocaleLowerCase("en").normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
 
 export function createRooms() {
-  let open = false;
-  const count = h("span", { class: "rooms__count" });
-  const toggle = h("button", { class: "rooms__toggle", type: "button", "aria-expanded": "false", onclick: () => setOpen(!open) },
-    h("span", { class: "rooms__chevron", "aria-hidden": "true" }), h("h2", { text: "Rooms" }), count);
+  const count = h("span", { class: "sec__count rooms__count" });
   const find = h("input", { class: "rooms__find", type: "search", placeholder: "Find a room, a code or a kind", "aria-label": "Find a room",
     autocomplete: "off", spellcheck: "false", oninput: () => showList(), onkeydown: (e) => { if (e.key === "Escape") { find.value = ""; showList(); } } });
   const list = h("ul", { class: "rooms__list" });
   const none = h("p", { class: "empty", hidden: true });
   const from = h("p", { class: "rooms__from" });
-  const body = h("div", { class: "rooms__body", hidden: true }, find, list, none, from);
+  const body = h("div", { class: "rooms__body" }, find, list, none, from);
   const card = h("div", { class: "room-card", hidden: true });
-  const section = h("section", { class: "sec rooms-sec", hidden: true }, h("div", { class: "sec__head" }, toggle), card, body);
-
-  function setOpen(next) {
-    open = !!next;
-    toggle.setAttribute("aria-expanded", String(open));
-    body.hidden = !open;
-    if (open) showList();
-  }
+  // Opens and closes as the other sections do (fold.js, menu/index.js); a room selected opens it.
+  const section = h("section", { class: "sec rooms-sec", hidden: true }, h("div", { class: "sec__head" }, h("h2", { text: "Rooms" }), count), card, body);
 
   function go(area) {
     selectArea(area.id);
@@ -39,7 +31,6 @@ export function createRooms() {
   }
 
   function showList() {
-    if (!open) return;
     const q = fold(find.value.trim());
     const hits = state.areas.filter((a) => !q || fold(a.name).includes(q) || fold(a.code).includes(q) || fold(a.kind_label || a.kind).includes(q))
       .slice().sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
@@ -97,7 +88,7 @@ export function createRooms() {
   on("areasMadeFrom", show);
   on("layers", show);
   on("places", showCard);
-  on("areaSelected", () => { if (state.areaSelected && !open) setOpen(true); showCard(); showList(); });
+  on("areaSelected", () => { if (state.areaSelected) askOpen(section); showCard(); showList(); });
   show();
   return section;
 }

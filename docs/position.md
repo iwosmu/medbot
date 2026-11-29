@@ -136,6 +136,16 @@ from our app the dot comes back by itself.
   binds one UDP port. Without a host it listens on every interface, because
   the phone is another machine. The only thing it sends is the ack (below).
   A port that is taken stops medbot at the start.
+- **Who may send.** `--phone-pose-from ADDR[,ADDR]` takes poses only from
+  these addresses or networks, e.g. `--phone-pose-from 100.64.0.0/10,192.168.1.23`
+  for the phone's Tailscale and wifi addresses. Without it, any sender may.
+  Before the parser, the listener drops a datagram over 4096 bytes and
+  anything over 120 datagrams a second from one address or 400 a second in
+  all. The phone sends 30 a second on each path. A new session from an
+  address that has not sent the live session waits until that session is
+  0.5 s old: a stranger cannot drop the alignment while the phone sends.
+  `/api/pose` shows `only_from`, `dropped` (`sender`, `size`, `rate`) and
+  `refused_sessions`.
 - **The ack: medbot answers the phone.** The phone cannot see whether its
   datagrams arrive: a wifi can drop them while the app shows "Sending
   30/s". So medbot sends `{"v":1,"t":"ack","session":…,"seq":…,"heard":…,"wall":…}`

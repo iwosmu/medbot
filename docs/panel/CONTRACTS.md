@@ -15,11 +15,22 @@ work: to change it, ask the coordinator.
 **It started as a simulation.** `src/medbot/twin/` must not import
 `medbot.drive`, and from `medbot.lite3` nothing at all. The panel page
 never opens `/ws/drive`: one tab drives at a time, and the panel would lock
-the teleop page out. Three real things came later, each behind its own
+the teleop page out. Four real things came later, each behind its own
 rule: the real robot's place with `--robot-odom` (nothing goes to the
 robot), a real walk to a clicked point only with `--allow-walk` (section 6,
-`api.js`), and the call card, which carries sound and the camera picture
-and never moves the robot. `tests/test_panel_safety.py` holds all three.
+`api.js`), the call card, which carries sound and the camera picture
+and never moves the robot, and driving by hand from the panel
+(`record-drive.js`): the drive bar of the Focus view
+(`/panel?view=interview`), and the same keys on the plain panel with
+nothing shown (W forward, S back, A and D turn, Q and E sideways, `-` and
+`=` slower and faster, Space stops). That one file may open `/ws/drive`:
+while the Focus view is up, or at a drive key or the bar's button. Loading
+the page never does, so a panel nobody drives from still leaves the teleop
+page alone. Once taken the socket is kept, as the teleop page keeps it:
+with both open, the one that took it first drives and the other says so.
+On the plain panel the arrow keys do not drive (they scroll and move in
+lists), and no key drives while the operator types in a field.
+`tests/test_panel_safety.py` holds all four.
 
 ## 1. Packages and who owns which files
 
@@ -29,7 +40,7 @@ and never moves the robot. `tests/test_panel_safety.py` holds all three.
 | T1 | Point cloud for the panel | `scripts/scan-to-map.py`, `tests/room.py`, `tests/test_cloud_export.py`, `docs/mapping.md` |
 | T2 | Twin | `src/medbot/twin/**`, `tests/test_twin_*.py` |
 | T3 | Incidents, mission log, wifi probe | `src/medbot/incidents/**`, `tests/test_incidents*.py`, `tests/test_wifi.py` |
-| T4 | Menu and design system | `src/medbot/static/panel/{index.html,tokens.css,panel.css}`, `src/medbot/static/panel/menu/**` |
+| T4 | Menu and design system | `src/medbot/static/panel/{index.html,tokens.css,panel.css,ops.css,theme.js}`, `src/medbot/static/panel/menu/**` |
 | T5 | 3D scene | `src/medbot/static/panel/scene/**` |
 | T6 | Cerber model | `src/medbot/static/panel/robot/**` |
 | T7 | Integration | `src/medbot/panel/**`, `src/medbot/static/panel/{main.js,state.js,api.js}`, and the frozen files below |
@@ -262,7 +273,7 @@ counts standable floor on other islands in `disconnected_m2`.
 The search looks for one list of simulated people: the space's hidden people
 (`hidden_people`) and the Person (simulation) tags in force. A find becomes an
 Injured person incident with `radius` and `"source":"sim"` (§5), from either start.
-- `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look.
+- `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look. Over a model's floor the tint's edge is drawn round (`scene/floor.js softMask`, 0.2 m): the picture only; a click is tested against the cells themselves.
 
 Without `--map` the twin answers `no_map` and sends `state` with `mode: "idle"` at (0, 0).
 
@@ -314,7 +325,7 @@ event      {"seq":41,"ts":"2026-11-28T15:02:11Z","kind":"incident.created","data
 - `GET /api/events?after=<seq>&limit=200` → `{"events":[…],"last":41}`. `GET /api/events/export` → the whole log as a JSON file to download.
 - Event kinds from here: `incident.created`, `incident.updated` (with the changed fields), `incident.deleted`, `mission.started` (at each server start).
 - `GET /api/wifi` → `{"wifi": {"rssi":-52,"noise":-90,"ssid_known":true,"on_robot_net":false,"age_s":3.1,"source":"measured"} | null}`. A thread asks macOS every 10 s (`system_profiler SPAirPortDataType -json` takes about 4.5 s); `null` on other systems, when wifi is off, or before the first answer. Never the network's name or password in the answer or the log.
-- `GET /api/links` → `{"at": <unix s>, "links": [{"id","name","end","state","word","number","detail","todo","since_s"}, …], "first": {"id","name","state","todo"} | null}`. `state` is `up`, `stale`, `down`, `off` or `unknown`; `first` is the first link that is down (else stale) and has a `todo`. The camera's link also has `"source"`: `"robot"`, `"stand-in"` (a camera address on the loopback, e.g. scripts/fake-robot.py's test picture) or `"none"` (`--no-video`). `Cache-Control: no-store`. Read only; the README's "Connections" section says what each link means (src/medbot/links.py).
+- `GET /api/links` → `{"at": <unix s>, "links": [{"id","name","end","state","word","number","detail","todo","since_s"}, …], "first": {"id","name","state","todo"} | null}`. `state` is `up`, `stale`, `down`, `off` or `unknown`; `first` is the first link that is down (else stale) and has a `todo`. The camera's link also has `"source"`: `"robot"`, `"stand-in"` (a camera address on the loopback, e.g. scripts/fake-robot.py's test picture) or `"none"` (`--no-video`). `Cache-Control: no-store`. Read only; the README's "Connections" section says what each link means (src/medbot/links.py). The panel's section for it is named "Links".
 
 ## 6. The page (T4, T5, T6, T7)
 
@@ -326,6 +337,7 @@ Plain ES modules, no build step, nothing from the network: three.js is in
 static/panel/
   index.html      <aside id="menu"> and <main id="stage"><div id="scene"></div></main>
   tokens.css      the design tokens          panel.css   layout and components
+  ops.css         the dark "ops" look, opt-in (see Design tokens)    theme.js   the menu's Dark / Light link
   state.js        the store                  api.js      REST, /ws/twin, mock mode
   main.js         creates everything and wires it
   menu/           the left side              scene/      the 3D view          robot/   the Cerber model
@@ -368,7 +380,7 @@ and these, which carry what happened:
 |---|---|---|
 | `floor-click` | scene | `{x, y}`: a click on the floor, not a drag, not on a pin |
 | `pin-click` | scene | `{id}` |
-| `tag-drag` | menu | `{type, clientX, clientY, phase: "start" \| "move" \| "end" \| "cancel"}` while a chip from the palette is dragged |
+| `tag-drag` | menu | `{type, clientX, clientY, phase: "start" \| "move" \| "end" \| "cancel" \| "hover"}` while a chip from the palette is dragged; `"hover"` while a chip is armed for a click and the pointer is over the stage (the scene shows its ghost pin, the call card does not fade) |
 | `tag-drop` | scene | `{type, x, y, clientX, clientY}` when a chip is let go over the floor |
 | `pin-move` | scene | `{id, x, y}` when a pin is dragged to a new place |
 | `rejected` | api | the `rejected` message |
@@ -420,7 +432,17 @@ On the simulated twin (not `isReal()`, and `/api/links`'s camera says
 `"source": "stand-in"` or `"none"`) the picture's place shows the
 **Simulated view** instead: the scene drawn from the twin's pose by the
 scene's own renderer (`scene.setEye`), labelled so on the picture, at most
-12 times a second; the camera is not watched then. The source comes from the
+12 times a second, 640 x 360 (1280 x 720 when large); the camera is not watched then.
+A camera sees the floor, not the map drawn on it, so the simulated view leaves
+out the flat marks: the exploration's cells, the path and its goal, the search's
+rings and fan, the lead's marks, the rooms' outlines and the path's effects. It
+draws with fog the colour of its sky (`--eye-sky`) from 2.5 m to 18 m, so near
+walls stand dark against a grey distance and the horizon reads, and its near
+plane is 0.3 m, so a wall right at the eye is not cut open into a bright wedge.
+The ops look shows it in black and white (`filter: grayscale(1) contrast(1.15)`
+on `.call__sim`). The card's head in the ops look is one row of small mono
+words (Record, Focus, Larger, Hide), no underlines; "Simulated view" is a quiet
+caption on the picture. The source comes from the
 Connections poller the menu runs anyway (`watchLinks`), so the view asks
 for nothing. With the robot's camera (`"source": "robot"`) the card is as
 before.
@@ -444,8 +466,11 @@ the card's files are the only files of the page that may open an
 `RTCPeerConnection`. They name no address of this server outside
 `/voice/`, and the drive page's addresses (`/ws/drive`, `/api/stop`,
 `/api/stand-sit`, `/api/status`, `/whep`) stay banned in every file of
-the page. No other file of the page names a `/voice/` route. The page still
-opens exactly two sockets, both in `api.js`: `/ws/twin` and `/ws/walk`.
+the page but the drive bar and keys (`record-drive.js`, which names
+`/ws/drive`, `/api/stop`, `/api/stand-sit` and its own `/api/record`).
+No other file of the page names a `/voice/` route. The page opens three
+sockets: `/ws/twin` and `/ws/walk` in `api.js`, and `/ws/drive` in the
+drive bar.
 `src/medbot/voice/` imports no drive code (`tests/test_voice.py`).
 
 **The interview as text** (`src/medbot/voice/interview.py`, `stt.py`).
@@ -502,8 +527,105 @@ MacBook.
 
 White and green, quiet, in the manner of Apple's own apps: white surfaces,
 one green accent, hairlines, a lot of space, SF through the system font
-stack, slow soft motion. Light only. The names are fixed; T4 may tune the
+stack, slow soft motion. Light by default. The names are fixed; T4 may tune the
 values.
+
+A second look, black and white and dense, for a control room and the demo
+film: `ops.css`. White is the brand and "fine" there (`--accent` is white);
+colour is only for what needs the operator (red, amber, yellow), so the fills
+are light and the glyph on a disc is black (`--ops-ink`). It is on only under
+`<html data-theme="ops">`: a small script in the head of `index.html` sets it
+from `?theme=ops` (and keeps it in `localStorage` "medbot.theme"; `?theme=light`
+clears it), before the stylesheets and before `main.js`, because the scene
+reads the tokens once, when it is built (`scene/util.js` `rgbOf`). Every rule in
+`ops.css` starts with `:root[data-theme="ops"]`, so the light look does not
+change. It sets the same token names to dark values, plus its own few
+(`--ops-ink`, `--ops-stop`, `--ops-mono`), and overrides the few places that
+write a colour of their own (white words on a fill, the lead card's warning,
+the drill's labels). A new rule that writes a colour by hand needs its line in
+`ops.css` too. It also lays the menu out wider (`--menu-width` 400 px, 340 px
+on a window under 1180 px) with battery and signal side by side.
+
+The menu's structure is the same in both looks (`menu/index.js`, issue: the menu redesign):
+
+- **Header**, one block (`menu/cerber.js`): CERBER and one mode badge, an outlined chip that says
+  `Simulation`, `Real robot` (with `--robot-odom` or a real walk) or `Not connected`. Under it one
+  quiet line: the map's name and the links ("1 link up, 5 not set up", or the first problem); a click
+  on the links opens the Links section and scrolls to it. The page links (MedBot home, Hub, Light /
+  Dark) are a small footer at the very end of the menu (`.menu__foot.head__links`; `theme.js` adds
+  its link there).
+- **Stop** and the time scale: first, sticky, Stop the only filled control.
+- **Status**, one strip: battery, signal (bars and dBm), movement, each a label over a value, its
+  detail lines small under it, with room kept for two lines so nothing moves when a value changes.
+  The position and the laptop's own wifi are one line each under the strip.
+- **Mission**: one row for each thing Cerber does: Search this room, Explore the building, Lead to
+  safety (and Walk, with the real robot). The button at the left, the state at the right ("Ready",
+  "Exploring 12 %", "Side door, 5.0 m"; `words.js` `searchRowState`, `leadRowState`). The help is
+  the button's `title`. The options (Explore order, Until, Simulated person) are behind one small
+  "Options" per action, closed at the start. What a running mission says, Confirm / Cancel of a
+  planned lead and a refusal appear in place under that row. While a search runs both starts stay
+  in place, off, and Stop shows under the running row.
+- **Tags**: the chip grid.
+- **Everything after** (Incidents, Places, Rooms, Layers, Links, Link loss, Fire drill, Mission log)
+  is a section that opens and closes (`menu/fold.js`): one header, the name at the left, a count
+  or a state at the right, a chevron. A module builds its section with a `.sec__head` as before;
+  `fold()` turns the head into one button (counts and words go to its right, a link or button such
+  as Export or Add place goes to the top of the body). Closed at the start; the operator's choice is
+  kept in `localStorage` `medbot.menu.open.<key>`. A section opens by itself (`askOpen`, not saved)
+  when it needs the operator: Incidents when a new one arrives (the first answer too, so a mission
+  with incidents shows them) or one is selected, Places when a place is selected or a route picked
+  (`state.nearestShown`), Rooms when a room is selected, Link loss when the simulated link is lost
+  or cut. The places' two groups are closed at the start; a group opens for a place selected in it.
+
+**Simulated marks.** With only the simulation on the page (`#menu[data-sim-only]`, set by the
+header when `isReal()` is false) the badge says `Simulation` once and the per-reading "simulated"
+words (and the fire drill's) are not shown. A reading the page measured keeps its framed "measured"
+mark in both cases, and "real robot" stays. With the real robot on the page the per-reading marks
+show as before, so a simulated number next to a real one is always marked.
+
+In the ops look (the block `feat/panel-menu-redesign` at the end of `ops.css`) the menu is one
+column on one grid: space on 4 / 8 / 12 / 16 / 24 px, one left edge, one small-label style (mono,
+10 px, uppercase), one body size (12 px), hairlines only between the top-level parts, no boxes inside
+boxes, square corners, outline buttons; the Mission buttons share one width so their states line up.
+Every select and checkbox of the menu is drawn by the page, not the browser. No line in the menu
+ends with one word alone (`text-wrap: pretty`).
+
+The clean model's tones are worked out from the tokens (`scene/model.js`). A look
+may name them itself: `--scene-floor`, `--scene-wall` (the walls' sides),
+`--scene-wall-top` (where the walls are cut), `--scene-thing`,
+`--scene-thing-side`. The ops look sets them, so the walls are a step lighter
+than the dark floor; the light look sets none (`scene/util.js` `rgbOr`).
+The same way a look may name the exploration map's colours
+(`--explore-seen`, `--explore-searched`, `--explore-frontier`;
+`scene/explore.js` keeps the alphas; the ops look's are grey, grey and white:
+none of it is an alarm) and the simulated view's sky and fog (`--eye-sky`,
+`scene/index.js`). It may also say how strong the walkable tint over a model's
+floor is (`--scene-walkable`, 0 to 1, `scene/floor.js`): the ops look sets it
+faint, so its floor reads as one plate.
+
+### The search on the map (`scene/searchlook.js`, `search.js`, `explore.js`)
+
+One visual language for both searches. `scene/searchlook.js` holds its rules as
+plain functions (`tests/searchlook.test.mjs`):
+
+| What | How it is drawn | When |
+|---|---|---|
+| not seen | nothing: the plain floor | Explore the building |
+| seen by the LiDAR (and walls it found: the model shows the wall) | a faint tint | during and after the run |
+| looked at by the camera (searched) | a stronger tint | during and after the run |
+| frontier | a thin bright edge (amber in the light look, white in ops) | only while the search runs |
+| where Cerber looks now | a pale fan with a crisp edge, cut at walls to a fraction of a cell | while it walks and looks |
+| viewpoints still to visit | small hollow rings; the next one is left out while Cerber walks to it (the path's goal mark is there) | Search this room, while it runs |
+| viewpoints looked from | small faint dots | Search this room, while it runs |
+| the report point | a wide ring round the goal mark | only while Cerber walks back to report |
+| the person found | the one loud mark: a filled ring of its error radius (0.6 m at least), an edge and a halo that grows with the camera's distance, in the casualty colour; its pin carries the label | from the find on |
+
+The cells are filtered smoothly (`LinearFilter`), so their edges have no stair
+steps. After a run ends, only what it found out stays: the tints and the find.
+
+medbot serves `/static` with `Cache-Control: no-cache` (`app.py` `FreshStatic`):
+the browser checks each file on each load, so a page after a pull is never a
+mix of kept and new modules.
 
 ```
 --surface #FFFFFF   --surface-2 #F5F5F7   --stage #FAFAFA   --line #E3E3E8
@@ -518,8 +640,9 @@ values.
 ```
 
 Green means the brand and "fine". It is never the colour of an incident.
-Every simulated number carries a small "simulated" mark; a measured one
-says "measured".
+Every simulated number is marked: by its own small "simulated" word, or, when
+everything on the page is the simulation, by the header's one `Simulation` badge.
+A measured one always says "measured".
 
 ## 7. Settled after the skeleton (T0)
 
@@ -534,7 +657,10 @@ text above differ, this section holds.
    changes (a teleport). The scene fetches `state.map.walkable` again when
    the number it sees in a `twin` event differs from the one it drew.
 3. **`tag-drop`.** The scene sends it; the menu listens, shows the name box
-   at `clientX, clientY` and calls `createIncident`.
+   at `clientX, clientY` and calls `createIncident`. The usual way is a click:
+   a click on a chip arms it, and `main.js` asks `tagTakesClick(x, y)`
+   (menu/tags.js) first on every `floor-click`; with a chip armed that click
+   opens the same name box and walks nothing.
 4. **The robot.** The scene owns the motion: it calls `setPose`,
    `setMotion` and `update(dt)` on what `setRobot` gave it.
 5. **`state.robot`** is set at `hello`, before the first `twin` event. No event of its own.
@@ -555,8 +681,22 @@ text above differ, this section holds.
     element is as large as its dot `<i>` only, and the label `<span>` is
     placed beside it with `position: absolute`: the dot's centre is the
     place. Classes the scene sets: `is-selected`, `is-dragging`, and
-    `pin--ghost` for the pin shown while a chip is dragged. In class and
+    `pin--ghost` for the pin shown while a chip is dragged or armed. In class and
     token names the type's `_` becomes `-` (`access_point` → `pin--access-point`, `--access-point`).
+    Only the selected pin moves with the pointer (`pin-move`). A drag that starts on
+    another pin, a place's sign or a room's name is the camera's: past a click's 5 px
+    `scene/index.js` gives the canvas the press. The label is the name; the selected
+    pin's says the room too. `scene/declutter.js` sets `is-crowded` on a pin's label,
+    a place's sign (the `.place` element), a route's label or a room's name that lies on
+    a more important thing; `panel.css` hides it with `visibility`, so its box stays.
+    Discs never give way. Of two signs that meet, the kind that matters more stays (AED,
+    Stop the bleed kit, exit, entry, assembly point, first aid kit, fire extinguisher,
+    fire alarm, stretcher, stairs, elevator); the sign that is selected, under the
+    pointer, or the end of the shown route (`is-target`, set by `scene/places.js`) always
+    stays. A pin's name whose place is taken stands on another side of its dot first:
+    `data-side` = `left`, `above` or `below` on the `<span>` (none: right); it gives way
+    only when every side is taken. A route's label may lie over a sign.
+    A route's label shows only while its path is the strong one, or warns.
 13. **Spacing tokens.** `--space-1` 4px, `--space-2` 8px, `--space-3` 12px,
     `--space-4` 16px, `--space-5` 24px, `--space-6` 32px. T4 adds them.
 14. **README and `docs/PLAN.md`** are T7's and the coordinator's.
@@ -679,3 +819,58 @@ field of the tag. An event that already has `area` keeps its own: the simulated 
 `search.*` events use it for their scope (`room` or `building`), and the log does not say
 "in" for them. Read only in this version; the page writes `state.areas`,
 `areaKinds`, `areasMadeFrom`, `areaSelected` and `layers.areas` (only with areas).
+
+## 11. Floors (more than one level)
+
+`<map stem>.floors.json` beside the map medbot starts with: `{"schema": "medbot.floors/1",
+"floors": [{id, name, level, map, offset?: {x, y, yaw_deg}}]}`. `src/medbot/floors.py`:
+`Floors.load`, `.all()`, `.get(id)`, `.of_map(path)`, `.joins(places_of)`. A bad file, or a
+floor whose map cannot be read, stops medbot at the start. [docs/floors.md](../floors.md) has
+the fields and how to add a floor.
+
+| Route | Answer |
+|---|---|
+| `GET /api/floors` | `{floors: [{id, name, level, offset, current, map: {…facts, cells}, map_file}], current, switch: {allowed, why}, joins}`; `floors: []` with no file |
+| `POST /api/floors/current` | `{id}`: `ctx.use_map` with that floor's map, `map.changed` (`from: "floor"`) in the new floor's log; 409 while `ctx.real_robot()` says why |
+| `GET /api/floors/{id}/cells` | as `/api/map/cells`, for any floor |
+
+`PanelContext.real_robot`: a function, set by `create_app`, that says why the panel shows or
+drives the real robot (`--relay`, `--robot-odom`, `--allow-walk`, a tab on `/ws/drive` or a
+moving robot, a real walk, search or lead), or None.
+
+The page: `floors.js` writes `state.floors` (null without two floors or more) and sends
+`floors`, `floor-switch` {from, to} when a switch is asked for, `floor-switch-failed` when
+medbot refused it. `scene/floors.js` draws the switch, the Stack button and the ghost
+plates, and moves the scene's `here` group (the current floor, all of it) along its plate
+during a glide; at rest `here` is the scene's frame, so `pickFloor` and every layer are as
+before.
+
+## 12. One route on the map
+
+At any moment the map shows one prominent route, and each actor once. Who draws what:
+
+| What | Module | When |
+|---|---|---|
+| A walk's path (a click on the floor, a new plan after a Blocked path tag) | `scene/marks.js` `setPath` | while the twin (or the real robot) walks a plan, **except during a lead** |
+| The lead's line, the exit's ring, the led person | `scene/lead.js` | from the plan (`planned`) until the card's **Done** |
+| The nearest AED, kit and exit | `scene/fx/paths.js` | only while Cerber is idle (below) |
+| Cerber | `scene/marks.js` footprint ring (and the robot's model) | always |
+
+- **During a lead** (`scene/lead.js`, `leadLive(report)`: `walking`, `turning`, `looking`, `waiting`,
+  `not_following`, `going_back`, `paused`) the twin's own path to each leg's end is not drawn
+  (`scene/index.js` `showPath`): it lay a little beside the lead's line. The lead's line is one line from
+  Cerber to the exit point itself (`fx/geom.js` `leadLine`: the report's `path`, and on to `exit`, as Cerber
+  stops 1.5 m short). What Cerber has walked is not drawn: the line starts where Cerber stands
+  (`setRobot(pose)` each frame, `fx/geom.js` `project`). Same colour and look as a walk's path (`--accent`,
+  5 px). No dots for the legs. At `at_exit` and `ended` the line goes and the exit's ring stays.
+- **The led person** (twin only) is a small square in `--sim-person` on a halo of `--stage`, never a ring:
+  Cerber is the ring. Its label, `.lead-person`, says "Person · 1.6 m behind" (`fx/geom.js` `personWords`:
+  metres along the path when both stand within 1.5 m of it, else "m away" in a straight line; no number
+  under 0.3 m). The label sits on the side of the square away from Cerber on the screen.
+- **The nearest routes** (`fx/geom.js` `busyFrom`, `cerberBusy`, `routeMode`). Busy: a lead in any state but
+  idle, the twin's search in any phase but `done` or `stopped`, the twin's `goal` set, or the real robot's
+  walk `planned` or `walking`. Busy: none draws. Idle: only the one the operator picked in the Places list
+  (`state.nearestShown`) draws, strong; with none picked, none draws. Asked from a selected person tag
+  (`state.nearest.from.person`): all three draw, the picked one strong, the others thin, for the casualty's
+  AED, kit and way out at a glance. A fire drill's way out (`state.drillRoute`) draws as before.
+  `scene/fx/paths.js` reads the mode again on `twin` and `walk` and redraws only when it changes.

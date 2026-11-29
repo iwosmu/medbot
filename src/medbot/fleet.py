@@ -8,26 +8,29 @@ import binascii
 import json
 import sqlite3
 import time
+from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import fleet_partners as partners
 from .drive import Driver, Moving, TooSoon
 from .fleet_auth import FleetAuth
 from .fleet_events import FleetRecorder
+from .fleet_handoff_context import collect_handoff_context
 from .fleet_handoffs import mount_handoffs
 from .fleet_media import mount_clips
 from .fleet_native import NativeTelemetry
 from .fleet_notes import mount_notes
-from .fleet_pose import GPS_PATH, POSE_PATH, mount_station_pose
+from .fleet_pose import GPS_FRESH_SECONDS, GPS_PATH, POSE_PATH, mount_station_pose
 from .fleet_sites import SITES, SimulatedLink
-from .fleet_voice import mount_voice
 
 STATIC = Path(__file__).parent / "static"
 PRIMARY = "cerber"
@@ -44,20 +47,34 @@ def is_stop(method: str, path: str) -> bool:
     return method == "POST" and (path.rstrip("/") or "/") in STOPS
 
 
-class BriefInput(BaseModel):
-    observation: str = Field(default="", max_length=400)
-    image_base64: str = Field(default="", max_length=1_400_000)
-    drill_consent: bool = False
-
-
-class Speech(BaseModel):
-    text: str = Field(min_length=1, max_length=600)
-
-
 class PublicPin(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+
+
+class DeviceFix(PublicPin):
+    origin: Literal["device_gps"]
+    observed_ms: int = Field(ge=0, le=2**48)
+    accuracy_m: float = Field(ge=0, le=10000)
+
+    def public_pin(self):
+        age = time.time() - self.observed_ms / 1000
+        if not -1 <= age < GPS_FRESH_SECONDS:
+            raise HTTPException(422, "That device location has expired. Request a new fix.")
+        return {
+            **self.model_dump(exclude={"observed_ms"}),
+            "observed_at": datetime.fromtimestamp(self.observed_ms / 1000, UTC).isoformat(),
+            "age_s": round(max(0, age), 1),
+            "fix_stale": False,
+        }
+
+
+class BriefInput(BaseModel):
+    observation: str = Field(default="", max_length=400)
+    image_base64: str = Field(default="", max_length=1_400_000)
+    drill_consent: bool = False
+    location: DeviceFix | PublicPin | None = None
 
 
 class Fleet:
@@ -75,7 +92,6 @@ class Fleet:
             }
         )
         self.missions = {key: uuid4().hex for key in SITES}
-        self.research = {}
         self.media = {}
         self._monitor = None
         self._service_calls = set()
@@ -94,6 +110,11 @@ class Fleet:
         details = {**site.public(), "simulated": simulated, "map_control": simulated}
         if site.robot_id == PRIMARY:
             details["planning_map_name"] = station_map["name"] if station_map else None
+            details["planning_map_label"] = (
+                station_map.get("display_name", station_map["name"])
+                if station_map
+                else None
+            )
         return details
 
     def require_app(self, request):
@@ -117,6 +138,65 @@ class Fleet:
             data.extend(chunk)
         return bytes(data)
 
+    async def lookup_venue(self, request, robot_id, mission, location):
+        if robot_id in self._service_calls:
+            raise HTTPException(
+                409, "Venue lookup already running. Try again when it finishes."
+            )
+        self.require_app(request)
+        if isinstance(location, DeviceFix):
+            pin = location.public_pin()
+        elif location is not None:
+            pin = {
+                **location.model_dump(),
+                "origin": "manual_pin",
+                "observed_at": None,
+                "fix_stale": False,
+            }
+        else:
+            pin = self.station_pose.gps_context(SITES[robot_id], for_lookup=True)
+        if pin["origin"] == "unknown":
+            raise HTTPException(
+                422,
+                "Enter public coordinates in Venue research or wait for a fresh station GPS fix.",
+            )
+        correlation = request.state.research_id
+        self._service_calls.add(robot_id)
+        try:
+            started = time.monotonic()
+            self.recorder.record(
+                mission, robot_id, "reference_requested", correlation_id=correlation
+            )
+            result = await partners.research_location(pin)
+            self.require_app(request)
+            if self.missions[robot_id] != mission:
+                raise HTTPException(
+                    409,
+                    "The mission changed. Select the current mission and try again.",
+                )
+            duration_ms = (time.monotonic() - started) * 1000
+            try:
+                await self.recorder.save_venue_research(
+                    mission,
+                    robot_id,
+                    partners.venue_review_evidence(result),
+                    correlation,
+                    duration_ms,
+                )
+            except (OSError, sqlite3.Error):
+                # The live response remains usable if historical review storage is down.
+                result["archive_status"] = "unavailable"
+                self.recorder.record(
+                    mission,
+                    robot_id,
+                    "reference_returned",
+                    correlation_id=correlation,
+                    duration_ms=duration_ms,
+                )
+            return result
+        finally:
+            self._service_calls.discard(robot_id)
+
     async def start(self):
         await self.recorder.start()
         for key, driver in self.drivers.items():
@@ -125,7 +205,10 @@ class Fleet:
             driver.on_auto_event = partial(self.emit, key, source="nav_follower")
             if key != PRIMARY:
                 driver.start()
-            self.emit(key, "mission_started")
+            self.emit(
+                key, "mission_started",
+                source="simulator" if isinstance(driver.link, SimulatedLink) else "station",
+            )
         if self.native is not None:
             self.native.start()
         self._monitor = asyncio.create_task(self._watch_media())
@@ -262,7 +345,6 @@ class Fleet:
             ),
         )
         mount_clips(app, self)
-        mount_voice(app, self)
         mount_notes(app, self)
         self.handoffs = mount_handoffs(app, self)
         self.station_pose = mount_station_pose(app, self)
@@ -345,7 +427,11 @@ class Fleet:
             station_map = app.state.panel.floor_map
             return {
                 "sites": [
-                    {**self.site_details(s, station_map), "mission_id": self.missions[k]}
+                    {
+                        **self.site_details(s, station_map),
+                        "mission_id": self.missions[k],
+                        "location_context": self.station_pose.gps_context(s),
+                    }
                     for k, s in SITES.items()
                 ],
                 "telemetry": self.recorder.status(),
@@ -368,6 +454,7 @@ class Fleet:
                 "site": self.site_details(site, app.state.panel.floor_map),
                 "mission_id": self.missions[robot_id],
                 "control": self.auth.robot_allowed(request, robot_id),
+                "mission_finished": self.drill_reports.finished(robot_id),
                 "pose": self.drivers[robot_id].link.pose() if site.simulated else None,
                 "native_tracking": self.native.snapshot(
                     include_pose=self.auth.robot_allowed(request, robot_id)
@@ -378,7 +465,8 @@ class Fleet:
                 "station_pose": self.station_pose.current()
                 if robot_id == PRIMARY
                 else None,
-                "research": self.research.get(robot_id),
+                # Older clients accept null. Only a new POST to /research serves venue results.
+                "research": None,
                 "approved_handoff": approved,
                 "handoff_status": handoff_status,
                 "events": await self.recorder.timeline(self.missions[robot_id], 80),
@@ -390,8 +478,9 @@ class Fleet:
             self.require_app(request)
             if robot_id not in SITES:
                 raise HTTPException(404, "Unknown robot")
-            rows = await self.recorder.trials(robot_id)
+            rows, archive_status = await self.recorder.trial_history(robot_id)
             return {
+                "archive_status": archive_status,
                 "trials": [
                     {**row, "current": row["mission_id"] == self.missions[robot_id]}
                     for row in rows
@@ -428,10 +517,18 @@ class Fleet:
             return JSONResponse({"sent": ok}, status_code=200 if ok else 503)
 
         @app.exception_handler(partners.PartnerError)
-        async def partner_error(_request, exc):
-            robot_id = _request.path_params.get("robot_id")
+        async def partner_error(request, exc):
+            robot_id = request.path_params.get("robot_id")
             if robot_id in SITES:
-                self.emit(robot_id, "provider_error")
+                mission = getattr(
+                    request.state, "research_mission", self.missions[robot_id]
+                )
+                self.recorder.record(
+                    mission,
+                    robot_id,
+                    "provider_error",
+                    correlation_id=getattr(request.state, "research_id", None),
+                )
             return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
         @app.post("/api/fleet/{robot_id}/research")
@@ -439,54 +536,28 @@ class Fleet:
             self.require_app(request)
             if robot_id not in SITES:
                 raise HTTPException(404, "Unknown robot")
-            if robot_id in self._service_calls:
-                raise HTTPException(409, "Venue lookup already running")
-            self._service_calls.add(robot_id)
-            self.emit(robot_id, "reference_requested")
+            raw = await self.bounded_body(request, 1024)
             try:
-                started = time.monotonic()
-                site = SITES[robot_id]
-                pin = self.station_pose.gps_context(site, for_lookup=True)
-                raw = await self.bounded_body(request, 1024)
-                try:
-                    query = json.loads(raw) if raw else {}
-                    if query != {}:
-                        coordinates = PublicPin.model_validate(query)
-                        pin = {
-                            **coordinates.model_dump(),
-                            "origin": "manual_pin",
-                            "observed_at": None,
-                            "fix_stale": False,
-                        }
-                except (TypeError, ValueError, RecursionError):
-                    raise HTTPException(
-                        422,
-                        "Supply numeric latitude and longitude, or use the assigned location.",
-                    ) from None
-                self.require_app(request)
-                if pin["origin"] == "unknown":
-                    raise HTTPException(422, "Enter public coordinates or wait for a fresh station GPS fix.")
-                result = await partners.research_location(pin)
-                self.require_app(request)
-                try:
-                    await self.recorder.save_venue_research(
-                        self.missions[robot_id],
-                        robot_id,
-                        partners.venue_review_evidence(result),
+                query = json.loads(raw) if raw else {}
+                location = None
+                if query != {}:
+                    model = (
+                        DeviceFix
+                        if isinstance(query, dict)
+                        and query.get("origin") == "device_gps"
+                        else PublicPin
                     )
-                except (OSError, sqlite3.Error):
-                    raise HTTPException(
-                        503, "Could not save the venue lookup. Try again."
-                    ) from None
-                self.research[robot_id] = result
-                self.emit(
-                    robot_id,
-                    "reference_returned",
-                    duration_ms=(time.monotonic() - started) * 1000,
-                )
-                return result
-            finally:
-                self._service_calls.discard(robot_id)
+                    location = model.model_validate(query)
+            except (TypeError, ValueError, RecursionError):
+                raise HTTPException(
+                    422,
+                    "Supply numeric latitude and longitude, or use the assigned location.",
+                ) from None
+            request.state.research_mission = mission = self.missions[robot_id]
+            request.state.research_id = uuid4().hex
+            return await self.lookup_venue(
+                request, robot_id, mission, location
+            )
 
         @app.post("/api/fleet/{robot_id}/brief")
         async def brief(robot_id: str, request: Request):
@@ -499,92 +570,110 @@ class Fleet:
                 )
             except ValidationError:
                 raise HTTPException(
-                    422, "Invalid mission observation or image"
+                    422, "Invalid mission observation, image or location"
                 ) from None
-            if (body.observation or body.image_base64) and not body.drill_consent:
+            if not body.drill_consent:
                 raise HTTPException(
-                    400, "Confirm sharing this nonclinical evidence with Gemini"
+                    400,
+                    "Confirm sharing the venue location with Tavily and mission evidence with Gemini.",
                 )
+            grant = self.auth.robot_grant(request, robot_id)
             image = None
-            grant = None
             if body.image_base64:
                 self.require_robot(request, robot_id)
-                grant = self.auth.robot_grant(request, robot_id)
                 try:
                     image = base64.b64decode(body.image_base64, validate=True)
                 except (ValueError, binascii.Error) as exc:
                     raise HTTPException(422, "Invalid scene JPEG") from exc
-            milestones = await self.recorder.milestones(self.missions[robot_id])
-            observations = []
-            for row in milestones:
-                metrics = ", ".join(
-                    f"{k}={row[k]}"
-                    for k in (
-                        "vx",
-                        "vy",
-                        "yaw",
-                        "width",
-                        "height",
-                        "frame_count",
-                        "duration_ms",
+                if (
+                    len(image) > partners.MAX_JPEG_BYTES
+                    or not image.startswith(b"\xff\xd8\xff")
+                    or not image.endswith(b"\xff\xd9")
+                ):
+                    raise HTTPException(
+                        422, "Use one consented scene JPEG, up to 1 MB."
                     )
-                    if row.get(k) is not None
-                )
-                observations.append(
-                    f"{row['captured_at']} UTC: {row['kind']} ({row['source']}) {metrics}".strip()
-                )
-            if body.observation.strip():
-                observations.append(body.observation.strip())
-            sources = (self.research.get(robot_id) or {}).get("sources", [])
-            self.require_app(request)
-            if grant and self.auth.robot_grant(request, robot_id) != grant:
-                raise HTTPException(403, "Robot verification expired")
+            request.state.research_mission = mission = self.missions[robot_id]
+            request.state.research_id = correlation = uuid4().hex
+
+            def check_access():
+                self.require_app(request)
+                if self.missions[robot_id] != mission:
+                    raise HTTPException(
+                        409, "The mission changed. Generate a new handoff."
+                    )
+                if grant and self.auth.robot_grant(request, robot_id) != grant:
+                    raise HTTPException(403, "Robot verification expired.")
+
+                if self.drill_reports.finished(robot_id):
+                    raise HTTPException(409, "This mission's evidence is already frozen.")
+
+            check_access()
+            self.recorder.record(
+                mission, robot_id, "handoff_requested", correlation_id=correlation
+            )
+            lookup = await self.lookup_venue(request, robot_id, mission, body.location)
+            check_access()
+            context = await collect_handoff_context(
+                self, robot_id, mission, include_private=bool(grant)
+            )
+            place = lookup.get("location_context") or {}
+            schedule = lookup.get("schedule") or {}
+            context["A10"] = {
+                "venue": lookup["venue"],
+                "venue_match": place.get("method"),
+                "location_source": place.get("origin"),
+                "researched_at": lookup["retrieved_at"],
+                "calendar_date": lookup.get("calendar_date"),
+                "schedule_status": schedule.get("status"),
+                "schedule_scope": schedule.get("scope"),
+                "schedule_source_id": schedule.get("source_id"),
+                "unavailable_categories": lookup.get("unavailable_categories", []),
+            }
+            observations = (
+                [body.observation.strip()] if body.observation.strip() else []
+            )
+            sources = lookup["sources"]
+            check_access()
+            self.recorder.record(
+                mission,
+                robot_id,
+                "handoff_generation_started",
+                correlation_id=correlation,
+            )
+            started = time.monotonic()
             result = await partners.logistics_brief(
-                (self.research.get(robot_id) or {}).get("venue")
-                or SITES[robot_id].location,
+                lookup["venue"],
                 observations,
                 sources,
                 image_jpeg=image,
+                mission_context=context,
             )
-            self.require_app(request)
-            if grant and self.auth.robot_grant(request, robot_id) != grant:
-                raise HTTPException(403, "Robot verification expired")
-            self.emit(robot_id, "handoff_ready")
-            result["observations"] = {
-                f"O{i}": value
-                for i, value in enumerate(observations, start=1)
-                if f"O{i}" in result["source_ids"]
-            }
-            result["draft_id"] = self.handoffs.draft(request, robot_id, result, sources)
+            check_access()
+            self.recorder.record(
+                mission,
+                robot_id,
+                "handoff_ready",
+                correlation_id=correlation,
+                duration_ms=(time.monotonic() - started) * 1000,
+            )
+            result["observations"] = (
+                {"O1": observations[0]}
+                if observations and "O1" in result["source_ids"]
+                else {}
+            )
+            result["robot_scoped"] = bool(grant)
+            result["researched_at"] = lookup["retrieved_at"]
+            result["sources"] = [
+                {key: row[key] for key in ("id", "url", "title")} for row in sources
+            ]
+            evidence = {**context, **{
+                row["id"]: row for row in partners.brief_source_records(observations, sources)
+            }}
+            if image:
+                evidence["F1"] = {"source": "operator_selected_jpeg", "sha256": sha256(image).hexdigest()}
+            result["draft_id"] = self.handoffs.draft(
+                request, robot_id, result, sources, correlation_id=correlation, robot_grant=grant,
+                evidence={key: evidence[key] for key in result["source_ids"] if key in evidence},
+            )
             return result
-
-        @app.post("/api/fleet/{robot_id}/voice/transcribe")
-        async def transcribe(
-            robot_id: str, request: Request, drill_consent: bool = False
-        ):
-            self.require_robot(request, robot_id)
-            if not drill_consent:
-                raise HTTPException(400, "Confirm sharing this voice turn with Gradium")
-            grant = self.auth.robot_grant(request, robot_id)
-            audio = await self.bounded_body(request, 576_000)
-            if self.auth.robot_grant(request, robot_id) != grant:
-                raise HTTPException(403, "Robot verification expired")
-            result = await partners.transcribe_drill(audio)
-            if self.auth.robot_grant(request, robot_id) != grant:
-                raise HTTPException(403, "Robot verification expired")
-            self.emit(robot_id, "voice_input")
-            return {"text": result}
-
-        @app.post("/api/fleet/{robot_id}/voice/speak")
-        async def speak(
-            robot_id: str, request: Request, body: Speech, drill_consent: bool = False
-        ):
-            self.require_robot(request, robot_id)
-            if not drill_consent:
-                raise HTTPException(400, "Confirm sharing this voice turn with Gradium")
-            grant = self.auth.robot_grant(request, robot_id)
-            audio = await partners.speak_drill(body.text)
-            if self.auth.robot_grant(request, robot_id) != grant:
-                raise HTTPException(403, "Robot verification expired")
-            self.emit(robot_id, "voice_output")
-            return Response(audio, media_type="audio/wav")
