@@ -25,7 +25,7 @@ from .panel.mesh import load_mesh
 from .places import Places
 from .areas import Areas
 from .phonepose import PhonePose, listen
-from . import phonescan
+from . import phonefind, phonescan
 from .announce import SERVICE, Announcer
 
 
@@ -58,6 +58,7 @@ def main() -> None:
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
     p.add_argument("--announce", action="store_true", help="say on the local network (Bonjour, _medbot-laptop._udp) where the phone's pose and scan ports are, so the app finds the laptop with no address typed, over the wifi or the USB cable; needs --phone-pose (see phone/README.md)")
     p.add_argument("--phone-scan", metavar="[HOST:]PORT", help="listen on this TCP port for a scan from the phone app (Send scan to laptop), make it into a map in maps/ and show it on the page, e.g. 47801; needs --phone-pose (see docs/mapping.md)")
+    p.add_argument("--phone-find", metavar="[HOST:]PORT", help="listen on this TCP port for what the phone gathered about a person while there was no connection (pictures, its place, the interview as text): it becomes an Injured person tag, an interview file and pictures in the data folder, e.g. 47802; needs --phone-pose (see phone/README.md)")
     p.add_argument("--fleet", action="store_true", help="the medic fleet (PR #38, docs/FLEET_SETUP.md): a medic signs in, then verifies the robot by SMS before driving; needs MEDBOT_MEDIC_* and VONAGE_* in the environment. Off by default: without it the page needs no sign-in")
     p.add_argument("--allow-walk", action="store_true", help="let the panel walk the REAL robot to a clicked point (docs/autonomy.md). Off by default")
     p.add_argument("--walk-max-m", type=float, default=5.0, metavar="M", help="with --allow-walk: the longest path a walk may have (default 5)")
@@ -97,6 +98,8 @@ def main() -> None:
         p.error("--announce needs --phone-pose: it announces the pose port")
     if a.phone_scan and not a.phone_pose:
         p.error("--phone-scan needs --phone-pose: medbot takes a scan only from a phone that sends its pose")
+    if a.phone_find and not a.phone_pose:
+        p.error("--phone-find needs --phone-pose: medbot takes a find only from the phone whose pose it follows")
     if not (0.1 <= a.walk_max_m <= 50 and 0.05 <= a.walk_gap_m <= 5 and 0 <= a.walk_gap_per_m <= 1):
         p.error("--walk-max-m must be 0.1 to 50, --walk-gap-m 0.05 to 5 and --walk-gap-per-m 0 to 1")
     if a.map:
@@ -125,6 +128,13 @@ def main() -> None:
             p.error(f"--phone-scan: {phonescan.SCRIPT} is not there; run medbot from the repository")
         try:
             scan = phonescan.PhoneScan(phonescan.listen(a.phone_scan), phone, a.data_dir.expanduser() / "scans", Path("maps").resolve())
+        except ValueError as e:
+            p.error(str(e))
+
+    find = None
+    if a.phone_find:
+        try:
+            find = phonefind.PhoneFind(phonefind.listen(a.phone_find), phone, a.data_dir.expanduser() / "finds", a.data_dir.expanduser() / "interviews")
         except ValueError as e:
             p.error(str(e))
 
@@ -158,6 +168,7 @@ def main() -> None:
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan
+    phonefind.mount(app, app.state.panel, find)  # /api/finds, and the listener in the app's lifespan
     if scan is not None:  # a real walk plans on --map: after a scan it refuses, and stops, until a restart with the new map
         app.state.walk.map_now = lambda: scan.current.file
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"

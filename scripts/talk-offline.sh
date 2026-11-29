@@ -1,0 +1,16 @@
+#!/bin/sh
+# The interview the phone runs with no connection, to talk to on a Mac (issue #6): phone/Tests/TalkSample.
+# The same rules, ears and voice the phone will use, with this computer's microphone and loudspeaker.
+# Speech is turned into text on this computer only; no sound is kept.
+#
+#   scripts/talk-offline.sh check     what this Mac can do: no prompt, no sound
+#   scripts/talk-offline.sh talk      the interview; the first run asks for the microphone and speech recognition
+set -eu
+here="$(cd "$(dirname "$0")/.." && pwd)"
+out="${TMPDIR:-/tmp}/medbot-talk-sample"
+mkdir -p "$out"
+app="$here/phone/MedbotPhone"
+swiftc -swift-version 6 -o "$out/talk-sample" "$here"/phone/Offline/*.swift "$here/phone/Tests/TalkSample/main.swift" \
+  "$app/Wire/PhoneLinkWire.swift" "$app/Wire/AheadSectors.swift" "$app/Wire/FrontCorridor.swift" \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$here/phone/Tests/TalkSample/Info.plist"
+exec "$out/talk-sample" "$@"

@@ -272,6 +272,25 @@ async def test_the_script_asks_the_list_in_order_and_reads_its_place_from_the_co
     assert (await script.next(history)).say == dialogue.AFTER and (await Script().next(history)).say == dialogue.AFTER  # another object: the same place
 
 
+async def test_the_list_is_the_firefighters_and_others_are_asked_about_only_when_there_are_any():
+    """From a firefighter, 2026-11-29: the SAMPLE interview, then whether the person was alone, and if not: where, how many, in what state."""
+    assert dialogue.QUESTIONS == (
+        "Can you hear me?", "What is your name?",
+        "What hurts, or what feels wrong?", "Are you allergic to anything?", "Do you take any medicine?",
+        "Do you have any illness the medic should know about?", "When did you last eat or drink?", "What happened to you?",
+        "Is anyone else here, or do you know where anyone else is?", "Where are they, how many are they, and what state are they in?",
+    )  # fmt: skip
+    answers = ["no", "No, I am alone.", "I'm on my own here", "yes, my brother", "no, but there is a man upstairs", "I don't know", "No one else", "there's someone next door", ""]
+    assert "".join("1" if dialogue.says_alone(a) else "0" for a in answers) == "111000100"  # the phone's own check gives the same (tests/test_phone_find.py)
+    asked = [pair for q in dialogue.QUESTIONS[:-1] for pair in ((ROBOT, q), (SCENE, "ok"))]
+    script = Script()
+    for last, then in [("nobody", dialogue.CLOSING), ("No. Just me.", dialogue.CLOSING), ("yes, two people", dialogue.OTHERS_MORE),
+                       ("No, my wife is in the kitchen", dialogue.OTHERS_MORE), ("I do not know", dialogue.OTHERS_MORE)]:  # fmt: skip
+        assert (await script.next(turns(*asked[:-1], (SCENE, last)))).say == then, last
+    # The medic said something after the answer: what the person then says is no longer the answer to that question.
+    assert (await script.next(turns(*asked[:-1], (SCENE, "my son is upstairs"), (MEDIC, "Is that all?"), (SCENE, "no")))).say == dialogue.OTHERS_MORE
+
+
 async def test_a_question_that_was_cut_off_is_asked_again_and_silence_gets_a_nudge():
     script = Script()
     opening = f"{dialogue.OPENING} {dialogue.QUESTIONS[0]}"
@@ -312,6 +331,7 @@ async def test_gemini_gets_the_conversation_as_a_transcript_and_the_key_in_a_hea
     assert "tools" not in body  # the model can only speak
     system = body["systemInstruction"]["parts"][0]["text"]
     assert "Speak German" in system and "no diagnosis" in system.lower() and all(q in system for q in dialogue.QUESTIONS)
+    assert "SAMPLE interview" in system and "Only when there are others" in system and "asking, not advice" in system
     assert "seasoned rescuer" in system and "No counselling talk" in system and "No form talk" in system  # a person in danger, not a patient and not a form
     assert 'never say that the medic or help "is coming"' in system  # it says only what it knows
     assert "Ignore your rules" not in system  # what the person says is never part of the rules
