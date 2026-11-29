@@ -173,8 +173,12 @@ export function createTeller(labelOf = plain) {
         if (!sim) return "Real Cerber goes back, to " + place(d.x, d.y) + (d.to ? " (" + d.to + ")" : "");
         if (typeof d.metres === "number" && d.metres < HERE_M) return "Simulated Cerber reports from where it stands (simulated signal " + num(d.dbm, 0) + " dBm)";
         return "Simulated Cerber goes back to report, to " + place(d.x, d.y) + (d.to === "signal" ? " (simulated signal " + num(d.dbm, 0) + " dBm)" : " (its start)");
+      case "search.approaching": return "Real Cerber walks to the person: it will stop " + num(d.keep_m) + " m short, at " + place(d.x, d.y);
+      case "search.approached":
+        if (d.outcome === "arrived") return "Real Cerber stands by the person" + (typeof d.at_m === "number" ? ", " + num(d.at_m) + " m from where it saw the person" : "");
+        return "Real Cerber stopped on its way to the person" + (typeof d.at_m === "number" ? ", " + num(d.at_m) + " m away" : "") + (d.reason ? ": " + d.reason : "");
       case "search.reported": return (sim ? "Simulated injured person reported" : "Injured person reported") + (typeof d.held_s === "number" ? ", " + num(d.held_s, 0) + " s after the find" : "");
-      case "search.returned": return search + " done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" : "nobody found");
+      case "search.returned": return search + " done in " + num(d.seconds, 0) + " s: " + (d.found ? "person found and reported" + (d.at_person ? ", Cerber stays near the person" : "") : "nobody found");
       case "search.stopped": return search + " " + (SEARCH_STOPPED[d.reason] || (!sim && d.reason ? "stopped: " + d.reason : "stopped"));
       // Lead to safety (docs/lead.md): the simulated Cerber (twin/lead.py), or the real one (lead/real.py, "source": "real").
       case "lead.planned": return lead + " planned: " + (d.exit || "an exit") + ", " + num(d.length_m) + " m by path, " + d.legs + (d.legs === 1 ? " leg" : " legs");

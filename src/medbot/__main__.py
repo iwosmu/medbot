@@ -84,6 +84,7 @@ def main() -> None:
     p.add_argument("--teleop-guard", action="store_true", help="also slow and stop the Drive page's forward motion when something is ahead, as a walk would (docs/autonomy.md). Off by default: the page only warns")
     p.add_argument("--allow-search", action="store_true", help="let the panel's API start a search with the REAL robot: legs of real walks and the person detector on the camera (docs/search.md). Needs --allow-walk. Off by default; never run on the robot yet")
     p.add_argument("--search-leg-m", type=float, default=2.0, metavar="M", help="with --allow-search: the longest leg of a search (default 2)")
+    p.add_argument("--search-approach-m", type=float, default=None, metavar="M", help="with --allow-search: after a find is reported the robot walks toward the person, stops M metres short of where it saw the person and stays there, in place of the walk back to its start (0.8 to 5; off by default)")
     p.add_argument("--search-camera", metavar="SOURCE", help="with --allow-search: the camera the detector reads (default: --camera); a .jpg or .png stands for a camera that shows that picture (the bench)")
     p.add_argument("--allow-lead", action="store_true", help="let the panel lead a person to the nearest exit with the REAL robot: legs of real walks, turns on the spot, the person detector on the camera (docs/lead.md). Needs --allow-walk. Off by default; never run on the robot yet")
     p.add_argument("--lead-leg-m", type=float, default=3.0, metavar="M", help="lead to safety: the longest leg between two looks back (default 3)")
@@ -108,6 +109,8 @@ def main() -> None:
         p.error("--allow-search needs --allow-walk: a search walks in legs of real walks, with every rule of a walk")
     if not 0.3 <= a.search_leg_m <= 5:
         p.error("--search-leg-m must be 0.3 to 5")
+    if a.search_approach_m is not None and not (a.allow_search and 0.8 <= a.search_approach_m <= 5):
+        p.error("--search-approach-m needs --allow-search and must be 0.8 to 5")
     if a.announce and not a.phone_pose:
         p.error("--announce needs --phone-pose: it announces the pose port")
     if a.phone_scan and not a.phone_pose:
@@ -186,7 +189,7 @@ def main() -> None:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
                          walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m,
                                               hold_s=a.walk_hold_s, need_ultrasound=a.walk_need_ultrasound, pose=a.walk_pose, limits=Limits(vx=a.walk_speed, vy=0.0, yaw=0.3)),
-                         search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
+                         search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m, approach_m=a.search_approach_m), search_camera=a.search_camera,
                          lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
                          allow_lead=a.allow_lead, lead_camera=a.lead_camera,
                          events=Events(a.events), auth=fleet_auth, teleop_guard=a.teleop_guard, phone_mount=mount, us_stop_m=a.us_stop_m)  # fmt: skip
@@ -207,7 +210,8 @@ def main() -> None:
     if scan:
         print(f"medbot: listening for scans from the phone on TCP {scan.address}; scans go to {scan.scans_dir}, maps to {scan.maps_dir}", flush=True)
     if a.allow_search:
-        print(f"medbot: REAL searches allowed: legs of {a.search_leg_m} m, the person detector on {a.search_camera or 'the camera'}; a confirm starts each", flush=True)
+        print(f"medbot: REAL searches allowed: legs of {a.search_leg_m} m, the person detector on {a.search_camera or 'the camera'}; a confirm starts each"
+              + (f"; after a find it walks to {a.search_approach_m} m from the person and stays" if a.search_approach_m is not None else ""), flush=True)
     if a.allow_lead:
         print(f"medbot: REAL leads to safety allowed: legs of {a.lead_leg_m} m at {a.lead_mps} m/s, the person detector on {a.lead_camera or a.search_camera or 'the camera'}; a confirm starts each", flush=True)
     if a.allow_walk:
