@@ -1,6 +1,7 @@
 /* The panel's design tokens (docs/panel/CONTRACTS.md §6). White and green,
-   quiet, light only. The names are fixed: the menu, the scene and the robot
-   read them. The values are the menu package's to tune.
+   quiet, light. The names are fixed: the menu, the scene and the robot
+   read them. The values are the menu package's to tune. ops.css sets the
+   same names to dark values under <html data-theme="ops"> (opt-in).
 
    Green means the brand and "fine". It is never the colour of an incident.
 
