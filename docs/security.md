@@ -22,8 +22,13 @@ Who can send the robot commands:
 - **medbot's page**, through medbot on the laptop.
 - **The watchdog** (`onboard/medbot_watchdog.py`, not installed yet). It
   passes on only known commands, clamps speed, and stops the robot 500 ms
-  after the last velocity. Its UDP has no authentication: a sender on the wifi
-  that spoofs the laptop's address is the laptop to it.
+  after the last velocity. By default its UDP has no authentication: a sender
+  on the wifi that spoofs the laptop's address is the laptop to it. Since
+  2026-11-29 it has three options, all off by default: `--listen` on one
+  address, `--allow-from` (a source address list), and `--key-file` (an
+  HMAC with a counter on every datagram and on every ack; medbot reads the
+  same key from `MEDBOT_RELAY_KEY_FILE`). With the key, a spoofed or copied
+  datagram is dropped (onboard/README.md, "Who may send").
 
 What listens on which address:
 
@@ -33,10 +38,10 @@ What listens on which address:
 | medbot hub: `/api/v1`, `/mcp/` (docs/ARCHITECTURE.md) | `127.0.0.1:8000` (`--port`), on medbot's server | this laptop only | A bearer token on every request (`medbot hub token create`; stored as SHA-256, file mode 0600), and the same Host/Origin check. Tools read the pose, the map and the log, and append notes; none reaches the driver or the robot link. Plugins run in medbot's process: installing one is a reviewed decision. |
 | medbot `--phone-pose` | UDP `0.0.0.0:<port>` unless `HOST:PORT` is given | anyone on the wifi; with `--phone-pose-from ADDR[,ADDR]` only those addresses or networks (e.g. the phone's Tailscale `100.64.0.0/10` and its wifi address) | The phone is another device on the wifi; it must reach the laptop. Before any parsing the listener drops a datagram from a sender not in `--phone-pose-from`, one over 4096 bytes, and anything over 120 datagrams a second from one address or 400 a second in all (the app sends 30 a second on each path); `/api/pose` counts them in `dropped`. A new session from another address does not replace a live one (a pose in the last 0.5 s): it would drop the operator's "The phone is here". The phone's own next session comes from an address it already used, or after 0.5 s of silence. The poses have no authentication: a sender inside `--phone-pose-from` that copies the live session can still move the marker. Since `fb45acf` it sends one small ack a second back to at most 4 senders whose poses decode. A spoofed pose buys at most one ack a second to the spoofed address for 10 minutes: a low-rate reflector, not an amplifier. **A pose never reaches the driver**: it moves the marker on the map, nothing else. The walk by itself (bench only, not wired into the app) does steer on the placed pose: once it is wired, a spoofed pose could steer a walk. |
 | MediaMTX (started by medbot) | RTSP `:8554`, WebRTC `127.0.0.1:8889`, API `127.0.0.1:9997`; WebRTC media UDP `:8189` | WebRTC signalling and API on loopback; RTSP and media port on every interface | The API needs the user `medbot` and the password of this run, also on loopback: medbot makes it at start (or takes `MEDBOT_MEDIAMTX_PASS`) and gives it to MediaMTX in `MTX_AUTHINTERNALUSERS_0_PASS`. Loopback may read every path and publish on the publisher paths (`fake`, `phone-*`) with no password. No web page gets a CORS answer (`apiAllowOrigins`, `webrtcAllowOrigins` empty). Private networks (wifi, cable, link-local, tailnet) may only publish `phone-mic` and read `phone-speaker` and `phone-robot` (`mediamtx.yml`, no password: anyone on those networks can send on `phone-mic` or listen to the two speaker paths; camera and API stay refused). The media port needs a session's ICE credentials. |
-| Watchdog, on the robot | UDP `0.0.0.0:43990` | anyone on the wifi | medbot on the laptop sends to it. |
+| Watchdog, on the robot | UDP `0.0.0.0:43990` (`--listen`) | anyone on the wifi; with `--allow-from`, those addresses; with `--key-file`, only a holder of the key | medbot on the laptop sends to it. |
 | Watchdog's phone port, on the robot (`--phone-link`, off by default) | UDP `<inner address>:43991` | the robot's inner network (the Jetson) | The phone bridge sends the phone's state. A sender can make the robot stay (at most `--interview-max-s`, 600 s, per lost link) or end a leg; it cannot start a movement. No authentication: bind it to the inner address and use `--phone-from`. Not forwarded by `medbot-remote-fw.sh`. |
 | The phone app's link port (not built yet) | TCP `127.0.0.1:47810` on the phone | the Jetson over the USB cable (usbmuxd), after "Trust" | docs/phone-robot-link.md. On loopback, so the wifi does not reach it. |
-| Report relay, on the robot | UDP `127.0.0.1:43897` in; subscribe on `0.0.0.0:43899` | anyone on the wifi can subscribe | The reports are not secret from the wifi. Since this pass, a subscribed laptop keeps them until it stops asking. |
+| Report relay, on the robot | UDP `127.0.0.1:43897` in; subscribe on `0.0.0.0:43899` | anyone on the wifi can subscribe; with `--subscribe-from`, those addresses only | The reports are not secret from the wifi. Since this pass, a subscribed laptop keeps them until it stops asking. |
 | Walking bench (`medbot.nav`) | UDP `127.0.0.1` for reports and phone poses | this laptop only | Bench only; not started by medbot's page. `ReportListener` binds to loopback by default and takes reports from one sender (`only_from`). A bind to another address without `only_from` or a relay to subscribe to is refused: the vendor's reports have no authentication. Its count of datagram kinds is bounded (32 kinds, the rest in one count). |
 | `assess/scripts/phone-bench.sh` | HTTPS `:8899` and WebRTC media UDP `:8199`, user `phone` with a random password, may publish to `phone` only; RTSP `127.0.0.1:8564` (all interfaces only with `PHONE_BENCH_APP=1`) | the wifi, with the password | A phone publishes its camera to it. |
 
@@ -108,6 +113,21 @@ Each fix from the manual review has a test that fails before the fix.
 The capture scripts still listen on every interface by default: the phone
 and the robot send from the wifi. `--bind` narrows it.
 
+### Aikido's motion findings (2026-11-29)
+
+| Aikido finding | Result | Fix |
+|---|---|---|
+| Unauthenticated UDP command paths permit unauthorized robot actuation (1241658527) | Fixed in code for the watchdog path; port 43893 needs a robot-side rule | Watchdog: `--allow-from` and `--key-file` (HMAC-SHA256, 16-byte tag, a counter that only goes up, a nonce per watchdog run), off by default. medbot: `MEDBOT_RELAY_KEY_FILE`. The firewall rule for 43893 is in onboard/README.md, "Close port 43893". Direct mode (no `--relay`) cannot be authenticated: the vendor's format has no room for it |
+| Unvalidated UDP traffic refreshes the movement watchdog liveness timer (1241658552) | Fixed | The stop timer counts only from a valid velocity (since `d9a848e`). Now junk also holds no client's place, makes no client, counts for no returning link and gets no ack |
+| Failed or partial UDP writes fail open and disable the motion safety guard (1241658555) | Fixed | `Driver`: a failed stop, or a failed write while walking or after some datagrams left, keeps `moving` True (`stop_due`). Stand/sit and autopilots are refused; the watch sends the stop every 100 ms until one leaves in full; shutdown tries 3 times |
+| Relay watchdog accepts replayed unauthenticated ACKs as fresh (1241658544) | Fixed with the key; reduced without it | With the key: an ack must carry a valid HMAC and the counter of a datagram we sent in the last 2 s, higher than the last one answered. Without the key: an ack must come from the relay's port, and an ack counter seen lately is refused, so a captured ack cannot be sent again. An attacker who can spoof the relay's address can still make new acks without the key |
+| Failed watchdog stop clears motion state and suppresses all retries (1241658558) | Fixed | The watchdog sends every frame of the stop also after one fails, keeps the stop due, and sends it again every 100 ms until it goes out in full. Meanwhile no velocity or stand/sit passes and no walk back starts. Shutdown tries 3 times |
+| Unbounded subscription UDP drain can starve controller report forwarding (1241658521) | Fixed before (`edbe449`), and more now | At most 64 subscribe datagrams per step (`tests/test_relay_hostile.py`). New: `--subscribe-from` |
+
+None of these were tried on the robot. The tests: `python3 -m unittest onboard/test_watchdog.py`
+(`StopRetryTest`, `LivenessTest`, `AllowFromTest`, `KeyTest`), `tests/test_drive_fail_closed.py`,
+`tests/test_relay_auth.py`, `tests/test_relay_hostile.py`.
+
 ## False positives
 
 - bandit B104 (bind to all interfaces): each UDP socket marked `# nosec B104` is listen-only and must hear a phone or the robot on the wifi. The reason is on the same line.
@@ -120,7 +140,8 @@ and the robot send from the wifi. `--bind` narrows it.
 
 - **The robot's wifi and SSH credentials, and UDP 43893 open on every interface of the robot.** See the threat model. Owner: #3, and a person at the robot.
 - **Anyone on the wifi can move the phone's marker.** A pose with a new session ID becomes the current session and clears the operator's "The phone is here". No spoofing is needed. Holding the current sender while it is fresh would stop the simple case; it was left out because it changes the phone protocol that another worker owns, and a spoofed source address gets around it. The marker never moves the robot.
-- **No authentication on our UDP protocols** (phone pose, watchdog, report relay). A sender on the wifi can spoof the phone or the laptop. The wifi password is the only gate, and today it is the vendor's. A shared key (an HMAC on each datagram) would close this; it changes the phone app and the watchdog together.
+- **No authentication on our UDP protocols by default** (phone pose, watchdog, report relay). A sender on the wifi can spoof the phone or the laptop. The wifi password is the only gate, and today it is the vendor's. The watchdog link has an HMAC since 2026-11-29 (`--key-file` and `MEDBOT_RELAY_KEY_FILE`), but it is off until a person puts the key on the robot and the laptop. The phone pose and the report relay have no key; the report relay has `--subscribe-from`.
+- **Direct mode** (medbot without `--relay`) sends the vendor's frames straight to port 43893. They cannot carry a key. Only the firewall rule on the robot closes that path.
 - **av stays on 18.1.1, and two FFmpeg bugs are still in it.** Aikido
   AIKIDO-2026-381574 (`deband` filter) and AIKIDO-2026-409945
   (`dynaudnorm` filter) cover av 8.0.3 to 19.0.2: heap writes out of

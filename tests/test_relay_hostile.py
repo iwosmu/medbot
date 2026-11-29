@@ -22,6 +22,25 @@ def test_a_stranger_cannot_take_the_reports_from_a_subscribed_laptop():
     relay.close()
 
 
+def test_with_subscribe_from_a_stranger_cannot_subscribe():
+    old, laptop, stranger, controller = udp(), udp(), udp(), udp()
+    relay, listen = make(old)
+    relay.subscribe_from = mr.networks("192.0.2.0/24")  # loopback is not in it
+    sub = relay.sub.getsockname()
+    stranger.sendto(mr.SUBSCRIBE, sub)
+    pump(relay)
+    controller.sendto(b"report", listen)
+    pump(relay)
+    assert drain(stranger) == [] and relay.laptop is None and relay.strangers == 1
+    relay.subscribe_from = mr.networks("127.0.0.0/8")
+    laptop.sendto(mr.SUBSCRIBE, sub)
+    pump(relay)
+    controller.sendto(b"report", listen)
+    pump(relay)
+    assert drain(laptop) == [b"report"]
+    relay.close()
+
+
 class Flood:
     """A subscribe socket that always has another datagram: a flood that never ends."""
 

@@ -753,6 +753,9 @@ on Cerber**: look first.
    anywhere in its home). Start it first, in a terminal that stays open:
    `python3 medbot_reports.py`. It listens on 127.0.0.1:43897, sends every
    datagram on to 192.168.5.100:43897, and to a laptop that subscribes.
+   To let only the laptop subscribe, add `--subscribe-from <laptop address>`
+   (or the Jetson's `192.168.5.100` for the Tailscale path). Default: any
+   address, as before.
 4. The one-line change: the target address in `network.toml` becomes
    `127.0.0.1`. The port stays.
 5. Restart the controller so it reads the file. The vendor's notes use
