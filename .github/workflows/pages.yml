@@ -1,5 +1,6 @@
 # Publishes site/ (static files, no build step) to GitHub Pages: on a push to main that touches it, or by hand.
 # The repo is private today, so this deploys nothing yet. Its owner will make it public and set Pages to "GitHub Actions".
+# The public page at https://florianbot.com is the same site/ folder, put on Vercel by hand from main.
 # This workflow changes no repository setting and does not switch Pages on.
 name: pages
 
