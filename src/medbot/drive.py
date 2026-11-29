@@ -45,8 +45,8 @@ BUSY = {
 }
 # The watchdog's states, as they are written to the events and sent to the page.
 STATES = ("drive", "back", "wait", "probe", "listen", "hold")
-# The states in which the watchdog walks the robot by itself, or will again (a listen ends in a leg,
-# a hold in the rest of the walk back).
+# The states in which the watchdog walks the robot by itself, or will again (a listen ends in a leg;
+# a hold ends in WAIT now, and in the rest of the walk back on watchdogs from before 2026-11-29).
 OWN_WALK = (BACK, PROBE, LISTEN, HOLD)
 # The fastest "look for connection", in m/s. In simulation a look comes back up to this speed
 # (scripts/walk-back-sweep.py); faster ones did not. The Speed slider goes to twice that.
@@ -56,8 +56,8 @@ PROBE_S = (1.0, 10.0)
 # Pings to the watchdog while the robot stands: so the page shows whether it answers.
 PING_S = 0.2
 # While the watchdog does not answer, or answers that it walks the robot by itself, faster: it
-# takes the link as back after 3 datagrams within 1 s, and the walk back starts 2 s after its
-# stop. At 0.2 s the third ping came up to 0.6 s after the link returned, and a 2 s hiccup
+# takes the link as back after 3 datagrams within 1 s, and the walk back starts --pause-ms after
+# its stop (4 s by default; it was 2 s). At 0.2 s the third ping came up to 0.6 s after the link returned, and a 2 s hiccup
 # sometimes made the robot walk back (seen end to end).
 PING_SILENT_S = 0.05
 

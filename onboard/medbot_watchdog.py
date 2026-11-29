@@ -24,7 +24,8 @@ link, a crashed laptop or a killed medbot cannot leave the robot walking.
     through onboard/phone_bridge.py on the Jetson (docs/phone-robot-link.md).
     The phone can only hold or stop, never start a movement: while the phone
     runs an interview the walk back waits (HOLD), and something near ahead
-    ends a leg of the robot's own walking that goes forward.
+    ends a leg of the robot's own walking that goes forward. A hold never ends
+    in a walk back: it ends in WAIT, and the person answers.
 
 Standard library only, and Python 3.6 syntax, so it runs on the robot's
 own Python. Run it on the robot:
@@ -36,6 +37,7 @@ The command format is described in medbot's src/medbot/lite3.py.
 
 import argparse
 import collections
+import ipaddress
 import math
 import select
 import signal
@@ -76,6 +78,16 @@ RAMP_S = 0.3  # how slowly the robot's speed follows the command (first order); 
 FRESH_S = 0.25  # a velocity counts for the record this long after it arrived (medbot sends 10 a second)
 LEG_M = 1.0  # one leg of the walk back, in m of ground
 LISTEN_S = 5.0  # the stand after each leg, listening for the link
+# The walk back is blind behind the robot. So by default it remembers little and starts late:
+#  * RECORD_S: the most the robot ever walks back is the record. After full stick (0.6 m/s) the
+#    old 10 s were 5.8-6.0 m of ground; 4 s are 2.2-2.4 m (SafeDefaultsTest).
+#  * PAUSE_S: the silence after the stop before the walk back. With the old 2 s a relay gap of
+#    2.3 s or more started a walk back; with 4 s it takes 4.3 s (SafeDefaultsTest).
+# For a hall with people use these values or lower (docs: onboard/README.md). They are the
+# defaults of the command line, so of the robot. The class keeps 10 s and 2 s for the tests and
+# the simulations that build it directly.
+RECORD_S = 4.0
+PAUSE_S = 4.0
 STILL = 1e-3  # m/s or rad/s: below this the robot stands, for the record
 
 # What the watchdog is doing. medbot reads it from every ack.
@@ -84,7 +96,8 @@ STILL = 1e-3  # m/s or rad/s: below this the robot stands, for the record
 #   WAIT   walked back: drops all driving until the person answers
 #   PROBE  looks for connection in a direction the person chose
 #   LISTEN between two legs of a walk back: stands and listens for the link
-#   HOLD   (--phone-link only) the link is lost and the phone runs an interview: the robot stays
+#   HOLD   (--phone-link only) the link is lost and the phone runs an interview: the robot stays;
+#          then WAIT, never BACK
 # In the ack, the state's high byte is the leg of the walk back (1, 2, ...) in BACK, LISTEN and
 # HOLD, and 0 in the pause before the first leg and in every other state.
 DRIVE, BACK, WAIT, PROBE, LISTEN, HOLD = 0, 1, 2, 3, 4, 5
@@ -463,17 +476,13 @@ class Watchdog:
         else:
             return
         self.held_s = held
+        # Never a walk back after a hold: it can come up to --interview-max-s later, and nothing
+        # was checked behind the robot meanwhile. The robot stands until the person answers.
         if self.hold_link and self.heard_at is not None and now - self.heard_at <= HEARD_S:
             log("the hold ends: %s. The link is back: waiting for the person's answer" % why)
-            self._to(WAIT)
-            return
-        log("the hold ends: %s. No link: the walk back goes on" % why)
-        self._to(BACK)
-        self.stepped_at = None
-        if self.leg > 0:  # the hold ended a leg, or came in a listen: the next leg
-            self.leg += 1
-            self.leg_walked = 0.0
-            log("no link: walking back, leg %d" % self.leg)
+        else:
+            log("the hold ends: %s. No link: no walk back after a hold, waiting for the person's answer" % why)
+        self._to(WAIT)
 
     def _start_probe(self, data, now):
         """The answer "look for connection". False: not one, or a broken one."""
@@ -716,8 +725,9 @@ def options(argv=None):
     p.add_argument("--max-vy", type=float, default=0.3, help="m/s, sideways")
     p.add_argument("--max-yaw", type=float, default=1.0, help="rad/s")
     p.add_argument("--walk-back", action="store_true", help="after a lost link, walk back the way the robot came until the link returns")
-    p.add_argument("--record-s", type=float, default=10.0, help="how much movement to remember: the most the robot ever walks back")
-    p.add_argument("--pause-ms", type=int, default=2000, help="silence after the stop before the walk back starts")
+    p.add_argument("--record-s", type=float, default=RECORD_S,
+                   help="how much movement to remember: the most the robot ever walks back (4 s: about 2.4 m at full stick)")
+    p.add_argument("--pause-ms", type=int, default=int(PAUSE_S * 1000), help="silence after the stop before the walk back starts")
     p.add_argument("--probe-max-s", type=float, default=10.0, help="the longest 'look for connection' the watchdog accepts")
     p.add_argument("--back-mps", type=float, default=BACK_MPS, help="the top speed of the walk back, m/s of ground (the path stays the record's)")
     p.add_argument("--back-yaw", type=float, default=BACK_YAW, help="the top turn of the walk back, rad/s")
@@ -727,7 +737,8 @@ def options(argv=None):
     p.add_argument("--ramp-ms", type=int, default=int(RAMP_S * 1000), help="for the record: how slowly the robot's speed follows a command; 0: at once")
     p.add_argument("--fresh-ms", type=int, default=int(FRESH_S * 1000), help="for the record: a velocity counts this long after it arrived")
     p.add_argument("--phone-link", metavar="HOST:PORT", help="hear the phone bridge here (UDP, e.g. the inner network's address:%d); off by default. Needs --walk-back" % PHONE_PORT)
-    p.add_argument("--phone-from", metavar="HOST", help="with --phone-link: only datagrams from this host (the Jetson) count")
+    p.add_argument("--phone-from", metavar="ADDRESS",
+                   help="with --phone-link: only datagrams from this IPv4 address (the Jetson's) count; not a host name")
     p.add_argument("--phone-silent-s", type=float, default=PHONE_SILENT_S, help="with --phone-link: a hold ends after this long without 'interview running'")
     p.add_argument("--interview-max-s", type=float, default=INTERVIEW_MAX_S, help="with --phone-link: the longest hold for one lost link, all holds together (600 s: ASSUMED)")
     p.add_argument("--phone-stop-m", type=float, default=PHONE_STOP_M, help="with --phone-link: something nearer than this ahead ends a leg that goes forward")
@@ -742,18 +753,29 @@ def options(argv=None):
     for name in ("phone_silent_s", "interview_max_s", "phone_stop_m"):
         if not getattr(a, name) >= 0:
             p.error("--%s cannot be below 0" % name.replace("_", "-"))
+    if a.phone_from is not None:
+        # The watchdog compares it with the sender's address as text: a host name would drop
+        # every phone datagram. So only an address, written the way the socket writes it.
+        try:
+            a.phone_from = str(ipaddress.IPv4Address(a.phone_from))
+        except ValueError:
+            p.error("--phone-from takes an IPv4 address (the Jetson's, e.g. 192.0.2.7), not a host name: %r" % a.phone_from)
     return a
+
+
+def build(a, **given):
+    """The watchdog the options describe. given: a test's clock and stand-in sockets."""
+    return Watchdog(host_port(a.listen), host_port(a.controller), a.timeout_ms / 1000.0, (a.max_vx, a.max_vy, a.max_yaw),
+                    walk_back=a.walk_back, record_s=a.record_s, pause_s=a.pause_ms / 1000.0, probe_max_s=min(a.probe_max_s, a.record_s),
+                    back_mps=a.back_mps, back_yaw=a.back_yaw, back_gain=a.back_gain, leg_m=a.leg_m, listen_s=a.listen_s,
+                    ramp_s=a.ramp_ms / 1000.0, fresh_s=a.fresh_ms / 1000.0,
+                    phone_listen=host_port(a.phone_link) if a.phone_link else None, phone_from=a.phone_from,
+                    phone_silent_s=a.phone_silent_s, interview_max_s=a.interview_max_s, phone_stop_m=a.phone_stop_m, **given)
 
 
 def main(argv=None):
     a = options(argv)
-
-    dog = Watchdog(host_port(a.listen), host_port(a.controller), a.timeout_ms / 1000.0, (a.max_vx, a.max_vy, a.max_yaw),
-                   walk_back=a.walk_back, record_s=a.record_s, pause_s=a.pause_ms / 1000.0, probe_max_s=min(a.probe_max_s, a.record_s),
-                   back_mps=a.back_mps, back_yaw=a.back_yaw, back_gain=a.back_gain, leg_m=a.leg_m, listen_s=a.listen_s,
-                   ramp_s=a.ramp_ms / 1000.0, fresh_s=a.fresh_ms / 1000.0,
-                   phone_listen=host_port(a.phone_link) if a.phone_link else None, phone_from=a.phone_from,
-                   phone_silent_s=a.phone_silent_s, interview_max_s=a.interview_max_s, phone_stop_m=a.phone_stop_m)
+    dog = build(a)
     running = [True]
 
     def finish(signum, _frame):
