@@ -821,7 +821,7 @@ def client(monkeypatch, tmp_path, paths):
     monkeypatch.setattr("medbot.video.WHEP", "http://127.0.0.1:9/cam/whep")
     monkeypatch.setattr("medbot.voice.MEDIAMTX", "http://127.0.0.1:9")
     monkeypatch.setattr("medbot.voice.API", "http://127.0.0.1:9")
-    link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False, insecure=True)
     app = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, data_dir=tmp_path)
     with TestClient(app, base_url="http://127.0.0.1:8000") as c:
         c.made, c.folder = made, tmp_path

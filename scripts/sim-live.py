@@ -180,6 +180,7 @@ def main() -> None:
     # 2. Real onboard watchdog with --walk-back (1 m legs, 5 s listen, 0.15 m/s)
     wd_cmd = [
         sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"),
+        "--insecure-no-key",
         "--listen", f"127.0.0.1:{watchdog_port}",
         "--controller", f"127.0.0.1:{robot_cmd_port}",
         "--walk-back",
@@ -189,7 +190,7 @@ def main() -> None:
 
     # 3. medbot server
     medbot_cmd = [
-        sys.executable, "-m", "medbot",
+        sys.executable, "-m", "medbot", "--relay-insecure",
         "--host", "127.0.0.1",
         "--port", str(a.port),
         "--relay", f"127.0.0.1:{wd_gate.port}",

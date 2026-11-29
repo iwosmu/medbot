@@ -10,7 +10,7 @@ Each case starts two processes on loopback only: scripts/fake-robot.py (the stan
 walks on the commands it gets and sends phone pose v1 in a saved place) and medbot itself,
 as an operator would start it:
 
-    medbot --host 127.0.0.1 --cmd-port <the stand-in's> --no-video --map bench-place.yaml
+    medbot --direct-insecure --host 127.0.0.1 --cmd-port <the stand-in's> --no-video --map bench-place.yaml
            --phone-pose 127.0.0.1:<port> --robot-odom <file> --allow-walk --port <port> --data-dir <case's>
 
 The odometry lines in <file> are made here from the stand-in's TRUE pose (its --truth-log),
@@ -132,7 +132,7 @@ async def run_case(name: str, yaml_file: Path, to_map, out: Path, picture: Path 
     fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
                              "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
                              "--phone-place", PLACE_FRAME, "--phone-front-free", "6", *options], stdout=subprocess.DEVNULL)  # fmt: skip
-    medbot_args = [sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
+    medbot_args = [sys.executable, "-m", "medbot", "--direct-insecure", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
                    "--map", str(yaml_file), "--data-dir", str(case_dir / "data"), "--phone-pose", f"127.0.0.1:{phone_port}",
                    "--robot-odom", str(odom_file)] + ([] if name == "off" else ["--allow-walk"]) + (["--walk-pose", "odom"] if name == "odom" else [])  # fmt: skip
     medbot = subprocess.Popen(medbot_args, stdout=subprocess.DEVNULL, stderr=open(case_dir / "medbot.log", "w"), cwd=ROOT)
@@ -247,7 +247,7 @@ async def run_search_case(name: str, yaml_file: Path, to_map, out: Path, picture
     fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
                              "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
                              "--phone-place", PLACE_FRAME, "--phone-front-free", "6"], stdout=subprocess.DEVNULL)  # fmt: skip
-    medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
+    medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--direct-insecure", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
                                "--map", str(yaml_file), "--data-dir", str(case_dir / "data"), "--phone-pose", f"127.0.0.1:{phone_port}",
                                "--robot-odom", str(odom_file), "--allow-walk", "--allow-search", "--search-camera", str(picture)],
                               cwd=ROOT, stdout=subprocess.DEVNULL, stderr=open(case_dir / "medbot.log", "w"))  # fmt: skip
@@ -353,7 +353,7 @@ async def run_lead_case(name: str, yaml_file: Path, to_map, out: Path, picture: 
     fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
                              "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
                              "--phone-place", PLACE_FRAME, "--phone-front-free", "3"], stdout=subprocess.DEVNULL)  # fmt: skip
-    medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
+    medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--direct-insecure", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
                                "--map", str(yaml_file), "--data-dir", str(case_dir / "data"), "--phone-pose", f"127.0.0.1:{phone_port}",
                                "--robot-odom", str(odom_file), "--allow-walk", "--allow-lead", "--lead-leg-m", "1.0", "--lead-wait-s", "4",
                                "--lead-camera", str(picture)],
@@ -458,7 +458,7 @@ async def serve(port: int, out: Path, seconds: float, odom_scale: float = 1.0, l
     fake = subprocess.Popen([sys.executable, str(FAKE), "--port", str(cmd_port), "--no-camera", "--quiet", "--truth-log", str(truth),
                              "--start", ",".join(str(v) for v in START), "--phone-to", f"127.0.0.1:{phone_port}",
                              "--phone-place", PLACE_FRAME, "--phone-front-free", "3" if lead else "6"], stdout=subprocess.DEVNULL)  # fmt: skip
-    medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(port),
+    medbot = subprocess.Popen([sys.executable, "-m", "medbot", "--direct-insecure", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(port),
                                "--map", str(yaml_file), "--data-dir", str(case_dir / "data"), "--phone-pose", f"127.0.0.1:{phone_port}",
                                "--robot-odom", str(odom_file), "--allow-walk", *extra], cwd=ROOT)  # fmt: skip
     stop_feed = asyncio.Event()

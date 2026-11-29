@@ -19,7 +19,7 @@ def cerber():
 
 
 def app_for(cerber):
-    link = Lite3Link("127.0.0.1", cerber.port, auto_mode=False)
+    link = Lite3Link("127.0.0.1", cerber.port, auto_mode=False, insecure=True)
     return create_app(link, "rtsp://127.0.0.1:1/none", 8000, deadman_s=30.0, spawn_video=False)  # a long dead-man: it must not be what cancels
 
 

@@ -18,9 +18,13 @@ first tried on our robot in the robot-bridge repository, 2026-11-26.
 * Stand/sit is one toggle frame. It stands a lying robot up and sits a
   standing one down. Send it once: a second one undoes the first.
 
-With the watchdog relay and a shared key (MEDBOT_RELAY_KEY_FILE, and the
-watchdog's --key-file), every datagram carries an HMAC and a counter, and so
-does each ack. Without a key the bytes are as before.
+Secure by default (Aikido 1241658527, 1241658544). Through the watchdog relay
+a shared key is required (MEDBOT_RELAY_KEY_FILE or medbot --relay-key-file,
+and the watchdog's --key-file): every datagram carries an HMAC and a counter,
+and so does each ack. With a key an unsigned ack is never taken. A link with
+no key, to the relay or straight to the motion controller, needs
+`insecure=True` (medbot --relay-insecure or --direct-insecure): only then
+are datagrams and acks unsigned.
 """
 
 from __future__ import annotations
@@ -154,6 +158,7 @@ class Lite3Link:
         relay: bool = False,
         robot_net: str | None = None,
         key: bytes | None = None,
+        insecure: bool = False,
     ):
         self.address = (host, port)
         self.full_stick = full_stick
@@ -171,7 +176,15 @@ class Lite3Link:
             key = read_key(os.environ[RELAY_KEY_ENV])
         if key is not None and len(key) < KEY_MIN:
             raise ValueError(f"the relay key is shorter than {KEY_MIN} bytes")
-        self._key = key if relay else None
+        if not relay and key is not None:
+            raise ValueError("a key is for the watchdog relay: the motion controller takes no HMAC")
+        if key is None and not insecure:
+            raise ValueError(
+                f"the relay needs a key ({RELAY_KEY_ENV} or --relay-key-file), or --relay-insecure" if relay else
+                "direct to the motion controller nothing is authenticated: use the watchdog relay with a key, or --direct-insecure"
+            )  # fmt: skip
+        self._key = key
+        self.insecure = key is None  # unsigned datagrams and acks: only when the caller said insecure
         self._seq = 0  # our counter: it only goes up, also across restarts (it starts from the clock)
         self._boot = NO_BOOT  # the watchdog's nonce, from its last good ack
         self._seqs: collections.deque[tuple[float, int]] = collections.deque()  # (when, counter) sent lately
@@ -302,6 +315,8 @@ class Lite3Link:
             self._acked_seq = echo
             self._boot = boot
             return body[: ACK.size]
+        if not self.insecure:
+            return None  # never reached: a link without a key is insecure. Kept so an unsigned ack has one way in
         if len(data) != ACK.size or data[:4] != ACK_MAGIC:
             return None
         count = ACK.unpack(data)[4]

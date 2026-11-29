@@ -35,7 +35,7 @@ class Clock:
 
 
 def app(phone=None, map_file=None):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
     return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, phone=phone, map_file=map_file)
 
 
@@ -145,7 +145,7 @@ def test_medbot_refuses_to_start_when_the_port_is_taken():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as taken:
         taken.bind(("127.0.0.1", 0))
         spec = "127.0.0.1:%d" % taken.getsockname()[1]
-        r = subprocess.run([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--phone-pose", spec], capture_output=True, text=True, timeout=30, cwd=ROOT)
+        r = subprocess.run([sys.executable, "-m", "medbot", "--direct-insecure", "--host", "127.0.0.1", "--phone-pose", spec], capture_output=True, text=True, timeout=30, cwd=ROOT)
     assert r.returncode == 2 and f"cannot listen on UDP {spec}" in r.stderr
 
 

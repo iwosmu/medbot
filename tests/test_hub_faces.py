@@ -78,7 +78,7 @@ def server(tmp_path_factory):
     real = registry.discover
     mp.setattr(registry, "discover", lambda: real() + [EntryPoint("research", "medbot_research:plugin", GROUP)])
     port = free_port()
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
     app = create_app(link, "rtsp://127.0.0.1:1/x", port, spawn_video=False, data_dir=data, phone=FakePhone())
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=srv.run, daemon=True)

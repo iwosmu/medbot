@@ -17,7 +17,7 @@ TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
 
 def app(data_dir):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)  # the discard port: nothing is sent anyway
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)  # the discard port: nothing is sent anyway
     return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, data_dir=data_dir)
 
 

@@ -47,7 +47,7 @@ def slider(page: str) -> dict[str, int]:
 
 
 def test_slider_part_arrives_as_speed_on_all_axes(robot):
-    link = Lite3Link("127.0.0.1", robot.getsockname()[1], auto_mode=False)  # the default full stick
+    link = Lite3Link("127.0.0.1", robot.getsockname()[1], auto_mode=False, insecure=True)  # the default full stick
     app = create_app(link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         s = slider(client.get("/").text)
@@ -73,7 +73,7 @@ def test_slider_part_arrives_as_speed_on_all_axes(robot):
     ],
 )
 def test_one_axis_at_a_slider_position(robot, sticks, arrives):
-    link = Lite3Link("127.0.0.1", robot.getsockname()[1], auto_mode=False)
+    link = Lite3Link("127.0.0.1", robot.getsockname()[1], auto_mode=False, insecure=True)
     app = create_app(link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         with client.websocket_connect("/ws/drive", headers=HOST) as ws:
@@ -94,7 +94,7 @@ def test_full_stick_is_the_watchdogs_clamp():
 def test_command_line_defaults_are_full_stick(monkeypatch, tmp_path):
     served = []
     # Its own data folder: with none, medbot opens the operator's real mission log.
-    monkeypatch.setattr(sys, "argv", ["medbot", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["medbot", "--direct-insecure", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path)])
     monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: served.append(app))
     cli.main()
     assert served[0].state.driver.link.full_stick == FullStick()

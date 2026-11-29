@@ -248,7 +248,7 @@ def test_a_bad_hub_toml_does_not_stop_medbot(tmp_path):
     from fastapi.testclient import TestClient
 
     (tmp_path / "hub.toml").write_text("not toml [")
-    app = create_app(Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False), "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, data_dir=tmp_path)
+    app = create_app(Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True), "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, data_dir=tmp_path)
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         assert client.get("/api/status").status_code == 200
         assert client.post("/api/v1/hub/plugins").status_code == 404  # the hub is off

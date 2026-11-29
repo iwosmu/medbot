@@ -45,7 +45,7 @@ def simple(code):
 class WatchdogTest(unittest.TestCase):
     def setUp(self):
         self.ctl = Controller()
-        self.dog = wd.Watchdog(("127.0.0.1", 0), self.ctl.address, timeout_s=0.2, limits=(0.6, 0.3, 1.0), client_hold_s=0.5)
+        self.dog = wd.Watchdog(("127.0.0.1", 0), self.ctl.address, timeout_s=0.2, limits=(0.6, 0.3, 1.0), client_hold_s=0.5, insecure=True)
         self.running = True
         self.thread = threading.Thread(target=self.dog.serve, args=(lambda: self.running,), daemon=True)
         self.thread.start()
@@ -180,7 +180,7 @@ def triples(frames):
 
 # The walk back before 2026-11-28's run on Cerber: at 0.3 m/s, in one go, the record as it was asked.
 # The tests written for it run on these options, to show they still work on the command line.
-LEGACY = {"back_mps": 0.3, "back_yaw": 1.0, "back_gain": 1.0, "ramp_s": 0.0, "fresh_s": float("inf"), "leg_m": 0.0}
+LEGACY = {"back_mps": 0.3, "back_yaw": 1.0, "back_gain": 1.0, "ramp_s": 0.0, "fresh_s": float("inf"), "leg_m": 0.0, "insecure": True}
 
 
 class Rig(unittest.TestCase):
@@ -413,7 +413,7 @@ class HonestRecordTest(TimedRig):
     """The record holds what the robot can have walked, not what it was asked (seen on Cerber,
     2026-11-28: the record held 3.0 m, the robot had walked 2.47 m)."""
 
-    options = {"walk_back": True, "pause_s": 1.0}
+    options = {"walk_back": True, "pause_s": 1.0, "insecure": True}
 
     def test_a_start_from_standing_is_not_full_speed(self):
         self.walk(3.0, vx=0.3)
@@ -455,7 +455,7 @@ class HonestRecordTest(TimedRig):
 
 
 class SlowBackTest(TimedRig):
-    options = {"walk_back": True, "pause_s": 1.0, "leg_m": 0.0}  # one leg: the pace and the path
+    options = {"walk_back": True, "pause_s": 1.0, "leg_m": 0.0, "insecure": True}  # one leg: the pace and the path
 
     def test_the_same_path_slower(self):
         self.walk(2.0, vx=0.3)
@@ -492,7 +492,7 @@ class SlowBackTest(TimedRig):
 
 
 class LegsTest(TimedRig):
-    options = {"walk_back": True, "pause_s": 1.0}
+    options = {"walk_back": True, "pause_s": 1.0, "insecure": True}
 
     def lose(self, seconds=10.0):
         self.walk(seconds, vx=0.3)
@@ -574,13 +574,13 @@ class LegsTest(TimedRig):
 
 class CommandLineTest(unittest.TestCase):
     def test_the_old_options_still_work(self):
-        a = wd.options(["--walk-back", "--record-s", "8", "--pause-ms", "1500", "--probe-max-s", "5", "--timeout-ms", "400"])
+        a = wd.options(["--insecure-no-key", "--walk-back", "--record-s", "8", "--pause-ms", "1500", "--probe-max-s", "5", "--timeout-ms", "400"])
         self.assertTrue(a.walk_back)
         self.assertEqual((a.record_s, a.pause_ms, a.probe_max_s, a.timeout_ms), (8.0, 1500, 5.0, 400))
         self.assertEqual((a.back_mps, a.leg_m, a.listen_s, a.back_gain), (wd.BACK_MPS, wd.LEG_M, wd.LISTEN_S, wd.BACK_GAIN))
 
     def test_the_old_walk_back_by_options(self):
-        a = wd.options(["--walk-back", "--back-mps", "0.3", "--back-yaw", "1", "--back-gain", "1", "--leg-m", "0", "--ramp-ms", "0", "--fresh-ms", "100000"])
+        a = wd.options(["--insecure-no-key", "--walk-back", "--back-mps", "0.3", "--back-yaw", "1", "--back-gain", "1", "--leg-m", "0", "--ramp-ms", "0", "--fresh-ms", "100000"])
         self.assertEqual((a.back_mps, a.leg_m, a.ramp_ms), (0.3, 0.0, 0))
 
     def test_bad_values_are_refused(self):
@@ -697,7 +697,7 @@ def forwards(frames):
 class PhoneRig(TimedRig):
     """The phone bridge sends a datagram every 0.1 s, saying self.says (None: silent)."""
 
-    options = {"walk_back": True, "pause_s": 1.0}
+    options = {"walk_back": True, "pause_s": 1.0, "insecure": True}
 
     def setUp(self):
         self.phone_sock = FakePhoneSock()
@@ -1056,7 +1056,7 @@ class PhoneNeverStartsTest(PhoneRig):
 
 def robot_dog(*argv):
     """The watchdog as the robot starts it: the command line's defaults, with a test's clock and socket."""
-    a = wd.options(["--controller", "%s:%d" % CONTROLLER, "--walk-back"] + list(argv))
+    a = wd.options(["--insecure-no-key", "--controller", "%s:%d" % CONTROLLER, "--walk-back"] + list(argv))
     sock, clock = FakeSock(), Clock()
     return wd.build(a, clock=clock, sock=sock), sock, clock
 
@@ -1079,7 +1079,7 @@ class SafeDefaultsTest(unittest.TestCase):
         return sum(math.hypot(vx, vy) for vx, vy, _ in dog.record) * wd.RECORD_STEP_S
 
     def test_the_defaults(self):
-        a = wd.options(["--walk-back"])
+        a = wd.options(["--insecure-no-key", "--walk-back"])
         self.assertEqual((a.record_s, a.pause_ms), (4.0, 4000))
         dog, _, _ = robot_dog()
         self.assertEqual((dog.record.maxlen, dog.pause_s, dog.probe_max_s), (40, 4.0, 4.0))
@@ -1109,7 +1109,7 @@ class SafeDefaultsTest(unittest.TestCase):
 
 class PhoneFromTest(unittest.TestCase):
     def options(self, phone_from):
-        return wd.options(["--walk-back", "--phone-link", "127.0.0.1:0", "--phone-from", phone_from])
+        return wd.options(["--insecure-no-key", "--walk-back", "--phone-link", "127.0.0.1:0", "--phone-from", phone_from])
 
     def test_a_host_name_is_refused(self):
         for name in ("jetson", "jetson.local", "localhost", "192.0.2", "192.0.2.300", "::1"):
@@ -1138,7 +1138,7 @@ class PhoneOffTest(unittest.TestCase):
 
     def run_one(self, phone_sock):
         sock, clock = FakeSock(), Clock()
-        dog = wd.Watchdog(None, CONTROLLER, clock=clock, sock=sock, walk_back=True, pause_s=1.0, phone_sock=phone_sock)
+        dog = wd.Watchdog(None, CONTROLLER, clock=clock, sock=sock, walk_back=True, pause_s=1.0, phone_sock=phone_sock, insecure=True)
 
         def step(*frames):
             for f in frames:
@@ -1162,20 +1162,20 @@ class PhoneOffTest(unittest.TestCase):
         self.assertEqual(self.run_one(None), self.run_one(FakePhoneSock()))
 
     def test_off_by_default(self):
-        dog = wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=FakeSock(), walk_back=True)
+        dog = wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=FakeSock(), walk_back=True, insecure=True)
         self.assertIsNone(dog.phone_sock)
-        self.assertIsNone(wd.options(["--walk-back"]).phone_link)
+        self.assertIsNone(wd.options(["--insecure-no-key", "--walk-back"]).phone_link)
 
     def test_phone_link_needs_walk_back(self):
         with self.assertRaises(SystemExit):
-            wd.options(["--phone-link", "127.0.0.1:43991"])
-        a = wd.options(["--walk-back", "--phone-link", "127.0.0.1:43991", "--phone-silent-s", "5", "--interview-max-s", "60", "--phone-stop-m", "0.5"])
+            wd.options(["--insecure-no-key", "--phone-link", "127.0.0.1:43991"])
+        a = wd.options(["--insecure-no-key", "--walk-back", "--phone-link", "127.0.0.1:43991", "--phone-silent-s", "5", "--interview-max-s", "60", "--phone-stop-m", "0.5"])
         self.assertEqual((a.phone_link, a.phone_silent_s, a.interview_max_s, a.phone_stop_m), ("127.0.0.1:43991", 5.0, 60.0, 0.5))
         with self.assertRaises(SystemExit):
-            wd.options(["--walk-back", "--phone-link", "127.0.0.1:43991", "--phone-stop-m", "-1"])
+            wd.options(["--insecure-no-key", "--walk-back", "--phone-link", "127.0.0.1:43991", "--phone-stop-m", "-1"])
 
     def test_the_phone_port_on_real_sockets(self):
-        dog = wd.Watchdog(("127.0.0.1", 0), ("127.0.0.1", 9), walk_back=True, phone_listen=("127.0.0.1", 0))
+        dog = wd.Watchdog(("127.0.0.1", 0), ("127.0.0.1", 9), walk_back=True, phone_listen=("127.0.0.1", 0), insecure=True)
         running = [True]
         thread = threading.Thread(target=dog.serve, args=(lambda: running[0],), daemon=True)
         thread.start()
@@ -1333,8 +1333,8 @@ class AllowFromTest(Rig):
         self.assertEqual(self.out(), [vel(wd.VX, 0.1)])
 
     def test_options(self):
-        self.assertIsNone(wd.options([]).allow_from)
-        a = wd.options(["--allow-from", "192.168.5.100,100.64.0.0/10"])
+        self.assertIsNone(wd.options(["--insecure-no-key"]).allow_from)
+        a = wd.options(["--insecure-no-key", "--allow-from", "192.168.5.100,100.64.0.0/10"])
         self.assertEqual([str(n) for n in a.allow_from], ["192.168.5.100/32", "100.64.0.0/10"])
         for bad in ("jetson", "192.0.2.300", ","):
             with self.subTest(bad=bad):
@@ -1342,7 +1342,7 @@ class AllowFromTest(Rig):
                     err, sys.stderr = sys.stderr, quiet
                     try:
                         with self.assertRaises(SystemExit):
-                            wd.options(["--allow-from", bad])
+                            wd.options(["--insecure-no-key", "--allow-from", bad])
                     finally:
                         sys.stderr = err
 
@@ -1358,7 +1358,7 @@ def seal(inner, boot, seq, key=KEY):
 
 
 class KeyTest(Rig):
-    options = dict(LEGACY, key=KEY)
+    options = dict(LEGACY, key=KEY, insecure=False)
 
     def acks(self):
         got = [f for f, a in self.sock.sent if a == CLIENT]
@@ -1423,7 +1423,7 @@ class KeyTest(Rig):
 
     def test_options(self):
         import tempfile
-        self.assertIsNone(wd.options([]).key)
+        self.assertIsNone(wd.options(["--insecure-no-key"]).key)
         with tempfile.TemporaryDirectory() as d:
             good, short = os.path.join(d, "good"), os.path.join(d, "short")
             with open(good, "wb") as f:
@@ -1441,9 +1441,60 @@ class KeyTest(Rig):
                         sys.stderr = err
 
     def test_without_a_key_the_ack_is_as_before(self):
-        dog = wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=FakeSock())
+        dog = wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=FakeSock(), insecure=True)
         dog.on_datagram(wd.PING, CLIENT)
         self.assertEqual(len(dog.sock.sent[-1][0]), wd.ACK.size)
+
+
+
+class SecureByDefaultTest(unittest.TestCase):
+    """Aikido 1241658527 and 1241658544: no key, no watchdog, unless --insecure-no-key says so."""
+
+    def refused(self, argv):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            with self.assertRaises(SystemExit) as caught:
+                wd.options(argv)
+        self.assertEqual(caught.exception.code, 2)
+        return out.getvalue()
+
+    def test_the_command_line_refuses_to_start_without_a_key(self):
+        said = self.refused([])
+        self.assertIn("--key-file is required", said)
+        self.assertIn("--insecure-no-key", said)
+        self.refused(["--controller", "127.0.0.1:43893", "--allow-from", "192.168.5.100"])
+
+    def test_a_key_and_insecure_together_are_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            good = os.path.join(d, "relay.key")
+            with open(good, "wb") as f:
+                f.write(KEY)
+            self.assertIn("choose one", self.refused(["--key-file", good, "--insecure-no-key"]))
+            a = wd.options(["--key-file", good, "--allow-from", "192.168.5.100", "--controller", "127.0.0.1:43893"])
+            dog = wd.build(a, clock=Clock(), sock=FakeSock())
+            self.assertEqual(dog.key, KEY)
+            self.assertEqual([str(n) for n in dog.allow_from], ["192.168.5.100/32"])
+
+    def test_insecure_is_said_on_the_command_line(self):
+        a = wd.options(["--insecure-no-key"])
+        self.assertIsNone(a.key)
+        self.assertIsNone(wd.build(a, clock=Clock(), sock=FakeSock()).key)
+
+    def test_the_class_needs_a_key_or_insecure(self):
+        with self.assertRaises(ValueError):
+            wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=FakeSock())
+        self.assertEqual(wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=FakeSock(), key=KEY).key, KEY)
+
+    def test_with_a_key_an_unsigned_datagram_gets_no_ack_and_moves_nothing(self):
+        sock = FakeSock()
+        dog = wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=sock, key=KEY)
+        for unsigned in (wd.PING, wd.VELOCITY.pack(wd.VX, 8, 1, 0.3), wd.SIMPLE.pack(wd.STAND_SIT, 0, 0)):
+            dog.on_datagram(unsigned, CLIENT)
+        self.assertEqual(sock.sent, [])
+        self.assertEqual(dog.auth_bad, 3)
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ def test_watchdog_stop_is_medbots_stop():
             sent.extend(datagrams)
             return True
 
-    Recorder("127.0.0.1", 9, auto_mode=True).stop()
+    Recorder("127.0.0.1", 9, auto_mode=True, insecure=True).stop()
     assert wd.stop_frames() == sent
 
 
@@ -46,7 +46,7 @@ def test_watchdog_drive_frames_are_medbots():
             sent.extend(datagrams)
             return True
 
-    Recorder("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=True).send(0.5, -0.5, 0.5)
+    Recorder("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=True, insecure=True).send(0.5, -0.5, 0.5)
     assert wd.drive_frames(1, 0.15, -0.075, -0.25) == sent  # yaw in its wire sign
 
 
@@ -63,10 +63,11 @@ def test_kill_9_medbot_while_walking_the_watchdog_stops_the_robot(tmp_path):
     controller.settimeout(0.05)
     relay_port, page_port = free_port(), free_port(socket.SOCK_STREAM)
     dog = subprocess.Popen([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"),
+                            "--insecure-no-key",
                             "--listen", f"127.0.0.1:{relay_port}", "--controller", f"127.0.0.1:{controller.getsockname()[1]}",
                             "--timeout-ms", "500"])  # fmt: skip
     # Its own data folder: this medbot starts for real, and with none it wrote "mission.started" into the operator's log at every run.
-    bot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay_port}",
+    bot = subprocess.Popen([sys.executable, "-m", "medbot", "--relay-insecure", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay_port}",
                             "--port", str(page_port), "--no-video", "--data-dir", str(tmp_path)], env={**os.environ, "PYTHONUNBUFFERED": "1"})  # fmt: skip
     try:
         for _ in range(100):
@@ -108,9 +109,10 @@ def test_kill_9_with_walk_back_the_stop_comes_first_then_the_walk_back():
     controller.settimeout(0.05)
     relay_port, page_port = free_port(), free_port(socket.SOCK_STREAM)
     dog = subprocess.Popen([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"),
+                            "--insecure-no-key",
                             "--listen", f"127.0.0.1:{relay_port}", "--controller", f"127.0.0.1:{controller.getsockname()[1]}",
                             "--timeout-ms", "500", "--walk-back", "--pause-ms", "300"])  # fmt: skip
-    bot = subprocess.Popen([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay_port}",
+    bot = subprocess.Popen([sys.executable, "-m", "medbot", "--relay-insecure", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay_port}",
                             "--port", str(page_port), "--no-video"], env={**os.environ, "PYTHONUNBUFFERED": "1"})  # fmt: skip
     stop = wd.stop_frames()
     try:

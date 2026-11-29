@@ -70,7 +70,7 @@ class FloorRelay:
         self._net_ok, self._net_checked = False, 0.0
         self._axes = {wd.VX: 0.0, wd.VY: 0.0, wd.YAW: 0.0}
         # The watchdog gets this object as its socket: see sendto() below.
-        self.dog = wd.Watchdog(None, CONTROLLER, sock=self, **{"walk_back": True, **watchdog_options})
+        self.dog = wd.Watchdog(None, CONTROLLER, sock=self, **{"walk_back": True, "insecure": True, **watchdog_options})  # in memory: no network to authenticate
 
     @property
     def linked(self) -> bool:

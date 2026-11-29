@@ -485,7 +485,7 @@ def test_the_find_code_cannot_move_the_robot():
 
 
 def test_the_listen_option_needs_the_pose_stream():
-    r = subprocess.run([sys.executable, "-m", "medbot", "--phone-find", "47802"], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+    r = subprocess.run([sys.executable, "-m", "medbot", "--direct-insecure", "--phone-find", "47802"], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
     assert r.returncode != 0 and "--phone-find needs --phone-pose" in r.stderr
 
 
@@ -866,12 +866,12 @@ class Bench:
         self.page, self.pose_port, self.find_port = free_port(socket.SOCK_STREAM), free_port(), free_port(socket.SOCK_STREAM)
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": str(ROOT / "src")}
         self.procs = []
-        self._start([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"), "--listen", f"127.0.0.1:{relay}", "--controller",
+        self._start([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"), "--insecure-no-key", "--listen", f"127.0.0.1:{relay}", "--controller",
                      f"127.0.0.1:{self.controller.getsockname()[1]}", "--walk-back", "--pause-ms", "1000", "--phone-link", f"127.0.0.1:{phone_link}"], env)  # fmt: skip
         self.app = self._start([str(sample), "run", str(app_port), str(self.store), SESSION.lower(), answers, "127.0.0.1", str(self.find_port)], env, stdout=subprocess.PIPE)
         threading.Thread(target=self._read, daemon=True).start()
         self._start([sys.executable, str(ROOT / "onboard" / "phone_bridge.py"), "--phone", f"tcp:127.0.0.1:{app_port}", "--watchdog", f"127.0.0.1:{phone_link}", "--retry-s", "0.2"], env)
-        self.bot = self._start([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay}", "--port", str(self.page), "--no-video",
+        self.bot = self._start([sys.executable, "-m", "medbot", "--relay-insecure", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay}", "--port", str(self.page), "--no-video",
                                 "--data-dir", str(tmp_path / "data"), "--map", str(bench_map(tmp_path)),
                                 "--phone-pose", f"127.0.0.1:{self.pose_port}", "--phone-find", f"127.0.0.1:{self.find_port}"], env)  # fmt: skip
         threading.Thread(target=self._poses, daemon=True).start()

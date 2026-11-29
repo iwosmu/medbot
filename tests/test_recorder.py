@@ -20,7 +20,7 @@ def _ffmpeg() -> str | None:
 
 
 def test_recorder_snapshot_and_routes_without_starting(tmp_path):
-    link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False, insecure=True)
     app = create_app(link, "rtsp://127.0.0.1:1/x", 8099, spawn_video=False, data_dir=tmp_path)
     with TestClient(app, base_url="http://127.0.0.1:8099") as client:
         h = {"Host": "127.0.0.1:8099", "Origin": "http://127.0.0.1:8099"}

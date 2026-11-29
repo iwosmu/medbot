@@ -40,7 +40,7 @@ def test_the_alignment_route_rejects_a_huge_number(monkeypatch):
     from medbot.phonepose import PhonePose, listen
 
     monkeypatch.setattr("medbot.video.WHEP", "http://127.0.0.1:9/cam/whep")
-    app = create_app(Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False), "rtsp://127.0.0.1:1/x", 8000, spawn_video=False,
+    app = create_app(Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False, insecure=True), "rtsp://127.0.0.1:1/x", 8000, spawn_video=False,
                      phone=PhonePose(listen("127.0.0.1:0")))
     with TestClient(app, base_url="http://127.0.0.1:8000") as c:
         r = c.post("/api/pose/alignment", content='{"x": 1' + "0" * 400 + ', "y": 0, "heading": 0}', headers={**HOST, "content-type": "application/json"})

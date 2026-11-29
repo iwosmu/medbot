@@ -564,7 +564,7 @@ def cerber():
 
 
 def test_without_allow_walk_the_routes_refuse_and_say_how(cerber, tmp_path):
-    app = create_app(Lite3Link("127.0.0.1", cerber.port, auto_mode=False), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+    app = create_app(Lite3Link("127.0.0.1", cerber.port, auto_mode=False, insecure=True), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
     with TestClient(app, base_url=BASE) as client:
         w = client.get("/api/walk").json()["walk"]
         assert w["allowed"] is False and "--allow-walk" in w["why_off"] and w["state"] == "idle"
@@ -583,7 +583,7 @@ def test_without_allow_walk_the_routes_refuse_and_say_how(cerber, tmp_path):
 
 
 def test_the_walk_routes_are_behind_the_host_and_origin_guard(cerber):
-    app = create_app(Lite3Link("127.0.0.1", cerber.port, auto_mode=False), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
+    app = create_app(Lite3Link("127.0.0.1", cerber.port, auto_mode=False, insecure=True), "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
     with TestClient(app, base_url=BASE) as client:
         for method, path in [("GET", "/api/walk"), ("POST", "/api/walk/plan"), ("DELETE", "/api/walk/plan"), ("POST", "/api/walk/stop")]:
             assert client.request(method, path, headers={"Origin": "https://evil.example"}).status_code == 403, path
@@ -711,7 +711,7 @@ def test_medbot_gives_the_walk_its_map_and_the_maps_saved_place(tmp_path):
     place = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
     yml = write_map(tmp_path, house())
     yml.write_text(yml.read_text() + f"medbot_place:\n  frame: arkit_world\n  saved_place: true\n  place: {place}\n")
-    link = Lite3Link("127.0.0.1", 9, auto_mode=True)
+    link = Lite3Link("127.0.0.1", 9, auto_mode=True, insecure=True)
     app = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=yml, data_dir=tmp_path / "m", walk_rules=wk.WalkRules(allowed=True))
     w = app.state.walk
     assert w.map_file == yml and w.map_place == place and w.map_now is None
@@ -852,7 +852,7 @@ def _cli(monkeypatch, tmp_path, *args):
     from medbot import __main__ as cli
 
     served = []
-    monkeypatch.setattr(sys, "argv", ["medbot", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path), *args])
+    monkeypatch.setattr(sys, "argv", ["medbot", "--direct-insecure", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path), *args])
     monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: served.append(app))
     cli.main()
     return served[0]

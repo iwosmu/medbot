@@ -59,7 +59,7 @@ def map_file(tmp_path):
 
 
 def app(map_file=None):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
     return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file)
 
 
@@ -179,7 +179,7 @@ def test_load_map_says_what_is_wrong(tmp_path, text, says):
 
 
 def test_medbot_refuses_to_start_with_a_bad_map(tmp_path):
-    r = subprocess.run([sys.executable, "-m", "medbot", "--map", str(tmp_path / "none.yaml")], capture_output=True, text=True, timeout=30, cwd=ROOT)
+    r = subprocess.run([sys.executable, "-m", "medbot", "--direct-insecure", "--map", str(tmp_path / "none.yaml")], capture_output=True, text=True, timeout=30, cwd=ROOT)
     assert r.returncode == 2 and "cannot read the map file" in r.stderr
 
 

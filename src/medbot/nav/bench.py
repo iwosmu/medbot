@@ -145,7 +145,7 @@ async def run_case(name: str, floor: FloorMap, planner: GridPlanner, start: Pose
             "--start", f"{true_start.x},{true_start.y},{math.degrees(true_start.yaw)}", "--odom-start", "3.0,-2.0,65",
             "--reports-to", f"127.0.0.1:{report_port}", "--phone-to", f"127.0.0.1:{phone_port}", *options]  # fmt: skip
     robot = subprocess.Popen(args, stdout=subprocess.DEVNULL)
-    link = Lite3Link("127.0.0.1", cmd_port, auto_mode=True)  # full stick as medbot ships it
+    link = Lite3Link("127.0.0.1", cmd_port, auto_mode=True, insecure=True)  # full stick as medbot ships it; the stand-in on loopback takes no key
     driver = Driver(link)
     driver.start()
     tab = object()  # stands for the browser tab that drives

@@ -6,8 +6,8 @@ manual mode. That is what the robot sees when the laptop's wifi drops. Watch
 the legs and note how long they keep walking. After --window-s the script
 sends the stop anyway. Ctrl-C sends the stop at once.
 
-    uv run scripts/silence-test.py                 # direct to the controller, 192.168.2.1:43893
-    uv run scripts/silence-test.py --relay 192.168.2.1:43990   # the same through the watchdog
+    MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key uv run scripts/silence-test.py --relay 192.168.2.1:43990
+    uv run scripts/silence-test.py --insecure       # direct to the controller, 192.168.2.1:43893, no authentication
 
 The robot on a stand, legs free, a person at the vendor's pad. Run it
 yourself; never from a script.
@@ -24,13 +24,17 @@ def main() -> None:
     p.add_argument("--host", default="192.168.2.1")
     p.add_argument("--port", type=int, default=43893)
     p.add_argument("--relay", metavar="HOST:PORT", help="go through the watchdog instead")
+    p.add_argument("--insecure", action="store_true", help="send with no key: direct to the controller, or to a watchdog started with --insecure-no-key")
     p.add_argument("--speed", type=float, default=0.1, help="m/s forward while walking")
     p.add_argument("--walk-s", type=float, default=1.0)
     p.add_argument("--window-s", type=float, default=5.0, help="silence, then the stop")
     a = p.parse_args()
 
     host, port = (a.relay.rpartition(":")[0], int(a.relay.rpartition(":")[2])) if a.relay else (a.host, a.port)
-    link = Lite3Link(host, port, FullStick(a.speed, 0.0, 0.0), auto_mode=True, relay=bool(a.relay))
+    try:  # the relay's key comes from MEDBOT_RELAY_KEY_FILE
+        link = Lite3Link(host, port, FullStick(a.speed, 0.0, 0.0), auto_mode=True, relay=bool(a.relay), insecure=a.insecure)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"silence-test: {e}")
     print(f"Target {host}:{port} ({'watchdog' if a.relay else 'controller, direct'}). Forward {a.speed} m/s for {a.walk_s} s,")
     print(f"then silence for {a.window_s} s, then the stop.")
     if input("Robot on a stand, legs free, a person at the pad? Type 'yes': ").strip() != "yes":

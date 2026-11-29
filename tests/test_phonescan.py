@@ -363,7 +363,7 @@ BASE = "http://127.0.0.1:8000"
 
 
 def make_app(scan):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.6, 0.3, 1.0), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.6, 0.3, 1.0), auto_mode=False, insecure=True)
     app = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, phone=scan.phone if scan else None)
     ps.mount(app, app.state.panel, scan)
     return app

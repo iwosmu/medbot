@@ -156,7 +156,7 @@ def _cli(monkeypatch, tmp_path, *args):
     from medbot import __main__ as cli
 
     served = []
-    monkeypatch.setattr(sys, "argv", ["medbot", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path), *args])
+    monkeypatch.setattr(sys, "argv", ["medbot", "--direct-insecure", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path), *args])
     monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: served.append(app))
     cli.main()
     return served[0]

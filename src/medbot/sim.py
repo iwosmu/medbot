@@ -199,7 +199,7 @@ class SimRun:
         self._steps = 0
         self._beats = 0
         self._axes = {wd.VX: 0.0, wd.VY: 0.0, wd.YAW: 0.0}
-        self.dog = wd.Watchdog(None, CONTROLLER, clock=lambda: self.t, sock=self, **{"walk_back": True, **watchdog_options})
+        self.dog = wd.Watchdog(None, CONTROLLER, clock=lambda: self.t, sock=self, **{"walk_back": True, "insecure": True, **watchdog_options})  # in memory: no network
 
     @property
     def linked(self) -> bool:

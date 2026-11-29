@@ -16,9 +16,11 @@ link, a crashed laptop or a killed medbot cannot leave the robot walking.
     has been silent for --client-hold-s. Only a datagram medbot can send
     (a known frame, a ping, an answer) holds the client's place; junk does not.
   * With --allow-from, only datagrams from those addresses count at all.
-  * With --key-file, every datagram from medbot must carry an HMAC made with
-    that key and a counter that only goes up; the ack carries one back. Off
-    by default: then the bytes are as before (docs/security.md).
+  * --key-file is required: every datagram from medbot must carry an HMAC
+    made with that key and a counter that only goes up; the ack carries one
+    back. Without a key the watchdog does not start, unless --insecure-no-key
+    says so (a bench only: then any host that reaches the port can drive the
+    robot). See docs/security.md.
   * A stop that does not go out (the controller's socket fails) is not
     forgotten: the watchdog sends the whole stop again every STOP_RETRY_S,
     drops medbot's velocities and stand/sit, and walks nothing by itself until
@@ -39,7 +41,7 @@ link, a crashed laptop or a killed medbot cannot leave the robot walking.
 Standard library only, and Python 3.6 syntax, so it runs on the robot's
 own Python. Run it on the robot:
 
-    python3 medbot_watchdog.py --controller 192.168.1.120:43893
+    python3 medbot_watchdog.py --key-file relay.key --allow-from 192.168.5.100 --controller 127.0.0.1:43893
 
 The command format is described in medbot's src/medbot/lite3.py.
 """
@@ -146,7 +148,7 @@ PHONE_STOP_M = 0.6  # something nearer than this ahead ends a leg that goes forw
 # A stop that did not go out in full is sent again this often, until one does.
 STOP_RETRY_S = 0.1
 
-# --key-file (off by default). medbot -> watchdog: AUTH, then the datagram as without a key, then
+# --key-file (required; --insecure-no-key for a bench). medbot -> watchdog: AUTH, then the datagram as without a key, then
 # TAG_SIZE bytes of HMAC-SHA256 over both. AUTH: magic, the watchdog's boot nonce as medbot last
 # heard it (NO_BOOT before that), medbot's counter (it only goes up: a replayed datagram is dropped).
 # watchdog -> medbot: the ACK, then AUTH_ACK (the boot nonce, the counter of the datagram it
@@ -253,7 +255,7 @@ class Watchdog:
                  sock=None, walk_back=False, record_s=10.0, pause_s=2.0, link_back=(3, 1.0), probe_max_s=10.0, rest_s=5.0,
                  back_mps=BACK_MPS, back_yaw=BACK_YAW, back_gain=BACK_GAIN, ramp_s=RAMP_S, fresh_s=FRESH_S, leg_m=LEG_M,
                  listen_s=LISTEN_S, phone_listen=None, phone_sock=None, phone_from=None, phone_silent_s=PHONE_SILENT_S,
-                 interview_max_s=INTERVIEW_MAX_S, phone_stop_m=PHONE_STOP_M, allow_from=None, key=None):
+                 interview_max_s=INTERVIEW_MAX_S, phone_stop_m=PHONE_STOP_M, allow_from=None, key=None, insecure=False):
         self.controller = controller
         self.timeout_s = timeout_s
         self.limits = {VX: limits[0], VY: limits[1], YAW: limits[2]}
@@ -307,7 +309,10 @@ class Watchdog:
         self.dropped = 0
         self.allow_from = tuple(allow_from) if allow_from else None  # None: any sender
         self.refused = 0  # datagrams from a sender outside --allow-from
-        self.key = key  # None: no HMAC, the bytes as before
+        if key is None and not insecure:
+            # Secure by default (Aikido 1241658527): no key, no watchdog. insecure=True is --insecure-no-key.
+            raise ValueError("the watchdog needs a key (--key-file), or --insecure-no-key for a bench")
+        self.key = key  # None only with insecure: no HMAC, the bytes as before
         self.boot = os.urandom(8)  # this run's nonce: datagrams made for an older run are not obeyed
         while self.boot == NO_BOOT:
             self.boot = os.urandom(8)
@@ -852,7 +857,7 @@ class Watchdog:
     def serve(self, should_run=lambda: True):
         log("listening on %s:%d, controller %s:%d, timeout %.0f ms" % (self.address + self.controller + (self.timeout_s * 1000,)))
         log("senders: %s; HMAC: %s" % (", ".join(str(n) for n in self.allow_from) if self.allow_from else "any",
-                                       "on (--key-file)" if self.key is not None else "off"))
+                                       "on (--key-file)" if self.key is not None else "OFF (--insecure-no-key): any sender can drive the robot"))
         if self.phone_sock is not None:
             log("the phone link on %s:%d" % self.phone_sock.getsockname())
             socks = [self.sock, self.phone_sock]
@@ -883,8 +888,11 @@ def options(argv=None):
                    help="only datagrams from these IPv4 addresses or networks count, comma-separated (e.g. the Jetson's inner address "
                         "for the Tailscale relay, and the laptop's wifi address); default: any sender, as before")
     p.add_argument("--key-file", metavar="FILE",
-                   help="a shared key (at least %d bytes): every datagram from medbot must carry an HMAC made with it, and the "
-                        "ack carries one back. medbot needs the same key (MEDBOT_RELAY_KEY_FILE). Default: off, the bytes as before" % KEY_MIN)
+                   help="required: a shared key (at least %d bytes). Every datagram from medbot must carry an HMAC made with it, and the "
+                        "ack carries one back. medbot needs the same key (MEDBOT_RELAY_KEY_FILE or --relay-key-file)" % KEY_MIN)
+    p.add_argument("--insecure-no-key", action="store_true",
+                   help="start with no key: no HMAC, the bytes as before, and any host that reaches the port can drive the robot. "
+                        "For a bench only")
     p.add_argument("--controller", default="192.168.1.120:43893", help="the motion controller's UDP address")
     p.add_argument("--timeout-ms", type=int, default=500, help="silence while walking before the watchdog stops the robot")
     p.add_argument("--max-vx", type=float, default=0.6, help="m/s, forward and back")
@@ -927,12 +935,18 @@ def options(argv=None):
         if not a.allow_from:
             p.error("--allow-from is empty: leave it out to allow any sender")
     if a.key_file is not None:
+        if a.insecure_no_key:
+            p.error("--key-file and --insecure-no-key: choose one")
         try:
             a.key = read_key(a.key_file)
         except (OSError, ValueError) as e:
             p.error("--key-file: %s" % e)
-    else:
+    elif a.insecure_no_key:
         a.key = None
+    else:
+        p.error("--key-file is required: without it any host that reaches the watchdog can drive the robot. "
+                "Make a key (onboard/README.md, \"The shared key\"), give it here and to medbot; "
+                "or, on a bench only, --insecure-no-key")
     if a.phone_from is not None:
         # The watchdog compares it with the sender's address as text: a host name would drop
         # every phone datagram. So only an address, written the way the socket writes it.
@@ -951,7 +965,8 @@ def build(a, **given):
                     ramp_s=a.ramp_ms / 1000.0, fresh_s=a.fresh_ms / 1000.0,
                     phone_listen=host_port(a.phone_link) if a.phone_link else None, phone_from=a.phone_from,
                     phone_silent_s=a.phone_silent_s, interview_max_s=a.interview_max_s, phone_stop_m=a.phone_stop_m,
-                    allow_from=getattr(a, "allow_from", None), key=getattr(a, "key", None), **given)
+                    allow_from=getattr(a, "allow_from", None), key=getattr(a, "key", None),
+                    insecure=bool(getattr(a, "insecure_no_key", False)), **given)
 
 
 def main(argv=None):

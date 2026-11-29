@@ -27,7 +27,7 @@ voice.httpx.AsyncClient = lambda **kw: real(transport=httpx.MockTransport(fake),
 import medbot.video as video
 video.WHEP = "http://127.0.0.1:9/cam/whep"
 
-link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False)
+link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False, insecure=True)
 app = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, data_dir=Path(sys.argv[1]))
 H = {"host": "127.0.0.1:8000"}
 with TestClient(app, base_url="http://127.0.0.1:8000") as c:

@@ -457,7 +457,7 @@ def test_a_point_along_a_path():
 
 
 def test_the_routes_are_off_without_allow_search_and_the_walk_socket_refuses_a_start(tmp_path):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
     made = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, walk_rules=WalkRules(allowed=True))
     with TestClient(made, base_url=BASE) as client:
         state = client.get("/api/search").json()["search"]
