@@ -38,7 +38,7 @@ def out(tmp_path_factory) -> tuple[dict[str, dict[str, str]], list[str]]:
             if line.startswith(kind):
                 name, *fields = line.removeprefix(kind).split(" | ")
                 sectors[name] = dict(f.split("=", 1) for f in fields)
-    return sectors, [line for line in lines if line.startswith("{")]
+    return sectors, [line for line in lines if line.startswith("{")], lines
 
 
 def d(row) -> list[float | None]:
@@ -82,6 +82,33 @@ def test_the_laptop_reads_the_report_in_the_pose(out):
     assert a.bearings()[0] > 0 > a.bearings()[-1]  # sector 0 is on the left
     assert bad.ahead is not None and not bad.ahead.ok and bad.ahead.why == "tracking"
     assert bad.ahead.d == (None,) * 9  # a NaN on the phone goes out as null
+
+
+@pytest.mark.parametrize("metres", [1, 2, 3])
+def test_a_drink_can_on_the_floor_is_an_obstacle(out, metres):
+    got = d(out[0][f"can-{metres}m"])
+    assert got[4] == pytest.approx(metres, abs=0.05) and got[:4] == [None] * 4 and got[5:] == [None] * 4
+
+
+def test_the_share_rule_alone_missed_the_can_beyond_a_metre(out):
+    """What the robot saw (2026-11-29): a can 2 m ahead, the centre sector clear."""
+    assert d(out[0]["can-1m-before"])[4] is not None
+    assert d(out[0]["can-2m-before"]) == [None] * 9 and d(out[0]["can-3m-before"]) == [None] * 9
+
+
+@pytest.mark.parametrize("name", ["floor", "low-step", "floor-4cm-off", "noisy-floor"])
+def test_the_plain_floor_is_still_clear(out, name):
+    assert d(out[0][name]) == [None] * 9 and out[0][name]["why"] == "-"
+
+
+def test_a_small_thing_needs_fewer_pixels_the_farther_it_is(out):
+    line = next(line for line in subprocess_lines(out) if line.startswith("small-needed "))
+    need = {float(k): int(v) for k, v in (kv.split("=") for kv in line.removeprefix("small-needed ").split(","))}
+    assert need == {0.5: 100, 1.0: 68, 2.0: 17, 3.0: 8, 5.0: 6}  # capped by the share rule (100 here) and floored at 6
+
+
+def subprocess_lines(out) -> list[str]:
+    return out[2]
 
 
 def test_the_report_says_the_height_its_sectors_used(out):
