@@ -1,10 +1,12 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from medbot.fleet_events import FleetRecorder
+from medbot.fleet_handoff_context import collect_handoff_context
 
 
 async def test_offline_timeline_is_durable_scoped_and_has_typed_evidence(tmp_path):
@@ -120,6 +122,7 @@ async def test_trials_merge_archive_by_mission_without_double_counting(tmp_path)
         return {
             "mission_id": mission,
             "started_at": "2025-01-01 12:00:00.000",
+            "drill_finished_at": "2025-01-01 12:00:30.250",
             "last_event_at": "2025-01-01 12:01:00.000",
             "event_count": str(count),
             "status": "ended",
@@ -204,6 +207,9 @@ async def test_trials_merge_archive_by_mission_without_double_counting(tmp_path)
         assert tuple(current[key] for key in map_fields) == (3, 2, 1, 1)
         assert tuple(trials[1][key] for key in map_fields) == (5, 3, 2, 1)
         assert trials[1]["started_at"] == "2025-01-01T12:00:00.000Z"
+        assert trials[1]["drill_finished_at"] == "2025-01-01T12:00:30.250Z"
+        assert trials[1]["drill_elapsed_ms"] == 30250
+        assert current["drill_finished_at"] is None and current["drill_elapsed_ms"] is None
         ok = False
         rec.record("new", "cerber", "mission_ended")
         history = await rec.trials("cerber")
@@ -463,3 +469,143 @@ async def test_timed_review_and_handoff_keep_scope_and_find_amid_repeated_naviga
         assert {"simulated_person_found", "camera_clip_saved"} <= {e["kind"] for e in handoff}
     finally:
         await rec.stop()
+
+
+async def test_activity_times_follow_the_robot_start_and_preserve_provider_durations(tmp_path):
+    rec = FleetRecorder(tmp_path / "times")
+    await rec.start()
+    try:
+        stages = [
+            ("handoff_requested", None),
+            ("reference_requested", None),
+            ("reference_returned", 1214.052),
+            ("handoff_generation_started", None),
+            ("handoff_ready", 975.1),
+            ("handoff_reviewed", None),
+        ]
+        for kind, duration in stages:
+            assert rec.record("m", "cerber", kind, duration_ms=duration, correlation_id="request-1")
+        old = await rec.timeline("m", 1)
+        assert old[0]["mission_elapsed_ms"] is None
+        local, _ = await rec.drill_metrics("m", "cerber")
+        assert [(e["kind"], e.get("duration_ms")) for e in local["timeline"]["events"]] == stages
+        assert {e["correlation_id"] for e in local["timeline"]["events"]} == {"request-1"}
+
+        def event(robot, kind, stamp):
+            return {"event_id": f"{robot}-{kind}", "mission_id": "past", "robot_id": robot,
+                    "kind": kind, "captured_at": stamp, "source_session": "previous", "source": "gateway"}
+
+        rec._store([
+            event("other", "mission_started", "2025-12-31 23:55:00.000"),
+            event("cerber", "mission_started", "2025-12-31 23:59:59.800"),
+            event("cerber", "drill_finished", "2026-01-01 00:00:00.150"),
+            event("cerber", "drill_debrief_ready", "2026-01-01 00:01:00.000"),
+        ])
+        finish, debrief = await rec.timeline("past", 2)
+        assert finish["mission_elapsed_ms"] == 350 and debrief["mission_elapsed_ms"] == 60200
+        past = next(trial for trial in await rec.trials("cerber") if trial["mission_id"] == "past")
+        assert past["drill_elapsed_ms"] == 350
+        assert past["drill_finished_at"] == "2026-01-01T00:00:00.150Z"
+    finally:
+        await rec.stop()
+
+
+async def test_new_handoff_spans_local_ledger_and_queries_scoped_clickhouse(tmp_path):
+    selects = []
+
+    def cloud(req):
+        if req.content.startswith(b"SELECT"):
+            selects.append(
+                (req.url.params["param_robot"], req.url.params["param_mission"])
+            )
+            assert req.url.params["readonly"] == "1"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"kind": "simulated_goal", "n": "18"},
+                        {"kind": "foreign-private-label", "n": "1"},
+                    ]
+                },
+            )
+        return httpx.Response(200)
+
+    recorder = FleetRecorder(
+        tmp_path / "ledger",
+        clickhouse_url="https://db.invalid",
+        transport=httpx.MockTransport(cloud),
+    )
+    fleet = SimpleNamespace(recorder=recorder)
+    await recorder.start()
+    try:
+        first = {
+            "event_id": "first",
+            "mission_id": "m",
+            "robot_id": "r",
+            "source": "gateway",
+            "source_session": "s",
+            "kind": "mission_started",
+            "captured_at": "2026-11-01 12:00:00.000",
+        }
+        recorder._store(
+            [
+                first,
+                {
+                    **first,
+                    "event_id": "second",
+                    "kind": "simulated_person_found",
+                    "captured_at": "2026-11-01 12:00:10.500",
+                    "x": 9231.12,
+                    "y": 55,
+                },
+            ]
+        )
+        for i in range(50):
+            assert recorder.record("m", "r", "simulated_goal", x=i, y=23)
+        assert recorder.record("m", "r", "incident_created", correlation_id="a4en")
+        assert recorder.record("m", "r", "incident_deleted", correlation_id="a4en")
+        assert recorder.record(
+            "m", "r", "camera_clip_saved", correlation_id="1" * 32, duration_ms=2300
+        )
+        assert recorder.record("m", "other", "stop_commanded")
+        assert recorder.record("another", "r", "handoff_reviewed")
+        for private in [False, True]:
+            data = await collect_handoff_context(
+                fleet, "r", "m", include_private=private
+            )
+            assert data["A1"]["event_count"] == 55
+            assert data["A2"] == {
+                "database": "ClickHouse",
+                "status": "queried",
+                "counts": {"simulated_goal": 18},
+                "counts_match_local": False,
+            }
+            found = data["A3"]["stages"]["simulated_person_found"]
+            assert found["first_at"] == "2026-11-01T12:00:10.500Z"
+            assert found["start_to_first_ms"] == 10500
+            packed = json.dumps(data)
+            assert "9231.12" not in packed and "foreign-private-label" not in packed
+            if private:
+                timeline = data["A4"]
+                assert timeline["events"][0]["kind"] == "mission_started"
+                assert timeline["omitted_events"] == timeline["total_events"] - len(
+                    timeline["events"]
+                )
+                refs = data["A9"]["events"]
+                assert [
+                    (r["kind"], r["incident_id"]) for r in refs if "incident_id" in r
+                ] == [("incident_created", "a4en"), ("incident_deleted", "a4en")]
+                assert (
+                    refs[-1]["clip_id"] == "1" * 32 and refs[-1]["duration_ms"] == 2300
+                )
+            else:
+                assert (
+                    "a4en" not in packed and "1" * 32 not in packed and "A4" not in data
+                )
+            assert any(
+                "without a recorded simulated report" in gap
+                for gap in data["A5"]["gaps"]
+            )
+        assert selects == [("r", "m"), ("r", "m")]
+    finally:
+        await recorder.stop()

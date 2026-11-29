@@ -229,7 +229,7 @@ def review_note_provenance(evidence):
     return updated
 
 
-def notes_evidence(db, mission, robot):
+def notes_evidence(db, mission, robot, *, coverage_only=False):
     """Read a bounded sample inside the caller's mission-freeze transaction, including older databases."""
     counts = {
         "total": 0,
@@ -258,6 +258,8 @@ def notes_evidence(db, mission, robot):
     ).fetchone()
     if objective:
         counts.update(objective=objective[0], objective_at=objective[1])
+    if coverage_only:
+        return evidence
     # Whole literal queries: every value is a bound parameter (the CI semgrep check, sqlalchemy-execute-raw-query).
     first = cur.execute(
         "SELECT * FROM mission_notes WHERE mission=? AND robot=? ORDER BY id LIMIT 1", where

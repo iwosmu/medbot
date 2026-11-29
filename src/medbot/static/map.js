@@ -100,7 +100,7 @@
 
     const size = metres.toFixed(1) + " × " + (height * resolution).toFixed(1) + " m";
     const cell = resolution >= 1 ? resolution + " m" : +(resolution * 100).toFixed(1) + " cm";
-    facts = [map.name, size, cell + " cells"].join("  ·  ");
+    facts = [map.display_name || map.name, size, cell + " cells"].join("  ·  ");
     el("map-facts").textContent = facts;
 
     main.classList.add("has-map");

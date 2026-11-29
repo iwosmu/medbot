@@ -15,7 +15,7 @@ from time import monotonic, time_ns
 
 from fastapi import FastAPI, HTTPException, Request
 
-from .fleet_partners import _public_link
+from .fleet_partners import HANDOFF_SOURCE_LIMIT, HANDOFF_SUMMARY_LIMIT, _public_link
 
 DRAFT_TTL = 300
 MAX_DRAFTS = 64
@@ -31,6 +31,8 @@ class Draft:
     expires: float
     brief: dict
     timer: asyncio.TimerHandle
+    correlation_id: str | None
+    robot_grant: str | None
 
 
 def _snapshot(generated: dict, sources: list[dict]) -> dict:
@@ -40,15 +42,15 @@ def _snapshot(generated: dict, sources: list[dict]) -> dict:
     ids = generated.get("source_ids")
     if not (
         isinstance(summary, str)
-        and 1 <= len(summary) <= 1200
+        and 1 <= len(summary) <= HANDOFF_SUMMARY_LIMIT
         and isinstance(unknowns, list)
         and len(unknowns) <= 6
         and all(isinstance(item, str) and len(item) <= 350 for item in unknowns)
         and isinstance(ids, list)
-        and 1 <= len(ids) <= 20
+        and 1 <= len(ids) <= HANDOFF_SOURCE_LIMIT
         and all(
             isinstance(item, str)
-            and re.fullmatch(r"(?:S[1-5]|O(?:[1-9]|1[0-2])|F1)", item)
+            and re.fullmatch(r"(?:S[1-5]|[AO](?:[1-9]|1[0-2])|F1)", item)
             for item in ids
         )
     ):
@@ -69,6 +71,15 @@ def _snapshot(generated: dict, sources: list[dict]) -> dict:
     }
     if isinstance(generated.get("model"), str) and len(generated["model"]) <= 100:
         result["model"] = generated["model"]
+    researched_at = generated.get("researched_at")
+    if isinstance(researched_at, str) and 0 < len(researched_at) <= 40:
+        try:
+            stamp = datetime.fromisoformat(researched_at)
+        except ValueError:
+            pass
+        else:
+            if stamp.tzinfo is not None and researched_at[10:11] == "T":
+                result["researched_at"] = researched_at
     return result
 
 
@@ -84,7 +95,14 @@ class FleetHandoffs:
         return sha256(request.cookies[self.fleet.auth.cookie_name].encode()).digest()
 
     def draft(
-        self, request: Request, robot_id: str, generated: dict, sources: list[dict]
+        self,
+        request: Request,
+        robot_id: str,
+        generated: dict,
+        sources: list[dict],
+        correlation_id: str | None = None,
+        *,
+        robot_grant: str | None = None,
     ) -> str:
         self.fleet.require_app(request)
         if robot_id not in self.fleet.missions:
@@ -105,6 +123,8 @@ class FleetHandoffs:
             monotonic() + DRAFT_TTL,
             brief,
             timer,
+            correlation_id,
+            robot_grant,
         )
         return identifier
 
@@ -196,6 +216,10 @@ class FleetHandoffs:
             raise HTTPException(
                 404, "Exercise draft is unavailable. Generate it again."
             )
+        if draft.robot_grant is not None and (
+            self.fleet.auth.robot_grant(request, robot_id) != draft.robot_grant
+        ):
+            raise HTTPException(403, "Robot verification changed. Generate a new draft.")
         try:
             record, created = await asyncio.to_thread(self._save, draft)
         except (sqlite3.Error, ValueError):
@@ -203,7 +227,9 @@ class FleetHandoffs:
                 503, "Approval could not be saved. Try again."
             ) from None
         if created:
-            self.fleet.emit(robot_id, "handoff_reviewed")
+            self.fleet.recorder.record(
+                draft.mission, robot_id, "handoff_reviewed", correlation_id=draft.correlation_id
+            )
         return record
 
 

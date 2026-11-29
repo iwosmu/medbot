@@ -20,6 +20,7 @@ Pass pseudonymous mission, robot and correlation IDs. Each row has a stable even
 - `position_observed.x/y/z` are coordinates from a separately verified source. Specify its frame consistently within a mission. `simulated_position` is a distinct event type, permits synthetic coordinates and must stay labeled in displays.
 - The fleet map simulator records `simulated_goal` with the accepted destination in the selected scan's meter coordinates. While walking, it records `simulated_position` up to twice per second with simulated forward speed `vx` in m/s, lateral speed `vy` in m/s and turn rate `yaw` in rad/s. Arrival or stop records the final stationary position and `simulated_arrived` or `simulated_stopped`. Each of these rows carries the source `map_simulator`.
 - Camera fields `width`, `height`, `frame_count` and `duration_ms` describe what the provider measured. Leave missing measurements null. A camera view request and receipt of a frame are separate observations. Store video externally, with its own access controls. An opaque `correlation_id` can refer to that recording. Keep URLs, audio, transcript text, exact GPS positions, OTPs, phone numbers and credentials outside this schema.
+- A fresh handoff uses one `correlation_id` for `handoff_requested`, `reference_requested`, `reference_returned`, `handoff_generation_started`, `handoff_ready` and subsequent `handoff_reviewed` approval. A successful `reference_returned.duration_ms` measures the web lookup. A successful `handoff_ready.duration_ms` measures the Gemini generation step. Compare the capture times for a single request to measure the full elapsed time through approval. Historic rows keep their original timestamps and any missing measurements.
 - `relay_heard` is a gateway observation of the robot watchdog. Physical motion and the presence of a human require their own evidence.
 
 `record(...)` accepts a row into a bounded in-memory queue from the FastAPI event loop. The worker commits SQLite transactions independently. An abrupt process exit before that commit can lose a queued sample. Rejected input or a full queue increments `dropped`. Normal shutdown tries to drain memory to disk. On upload failure the persisted rows stay pending; when a response is lost, a retry uses the original event IDs and capture times. `ReplacingMergeTree` merges those duplicate rows in the background. Use `FINAL` or group by event ID when exact counts matter. Reconnect replay preserves capture order within the gateway sequence. An old heartbeat’s ingestion time is not evidence of present connectivity.
@@ -27,7 +28,7 @@ Pass pseudonymous mission, robot and correlation IDs. Each row has a stable even
 Get a mission timeline from ClickHouse using a bound parameter:
 
 ```sql
-SELECT captured_at, robot_id, kind, source, duration_ms
+SELECT captured_at, robot_id, kind, source, correlation_id, duration_ms
 FROM medbot_fleet_events FINAL
 WHERE mission_id = {mission:String}
 ORDER BY captured_at, source_session, source_seq
@@ -130,6 +131,8 @@ Every 250 ms the gateway checks the native receivers. A change of receiver state
 The station forwards successful new incident creates, edits and deletions from its append-only incident store as `incident_created`, `incident_updated` and `incident_deleted`. The source is `incident_store` and the correlation ID is the generated tag ID. The case name, type, notes, outcome and coordinates stay in the station log. Events from older runs and digital twin motion are excluded from this feed. The native nav follower currently runs in the standalone bench. Where a follower uses a fleet-managed driver, `navigation_engaged`, `navigation_commanded`, `navigation_write_failed`, `navigation_released` and `navigation_cancelled` capture the driver token lifecycle. The normalized sticks report a successful local transport write. The offline `nav.track` tool processes recordings separately.
 
 ### Evidence in the mission review
+
+**Activity** displays the gateway's full UTC capture time, including milliseconds. **Recent trials** shows the drill finish timestamp and elapsed time between the recorded mission start and drill finish for both local and Cloud trials. A later debrief or gateway shutdown has its own timestamp. Missing starts or finishes leave the corresponding duration blank. Individual events in the live timeline and saved mission reviews show time since that robot's mission start when recorded.
 
 In **Activity → After-action review**, **Mission timeline (UTC)** (`T2`) shows when the gateway recorded events such as incident creation, a saved mission note and handoff approval. For each event type, the timeline lists the first two and last two occurrences and gives the total number omitted. SQLite retains the full sequence.
 

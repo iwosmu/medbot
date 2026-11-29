@@ -130,9 +130,12 @@ export function mountVenueLocation(onSearch) {
     $("venue-lat").value = $("venue-lon").value = "";
     change();
   };
-  $("lookup").onclick = async () => {
+  function lookupCoordinates() {
     paint();
-    const payload = manual() ? entered() : device() ? deviceFix : hasCoordinates(station) ? {} : null;
+    return manual() ? entered() : device() ? deviceFix : hasCoordinates(station) ? {} : null;
+  }
+  $("lookup").onclick = async () => {
+    const payload = lookupCoordinates();
     if (!site || busy || !payload || !$("venue-consent").checked) return;
     const requestedGeneration = generation;
     busy = true;
@@ -149,6 +152,7 @@ export function mountVenueLocation(onSearch) {
   return {
     get busy() { return busy; },
     setContext,
+    lookupCoordinates,
     setSite(next) {
       forgetDeviceFix();
       ++generation;

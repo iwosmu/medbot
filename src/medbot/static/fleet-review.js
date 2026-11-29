@@ -1,3 +1,5 @@
+import { activityTime, activityTiming } from "./fleet-activity.js";
+
 const $ = (id) => document.getElementById(id);
 const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
 
@@ -14,9 +16,9 @@ export function mountMissionReview({ read, post, notebook }) {
     details.append(el("summary", "Mission timeline (UTC)"));
     for (const event of timeline.events) {
       const row = el("li", "");
-      const time = el("time", event.captured_at);
-      time.dateTime = event.captured_at;
-      row.append(time, " · " + event.kind.replaceAll("_", " "));
+      row.append(activityTime(event.captured_at), " · " + event.kind.replaceAll("_", " "));
+      const timing = activityTiming(event, evidence.T1?.first_seen?.mission_started);
+      if (timing) row.append(" · " + timing);
       if (event.kind === "camera_clip_saved" && /^[a-f0-9]{32}$/.test(event.correlation_id || "")
           && Date.now() - Date.parse(event.captured_at) < 24 * 3600_000) {
         const link = el("a", "Play recording");

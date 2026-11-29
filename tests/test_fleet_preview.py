@@ -68,6 +68,7 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             assert len(sites) == 3
             primary = next(site for site in sites if site["robot_id"] == "cerber")
             assert primary["planning_map_name"] == client.get("/api/map").json()["map"]["name"] == "demo-floor"
+            assert primary["planning_map_label"] == client.get("/api/map").json()["map"]["display_name"] == "The Delta Campuss"
             assert primary["latitude"] is None and primary["visitor_url"] is None
             assert primary["location_context"]["origin"] == "simulation_pin"
             assert client.get("/console").status_code == 403

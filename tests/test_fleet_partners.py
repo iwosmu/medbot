@@ -382,6 +382,123 @@ async def test_handoff_keeps_valid_report_level_references(monkeypatch, summary,
             await request
 
 
+async def test_mission_handoff_uses_attributed_records_and_fresh_reference(monkeypatch):
+    context = {
+        "A4": {"event": "simulated_person_found", "at": "2026-11-29T10:02:00Z"},
+        "A7": {"account": "Participant said they waited by the gate.", "note_id": 23},
+        "A10": {"researched_at": "2026-11-29T10:05:00Z"},
+    }
+    source = {
+        "id": "S1",
+        "title": "Transport notice",
+        "url": "https://example.org/access",
+        "category": "notices",
+        "nearby_stop": "S41",
+        "snippet": "S41 station exit works.",
+    }
+    observation = "The medic reported the gate was closed."
+    summary = (
+        "The simulated find was logged at 10:02 UTC [A4]. The participant reported waiting "
+        "by the gate, which the medic later reported closed [A7, O1]. The published "
+        "S41 notice mentions station exit works [S1]."
+    )
+
+    async def answer(payload, *, selected=None):
+        inputs = json.loads(payload["contents"][0]["parts"][0]["text"])
+        assert inputs["mission_context"] == context
+        operator, page = inputs["evidence"]
+        assert operator == {"id": "O1", "observed": observation}
+        assert page["id"] == "S1" and page["nearby_stop"] == "S41"
+        instruction = payload["systemInstruction"]["parts"][0]["text"]
+        assert "chronological order" in instruction and "recorded roles" in instruction
+        assert "on-site confirmation" in instruction and "80 words" not in instruction
+        return partners.GEMINI_MODEL, json.dumps(
+            {
+                "summary": summary,
+                "source_ids": ["A4", "A7", "O1", "S1"],
+                "unknowns": [
+                    "Has anyone confirmed another entrance since the gate report [O1]?"
+                ],
+            }
+        )
+
+    monkeypatch.setattr(partners, "_gemini_json", answer)
+    result = await partners.logistics_brief(
+        "Campus", [observation], [source], mission_context=context
+    )
+    assert result["summary"] == summary and "mission_context" not in result
+
+
+@pytest.mark.parametrize(
+    ("summary", "unknowns", "declared"),
+    [
+        ("A find was logged.", [], ["A4"]),
+        ("A find was logged [A7].", [], ["A7"]),
+        ("A find was logged [A4].", ["Any details [A4, N1]?"], ["A4"]),
+        ("A find was logged [A4] [A7.", [], ["A4"]),
+        ("A find was logged [A4].", [], ["A4", "O1"]),
+        ("A find was logged [F1].", [], ["F1"]),
+    ],
+)
+async def test_mission_handoff_requires_supplied_inline_evidence(
+    monkeypatch, summary, unknowns, declared
+):
+    async def answer(payload, *, selected=None):
+        return selected or partners.GEMINI_MODEL, json.dumps(
+            {"summary": summary, "unknowns": unknowns, "source_ids": declared}
+        )
+
+    monkeypatch.setattr(partners, "_gemini_json", answer)
+    with pytest.raises(partners.PartnerError, match="citation"):
+        await partners.logistics_brief(
+            "Campus",
+            ["Operator reported a gate."],
+            [],
+            mission_context={"A4": {"event": "simulated_person_found"}},
+        )
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"O1": {"event": "find"}},
+        {"A13": {"event": "find"}},
+        {"A1": "raw"},
+        {"A1": {"unbounded": "ü" * 4100}},
+        {"A1": {"bad": float("nan")}},
+    ],
+)
+async def test_mission_handoff_bounds_records_before_provider_call(record):
+    with pytest.raises(partners.PartnerError) as error:
+        await partners.logistics_brief("Campus", [], [], mission_context=record)
+    assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("context", "length", "valid"),
+    [(None, 1201, False), ({}, 2000, True), ({}, 2001, False)],
+)
+async def test_mission_handoff_length_preserves_shorter_notebook_limit(
+    monkeypatch, context, length, valid
+):
+    summary = "x" * (length - 5) + " [O1]"
+
+    async def answer(payload, *, selected=None):
+        return selected or partners.GEMINI_MODEL, json.dumps(
+            {"summary": summary, "source_ids": ["O1"], "unknowns": []}
+        )
+
+    monkeypatch.setattr(partners, "_gemini_json", answer)
+    request = partners.logistics_brief(
+        "Campus", ["A gate."], [], mission_context=context
+    )
+    if valid:
+        assert (await request)["summary"] == summary
+    else:
+        with pytest.raises(partners.PartnerError, match="string_too_long"):
+            await request
+
+
 async def test_handoff_does_not_present_an_unverified_search_date_as_a_schedule(
     monkeypatch,
 ):

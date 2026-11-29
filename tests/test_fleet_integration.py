@@ -239,17 +239,26 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
     }
     observation = "The test participant reports a closed gate."
 
+    lookups = []
+
     async def search(venue, *, public_pin):
         assert venue == SITES[SIM].location
         assert public_pin == (round(SITES[SIM].latitude, 3), round(SITES[SIM].longitude, 3))
-        return {"sources": [source], "venue": venue}
+        count = len(lookups) + 1
+        row = {**source, "title": f"Park update {count}"}
+        lookups.append(row)
+        if count == 4:
+            raise fleet_partners.PartnerError(503, "Live research unavailable")
+        return {"sources": [row], "venue": venue, "retrieved_at": f"2026-11-29T10:00:0{count}+00:00"}
 
-    async def generate(venue, observations, sources, *, image_jpeg=None):
+    async def generate(venue, observations, sources, *, image_jpeg=None, mission_context):
         assert (
-            venue == SITES[SIM].location and sources == [source] and image_jpeg is None
+            venue == SITES[SIM].location and sources == [lookups[-1]] and image_jpeg is None
         )
         assert len(observations) <= 12 and observation in observations
-        assert any("drive_commanded" in event for event in observations)
+        assert mission_context["A1"]["counts"]["drive_commanded"] == 15
+        assert mission_context["A10"]["researched_at"].endswith(f"0{len(lookups)}+00:00")
+        assert "A6" in mission_context
         return {
             "summary": "Verify the gate.",
             "unknowns": ["Current access"],
@@ -262,7 +271,7 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
     with assembled(enrolled_medic, db) as (_app, client, _link):
         enrolled_medic.login(client)
         enrolled_medic.connect(client, SIM)
-        assert client.post(f"/api/fleet/{SIM}/research").json()["sources"] == [source]
+        assert client.post(f"/api/fleet/{SIM}/research").json()["sources"] == [lookups[0]]
         with client.websocket_connect(f"{SOCKET}/ws/fleet/{SIM}/drive") as ws:
             assert ws.receive_json()["t"] == "hello"
             for _ in range(15):
@@ -286,9 +295,17 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
                 endpoint + "/approve", json={"draft_id": r.json()["draft_id"]}
             )
             assert accepted.status_code == 200
+            assert accepted.json()["sources"][0]["title"] == "Park update 2"
+            assert accepted.json()["researched_at"] == r.json()["researched_at"]
+            other = client.post(endpoint, json={"drill_consent": True, "observation": observation})
+            assert other.is_success
+            assert other.json()["sources"][0]["title"] == "Park update 3"
+            assert other.json()["researched_at"] != r.json()["researched_at"]
+            failed = client.post(endpoint, json={"drill_consent": True})
+            assert failed.status_code == 503 and "draft_id" not in failed.json()
         overview = client.get(f"/api/fleet/{SIM}/overview").json()
         mission_id = overview["mission_id"]
-        assert overview["research"]["sources"] == [source]
+        assert overview["research"]["sources"] == [lookups[0]]
         assert overview["approved_handoff"]["sources"][0]["url"] == source["url"]
 
     # Reopen the spool after application shutdown. Commands remain numeric, scoped and free of text.
@@ -312,6 +329,17 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
         "handoff_ready",
         "simulated_position",
     } <= {e["kind"] for e in events}
+    reviewed = next(e for e in events if e["kind"] == "handoff_reviewed")
+    correlated = [e for e in events if e["correlation_id"] == reviewed["correlation_id"]]
+    assert [e["kind"] for e in correlated] == [
+        "handoff_requested", "reference_requested", "reference_returned",
+        "handoff_generation_started", "handoff_ready", "handoff_reviewed",
+    ]
+    assert all(e["duration_ms"] is not None for e in correlated if e["kind"] in {"reference_returned", "handoff_ready"})
+    failed_id = next(e["correlation_id"] for e in events if e["kind"] == "provider_error")
+    assert [e["kind"] for e in events if e["correlation_id"] == failed_id] == [
+        "handoff_requested", "reference_requested", "provider_error",
+    ]
     assert observation not in json.dumps(events)
 
 

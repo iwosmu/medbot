@@ -35,7 +35,7 @@ function mapDescription(map, partial) {
   return {
     title: map ? "Station planning scene" : "No station map",
     caption: !map ? state.scanMessage : [
-      map.name,
+      map.display_name || map.name,
       state.areas.length ? state.areas.length + " rooms and zones" : "",
       partial ? "Some map layers are unavailable" : "",
     ].filter(Boolean).join(" · "),

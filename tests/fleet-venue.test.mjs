@@ -35,6 +35,7 @@ test("public venue lookup bounds entered decimal coordinates, requires permissio
   for (const [lat, lon] of [["","13"],["90.1","0"],["0","181"],["1e1","3"],["52abc","13"]]) {
     f.edit("venue-lat",lat); f.edit("venue-lon",lon);
     assert.equal(f.node("venue-consent").disabled,true);
+    assert.equal(f.venue.lookupCoordinates(), null);
     f.consent();
     await f.node("lookup").onclick();
   }
@@ -43,9 +44,11 @@ test("public venue lookup bounds entered decimal coordinates, requires permissio
   f.consent();
   await f.node("lookup").onclick();
   assert.deepEqual(calls, [{latitude:-52.25, longitude:13.75}]);
+  assert.deepEqual(f.venue.lookupCoordinates(), calls[0]);
   assert.equal(f.node("venue-consent").checked, false);
   f.venue.setSite(f.park);
   assert.equal(f.node("venue-lat").value,"");
+  assert.deepEqual(f.venue.lookupCoordinates(), {});
   assert.match(f.node("venue-location").textContent,/52.50000/);
   f.venue.setSite(f.campus);
   assert.equal(f.node("venue-lat").value,"-52.25");
