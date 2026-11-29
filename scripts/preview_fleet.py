@@ -56,8 +56,8 @@ SERVICE_SETTINGS = (
 )
 BANNER = (
     '<aside aria-label="Preview status" style="position:fixed;bottom:4px;right:4px;'
-    "z-index:1000;pointer-events:none;padding:3px 7px;background:#123d33;color:white;"
-    'border-radius:4px;font:12px/1.4 system-ui">Local preview · simulated robots · '
+    "z-index:1000;pointer-events:none;padding:4px 8px;background:#141414;color:#A6A6A6;"
+    'box-shadow:inset 0 0 0 1px #262626;font:12px/1.4 system-ui">Local preview, simulated robots, '
     "{delivery}</aside>"
 )
 
