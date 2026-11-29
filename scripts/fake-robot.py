@@ -388,7 +388,7 @@ class Runner(threading.Thread):
 
     def __init__(
         self, robot: StandIn, *, host="127.0.0.1", port=0, reports_to=None, report_hz=100.0, phone_to=None, phone_hz=30.0,
-        truth_log=None, reports_cut_after=None, phone_cut_after=None, quiet=True, tick_s=0.005,
+        truth_log=None, reports_cut_after=None, phone_cut_after=None, phone_cut_for=None, quiet=True, tick_s=0.005,
     ):  # fmt: skip
         super().__init__(daemon=True)
         self.robot = robot
@@ -399,6 +399,7 @@ class Runner(threading.Thread):
         self.reports_to, self.report_hz, self.phone_to, self.phone_hz = reports_to, report_hz, phone_to, phone_hz
         self.truth_log, self.quiet, self.tick_s = truth_log, quiet, tick_s
         self.reports_cut_after, self.phone_cut_after = reports_cut_after, phone_cut_after  # seconds after the first movement
+        self.phone_cut_for = phone_cut_for  # with phone_cut_after: the phone comes back after this long (a link gap)
         self.reports_on = self.phone_on = True
         self.received: list[bytes] = []  # every command datagram, for tests
         self._halt = threading.Event()
@@ -442,7 +443,8 @@ class Runner(threading.Thread):
                 if self.reports_cut_after is not None and after_move is not None and after_move >= self.reports_cut_after:
                     self.reports_on = False
                 if self.phone_cut_after is not None and after_move is not None and after_move >= self.phone_cut_after:
-                    self.phone_on = False
+                    back = self.phone_cut_for is not None and after_move >= self.phone_cut_after + self.phone_cut_for
+                    self.phone_on = back
                 if self.reports_to and now >= next_report:
                     next_report = max(next_report + 1.0 / self.report_hz, now - 0.05)
                     if self.reports_on:
@@ -488,6 +490,7 @@ def main() -> None:
     g.add_argument("--phone-loss", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="EVERY,LENGTH", help="tracking is 'limited' for LENGTH s every EVERY s")
     g.add_argument("--phone-reset-at", type=float, metavar="S", help="the phone starts a new session at this time")
     g.add_argument("--phone-cut-after", type=float, metavar="S", help="the phone goes silent this long after the first movement")
+    g.add_argument("--phone-cut-for", type=float, metavar="S", help="with --phone-cut-after: the phone comes back after this long (a link gap)")
     g.add_argument("--phone-mount", type=_pose, default=(0.0, 0.0, 0.0), metavar="FWD,LEFT,DEG", help="the camera against the robot's centre")
     g.add_argument("--phone-tilt", type=float, default=0.0, metavar="DEG", help="the camera looks up by this much")
     g.add_argument("--phone-obstacle", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="AFTER,DISTANCE,LENGTH",
@@ -553,7 +556,7 @@ def main() -> None:
             phone_sectors=a.phone_sectors, phone_things=a.phone_thing, phone_person=a.phone_person, phone_jump=a.phone_jump_at,
         )  # fmt: skip
         runner = Runner(robot, port=a.port, reports_to=a.reports_to, report_hz=a.report_hz, phone_to=a.phone_to, phone_hz=a.phone_hz,
-                        truth_log=a.truth_log, reports_cut_after=a.reports_cut_after, phone_cut_after=a.phone_cut_after, quiet=a.quiet)  # fmt: skip
+                        truth_log=a.truth_log, reports_cut_after=a.reports_cut_after, phone_cut_after=a.phone_cut_after, phone_cut_for=a.phone_cut_for, quiet=a.quiet)  # fmt: skip
         print(f"fake Cerber with a pose: commands on udp 127.0.0.1:{runner.port}, reports to {a.reports_to}, phone poses to {a.phone_to}", flush=True)
         try:
             runner.run()

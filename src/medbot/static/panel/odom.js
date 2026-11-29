@@ -69,20 +69,26 @@ export function walkWords(walk, note) {
   const refused = note ? "Not possible: " + note + "." : "";
   if (!walk.allowed) return { title: "Real walks are off", line: sentence(String(walk.why_off || "").replace(/^real walks are off:\s*/i, "")), kind: "off", go: false, progress: null };
   const r = walk.rules || {};
+  const glass = walk.glass ? " " + walk.glass : ""; // no fresh ultrasound: nothing sees glass (nav/walk.py)
+  const hold = walk.state === "walking" && walk.progress && walk.progress.holding;
+  if (hold) { // a short gap: the robot stands and goes on by itself (nav/follower.py)
+    return { title: "Holding: " + hold.why, line: "The robot stands " + num(hold.seconds) + " of " + num(hold.limit_s) + " s. It goes on by itself when the link is back; after that it stops." + glass,
+             kind: "warn", go: false, progress: walk.progress.length_m > 0 ? Math.min(1, walk.progress.along_m / walk.progress.length_m) : null };
+  }
   if (walk.state === "walking" && walk.plan && typeof walk.plan.turn === "number") { // Lead to safety looks back (nav/follower.py Turner)
-    return { title: "Turning on the spot", line: "To look back for the person · " + Math.round((walk.progress && walk.progress.seconds) || 0) + " s", kind: "live", go: false, progress: null };
+    return { title: "Turning on the spot", line: "To look back for the person · " + Math.round((walk.progress && walk.progress.seconds) || 0) + " s" + glass, kind: "live", go: false, progress: null };
   }
   if (walk.state === "walking" && walk.progress) {
     const p = walk.progress, c = walk.check;
     return {
       title: "Walking: " + num(p.along_m) + " of " + num(p.length_m) + " m",
-      line: [Math.round(p.seconds) + " s", c ? checkWords(c) : "no odometry to check the phone against"].join(" · "),
+      line: [Math.round(p.seconds) + " s", c ? checkWords(c) : "no odometry to check the phone against"].join(" · ") + glass,
       kind: "live", go: false, progress: p.length_m > 0 ? Math.min(1, p.along_m / p.length_m) : 0,
     };
   }
   if (walk.state === "planned" && walk.plan) {
     const g = walk.plan.goal;
-    return { title: "Plan: " + num(walk.plan.length_m) + " m", line: refused || "To " + place(g.x, g.y) + ". Nothing moves before Walk here.", kind: refused ? "warn" : "plan", go: true, progress: null };
+    return { title: "Plan: " + num(walk.plan.length_m) + " m", line: refused || "To " + place(g.x, g.y) + ". Nothing moves before Walk here." + glass, kind: refused ? "warn" : "plan", go: true, progress: null };
   }
   const idle = "Click the floor where the robot should go: up to " + num(r.max_plan_m) + " m, " + num(r.vx) + " m/s. Nothing moves before Walk here.";
   if (walk.state === "ended" && walk.result) {

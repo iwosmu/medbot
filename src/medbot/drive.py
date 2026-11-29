@@ -54,6 +54,7 @@ PROBE_MPS = 0.3
 # How long the robot may look for connection, in seconds.
 PROBE_S = (1.0, 10.0)
 # Pings to the watchdog while the robot stands: so the page shows whether it answers.
+UNHEARD = "the watchdog on the robot does not answer"  # Driver._refused: no ack for ACK_DRIVE_S
 PING_S = 0.2
 # While the watchdog does not answer, or answers that it walks the robot by itself, faster: it
 # takes the link as back after 3 datagrams within 1 s, and the walk back starts --pause-ms after
@@ -104,6 +105,7 @@ class Driver:
         self.on_relay_change = None
         self.on_auto_event = None
         self._auto: tuple[object, object] | None = None  # (token, on_cancel) of the autopilot that drives
+        self._auto_holds = False  # that autopilot holds while the watchdog does not answer (engage)
         self._cancelled = False  # an autopilot was cancelled and on_auto_event has not heard yet
         self.stops = 0  # how many stops went out: a real search (search/real.py) sees one that came between two legs
         # --teleop-guard (nav.watch.AheadWatch.teleop_filter): (vx, vy, yaw, full stick) -> sticks. None: teleop as it is.
@@ -114,17 +116,23 @@ class Driver:
         """An autopilot (nav.follower) drives now."""
         return self._auto is not None
 
-    def engage(self, on_cancel) -> object | None:
+    def engage(self, on_cancel, *, hold_unheard: bool = False) -> object | None:
         """An autopilot asks to drive. It gets a token, or None while the robot moves or another one drives.
 
         The autopilot is never the owner: the tab keeps its socket, and
         anything teleop does ends the autopilot at once. `on_cancel(why)`
         is called then, and the token is dead for good.
+
+        `hold_unheard` (a real walk with --walk-hold-s): a watchdog that does not answer does not end the autopilot.
+        Its commands go out as zeros instead, and the autopilot holds (nav/follower.py) until the acks are back
+        or its own limit ends it. The robot stands either way: the watchdog stops it after 0.5 s with nothing
+        heard, and the dead-man after 0.3 s without a command.
         """
         if self.moving or self._auto is not None:
             return None
         token = object()
         self._auto = (token, on_cancel)
+        self._auto_holds = hold_unheard
         _notify(self.on_auto_event, "navigation_engaged")
         return token
 
@@ -133,6 +141,12 @@ class Driver:
         if self._auto is None or self._auto[0] is not token:
             return False
         refused = self._refused()
+        if refused == UNHEARD and self._auto_holds:  # stand, keep the token: the autopilot holds (engage)
+            self.link_ok = self.link.send(0.0, 0.0, 0.0)
+            self.applied = None  # not moving: the watch pings, so the acks are seen as soon as they come back
+            self._last_cmd = time.monotonic()
+            self.link.last_error = refused
+            return self.link_ok
         if refused:  # the autopilot must not drive into silence, or while the robot walks back
             # Ended for good: after a walk back and the person's answer it must not walk on by itself.
             self._cancel_auto(refused)
@@ -249,11 +263,15 @@ class Driver:
         if not self.link.relay:
             return None
         if not self.link.heard_within(ACK_DRIVE_S):
-            return "the watchdog on the robot does not answer"
+            return UNHEARD
         state = self.link.robot_state
         if state == DRIVE:
             return None
         return BUSY.get(state, f"the watchdog reports a state medbot does not know ({state})")  # refused all the same
+
+    def unheard(self) -> bool:
+        """With the watchdog: no ack for ACK_DRIVE_S (0.5 s). For an autopilot that holds (engage)."""
+        return bool(self.link.relay) and not self.link.heard_within(ACK_DRIVE_S)
 
     def _robot_walks_by_itself(self) -> bool:
         """With the watchdog: it walks the robot back or looks for connection. Our own `moving` is False then."""

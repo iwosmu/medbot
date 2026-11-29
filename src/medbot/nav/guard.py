@@ -49,7 +49,11 @@ class GuardRules:
     person_factor: float = 2.0  # ASSUMED: a person in the way doubles stop_m and slow_m
     person_cone_deg: float = 20.0  # ASSUMED: a person this close to the way of motion is "in the way"
     person_s: float = 1.5  # a person seen this recently still counts
-    us_stop_m: float = 0.30  # ASSUMED: the front ultrasound under this: stop, whatever the phone says
+    # The front ultrasound under this: stop, whatever the phone says. 0.50, not 0.30: at 0.3 m/s the robot moves
+    # 0.3 x (0.40 stop + 0.5 reading age + 0.05 tick + 0.05 link) + 0.10 noise = 0.39 m before it stands, so 0.30
+    # was too short. The same 0.50 as stop_m. ASSUMED: the sensor's own delay is not known. It is the only sensor
+    # that sees glass (the phone's depth sees through it), with --robot-odom only.
+    us_stop_m: float = 0.50
     us_range_m: tuple[float, float] = (0.03, 4.0)  # ASSUMED: readings outside this are no reading
     us_max_age_s: float = 0.5  # an older ultrasound reading says nothing
     max_age_s: float = 0.5  # a report older than this (its own age + since it came) is no reading
