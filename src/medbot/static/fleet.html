@@ -168,14 +168,12 @@
             <label for="venue-mode">Location to research</label>
             <select id="venue-mode">
               <option value="default">Station fix or deployment pin</option>
-              <option value="device_gps">Use this device at the scene</option>
               <option value="manual_pin">Enter public coordinates</option>
             </select>
             <div id="venue-inputs" hidden>
               <label for="venue-lat">Latitude<input id="venue-lat" type="number" min="-90" max="90" step="any" inputmode="decimal" /></label>
               <label for="venue-lon">Longitude<input id="venue-lon" type="number" min="-180" max="180" step="any" inputmode="decimal" /></label>
             </div>
-            <button id="venue-device" type="button" hidden>Get this device’s location</button>
             <button id="venue-reset" type="button" hidden>Clear coordinates and use station location</button>
             <p id="venue-location" class="coordinate-readout" aria-live="polite"></p>
             <label class="check"><input id="venue-consent" type="checkbox" /><span>Share this public location with the external lookup services and Tavily to research it for this mission.</span></label>
@@ -203,8 +201,17 @@
             <h3 id="approved-title">Approved mission handoff</h3>
             <p id="approval-state">Loading the mission record…</p>
             <div id="approved-result"></div>
+            <div id="readback-work" hidden>
+              <label class="check"><input type="checkbox" id="readback-confirm" />I heard the receiving medic read back this approved handoff.</label>
+              <button type="button" id="record-readback" disabled>Record read-back</button>
+            </div>
+            <details id="handoff-history" hidden><summary>Approved revisions</summary>
+              <div id="handoff-revisions"></div>
+              <button type="button" id="older-handoffs" hidden>Show older revisions</button>
+            </details>
           </article>
-          <form id="brief-form" class="form-stack">
+          <p id="brief-closed" class="notice" hidden>This mission is closed.</p>
+          <form id="brief-form" class="form-stack" hidden>
             <label for="observation">Medic observation <small>(optional)</small></label
             ><textarea
               id="observation"
@@ -224,7 +231,7 @@
             </figure>
             <label class="check"
               ><input type="checkbox" id="brief-consent" required /><span
-                >Share the rounded location with Tavily and mission evidence with Gemini. Verifying this robot includes its notebook and call notes. I confirm the shared material contains no identifying patient information.</span
+                >Share the rounded location with Tavily and mission evidence with Gemini. Verifying this robot includes its notebook and call notes. Approval saves the cited evidence for verified medics. I confirm the shared material contains no identifying patient information.</span
               ></label
             >
             <button class="action" id="build-brief">Research and generate handoff</button>

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from .fleet_events import KINDS, TIMELINE_KINDS, _elapsed_ms
 from .fleet_notes import ACCOUNT_LABEL, notes_evidence
+from .fleet_sites import SITES
 
 
 def _utc(timestamp):
@@ -59,32 +60,80 @@ def _frame_observation(inputs, result):
     return " ".join(excerpts) or None
 
 
-def _sample_note_field(db, mission, robot, field):
+def submitted_accounts(db, mission, robot):
+    """Include an earlier different submission even if later notes repeat the latest one."""
+    rows = db.execute(
+        """WITH ranked AS (
+               SELECT id,created_at,json_extract(inputs,'$.conversation_outcome') AS account,
+                      row_number() OVER (ORDER BY id) AS seq, count(*) OVER () AS total
+               FROM mission_notes WHERE mission=? AND robot=?
+                 AND json_type(inputs,'$.conversation_outcome')='text'
+           ), earlier AS (
+               SELECT max(seq) AS previous FROM ranked
+               WHERE account != (SELECT account FROM ranked WHERE seq=total)
+           )
+           SELECT id,created_at,account,seq,total,previous FROM ranked CROSS JOIN earlier
+           WHERE seq IN (1,(total+1)/2,total,previous) ORDER BY seq""",
+        (mission, robot),
+    ).fetchall()
+    total = rows[0][4] if rows else 0
+    sample = {
+        "source": ACCOUNT_LABEL,
+        "time_basis": "Notebook submission time. Speaker, encounter and event time require attribution in the account.",
+        "total_notes_with_field": total,
+        "omitted_notes": total - len(rows),
+        "sampling": "First, middle, latest and last earlier submission with wording different from the latest.",
+        "notes": [
+            {
+                "note_id": note_id,
+                "recorded_at": at,
+                "operator_submitted_account": account[:400],
+                "latest_submission": seq == total,
+                "last_earlier_distinct_submission": seq == previous,
+            }
+            for note_id, at, account, seq, total, previous in rows
+        ],
+    }
+    # Four unusually escape-heavy accounts can exceed the handoff record-size
+    # limit. Drop the optional middle example rather than cutting attribution.
+    if len(rows) == 4 and len(json.dumps(sample, ensure_ascii=False).encode()) > 8192:
+        sample["notes"] = [
+            entry
+            for index, entry in enumerate(sample["notes"])
+            if index == 0
+            or entry["latest_submission"]
+            or entry["last_earlier_distinct_submission"]
+        ]
+        sample["omitted_notes"] = total - len(sample["notes"])
+        sample["sampling"] = (
+            "First, latest and last earlier submission with wording different from the latest."
+        )
+    return sample
+
+
+def _sample_frames(db, mission, robot):
     rows = db.execute(
         """WITH ranked AS (
             SELECT id, row_number() OVER (ORDER BY id) AS seq, count(*) OVER () AS total
             FROM mission_notes WHERE mission=? AND robot=? AND json_type(inputs,?)='text'
         ) SELECT id,created_at,inputs,result,total FROM ranked JOIN mission_notes USING (id)
           WHERE seq IN (1,(total+1)/2,total) ORDER BY id""",
-        (mission, robot, "$." + field),
+        (mission, robot, "$.frame_source"),
     ).fetchall()
     items = []
     for note_id, at, packed, generated, _ in rows:
         inputs = json.loads(packed)
         entry = {"note_id": note_id, "recorded_at": at}
-        if field == "conversation_outcome":
-            entry["operator_submitted_account"] = inputs[field][:400]
+        entry["operator_selected_frame_source"] = inputs["frame_source"]
+        result = json.loads(generated) if generated else {}
+        observation = _frame_observation(inputs, result)
+        if observation:
+            entry["prior_model_frame_interpretation"] = observation[:320]
+            entry["excerpt_truncated"] = len(observation) > 320
         else:
-            entry["operator_selected_frame_source"] = inputs[field]
-            result = json.loads(generated) if generated else {}
-            observation = _frame_observation(inputs, result)
-            if observation:
-                entry["prior_model_frame_interpretation"] = observation[:320]
-                entry["excerpt_truncated"] = len(observation) > 320
-            else:
-                entry["description_status"] = (
-                    "No separately attributable frame description."
-                )
+            entry["description_status"] = (
+                "No separately attributable frame description."
+            )
         items.append(entry)
     total = rows[0][-1] if rows else 0
     return {
@@ -138,10 +187,8 @@ def _notebook_records(path, mission, robot):
         )
         records = {"A6": coverage}
         if coverage["total"]:
-            records["A7"] = _sample_note_field(
-                db, mission, robot, "conversation_outcome"
-            )
-            records["A8"] = _sample_note_field(db, mission, robot, "frame_source")
+            records["A7"] = submitted_accounts(db, mission, robot)
+            records["A8"] = _sample_frames(db, mission, robot)
         return records
 
 
@@ -162,6 +209,80 @@ def _milestones(timeline, started_at):
     }
 
 
+def mission_timing_evidence(fleet, mission, robot, local):
+    """Use the recorded mission-start source where available, independently of current wiring."""
+    starts = [
+        row["source"]
+        for row in local["timeline"]["events"]
+        if row["kind"] == "mission_started"
+    ]
+    mode = "unknown"
+    basis = "No unambiguous transport label on the recorded mission start."
+    active = getattr(fleet, "missions", {}).get(robot) == mission
+    if local["counts"].get("mission_started") == 1 and starts in (
+        ["simulator"],
+        ["station"],
+    ):
+        mode = "simulated" if starts[0] == "simulator" else "station"
+        basis = "Gateway transport recorded at mission start."
+    elif robot in SITES and active:
+        mode = (
+            "simulated" if fleet.site_details(SITES[robot])["simulated"] else "station"
+        )
+        basis = "Active robot link configuration at collection; the start record has no unambiguous transport."
+
+    first = local["first_seen"]
+    start = first.get("mission_started")
+    milestones = {}
+    for stage in (
+        "simulated_search_started",
+        "simulated_person_found",
+        "simulated_person_reported",
+        "incident_created",
+        "mission_note_saved",
+        "handoff_reviewed",
+        "handoff_acknowledged",
+    ):
+        elapsed = _elapsed_ms(start, first.get(stage))
+        if elapsed is not None:
+            milestones[stage] = {"first_at": _utc(first[stage]), "elapsed_ms": elapsed}
+
+    intervals = []
+    for event_pair in local.get("correlated_timings", []):
+        record = {k: v for k, v in event_pair.items() if k != "latest_pair"}
+        if pair := event_pair.get("latest_pair"):
+            record["latest_pair"] = {
+                "start_at": _utc(pair["start"]),
+                "end_at": _utc(pair["end"]),
+                "elapsed_ms": _elapsed_ms(pair["start"], pair["end"]),
+            }
+        intervals.append(record)
+    coverage = {
+        "scope": "Committed mission events only. Unobserved activity and events lost before storage have unknown coverage."
+    }
+    if active:
+        coverage.update(
+            gateway_dropped_since_startup=fleet.recorder.status()["dropped"],
+            drop_count_scope="All robots and missions in the active gateway process, as read at collection.",
+        )
+    return {
+        "mission_id": mission,
+        "robot_id": robot,
+        "collection_coverage": coverage,
+        "transport_mode": mode,
+        "transport_basis": basis,
+        "simulated_events_recorded": any(
+            kind.startswith("simulated_") for kind in local["counts"]
+        ),
+        "time_basis": "UTC gateway event timestamps. Elapsed times measure only the named recorded endpoints.",
+        "mission_start_at": _utc(start),
+        "last_event_at": _utc(max(local["last_seen"].values(), default=None)),
+        "start_to_first_milestone": milestones,
+        "pairing": "All mission/robot events. Each pair requires one ordered start and end with the same recorded request or revision ID. Unpaired endpoints have unknown elapsed time.",
+        "request_intervals": intervals,
+    }
+
+
 async def collect_handoff_context(
     fleet, robot_id, mission_id, *, include_private: bool
 ) -> dict:
@@ -179,6 +300,7 @@ async def collect_handoff_context(
         gaps.append("The local mission event snapshot is unavailable.")
     else:
         counts = _counts(local)
+        evidence["A11"] = mission_timing_evidence(fleet, mission_id, robot_id, local)
         first, last = local["first_seen"], local["last_seen"]
         started_at = first.get("mission_started")
         last_event_at = max(last.values(), default=None)

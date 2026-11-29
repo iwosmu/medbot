@@ -143,7 +143,7 @@ async def test_explicit_approval_shares_only_reviewed_output_with_second_browser
     assert "Exercise entrance" not in json.dumps(rows)
 
 
-async def test_only_latest_is_persisted_and_old_draft_never_overwrites_newer_approval(
+async def test_latest_visible_and_old_draft_never_overwrites_newer_approval(
     rig,
 ):
     async with rig.browser() as author:
@@ -162,8 +162,8 @@ async def test_only_latest_is_persisted_and_old_draft_never_overwrites_newer_app
         assert (await author.post(BASE + "/approve", json=newer)).status_code == 404
         assert (await author.get("/fixture/approved")).json() is None
         with sqlite3.connect(rig.fleet.recorder.db) as db:
-            assert db.execute("SELECT COUNT(*) FROM approved_handoffs").fetchone() == (
-                1,
+            assert db.execute("SELECT COUNT(*) FROM handoff_revisions").fetchone() == (
+                2,
             )
 
 
@@ -188,6 +188,121 @@ async def test_draft_expires_and_storage_failure_allows_retry_without_leaking_de
             assert failure.status_code == 503 and "private" not in failure.text
             assert (await author.get("/fixture/approved")).json() is None
         assert (await author.post(BASE + "/approve", json=fresh)).is_success
+
+
+async def test_readback_belongs_to_one_revision_and_ledger_commit(rig, monkeypatch):
+    target = f"/api/auth/robots/{ROBOT}"
+    async with rig.browser() as medic, rig.browser() as colleague:
+        await rig.login(medic)
+        await rig.login(colleague)
+        assert (await medic.post(target + "/challenge")).is_success
+        assert (
+            await medic.post(target + "/verify", json={"code": rig.account.latest})
+        ).is_success
+
+        draft = (await medic.post("/fixture/draft")).json()
+
+        # An outbox failure must roll back the private mutation, including on first creation.
+        def unavailable(*args):
+            raise sqlite3.OperationalError("outbox unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(rig.fleet.recorder, "store_handoff_event", unavailable)
+            assert (await medic.post(BASE + "/approve", json=draft)).status_code == 503
+            assert (await medic.get("/fixture/approved")).json() is None
+        approved = (await medic.post(BASE + "/approve", json=draft)).json()
+        payload = {"revision_id": approved["revision_id"], "confirmed": True}
+        ack = BASE + "/acknowledge"
+        assert (await colleague.post(ack, json=payload)).status_code == 403
+        assert (await colleague.get(BASE + "/history")).status_code == 403
+        assert (
+            await medic.post(ack, json={**payload, "confirmed": False})
+        ).status_code == 422
+        with monkeypatch.context() as patch:
+            patch.setattr(rig.fleet.recorder, "store_handoff_event", unavailable)
+            assert (await medic.post(ack, json=payload)).status_code == 503
+            assert "receipt" not in (await medic.get("/fixture/approved")).json()
+
+        first, second = await asyncio.gather(
+            *(medic.post(ack, json=payload) for _ in range(2))
+        )
+        assert first.is_success and first.json() == second.json()
+        assert first.json()["receipt"]["source"] == "operator_reported_readback"
+        new_draft = (await medic.post("/fixture/draft")).json()
+        later = (await medic.post(BASE + "/approve", json=new_draft)).json()
+        assert (await medic.post(ack, json=payload)).status_code == 409
+        assert "receipt" not in later
+        monkeypatch.setattr(fleet_handoffs, "HISTORY_PAGE", 1)
+        page = (await medic.get(BASE + "/history")).json()
+        assert (
+            page["revisions"] == [later] and page["next_before"] == later["revision_id"]
+        )
+        older = (
+            await medic.get(BASE + "/history", params={"before": page["next_before"]})
+        ).json()
+        assert older == {"revisions": [first.json()], "next_before": None}
+        assert (
+            await medic.get(BASE + "/history", params={"mission_id": "unrelated"})
+        ).json()["revisions"] == []
+
+        mission = rig.fleet.missions[ROBOT]
+        with sqlite3.connect(rig.fleet.recorder.db) as db:
+            events = [
+                json.loads(row[0])
+                for row in db.execute(
+                    "SELECT body FROM events WHERE mission_id=? ORDER BY row_num",
+                    (mission,),
+                )
+            ]
+            db.execute("CREATE TABLE drill_reviews(mission, robot)")
+            db.execute("INSERT INTO drill_reviews VALUES (?, ?)", (mission, ROBOT))
+        assert [e["kind"] for e in events] == [
+            "handoff_reviewed",
+            "handoff_acknowledged",
+            "handoff_reviewed",
+        ]
+        assert (
+            events[0]["correlation_id"]
+            == events[1]["correlation_id"]
+            != events[2]["correlation_id"]
+        )
+        assert (
+            events[1]["captured_at"]
+            == first.json()["receipt"]["recorded_at"].replace("T", " ")[:-6]
+        )
+        assert (
+            await medic.post(ack, json={**payload, "revision_id": later["revision_id"]})
+        ).status_code == 409
+        newest = (await medic.post("/fixture/draft")).json()
+        assert (await medic.post(BASE + "/approve", json=newest)).status_code == 409
+
+
+async def test_legacy_approval_survives_first_revision_without_inventing_history(rig):
+    mission = rig.fleet.missions[ROBOT]
+    legacy = {
+        "robot_id": ROBOT,
+        "mission_id": mission,
+        "approved_at": "2026-01-01T10:00:00Z",
+        "summary": "Retained historic brief.",
+        "source_ids": ["A1"],
+    }
+    with sqlite3.connect(rig.fleet.recorder.db) as db:
+        db.execute(
+            "CREATE TABLE approved_handoffs(mission_id PRIMARY KEY, issued_ns, brief)"
+        )
+        db.execute(
+            "INSERT INTO approved_handoffs VALUES (?, ?, ?)",
+            (mission, 12, json.dumps(legacy)),
+        )
+    async with rig.browser() as medic:
+        await rig.login(medic)
+        previous = (await medic.get("/fixture/approved")).json()
+        assert previous["summary"] == legacy["summary"] and "receipt" not in previous
+        draft = (await medic.post("/fixture/draft")).json()
+        current = (await medic.post(BASE + "/approve", json=draft)).json()
+        history = rig.handoffs._history(mission, ROBOT, 10)
+        assert history == [current, previous]
+        assert len(await rig.fleet.recorder.timeline(mission)) == 1
 
 
 @asynccontextmanager
@@ -341,6 +456,25 @@ async def test_assembled_mission_receives_handoff_only_after_author_confirms(
                 lookups[0]["sources"][0]["url"],
             )
         )
+        # An approved citation must resolve to its evidence at generation time,
+        # even when a later note or fresh venue search changes the live context.
+        evidence_path = BASE + "/history/" + shared["revision_id"] + "/evidence"
+        assert (await colleague.get(evidence_path)).status_code == 403
+        pinned = (await author.get(evidence_path)).json()
+        assert set(pinned["evidence"]) == {"A7", "O1", "S1"}
+        assert pinned["evidence"]["A7"] == contexts[1]["A7"]
+        assert pinned["evidence"]["O1"]["observed"] == current_observation
+        assert pinned["evidence"]["S1"]["excerpt"] == SOURCE["snippet"]
+        with sqlite3.connect(fleet.recorder.db) as db:
+            research = fleet.recorder.venue_research_at_finish(
+                db, fleet.missions[ROBOT], ROBOT
+            )
+        assert research["R0"]["retrieved_at"] == shared["researched_at"]
+        assert research["R1"]["url"] == lookups[-1]["sources"][0]["url"]
+        assert (
+            await author.get(evidence_path, params={"mission_id": "other"})
+        ).status_code == 404
+        assert (await colleague.get(overview)).json()["approved_handoff"] == shared
         events = await fleet.recorder.timeline(fleet.missions[ROBOT])
         ready = [
             row["correlation_id"] for row in events if row["kind"] == "handoff_ready"
@@ -435,3 +569,23 @@ async def test_private_draft_approval_requires_its_original_robot_grant(
             BASE + "/approve", json={"draft_id": response.json()["draft_id"]}
         )
         assert approved.is_success and "robot_grant" not in approved.json()
+
+
+async def test_finished_mission_does_not_spend_on_new_handoff(
+    enrolled_medic, tmp_path, monkeypatch
+):
+    async def no_calls(*args, **kwargs):
+        pytest.fail("Closed mission requested new research or model inference")
+
+    monkeypatch.setattr(fleet_partners, "research_location", no_calls)
+    monkeypatch.setattr(fleet_partners, "logistics_brief", no_calls)
+    async with mission_browsers(enrolled_medic, tmp_path) as (fleet, author, colleague):
+        fleet.drill_reports._finished.add(fleet.missions[ROBOT])
+        assert (await colleague.get(f"/api/fleet/{ROBOT}/overview")).json()[
+            "mission_finished"
+        ]
+        for browser in (author, colleague):
+            response = await browser.post(
+                BASE, json={"location": PIN, "drill_consent": True}
+            )
+            assert response.status_code == 409
