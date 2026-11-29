@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
-const coord = value => Number.isFinite(value) ? value.toFixed(5) : "—";
+const coord = value => Number.isFinite(value) ? value.toFixed(5) : "?";
 const hasCoordinates = context => Number.isFinite(context?.latitude) && Number.isFinite(context?.longitude);
-const origins = {station_gps: "Station GPS fix", simulation_pin: "Simulated deployment pin", assigned_pin: "Assigned venue pin", manual_pin: "Manually entered coordinates"};
+const origins = {station_gps: "Station GPS fix", simulation_pin: "Simulated deployment pin", assigned_pin: "Assigned venue pin", manual_pin: "Entered coordinates"};
 
 // The gateway publishes three-decimal station coordinates. Timestamp and accuracy
 // readings may change on every poll while the usable public search pin stays put.
@@ -19,20 +19,21 @@ function parseDegree(text, limit) {
 }
 
 export function describeLocation(context) {
-  if (!hasCoordinates(context)) return (context?.fix_stale ? "The station GPS fix expired." : "Station GPS is unavailable.") + " Enter public coordinates to research this location.";
+  if (!hasCoordinates(context)) return (context?.fix_stale ? "Station GPS fix expired." : "Station GPS is unavailable.") + " Enter coordinates.";
   const {origin, latitude, longitude, observed_at, age_s, accuracy_m} = context;
-  const parts = [origins[origin] || "Unknown coordinate source", coord(latitude) + ", " + coord(longitude)];
+  const head = (origins[origin] || "Unknown source") + ": " + coord(latitude) + ", " + coord(longitude);
+  const parts = [];
   if (origin === "station_gps") {
     const at = Date.parse(observed_at);
     if (Number.isFinite(at)) parts.push("measured " + new Date(at).toLocaleString());
-    if (Number.isFinite(age_s)) parts.push(Math.max(0, Math.round(age_s)) + " s old at last update");
-    if (Number.isFinite(accuracy_m)) parts.push("reported accuracy " + Math.round(accuracy_m) + " m");
+    if (Number.isFinite(age_s)) parts.push(Math.max(0, Math.round(age_s)) + " s old");
+    if (Number.isFinite(accuracy_m)) parts.push("accuracy " + Math.round(accuracy_m) + " m");
   } else if (origin === "assigned_pin") {
-    parts.push(context.fix_stale ? "last station fix expired" : "no current station fix");
+    parts.push(context.fix_stale ? "last station fix expired" : "no station fix");
   } else if (origin === "simulation_pin") {
-    parts.push("rehearsal location");
+    parts.push("rehearsal");
   }
-  return parts.join(" · ");
+  return [head, ...parts].join(", ");
 }
 
 export function describeMatch(context) {
@@ -40,12 +41,12 @@ export function describeMatch(context) {
   const name = [context.venue, context.city, context.country].filter(Boolean).join(", ");
   const distance = Number.isFinite(context.distance_m) ? " (" + Math.round(context.distance_m) + " m from the pin)" : "";
   switch (context.method) {
-    case "public_venue_pin": return "Matches the published coordinates for " + name + distance + ". Confirm the robot’s position on site.";
-    case "nearby_landmark": return "Nearby landmark · " + name + distance + ". The building at the pin is unconfirmed.";
-    case "ambiguous": return "Several places match this area. The building at the pin remains unconfirmed.";
-    case "unresolved": return "The public lookup could not identify a venue at these coordinates.";
-    case "lookup_unavailable": return "The place lookup was unavailable. The venue at these coordinates remains unknown.";
-    default: return name ? "Place listed in this lookup · " + name + distance : "";
+    case "public_venue_pin": return "Matches " + name + distance + ". Confirm the position on site.";
+    case "nearby_landmark": return "Nearby landmark: " + name + distance + ". The building at the pin is unconfirmed.";
+    case "ambiguous": return "Several places match. The building at the pin is unconfirmed.";
+    case "unresolved": return "The lookup could not identify a venue here.";
+    case "lookup_unavailable": return "Place lookup failed. The venue is unknown.";
+    default: return name ? "Listed place: " + name + distance : "";
   }
 }
 
@@ -70,12 +71,12 @@ export function mountVenueLocation(onSearch, showResults = () => {}) {
     let selected = stationQueryKey(station) ? station : null;
     let message = describeLocation(station);
     if (station?.origin === "station_gps" && !selected)
-      message = station.fix_stale ? "The station GPS fix expired. Enter public coordinates."
-        : "The station GPS fix is too imprecise for this lookup. Enter public coordinates.";
+      message = station.fix_stale ? "Station GPS fix expired. Enter coordinates."
+        : "Station GPS fix is too rough. Enter coordinates.";
     if (input) {
       selected = coords;
       message = coords ? describeLocation({origin:"manual_pin", ...coords})
-        : "Enter latitude from −90 to 90 and longitude from −180 to 180 in decimal degrees.";
+        : "Enter latitude −90 to 90 and longitude −180 to 180 in decimal degrees.";
     }
     $("venue-location").textContent = message;
     const valid = visible && !!site && hasCoordinates(selected);
@@ -110,7 +111,7 @@ export function mountVenueLocation(onSearch, showResults = () => {}) {
   $("lookup").onclick = async () => {
     const payload = lookupCoordinates();
     if (!visible || !site || lookup || !payload || !$("venue-consent").checked) return;
-    clearResults("Searching Tavily for the selected location…");
+    clearResults("Searching Tavily…");
     const request = new AbortController();
     lookup = request;
     paint();
@@ -118,10 +119,10 @@ export function mountVenueLocation(onSearch, showResults = () => {}) {
       const result = await onSearch(payload, request.signal, site.robot_id);
       if (lookup !== request) return;
       const count = result?.sources?.length || 0;
-      showResults(result, count ? `Tavily returned ${count} public reference${count === 1 ? "" : "s"}.`
-        : "No matching public references were found.");
+      showResults(result, count ? `Tavily: ${count} source${count === 1 ? "" : "s"}`
+        : "Tavily found no sources.");
     } catch (error) {
-      if (lookup === request) showResults(null, error.message || "The live search failed.", true);
+      if (lookup === request) showResults(null, error.message || "Tavily search failed. Try again.", true);
     } finally {
       if (lookup === request) {
         lookup = null;

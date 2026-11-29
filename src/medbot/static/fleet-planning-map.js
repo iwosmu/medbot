@@ -4,7 +4,7 @@ import { state, emit } from "./panel/state.js";
 export async function sceneData(path, signal) {
   const response = await fetch(path, { cache: "no-store", signal });
   if (response.status === 401) location.replace("/login");
-  if (!response.ok) throw new Error("Map data unavailable (" + response.status + ").");
+  if (!response.ok) throw new Error("Could not load the map (" + response.status + "). Refresh.");
   return response.json();
 }
 
@@ -33,12 +33,12 @@ function showAnnotations(areas, catalog) {
 
 function mapDescription(map, partial) {
   return {
-    title: map ? "Station planning scene" : "No station map",
+    title: map ? "Station map" : "No station map",
     caption: !map ? state.scanMessage : [
       map.display_name || map.name,
       state.areas.length ? state.areas.length + " rooms and zones" : "",
-      partial ? "Some map layers are unavailable" : "",
-    ].filter(Boolean).join(" · "),
+      partial ? "some layers did not load" : "",
+    ].filter(Boolean).join(", "),
   };
 }
 
@@ -67,7 +67,7 @@ export async function displayStationMap(map, signal) {
   ]) : [];
   if (signal.aborted) return;
   const [cloud, plan, rooms, places] = parts.map((part) => part.value);
-  state.scanMessage = "The station has no planning map loaded.";
+  state.scanMessage = "The station has no map loaded.";
   show("map", map && { ...map, walkable: "/api/twin/walkable", signal });
   show("cloud", cloud?.cloud ? { ...cloud.cloud, signal } : null);
   show("planFloor", plan?.plan_floor ?? null);

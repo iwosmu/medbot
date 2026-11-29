@@ -9,10 +9,10 @@ test("activity shows gateway capture time, mission elapsed time and measured req
   const lookup = {kind: "reference_returned", captured_at: "2026-11-29T02:00:00.050Z",
     duration_ms: 1214.052, correlation_id: "lookup-1"};
   assert.equal(activityTiming(lookup, "2026-11-29 01:58:59.900"),
-    "1 min 0.15 s from mission start · Web lookup 1.214 s · Request lookup-1");
+    "1 min 0.15 s from mission start, Tavily search 1.214 s, Request lookup-1");
   assert.equal(activityTiming({kind: "handoff_ready"}), "");
   assert.equal(activityTiming({kind: "handoff_ready", duration_ms: 500, mission_elapsed_ms: 2200}),
-    "2.2 s from mission start · Gemini generation 0.5 s");
+    "2.2 s from mission start, Gemini 0.5 s");
   assert.equal(activityTiming({kind: "camera_clip_saved", duration_ms: 8800}), "Clip length 8.8 s");
 });
 
