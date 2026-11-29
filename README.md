@@ -128,25 +128,33 @@ No model can move the robot. Model output goes to the medic as text, and every m
 ## How it fits together
 
 ```mermaid
-flowchart LR
-  OP([Operator browser<br/>panel, drive page]) <--> MB
-  MD([Medic browser<br/>fleet console]) <--> MB
-  AG([AI agents]) -- MCP --> MB
+flowchart TB
+  subgraph Browsers
+    direction LR
+    OP([Operator<br/>panel, drive page])
+    MD([Medic<br/>fleet console])
+    AG([AI agents<br/>over MCP])
+  end
   subgraph Laptop
-    MB[MedBot server]
+    direction LR
     MTX[MediaMTX]
+    MB[MedBot server]
   end
+  CL[Vonage, Gradium, Gemini,<br/>Tavily, ClickHouse]
   subgraph Cerber
-    WD[Watchdog] --> CTRL[Motion controller]
+    direction LR
     CAM[Camera]
-    J[Jetson<br/>leg odometry]
     PH[iPhone<br/>LiDAR, pose, voice]
+    J[Jetson<br/>leg odometry]
+    WD[Watchdog] --> CTRL[Motion controller]
   end
-  MB -- UDP --> WD
-  CAM -- RTSP --> MTX -- WebRTC --> OP
-  J --> MB
+  Browsers <-- HTTP, WebSocket --> MB
+  MTX -- WebRTC video --> Browsers
+  MB <--> CL
+  CAM -- RTSP --> MTX
   PH -- pose 30 a second, scans --> MB
-  MB <--> CL[Vonage, Gradium, Gemini,<br/>Tavily, ClickHouse]
+  J -- odometry --> MB
+  MB -- UDP commands --> WD
 ```
 
 ## Run it
@@ -184,6 +192,10 @@ Cerber's command format, the MediaMTX setup and the page's video code come from 
 ## Keys
 
 The repository holds no keys. Copy `.env.example` to `.env`, which git ignores, and fill in the services you use. CI runs gitleaks on every push.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The YOLOX and RT-DETRv2 weights are Apache-2.0. Each partner service has its own terms.
 
 ## Team
 
