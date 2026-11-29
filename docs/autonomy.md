@@ -188,7 +188,14 @@ The old `front` number stays in every pose.
   sees glass: the phone's depth sees through it (seen on 2026-11-29). Without
   `--robot-odom` there is no ultrasound: medbot says so at start, and the walk
   says "No ultrasound: the robot does not see glass." `--walk-need-ultrasound`
-  refuses a walk without a fresh reading. `--us-stop-m M` sets the ultrasound
+  refuses a walk without a fresh reading. `--walk-no-front` goes the other way:
+  it plans and walks with no depth reading from the phone at all, and
+  `--walk-free` drops the walk's other refusals with it (the odometry's turns,
+  the phone and the odometry disagreeing, a slow link, the extra room for
+  positions that read short; paths up to 50 m). Both are the operator's
+  choice to walk with nothing seen ahead: **what stays** is the planner's own
+  room from walls, the ultrasound's stop, the person check, Stop and the
+  watchdog. Not run on Cerber yet (2026-11-29). `--us-stop-m M` sets the ultrasound
   stop threshold (0 to 2 m, default 0.50; 0 turns the ultrasound stop off;
   refused with `--walk-need-ultrasound`). **Seen on Cerber (2026-11-29):** at
   a start corner (walls 0.72 m side, 0.62 m back) the wide beam reads 0.43 m

@@ -74,6 +74,12 @@ def main() -> None:
                    help="with --allow-walk: the walk's top speed, 0.05 to 0.3 m/s (default 0.3). Lower it when a start is refused for a slow link")  # fmt: skip
     p.add_argument("--walk-need-ultrasound", action="store_true",
                    help="with --allow-walk: refuse a walk without a fresh reading from the robot's ultrasound (needs --robot-odom): the phone's depth does not see glass")  # fmt: skip
+    p.add_argument("--walk-free", action="store_true",
+                   help="with --allow-walk: the operator takes the walk's own checks on themselves: no depth reading needed (as --walk-no-front), no refusal for the odometry's turns, "
+                        "for the phone and the odometry disagreeing or for a slow link, no extra room for positions that read short, any path up to 50 m. "
+                        "Kept: the planner's own room from walls, the ultrasound's stop (--us-stop-m), the person check, Stop and the watchdog")  # fmt: skip
+    p.add_argument("--walk-no-front", action="store_true",
+                   help="with --allow-walk: plan and walk with NO depth reading from the phone. Nothing ahead of the robot is seen but by the ultrasound (--us-stop-m): a person at the robot and the Stop key are the safety")  # fmt: skip
     p.add_argument("--us-stop-m", type=float, default=0.5, metavar="M",
                    help="with --robot-odom: stop when the front ultrasound reads below this, in metres (default 0.5, 0 turns it off; lowering it leaves less room before glass)")  # fmt: skip
     p.add_argument("--walk-pose", choices=("phone", "odom"), default="phone",
@@ -191,8 +197,9 @@ def main() -> None:
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
-                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m,
-                                              hold_s=a.walk_hold_s, need_ultrasound=a.walk_need_ultrasound, pose=a.walk_pose, limits=Limits(vx=a.walk_speed, vy=0.0, yaw=0.3)),
+                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=50.0 if a.walk_free else a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m,
+                                              free=a.walk_free, **({"margin_per_m": 0.0} if a.walk_free else {}),
+                                              hold_s=a.walk_hold_s, need_ultrasound=a.walk_need_ultrasound, need_front=not (a.walk_no_front or a.walk_free), pose=a.walk_pose, limits=Limits(vx=a.walk_speed, vy=0.0, yaw=0.3)),
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m, approach_m=a.search_approach_m), search_camera=a.search_camera,
                          lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
                          allow_lead=a.allow_lead, lead_camera=a.lead_camera,

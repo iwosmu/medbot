@@ -106,9 +106,10 @@ class AheadWatch:
         self.clock = clock
         self._page = Guard(rules, mount, require=True)  # for the pages and teleop: no walk's memory
 
-    def guard(self) -> Guard:
-        """A new Guard for one walk: it latches a stop for a thing seen near (Guard)."""
-        return Guard(self.rules, self.mount, require=True, latch=True)
+    def guard(self, require: bool = True) -> Guard:
+        """A new Guard for one walk: it latches a stop for a thing seen near (Guard). require False (--walk-no-front):
+        no reading from the phone does not stand the robot still; the ultrasound and the people check still do."""
+        return Guard(self.rules, self.mount, require=require, latch=True)
 
     def ultrasound(self) -> tuple[float, float] | None:
         o = self.odom
