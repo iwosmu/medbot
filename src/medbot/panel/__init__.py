@@ -90,6 +90,9 @@ class PanelContext:
     session_allowed: Callable[[WebSocket], bool] | None = None
     control_grant: Callable[[Request | WebSocket], str | None] | None = None
     exercise_finished: Callable[[], bool] = lambda: False
+    # Why the panel shows or drives the real robot now ("medbot drives the real robot through the watchdog (--relay)"),
+    # or None: the panel shows the simulation. create_app sets it; what changes the panel's map refuses while it says why.
+    real_robot: Callable[[], str | None] = lambda: None
 
 
 def scratch_data_dir() -> Path:
@@ -165,6 +168,7 @@ def mount_panel(app: FastAPI, ctx: PanelContext, *, simulated_fleet: bool = Fals
     from .. import areas; areas.mount(app, ctx)  # noqa: E702  the rooms and zones of the floor, as data: names where a point is
     from . import mesh; mesh.mount(app, ctx)  # noqa: E702  the solid model beside the map (panel/mesh.py)
     from . import model; model.mount(app, ctx)  # noqa: E702  the clean model beside the map (panel/model.py)
+    from .. import floors; floors.mount(app, ctx)  # noqa: E702  the building's other floors: one shown at a time (medbot/floors.py)
     held = {"cloud": load_cloud(ctx.map_file) if ctx.map_file else None}
 
     def new_map() -> None:

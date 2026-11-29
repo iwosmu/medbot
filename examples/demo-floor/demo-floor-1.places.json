@@ -1,0 +1,68 @@
+{
+ "schema": "medbot.places/1",
+ "places": [
+  {
+   "id": "d912927a-7305-586f-b79c-0de1b9ed1097",
+   "kind": "elevator",
+   "name": "Elevators, north",
+   "x": 33.4,
+   "y": 11.5,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "7a7b342d-f220-598f-b891-adbee8fcf321",
+   "kind": "elevator",
+   "name": "Elevators, west",
+   "x": 1.5,
+   "y": 31.8,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "5d342c50-c613-56b3-b1be-0d8955288d7e",
+   "kind": "elevator",
+   "name": "Elevators, south",
+   "x": -29.2,
+   "y": 11.5,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "0c88a159-1dde-5794-920c-cd7552680100",
+   "kind": "stairs",
+   "name": "Stairs, north",
+   "x": 35.6,
+   "y": 17.0,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "5798d510-09c8-5795-b557-c4f6e4c15630",
+   "kind": "stairs",
+   "name": "Stairs, south",
+   "x": -32.6,
+   "y": 17.0,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "3da1f958-0178-5c74-989f-d5ec3477f958",
+   "kind": "aed",
+   "name": "AED, west corridor",
+   "x": 2.0,
+   "y": 27.4,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  },
+  {
+   "id": "037c97a2-d979-525d-946b-2777e9cf5ece",
+   "kind": "fire_extinguisher",
+   "name": "Fire extinguisher, east corridor",
+   "x": 8.0,
+   "y": 10.4,
+   "note": "Made-up demo place.",
+   "source": "plan"
+  }
+ ]
+}

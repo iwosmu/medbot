@@ -691,3 +691,28 @@ field of the tag. An event that already has `area` keeps its own: the simulated 
 `search.*` events use it for their scope (`room` or `building`), and the log does not say
 "in" for them. Read only in this version; the page writes `state.areas`,
 `areaKinds`, `areasMadeFrom`, `areaSelected` and `layers.areas` (only with areas).
+
+## 11. Floors (more than one level)
+
+`<map stem>.floors.json` beside the map medbot starts with: `{"schema": "medbot.floors/1",
+"floors": [{id, name, level, map, offset?: {x, y, yaw_deg}}]}`. `src/medbot/floors.py`:
+`Floors.load`, `.all()`, `.get(id)`, `.of_map(path)`, `.joins(places_of)`. A bad file, or a
+floor whose map cannot be read, stops medbot at the start. [docs/floors.md](../floors.md) has
+the fields and how to add a floor.
+
+| Route | Answer |
+|---|---|
+| `GET /api/floors` | `{floors: [{id, name, level, offset, current, map: {…facts, cells}, map_file}], current, switch: {allowed, why}, joins}`; `floors: []` with no file |
+| `POST /api/floors/current` | `{id}`: `ctx.use_map` with that floor's map, `map.changed` (`from: "floor"`) in the new floor's log; 409 while `ctx.real_robot()` says why |
+| `GET /api/floors/{id}/cells` | as `/api/map/cells`, for any floor |
+
+`PanelContext.real_robot`: a function, set by `create_app`, that says why the panel shows or
+drives the real robot (`--relay`, `--robot-odom`, `--allow-walk`, a tab on `/ws/drive` or a
+moving robot, a real walk, search or lead), or None.
+
+The page: `floors.js` writes `state.floors` (null without two floors or more) and sends
+`floors`, `floor-switch` {from, to} when a switch is asked for, `floor-switch-failed` when
+medbot refused it. `scene/floors.js` draws the switch, the Stack button and the ghost
+plates, and moves the scene's `here` group (the current floor, all of it) along its plate
+during a glide; at rest `here` is the scene's frame, so `pickFloor` and every layer are as
+before.

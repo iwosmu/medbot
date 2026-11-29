@@ -105,7 +105,7 @@ export function createTeller(labelOf = plain) {
     const lead = sim ? "Simulated lead" : "Real Cerber's lead";
     switch (kind) {
       case "mission.started": return "Mission started";
-      case "map.changed": return "New map from the phone" + (d.map ? ": " + d.map : "");
+      case "map.changed": return d.from === "floor" ? "The panel shows " + (d.floor_name || "another floor") + " now" : "New map from the phone" + (d.map ? ": " + d.map : "");
       case "incident.created": return d.source === "sim" ? (d.name || "An injured person") + " (simulated) reported by the simulated search" : (d.name || "A tag") + " placed";
       case "incident.updated": {
         const c = changedIn(d);

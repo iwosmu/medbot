@@ -1,0 +1,23 @@
+{
+ "schema": "medbot.floors/1",
+ "made_from": "made-up demo building",
+ "floors": [
+  {
+   "id": "level-0",
+   "name": "Level 0",
+   "level": 0,
+   "map": "demo-floor.yaml"
+  },
+  {
+   "id": "level-1",
+   "name": "Level 1",
+   "level": 1,
+   "map": "demo-floor-1.yaml",
+   "offset": {
+    "x": 50.0,
+    "y": 0.0,
+    "yaw_deg": 90.0
+   }
+  }
+ ]
+}

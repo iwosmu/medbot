@@ -25,7 +25,7 @@
 // moves. pickFloor is plane math: a line from the eye against z = 0, never
 // a test against the points. The pixel ratio is 2 at most.
 
-import { Color, DirectionalLight, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
+import { Color, DirectionalLight, Group, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
 import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit, isReal } from "../state.js";
 import { createCloud } from "./cloud.js";
@@ -43,6 +43,8 @@ import { createPlaceSigns } from "./places.js";
 import { createPathFx } from "./fx/paths.js";
 import { createDrillFx } from "./fx/drill.js";
 import { createRig, FOV } from "./camera.js";
+import { createFloorStack } from "./floors.js";
+import { switchFloor } from "../floors.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
 import { odomNow } from "../odom.js";
@@ -190,7 +192,10 @@ export function createScene(container, { viewOnly = false } = {}) {
   const fx = [createPathFx({ placeLabels, requestRender })];
   if (state.drill) fx.push(createDrillFx({ placeLabels, requestRender, container, model }));
   let fxWait = -1, fxTimer = 0;
-  scene.add(floor.object, planFloor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object, areas.object, ...fx.map((f) => f.object));
+  // `here`: the current floor, all of it. At rest it is the scene's frame; in the Stack view and a floor switch it rides its plate (floors.js).
+  const here = new Group();
+  scene.add(here);
+  here.add(floor.object, planFloor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object, areas.object, ...fx.map((f) => f.object));
 
   // --- the three buttons ----------------------------------------------------------
   const buttons = {};
@@ -198,6 +203,15 @@ export function createScene(container, { viewOnly = false } = {}) {
     buttons[name] = el("button", "", { type: "button", textContent: text, title, onclick: () => rig.view(name) });
     views.append(buttons[name]);
   }
+  // The building's other floors: the floor switch, the Stack button, the ghost plates (floors.js). Nothing without a floors file.
+  const stack = createFloorStack({
+    container, views, here, rig, requestRender,
+    contentReady: () => floor.ready,
+    contentBox: () => union(floor.bounds(), planFloor.bounds()),
+    onSettle: (home) => { if (home) { refit(); rig.view("home"); } },
+  });
+  scene.add(stack.object);
+  fx.push(stack);
   let shownTop = null;
   function markView() {
     const top = rig.top;
@@ -258,6 +272,7 @@ export function createScene(container, { viewOnly = false } = {}) {
   // Two boxes [x0, y0, x1, y1] as one; either may be null.
   const union = (a, b) => (a && b ? [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])] : a || b);
   function refit() {
+    if (stack.on && stack.box()) return rig.setBox(stack.box(union(floor.bounds(), planFloor.bounds()))); // the Stack view: every floor in the picture
     const m = state.map, c = cloud.loaded ? state.cloud : null;
     const b = union(floor.bounds(), planFloor.bounds())
       || (m && [m.origin[0], m.origin[1], m.origin[0] + m.width * m.resolution, m.origin[1] + m.height * m.resolution])
@@ -268,7 +283,7 @@ export function createScene(container, { viewOnly = false } = {}) {
 
   async function loadMap() {
     const m = state.map;
-    rig.reset();
+    if (!stack.holdsCamera()) rig.reset(); // a floor switch: the camera follows the floors, it does not start again
     lookWanted = null;
     floor.setMap(null);
     searchMarks.setMap(null);
@@ -647,6 +662,8 @@ export function createScene(container, { viewOnly = false } = {}) {
     const p = press;
     press = null;
     if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_PX || e.timeStamp - p.at > CLICK_MS) return;
+    const plate = stack.pick(e.clientX, e.clientY, rig.camera); // the Stack view: a click on another floor's plate shows that floor
+    if (plate) return void switchFloor(plate);
     const at = pickFloor(e.clientX, e.clientY);
     if (at) emit("floor-click", at);
   };
@@ -662,6 +679,7 @@ export function createScene(container, { viewOnly = false } = {}) {
     }
     // With the real robot a click walks nothing: no hand.
     const walks = isReal() ? !!(state.walk && state.walk.allowed) : true; // a click plans a real walk, or walks the twin
+    if (!e.buttons && stack.pick(e.clientX, e.clientY, rig.camera)) { canvas.style.cursor = "pointer"; return; }
     canvas.style.cursor = e.buttons ? "grabbing" : walks && at && floor.walkableAt(at.x, at.y) === 2 ? "pointer" : "default";
   };
   // The wheel over a pin or its name is the camera's too: the pins lie over the canvas, and on a map
@@ -769,12 +787,12 @@ export function createScene(container, { viewOnly = false } = {}) {
 
     // What createRobot() returns. The scene owns its motion: setPose, setMotion and update(dt), each frame while it moves.
     setRobot(next) {
-      if (robot) scene.remove(robot.object);
+      if (robot) here.remove(robot.object);
       robot = next;
       if (robot) {
         keepMaterials(robot.object);
         robot.object.visible = !!(state.twin && shown);
-        scene.add(robot.object);
+        here.add(robot.object);
       }
       lastWalk = performance.now(); // a new model may settle too
       requestRender();
