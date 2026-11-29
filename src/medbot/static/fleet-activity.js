@@ -40,7 +40,7 @@ export function activityTiming(event, missionStart) {
     fields.push(label + " " + measured);
   }
   if (event.correlation_id && ["reference_requested", "reference_returned", "handoff_requested",
-    "handoff_generation_started", "handoff_ready", "handoff_reviewed"].includes(event.kind))
+    "handoff_generation_started", "handoff_ready", "handoff_reviewed", "handoff_acknowledged"].includes(event.kind))
     fields.push("Request " + event.correlation_id);
   return fields.join(" · ");
 }

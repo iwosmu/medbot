@@ -1,6 +1,11 @@
 """Mission review uses frozen telemetry and published references, scoped to the robot."""
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 import httpx
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_fleet_integration import BASE, TestLink
 from test_fleet_twins import gateway
@@ -41,6 +46,7 @@ async def test_debrief_compares_persisted_mission_events_with_actual_clickhouse_
         local, archive = await rec.drill_metrics("exercise-1", ROBOT)
         assert local["counts"] == {"simulated_goal": 1}
         assert archive["counts"] == {"simulated_goal": 2} and queried == [True]
+        assert archive["archived_event_count"] == 2 and archive["distinct_event_kinds"] == 1
         assert archive["counts_match_local"] is False
     finally:
         await rec.stop()
@@ -49,10 +55,10 @@ async def test_debrief_compares_persisted_mission_events_with_actual_clickhouse_
 def test_finish_flush_timeout_keeps_the_exercise_open(tmp_path, monkeypatch):
     app = gateway(tmp_path, TestLink())
 
-    async def timeout(mission, robot):
+    async def timeout():
         raise TimeoutError()
 
-    monkeypatch.setattr(app.state.fleet.recorder, "drill_metrics", timeout)
+    monkeypatch.setattr(app.state.fleet.recorder, "flush_mission_events", timeout)
     with TestClient(app, base_url=BASE) as c:
         app.state.test_medic.login(c)
         app.state.test_medic.connect(c, ROBOT)
@@ -63,6 +69,77 @@ def test_finish_flush_timeout_keeps_the_exercise_open(tmp_path, monkeypatch):
         )
         assert not app.state.fleet.drill_reports.finished(ROBOT)
         assert c.get(DRILL + "/reports").json()["finished"] is False
+
+
+def test_cloud_comparison_wait_cannot_split_a_note_from_the_frozen_ledger(
+    tmp_path, monkeypatch
+):
+    app = gateway(tmp_path, TestLink())
+    recorder = app.state.fleet.recorder
+    entered, release = Event(), Event()
+
+    async def compare(mission, robot, ledger):
+        assert ledger["counts"]["mission_note_saved"] == 1
+        assert ledger["committed_event_count"] == sum(ledger["counts"].values())
+        assert ledger["distinct_event_kinds"] == len(ledger["counts"])
+        if not entered.is_set():
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 10)
+            raise HTTPException(503, "Interrupted before the comparison was saved.")
+        return {
+            "database": "ClickHouse",
+            "status": "queried",
+            "counts_match_local": True,
+        }
+
+    async def brief(*args, **kwargs):
+        return {"summary": "Operator entry [O1].", "source_ids": ["O1"], "unknowns": []}
+
+    async def review(evidence):
+        return {"summary": "Reviewed [N1].", "source_ids": ["N1"]}
+
+    monkeypatch.setattr(recorder, "compare_archive", compare)
+    monkeypatch.setattr(partners, "logistics_brief", brief)
+    monkeypatch.setattr(partners, "mission_review", review)
+    notes = "/api/fleet/cerber/notes"
+    with TestClient(app, base_url=BASE) as c, ThreadPoolExecutor(2) as pool:
+        app.state.test_medic.login(c)
+        app.state.test_medic.connect(c, ROBOT)
+        assert c.post(
+            notes, json={"consent": True, "conversation_outcome": "First account"}
+        ).is_success
+        finished = pool.submit(c.post, DRILL + "/finish", json=CONSENT)
+        try:
+            assert entered.wait(8)
+            assert c.get(DRILL + "/reports").json()["finished"]
+            late_note = pool.submit(
+                c.post,
+                notes,
+                json={"consent": True, "conversation_outcome": "Later account"},
+            )
+            mission = app.state.fleet.missions[ROBOT]
+            # A subsequent public lookup can complete even while the archive is asleep.
+            c.portal.call(
+                recorder.save_venue_research,
+                mission,
+                ROBOT,
+                {"R0": {"status": "later public lookup"}},
+            )
+        finally:
+            release.set()
+        assert finished.result().status_code == 503
+        assert late_note.result().status_code == 409
+        # Retrying compares the saved local horizon even after new activity.
+        evidence = c.post(DRILL + "/finish", json=CONSENT).json()["evidence"]
+        assert (
+            evidence["T1"]["counts"]["mission_note_saved"]
+            == evidence["N0"]["ready"]
+            == 1
+        )
+        assert (
+            evidence["T4"]["notes"][0]["operator_submitted_account"] == "First account"
+        )
+        assert evidence["R0"]["status"] == "no_saved_lookup"
 
 
 def test_finish_freezes_latest_public_research_with_source_dates_and_robot_scope(
@@ -193,11 +270,15 @@ async def test_objective_assessment_requires_mission_evidence_and_an_explicit_ob
         assert "score the simulated milestones" in rubric
         assert "inline citation to the record supporting that specific claim" in rubric
         assert "Use unknown if the objective is absent" in rubric
+        assert "operator-recorded read-back" in rubric
+        assert "how to check it on the next mission" in rubric
         return selected or partners.GEMINI_MODEL, json.dumps(
             {
                 "summary": "A handoff was recorded [N1].",
                 "unknowns": [],
                 "source_ids": ["N1", "R1", "T2"],
+                "strengths": ["The medic documented the handover [N1]."],
+                "gaps": [],
                 "improvements": ["Record the receiving team in the next handoff [N1]."],
                 "outcome": status,
             }
@@ -218,6 +299,7 @@ async def test_objective_assessment_requires_mission_evidence_and_an_explicit_ob
     }
     report = await partners.mission_review(evidence)
     assert report["outcome"]["status"] == "met"
+    assert report["source_ids"] == ["N1"] and report["gaps"] == []
     status["assessment"] = "The handoff approval was recorded at 01:30 UTC [T2]."
     assert (await partners.mission_review(evidence))["outcome"]["status"] == "met"
     no_goal = await partners.mission_review({**evidence, "N0": {"objective": None}})
@@ -225,3 +307,40 @@ async def test_objective_assessment_requires_mission_evidence_and_an_explicit_ob
     status["assessment"] = "The organizer scheduled the event [R1]."
     with pytest.raises(partners.PartnerError):
         await partners.mission_review(evidence)
+
+
+async def test_review_validates_each_finding_against_the_current_mission(monkeypatch):
+    import json
+
+    import pytest
+
+    result = {
+        "summary": "A participant corrected the access point to gate T2 [T4].",
+        "outcome": {"status": "met", "assessment": "The correction was saved [T4]."},
+        "strengths": ["The operator retained the correction [T4]."],
+        "gaps": [],
+        "improvements": [],
+        "source_ids": ["T4"],
+        "unknowns": [],
+    }
+
+    async def answer(payload, *, selected=None):
+        return selected or partners.GEMINI_MODEL, json.dumps(result)
+
+    evidence = {
+        "N0": {"objective": "Log the participant's corrected access point."},
+        "T4": {"accounts": ["The participant corrected the access point to gate T2."]},
+        "R1": {"excerpt": "The venue lists gate T2."},
+    }
+    monkeypatch.setattr(partners, "_gemini_json", answer)
+    assert (await partners.mission_review(evidence))["strengths"] == result["strengths"]
+    for field, item in [
+        ("strengths", "The receiving crew confirmed dispatch."),
+        ("gaps", "The team drove to the wrong gate [R1]."),
+        ("improvements", "Record a follow-up at the next exercise [T4, Z9]."),
+    ]:
+        original = result[field]
+        result[field] = [item]
+        with pytest.raises(partners.PartnerError, match="citation"):
+            await partners.mission_review(evidence)
+        result[field] = original

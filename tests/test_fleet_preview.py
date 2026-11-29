@@ -91,6 +91,13 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             for action in ("listen", "talk", "take", "transcript", "handover"):
                 assert client.post(f"/voice/operator/{action}", json={"on": True}).status_code == 503
             assert client.get("/panel").status_code == 200
+            floors = client.get("/api/floors").json()
+            assert [level["id"] for level in floors["floors"]] == ["level-0", "level-1"]
+            assert client.post("/api/floors/current", json={"id": "level-1"}).is_success
+            upstairs = client.get("/api/fleet/cerber/overview").json()["site"]
+            assert upstairs["planning_map_name"] == client.get("/api/map").json()["map"]["name"] == "demo-floor-1"
+            assert len(client.get("/api/areas").json()["areas"]) == 33
+            assert client.post("/api/floors/current", json={"id": "level-0"}).is_success
             assert len(client.get("/api/areas").json()["areas"]) == 45
             nearest = client.get(
                 "/api/places/nearest", params={"kinds": "exit", "x": 11.144, "y": -6.335}

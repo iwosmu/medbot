@@ -281,6 +281,9 @@ def test_operator_and_periodic_notes_scope_deduplicate_and_freeze(
             frozen["N1"]["operator_reported_conversation_outcome"]
             == body["conversation_outcome"]
         )
+        assert frozen["T4"]["notes"][0]["operator_submitted_account"] == body["conversation_outcome"]
+        assert frozen["T3"]["mission_id"] == app.state.fleet.missions["cerber"]
+        assert frozen["T3"]["robot_id"] == "cerber"
         assert c.post(PATH, json=body).status_code == 409
         assert c.get(PATH).json()["finished"] is True
         assert (
@@ -461,16 +464,16 @@ async def test_handoff_keeps_selected_accounts_and_only_attributable_frame_descr
                 "INSERT INTO approved_handoffs VALUES ('m','Old approved conclusion')"
             )
         public = await collect_handoff_context(fleet, "r", "m", include_private=False)
-        assert set(public) == {"A1", "A2", "A3", "A5"}
+        assert set(public) == {"A1", "A2", "A3", "A5", "A11"}
         private = await collect_handoff_context(fleet, "r", "m", include_private=True)
         assert (
             private["A6"]["total"] == 9
             and private["A6"]["objective"] == "Find the lift 8"
         )
         accounts = private["A7"]
-        assert accounts["omitted_notes"] == 6
+        assert accounts["omitted_notes"] == 5
         assert [entry["operator_submitted_account"] for entry in accounts["notes"]] == [
-            f"Medic, operator-selected turn {i}: wait by the lift." for i in (0, 4, 8)
+            f"Medic, operator-selected turn {i}: wait by the lift." for i in (0, 4, 7, 8)
         ]
         frames = private["A8"]["notes"]
         assert frames[0]["prior_model_frame_interpretation"] == "Marked exit visible."
