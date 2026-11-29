@@ -263,7 +263,7 @@ The repository holds no keys. Copy `.env.example` to `.env`, which git ignores, 
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The YOLOX and RT-DETRv2 weights are Apache-2.0. Each partner service has its own terms.
+MIT, see [LICENSE](LICENSE). The YOLOX and RT-DETRv2 weights are Apache-2.0. The YOLO26 weights we fine-tuned (`yolo26x_spotter`) come from Ultralytics YOLO26, which is AGPL-3.0: decide about that before giving medbot to others. Each partner service has its own terms.
 
 ## Team
 
