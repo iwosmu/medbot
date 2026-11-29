@@ -608,6 +608,8 @@ the Drive page keeps all of it. Rows carry no "real robot" mark (the badge says 
 a fold's head has no "Simulation" mark. `#stage` has `user-select: none`: a drag that turns the map selected the
 rooms' names in Safari and drew them as marked text.
 
+**The drive socket comes back by itself (2026-11-29).** A page that held the drive socket and lost it (the server restarted, the network dropped) says "Not connected to the robot's drive socket. Connecting again…" once and takes the socket again every 2 s until it has it, with no key and no reload. No key is held after a loss, so nothing moves. A socket closed because another tab drives (4409) or because access ended (4403) is not taken again.
+
 The clean model's tones are worked out from the tokens (`scene/model.js`). A look
 may name them itself: `--scene-floor`, `--scene-wall` (the walls' sides),
 `--scene-wall-top` (where the walls are cut), `--scene-thing`,
