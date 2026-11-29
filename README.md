@@ -147,6 +147,37 @@ robot sending a street picture: 4 people boxed, 14 frames a second, in
 Firefox. Not tried on Cerber's camera. Not measured: how often it misses a
 person lying down, in bad light, or seen from the robot's height.
 
+**The best detector so far (2026-11-29)** is a `yolo26x` trained further on
+the mine, the fallen-person and the everyday pictures (below), with the
+pictures spoiled as a rescue does. Its weights are not in git (119 MB); they
+are a release of this repository:
+
+```bash
+gh release download spotter-yolo26x-2026-11-29 --repo iwosmu/medbot --dir .tools
+uv run --group spotter medbot --spot --spot-model .tools/yolo26x-spotter-2026-11-29.pt
+```
+
+On a 44-second clip from Cerber's own camera (a person lying on the floor of
+a lit corridor, the robot walking up to them; a screen recording of the
+page, 10 frames a second), the share of frames with a box on the person,
+confidence 0.35:
+
+| Detector | Far (first 10 s, the person under 0.5 % of the picture) | All 300 frames with the person in view | "Person seen" lights after |
+|---|---|---|---|
+| `yolo26m.pt` as it comes (the default) | 12 % | 70 % | 8.1 s |
+| `yolo26m` trained on 2026-11-28 ("more data") | 69 % | 90 % | 0.4 s |
+| `yolo26m`, the best of 2026-11-29 (in the release as `yolo26m-spotter-2026-11-29.pt`) | 72 % | 91 % | 0.6 s |
+| `yolo26x`, the release | 94 % | 98 % | 0.4 s |
+
+Close to the person all four box them in every frame. One clip, one person,
+good light: no darkness, and nobody counted the boxes on nothing. The
+`yolo26x` is the largest model: the published time on the robot's Jetson is
+33 ms for a picture (640, TensorRT FP16) against 14 ms for `yolo26m`; not
+measured on Cerber. The default stays `yolo26m.pt` until that is measured.
+How the runs are compared (`scripts/judge-spotter.py`: other pictures for
+choosing than for the tables here) and the table of the final runs come with
+the next change.
+
 Measured on 2026-11-28 with `scripts/eval-spotter.py` on the test set of
 E-FPDS (973 pictures from a patrol robot about 0.8 m tall, clean rooms and
 good light; 391 fallen people, 830 upright), at confidence 0.35, the
@@ -389,6 +420,7 @@ copied in); the robot's own reports (who holds the pad) are not read.
 | `scripts/eval-spotter.py` | Measures person detectors on the E-FPDS and PST900 pictures (issue #5). |
 | `scripts/sweep-spotter.py` | PST900 in more detail: by picture size and by the survivor's size. |
 | `scripts/compare-assess-detectors.py` | The detectors of `assess/` on the same pictures, with the same rule. |
+| `scripts/judge-spotter.py` | Several detectors on the same pictures: one part to choose between training runs, another to report. |
 | `scripts/stack-spotter.py` | Two detectors together, measured on the four sets. |
 | `scripts/spoil-spotter.py` | The detectors on pictures made dark, noisy, blurred, hazy. |
 | `scripts/train-spotter.py` | Trains a detector further on PST900 and E-FPDS, on a machine with a strong GPU. |

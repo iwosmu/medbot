@@ -73,6 +73,7 @@ spec.loader.exec_module(ev)  # for survivors(): the boxes are made the same way 
 # The recordings of PST-RGB to train on, by a word in the name: another building, two phones, the
 # mine again, and three places with nobody. The rest (exyn, ghost, darpa_yt) is for measuring only.
 PSTRGB_TRAIN = ("b227", "no9_cell", "nexus5", "no9_mine", "levine", "biomed", "stix")
+PSTRGB_CHOOSE = (24, 25, 67, 70)  # the other robots' recordings that judge-spotter.py chooses on; --final trains on them too
 
 
 def augmentations() -> list:
@@ -97,11 +98,12 @@ def link(source: Path, target: Path) -> None:
         os.symlink(source.resolve(), target)
 
 
-def add_pstrgb(folder: Path, out: Path) -> list[int]:
-    """Put PST-RGB's training recordings with the others."""
+def add_pstrgb(folder: Path, out: Path, final: bool = False) -> list[int]:
+    """Put PST-RGB's training recordings with the others; with `final`, the choose-on recordings too."""
     count = [0, 0]
     for p in sorted((folder / "rgb").glob("*.png")):
-        if 31 <= int(p.name[:2]) <= 62 or not any(word in p.name for word in PSTRGB_TRAIN):
+        number = int(p.name[:2])
+        if 31 <= number <= 62 or not (any(word in p.name for word in PSTRGB_TRAIN) or (final and number in PSTRGB_CHOOSE)):
             continue
         link(p, out / "images" / "train" / ("pstrgb_" + p.name))
         lines = [f"0 {(x1 + x2) / 2 / 1280:.6f} {(y1 + y2) / 2 / 720:.6f} {(x2 - x1) / 1280:.6f} {(y2 - y1) / 720:.6f}" for _, (x1, y1, x2, y2) in ev.survivors(folder / "labels" / p.name)]
@@ -141,8 +143,15 @@ def fetch(wanted: list[tuple[str, Path]]) -> None:
         list(pool.map(get, missing))
 
 
-def add_coco(folder: Path, out: Path, names: dict, train: int, held: int) -> list[int]:
-    """Put a random part of COCO's train2017 with the others, every kind of thing marked: `train` pictures to train on, `held` to pick the epoch."""
+COCO_FIRST, COCO_HELD = 4000, 500  # of the shuffled pictures: the first 4,000 to train on, the next 500 always held back
+
+
+def add_coco(folder: Path, out: Path, names: dict, train: int) -> list[int]:
+    """Put a random part of COCO's train2017 with the others, every kind of thing marked.
+
+    `train` pictures to train on; the 500 after the first 4,000 only pick the epoch and are
+    what judge-spotter.py chooses on, so more than 4,000 skips over them.
+    """
     import random
 
     data = json.loads((folder / "annotations" / "instances_train2017.json").read_text())
@@ -154,17 +163,19 @@ def add_coco(folder: Path, out: Path, names: dict, train: int, held: int) -> lis
             boxes.setdefault(a["image_id"], []).append((kind[a["category_id"]], a["bbox"]))
     images = sorted(data["images"], key=lambda i: i["id"])
     random.Random(0).shuffle(images)  # the same pictures every time
-    fetch([(im["coco_url"], folder / "train2017" / im["file_name"]) for im in images[: train + held]])
+    held = images[COCO_FIRST : COCO_FIRST + COCO_HELD]
+    chosen = images[: min(train, COCO_FIRST)] + images[COCO_FIRST + COCO_HELD : COCO_HELD + max(train, COCO_FIRST)]
+    fetch([(im["coco_url"], folder / "train2017" / im["file_name"]) for im in chosen + held])
     count = [0, 0]
-    for n, im in enumerate(images[: train + held]):
-        part = "train" if n < train else "val"
-        link(folder / "train2017" / im["file_name"], out / "images" / part / ("coco_" + im["file_name"]))
-        w, h = im["width"], im["height"]
-        lines = [f"{k} {(x + bw / 2) / w:.6f} {(y + bh / 2) / h:.6f} {bw / w:.6f} {bh / h:.6f}" for k, (x, y, bw, bh) in boxes.get(im["id"], []) if bw > 1 and bh > 1]
-        (out / "labels" / part / ("coco_" + Path(im["file_name"]).stem + ".txt")).write_text("\n".join(lines))
-        if part == "train":
-            count[0] += 1
-            count[1] += sum(line.startswith("0 ") for line in lines)
+    for part, some in (("train", chosen), ("val", held)):
+        for im in some:
+            link(folder / "train2017" / im["file_name"], out / "images" / part / ("coco_" + im["file_name"]))
+            w, h = im["width"], im["height"]
+            lines = [f"{k} {(x + bw / 2) / w:.6f} {(y + bh / 2) / h:.6f} {bw / w:.6f} {bh / h:.6f}" for k, (x, y, bw, bh) in boxes.get(im["id"], []) if bw > 1 and bh > 1]
+            (out / "labels" / part / ("coco_" + Path(im["file_name"]).stem + ".txt")).write_text("\n".join(lines))
+            if part == "train":
+                count[0] += 1
+                count[1] += sum(line.startswith("0 ") for line in lines)
     return count
 
 
@@ -191,7 +202,7 @@ def add_efpds(folder: Path, out: Path, part: str, every: int) -> list[int]:
 
 def prepare(
     data: Path, out: Path, hold: list[str], names: dict, efpds: Path | None, every: int,
-    pstrgb: Path | None = None, coco: Path | None = None, coco_pictures: int = 0,
+    pstrgb: Path | None = None, coco: Path | None = None, coco_pictures: int = 0, final: bool = False,
 ) -> Path:  # fmt: skip
     """Write PST900's train/ half in the layout ultralytics reads; return the dataset's YAML file."""
     import cv2
@@ -209,7 +220,7 @@ def prepare(
         old.unlink()
     count = {"train": [0, 0], "val": [0, 0]}
     for p in pictures:
-        part = "val" if recording(p) in held else "train"
+        part = "val" if recording(p) in held and not final else "train"
         images, labels = out / "images" / part, out / "labels" / part
         images.mkdir(parents=True, exist_ok=True)
         labels.mkdir(parents=True, exist_ok=True)
@@ -228,11 +239,11 @@ def prepare(
         t, v = add_efpds(efpds / "train", out, "train", every), add_efpds(efpds / "valid", out, "val", every)
         print(f"E-FPDS train: {t[0]} pictures, {t[1]} people; held back (its valid/): {v[0]} pictures, {v[1]} people")
     if pstrgb:
-        t = add_pstrgb(pstrgb, out)
-        print(f"PST-RGB train ({', '.join(PSTRGB_TRAIN)}): {t[0]} pictures, {t[1]} survivors")
+        t = add_pstrgb(pstrgb, out, final)
+        print(f"PST-RGB train ({', '.join(PSTRGB_TRAIN)}{', and recordings 24, 25, 67, 70' if final else ''}): {t[0]} pictures, {t[1]} survivors")
     if coco:
-        t = add_coco(coco, out, names, coco_pictures, coco_pictures // 8)
-        print(f"COCO train: {t[0]} pictures, {t[1]} people; held back: {coco_pictures // 8} other pictures")
+        t = add_coco(coco, out, names, coco_pictures)
+        print(f"COCO train: {t[0]} pictures, {t[1]} people; held back: {COCO_HELD} other pictures")
     yaml = out / "spotter.yaml"
     listed = "".join(f"  {i}: {json.dumps(n)}\n" for i, n in names.items())  # the detector's own classes; ours is 0, person
     yaml.write_text(f"path: {out.resolve()}\ntrain: images/train\nval: images/val\nnames:\n{listed}")
@@ -249,14 +260,20 @@ def main() -> None:
     p.add_argument("--efpds-every", type=int, default=3, help="take each N-th E-FPDS picture")
     p.add_argument("--pstrgb", type=Path, help="PST-RGB's folder (rgb/, labels/), to mix in its training recordings")
     p.add_argument("--coco", type=Path, help="COCO's folder (train2017/, annotations/instances_train2017.json), to mix in")
-    p.add_argument("--coco-pictures", type=int, default=4000, help="how many COCO pictures to train on; an eighth as many more pick the epoch")
+    p.add_argument("--coco-pictures", type=int, default=4000, help="how many COCO pictures to train on; 500 others pick the epoch")
     p.add_argument("--augment", action="store_true", help="spoil the training pictures: dark, noise, blur, compression, haze, cover")
     p.add_argument("--epochs", type=int, default=20)
     p.add_argument("--lr", type=float, default=0.0002, help="the size of a training step at the start")
     p.add_argument("--freeze", type=int, default=10, help="how many of the first layers to leave as they are (10: the backbone)")
     p.add_argument("--size", type=int, default=960, help="the picture's longer side while training")
     p.add_argument("--batch", type=int, default=16)
+    p.add_argument("--seed", type=int, default=0, help="another number gives another run of the same recipe: how much do two runs differ by chance?")
+    p.add_argument("--save-every", type=int, default=-1, help="also keep the weights of each N-th epoch (weights/epochN.pt), to pick the epoch with judge-spotter.py")
+    p.add_argument("--close-mosaic", type=int, default=10, help="for the last N epochs the library stops joining four pictures into one; 0 keeps joining to the end")
+    p.add_argument("--scale", help="LOW,HIGH: each training picture is resized by a random factor in this range (the library's own: 0.5,1.5); a lower LOW shows smaller, farther people")
+    p.add_argument("--cosine", action="store_true", help="let the step size fall along a cosine, not a straight line")
     p.add_argument("--hold", default="35_bag5a,39_bag8,40_bag8a,55_bag18", help="the recordings of train/ to hold back for picking the best epoch, with commas")
+    p.add_argument("--final", action="store_true", help="the last run, once the recipe is chosen: train on the choose-on recordings too (PST900's held-back ones, PST-RGB 24, 25, 67, 70)")
     p.add_argument("--device", default="0")
     a = p.parse_args()
 
@@ -268,12 +285,15 @@ def main() -> None:
     model = YOLO(str(path))
     if model.names[0] != "person":
         sys.exit(f"{path.name}: its class 0 is {model.names[0]!r}, not 'person'")
-    yaml = prepare(a.data, a.out / "spotter-yolo", a.hold.split(","), model.names, a.efpds, a.efpds_every, a.pstrgb, a.coco, a.coco_pictures)
     name = a.name or f"{path.stem}-mine-{a.size}"
+    # Each run has its own prepared folder: two runs at once must not clear each other's pictures.
+    yaml = prepare(a.data, a.out / "prepared" / name, a.hold.split(","), model.names, a.efpds, a.efpds_every, a.pstrgb, a.coco, a.coco_pictures, a.final)
     extra = {"augmentations": augmentations()} if a.augment else {}
+    if a.scale:
+        extra["scale"] = tuple(float(v) for v in a.scale.split(","))
     model.train(
         data=str(yaml), epochs=a.epochs, imgsz=a.size, batch=a.batch, device=a.device,
-        optimizer="AdamW", lr0=a.lr, freeze=a.freeze, warmup_epochs=1, **extra,
+        optimizer="AdamW", lr0=a.lr, freeze=a.freeze, warmup_epochs=1, seed=a.seed, save_period=a.save_every, cos_lr=a.cosine, close_mosaic=a.close_mosaic, **extra,
         project=str((a.out / "runs").resolve()), name=name, exist_ok=True, plots=False, verbose=False,
     )  # fmt: skip
     print(f"best weights: {a.out / 'runs' / name / 'weights' / 'best.pt'}")
