@@ -1,13 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="ops">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="color-scheme" content="light" />
-    <title>Fleet workspace · MedBot</title>
-    <link rel="icon" href="data:," />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0A0A0A" />
+    <title>Medic workspace · Florian</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230A0A0A'/%3E%3Cpath d='M6 2h4v4h4v4h-4v4H6v-4H2V6h4z' fill='%23F2F2F2'/%3E%3C/svg%3E" />
+    <!-- data-theme="ops" and ops.css turn the shared panel tokens dark, so the 3D scene is built dark too. -->
     <link rel="stylesheet" href="/static/panel/tokens.css" />
+    <link rel="stylesheet" href="/static/panel/ops.css" />
     <link rel="stylesheet" href="/static/places.css" />
     <link rel="stylesheet" href="/static/fleet.css" />
     <script type="importmap">
@@ -18,23 +21,19 @@
   </head>
   <body class="fleet-app">
     <header class="topbar">
-      <div class="brand"><i aria-hidden="true"></i>MedBot</div>
-      <span class="product">Fleet console</span>
+      <div class="brand">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16"><path d="M6 2h4v4h4v4h-4v4H6v-4H2V6h4z" fill="currentColor" /></svg>Florian
+      </div>
+      <h1 class="product">Medic workspace</h1>
       <div class="top-actions">
+        <span class="session"><i aria-hidden="true"></i><span id="user">Medic session</span></span>
         <button id="logout" type="button">Sign out</button>
       </div>
     </header>
     <main>
-      <div class="page-head">
-        <div>
-          <p class="overline">Operations</p>
-          <h1>Fleet workspace</h1>
-        </div>
-        <span class="session"><i aria-hidden="true"></i><span id="user">Medic session</span></span>
-      </div>
       <p class="notice" id="global-status" role="status"></p>
       <div class="fleet-layout">
-        <aside aria-label="Fleet robots">
+        <aside aria-label="Robots">
           <div class="aside-title">
             <h2>Robots</h2>
             <span id="site-count" class="count"></span>
@@ -44,8 +43,8 @@
         <section class="scene-card" aria-labelledby="site-title">
           <div class="scene-header">
             <div>
+              <h2 id="site-title">Loading robots…</h2>
               <p class="overline" id="scene-type">Planning scene preview</p>
-              <h2 id="site-title">Loading fleet…</h2>
             </div>
             <span id="scene-name"></span>
           </div>
@@ -72,61 +71,24 @@
           </div>
         </section>
       </div>
-      <section class="tools" aria-label="Selected robot workspace">
+      <section class="tools" aria-label="Selected robot">
         <div role="tablist" aria-label="Robot tools" id="tabs">
-          <button
-            type="button"
-            role="tab"
-            aria-selected="true"
-            aria-controls="control"
-            id="tab-control"
-          >
-            Robot access
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="venue"
-            id="tab-venue"
-            tabindex="-1"
-          >
-            Venue research
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="brief"
-            id="tab-brief"
-            tabindex="-1"
-          >
-            Handoff brief
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="events"
-            id="tab-events"
-            tabindex="-1"
-          >
-            Activity
-          </button>
+          <button type="button" role="tab" aria-selected="true" aria-controls="control" id="tab-control">Robot access</button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="venue" id="tab-venue" tabindex="-1">Venue research</button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="brief" id="tab-brief" tabindex="-1">Handoff and notes</button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="events" id="tab-events" tabindex="-1">Mission events</button>
         </div>
         <section id="control" class="panel" role="tabpanel" aria-labelledby="tab-control">
           <div class="split">
             <div>
-              <p class="overline" id="robot-kind">Robot access</p>
               <h2 id="robot-name">Selected robot</h2>
-              <p id="control-intro">Select a fleet location.</p>
+              <p class="overline" id="robot-kind">Robot access</p>
+              <p id="control-intro">Select a robot.</p>
             </div>
             <div class="control-tools">
-              <button class="action" type="button" id="challenge" disabled>
-                Send robot access code
-              </button>
+              <button class="action" type="button" id="challenge" disabled>Send access code</button>
               <form id="verify" hidden>
-                <label for="otp">Six-digit robot code</label>
+                <label for="otp">Robot code</label>
                 <div class="inline">
                   <input
                     id="otp"
@@ -139,70 +101,66 @@
                   /><button class="action">Verify robot</button>
                 </div>
               </form>
-              <a class="action" id="planning-link" target="_blank" rel="noopener" hidden>Open planning panel ↗</a>
-              <button type="button" id="disconnect" class="plain" hidden>
-                Release robot access
-              </button>
+              <a class="action" id="planning-link" target="_blank" rel="noopener" hidden>Open planning panel</a>
+              <button type="button" id="disconnect" class="plain" hidden>Release robot access</button>
               <p class="notice" id="access-status" role="status"></p>
             </div>
           </div>
-          <section id="station-sample" hidden aria-label="Measured station position">
-            <h3>Measured robot position</h3>
+          <section id="station-sample" hidden aria-label="Measured robot position">
+            <h3>Measured position</h3>
             <p class="coordinate-readout" id="station-axes"></p>
             <small>Gateway frame · <time id="station-time"></time></small>
           </section>
-          <section id="native-tracking" hidden aria-label="Station tracking estimates">
-            <h3>Station tracking estimates</h3>
+          <section id="native-tracking" hidden aria-label="Station tracking">
+            <h3>Station tracking</h3>
             <div id="native-sources"></div>
           </section>
         </section>
         <section id="venue" class="panel" role="tabpanel" aria-labelledby="tab-venue" hidden>
           <div class="section-head">
             <div>
-              <p class="overline">Tavily</p>
-              <h2>Public venue references</h2>
-              <p>Look up visitor access, organizer schedules and recent public notices near the selected mission location.</p>
+              <h2>Venue research</h2>
+              <p class="partner">Tavily</p>
             </div>
           </div>
           <div class="form-stack">
-            <label for="venue-mode">Location to research</label>
+            <label for="venue-mode">Location</label>
             <select id="venue-mode">
               <option value="default">Station fix or deployment pin</option>
-              <option value="manual_pin">Enter public coordinates</option>
+              <option value="manual_pin">Public coordinates</option>
             </select>
             <div id="venue-inputs" hidden>
               <label for="venue-lat">Latitude<input id="venue-lat" type="number" min="-90" max="90" step="any" inputmode="decimal" /></label>
               <label for="venue-lon">Longitude<input id="venue-lon" type="number" min="-180" max="180" step="any" inputmode="decimal" /></label>
             </div>
-            <button id="venue-reset" type="button" hidden>Clear coordinates and use station location</button>
+            <button id="venue-reset" type="button" hidden>Use station location</button>
             <p id="venue-location" class="coordinate-readout" aria-live="polite"></p>
-            <label class="check"><input id="venue-consent" type="checkbox" /><span>Share this public location with the external lookup services and Tavily to research it for this mission.</span></label>
-            <button id="lookup" type="button" class="action" disabled>Search live on Tavily</button>
+            <label class="check"><input id="venue-consent" type="checkbox" /><span>Share this public location with Tavily and the other lookup services for this mission.</span></label>
+            <button id="lookup" type="button" class="action" disabled>Search with Tavily</button>
           </div>
           <p class="notice" id="research-status" role="status"></p>
           <section id="research-result" class="shared-handoff" aria-labelledby="research-heading" hidden>
-            <h3 id="research-heading">Live search results</h3>
+            <h3 id="research-heading">Results</h3>
             <p id="research-context"></p>
             <div id="research-summary"></div>
             <small id="research-time"></small>
           </section>
-          <section id="venue-schedule" class="shared-handoff" aria-label="Dated organizer schedule" hidden></section>
+          <section id="venue-schedule" class="shared-handoff" aria-label="Organizer schedule" hidden></section>
           <ol id="sources" class="sources"></ol>
         </section>
         <section id="brief" class="panel" role="tabpanel" aria-labelledby="tab-brief" hidden>
           <div class="section-head">
             <div>
-              <p class="overline">Gemini</p>
-              <h2>Logistics handoff</h2>
-              <p>Each draft researches the location selected in Venue research and brings the latest mission evidence into a new Gemini summary.</p>
+              <h2>Handoff brief</h2>
+              <p class="partner">Gemini, Google DeepMind</p>
             </div>
           </div>
           <article class="shared-handoff" aria-labelledby="approved-title">
-            <h3 id="approved-title">Approved mission handoff</h3>
+            <h3 id="approved-title">Approved handoff</h3>
             <p id="approval-state">Loading the mission record…</p>
             <div id="approved-result"></div>
             <div id="readback-work" hidden>
-              <label class="check"><input type="checkbox" id="readback-confirm" />I heard the receiving medic read back this approved handoff.</label>
+              <label class="check"><input type="checkbox" id="readback-confirm" /><span>The receiving medic read back this handoff to me.</span></label>
               <button type="button" id="record-readback" disabled>Record read-back</button>
             </div>
             <details id="handoff-history" hidden><summary>Approved revisions</summary>
@@ -212,58 +170,60 @@
           </article>
           <p id="brief-closed" class="notice" hidden>This mission is closed.</p>
           <form id="brief-form" class="form-stack" hidden>
-            <label for="observation">Medic observation <small>(optional)</small></label
+            <label for="observation">Your observation <small>Optional</small></label
             ><textarea
               id="observation"
               rows="2"
               maxlength="400"
-              placeholder="Describe a landmark, access condition or equipment need you observed."
+              placeholder="A landmark, access condition or equipment need"
             ></textarea>
-            <label for="frame"
-              >Scene photo <small>(optional · JPEG up to 1 MB)</small></label
+            <label for="frame">Scene photo <small>Optional · JPEG, 1 MB max</small></label
             ><input id="frame" type="file" accept="image/jpeg" disabled aria-describedby="frame-access" />
-            <small id="frame-access">Verify this robot to attach a scene photo.</small>
+            <small id="frame-access">Verify this robot to attach a photo.</small>
             <button type="button" id="capture-frame" hidden>Use current video frame</button>
             <figure id="frame-selection" hidden>
-              <img id="selected-frame" alt="Selected frame for the medic handoff" />
+              <img id="selected-frame" alt="Selected frame for the handoff" />
               <figcaption id="frame-origin"></figcaption>
               <button type="button" id="discard-frame">Remove frame</button>
             </figure>
             <label class="check"
               ><input type="checkbox" id="brief-consent" required /><span
-                >Share the rounded location with Tavily and mission evidence with Gemini. Verifying this robot includes its notebook and call notes. Approval saves the cited evidence for verified medics. I confirm the shared material contains no identifying patient information.</span
+                >Share the rounded location with Tavily and the mission evidence with Gemini. A verified robot adds its notebook and call notes. Approval saves the cited evidence for verified medics. I confirm this material does not identify a patient.</span
               ></label
             >
-            <button class="action" id="build-brief">Research and generate handoff</button>
+            <button class="action" id="build-brief">Research and write handoff</button>
           </form>
           <p id="brief-status" class="notice" role="status"></p>
           <div id="brief-result"></div>
-          <button id="approve-brief" type="button" class="action" hidden>
-            Approve for this mission
-          </button>
+          <button id="approve-brief" type="button" class="action" hidden>Approve for this mission</button>
           <section id="mission-notebook" class="shared-handoff" aria-labelledby="notebook-title">
-            <h3 id="notebook-title">Mission notebook</h3>
-            <p id="notebook-locked">Verify this robot to open its mission notes.</p>
+            <div class="section-head">
+              <div>
+                <h3 id="notebook-title">Mission notebook</h3>
+                <p class="partner">Gemini, Google DeepMind</p>
+              </div>
+            </div>
+            <p id="notebook-locked">Verify this robot to open its notes.</p>
             <div id="notebook-work" hidden>
               <fieldset id="notebook-inputs" class="form-stack" disabled>
                 <legend class="sr-only">Gemini mission note</legend>
-                <label for="note-objective">Mission objective</label>
-                <input id="note-objective" type="text" maxlength="240" placeholder="What does the team want to achieve?" />
+                <label for="note-objective">Mission goal</label>
+                <input id="note-objective" type="text" maxlength="240" placeholder="What must the team achieve?" />
                 <div id="note-call" hidden>
-                  <button type="button" id="note-load-turns">Read latest finalized call turns</button>
+                  <button type="button" id="note-load-turns">Read the latest call turns</button>
                   <div id="note-turn-picker" hidden>
-                    <label for="note-turn">Choose a turn from the station call</label>
+                    <label for="note-turn">Call turn</label>
                     <select id="note-turn"></select>
-                    <button type="button" id="note-use-turn">Replace conversation draft with this turn</button>
+                    <button type="button" id="note-use-turn">Use this turn as the outcome</button>
                   </div>
                 </div>
-                <label for="note-conversation">Outcome of your conversation</label>
-                <textarea id="note-conversation" rows="2" maxlength="400" placeholder="Record what the person or team confirmed. Omit identifying details."></textarea>
-                <label class="check"><input type="checkbox" id="note-frame" disabled /><span id="note-frame-label">Attach a frame selected above to the next note</span></label>
-                <label class="check"><input type="checkbox" id="note-consent" /><span>Share the selected non-identifying evidence with Gemini for mission notes.</span></label>
-                <button type="button" class="action" id="note-save" disabled>Save a mission note</button>
-                <label class="check"><input type="checkbox" id="note-periodic" disabled /><span>Generate a note about every two minutes while I’m viewing this robot’s workspace.</span></label>
-                <small>Automatic notes use recorded objectives, conversation outcomes and mission events. Save your written changes to include them.</small>
+                <label for="note-conversation">Conversation outcome</label>
+                <textarea id="note-conversation" rows="2" maxlength="400" placeholder="What the person or team confirmed. No identifying details."></textarea>
+                <label class="check"><input type="checkbox" id="note-frame" disabled /><span id="note-frame-label">Attach the selected frame to the next note</span></label>
+                <label class="check"><input type="checkbox" id="note-consent" /><span>Share the selected evidence with Gemini for mission notes. It does not identify anyone.</span></label>
+                <button type="button" id="note-save" disabled>Save note</button>
+                <label class="check"><input type="checkbox" id="note-periodic" disabled /><span>Write a note about every two minutes while I view this robot.</span></label>
+                <small>Save your changes first. Automatic notes use only saved goals, outcomes and mission events.</small>
               </fieldset>
               <p id="note-status" class="notice" role="status"></p>
               <small id="note-count"></small>
@@ -274,16 +234,21 @@
         <section id="events" class="panel" role="tabpanel" aria-labelledby="tab-events" hidden>
           <div class="section-head">
             <div>
-              <p class="overline">Mission telemetry</p>
-              <h2>Activity timeline</h2>
+              <h2>Mission events</h2>
+              <p class="partner">ClickHouse</p>
             </div>
             <button type="button" id="refresh">Refresh</button>
           </div>
-          <p class="mission-code">Mission ID <code id="mission-id"></code></p>
+          <p class="mission-code">Mission <code id="mission-id"></code></p>
           <p id="export-status"></p>
           <ol id="event-list" class="event-list"></ol>
           <section id="after-action" class="shared-handoff" aria-labelledby="review-title">
-            <h3 id="review-title">After-action review</h3>
+            <div class="section-head">
+              <div>
+                <h3 id="review-title">Mission review</h3>
+                <p class="partner">Gemini, Google DeepMind</p>
+              </div>
+            </div>
             <p id="review-scope">Verify this robot to review its mission.</p>
             <div id="review-work" hidden>
               <label class="check"><input type="checkbox" id="review-consent" /><span>Share the recorded mission evidence with Gemini for review.</span></label>
@@ -298,7 +263,7 @@
           <div id="trials-list" role="region" aria-labelledby="trials-heading" tabindex="0"></div>
         </section>
       </section>
-      <noscript>Enable JavaScript to select a site and operate the fleet console.</noscript>
+      <noscript>Turn on JavaScript to use this page.</noscript>
     </main>
   </body>
 </html>
