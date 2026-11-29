@@ -372,3 +372,91 @@
   /* Room for two lines each, so the menu under the readings does not move when a line gets long. */
   :root[data-theme="ops"] .readings:not(.walk, .search, .lead, .sim-card) :is(.battery, .signal, .doing) > .reading__more:not(.wifi, [hidden]) { min-height: 3em; }
 }
+
+
+/* --- fix/panel-menu-polish: the menu, calm and on one grid ----------------------------------------
+   One rhythm for every section (20 px above, 22 below, 12 from its name to what it says), names of
+   sections white and names of readings grey, two figure sizes (28 px for a reading, 11 px for a
+   count), fields that are this look's and not the browser's, and marks that say "simulated" quietly. */
+
+/* Every section of the menu: the same padding, the same hairline, the same step under its name. */
+:root[data-theme="ops"] :is(.sec, .readings.walk, .readings.search, .readings.lead, .readings.sim-card) { padding: 20px var(--pad) 22px; }
+:root[data-theme="ops"] .sec__head { min-height: 16px; margin-bottom: 12px; }
+:root[data-theme="ops"] :is(.walk, .search, .lead, .sim-card) > .reading > .reading__name:first-child { margin-bottom: 8px; color: var(--text); }
+:root[data-theme="ops"] :is(.walk, .search, .lead, .sim-card) .mode { margin-top: 0; }
+:root[data-theme="ops"] .reading__more { font-size: 12px; line-height: 1.5; }
+
+/* Battery and signal: one figure size, one unit size, their lines on the same rows. The space for a long
+   signal line is kept under both, so what is below does not move when a line wraps. */
+:root[data-theme="ops"] :is(.battery__value, .signal__value) { display: flex; align-items: flex-end; height: 30px; margin: 6px 0 10px; line-height: 1; }
+:root[data-theme="ops"] .signal__value { gap: 10px; margin-bottom: 20px; } /* level with the battery's lines: its bar (2 px) and the 8 px under it */
+:root[data-theme="ops"] :is(.battery__pct, .signal__dbm) { font-size: 28px; font-weight: 400; letter-spacing: -0.03em; }
+:root[data-theme="ops"] :is(.battery__unit, .signal__unit) { margin-left: 4px; color: var(--text-3); font-family: var(--ops-mono); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+:root[data-theme="ops"] .bars { height: 18px; margin-bottom: 4px; }
+:root[data-theme="ops"] .battery .bar + .reading__more { margin-top: 8px; }
+:root[data-theme="ops"] .signal .reading__more { margin-top: 0; }
+:root[data-theme="ops"] .wifi { flex-wrap: nowrap; justify-content: flex-start; gap: 8px; }
+:root[data-theme="ops"] .mark--real { padding: 0 4px; letter-spacing: .08em; }
+@media (min-width: 1181px) {
+  :root[data-theme="ops"] .readings:not(.walk, .search, .lead, .sim-card) :is(.battery, .signal) > .reading__more:not(.wifi, [hidden]) { min-height: 0; }
+  :root[data-theme="ops"] .readings:not(.walk, .search, .lead, .sim-card) :is(.battery, .signal) { min-height: 122px; }
+}
+
+/* "Simulated" on the fire drill: a quiet word, as on every other section; red is for a fire. */
+:root[data-theme="ops"] #menu .drill-mark { padding: 1px 0; background: transparent; color: var(--text-3); }
+
+/* Buttons in the menu: one height. The big lead button keeps its own. */
+:root[data-theme="ops"] #menu .button:not(.lead__big, .link) { height: 32px; padding: 0 14px; }
+
+/* Pickers: a label column and a field column, the same in Search and Lead to safety. */
+:root[data-theme="ops"] .sim-pick { grid-template-columns: 120px minmax(0, 1fr); }
+:root[data-theme="ops"] .lead__pickrow { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: var(--space-2); margin-top: 10px;
+  color: var(--text-2); font-family: var(--ops-mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+:root[data-theme="ops"] :is(.sim-select, .lead__pick) { height: 32px; padding-left: 10px; border: 1px solid var(--ops-line-2); background-color: transparent;
+  color: var(--text); font-family: var(--font); font-size: 12px; letter-spacing: 0; text-transform: none; }
+:root[data-theme="ops"] :is(.sim-select, .lead__pick):hover { border-color: var(--text-2); }
+:root[data-theme="ops"] :is(.sim-select, .lead__pick) option { background: var(--surface); color: var(--text); }
+:root[data-theme="ops"] .sim-row { gap: 8px; margin-top: 12px; }
+:root[data-theme="ops"] .sim-actions { margin-top: 14px; }
+:root[data-theme="ops"] .lead__buttons { margin-top: 14px; }
+
+/* A checkbox: a square frame, filled white with a black core when on. */
+:root[data-theme="ops"] #menu input[type="checkbox"] { appearance: none; -webkit-appearance: none; flex: none; width: 14px; height: 14px; margin: 0;
+  border: 1px solid var(--ops-line-2); background: transparent; cursor: pointer; }
+:root[data-theme="ops"] #menu input[type="checkbox"]:hover { border-color: var(--text-2); }
+:root[data-theme="ops"] #menu input[type="checkbox"]:checked { border-color: var(--text); background: var(--text); box-shadow: inset 0 0 0 3px var(--surface); }
+:root[data-theme="ops"] .sim-check { gap: 10px; color: var(--text-2); }
+:root[data-theme="ops"] .sim-checks { margin-top: 10px; }
+
+/* Places: the nearest of each in one quiet size; a missing one is grey, not a white headline. */
+:root[data-theme="ops"] .nearest { padding: 10px 12px 8px; }
+:root[data-theme="ops"] .nearest__from { margin-bottom: 6px; font-size: 12px; }
+:root[data-theme="ops"] .nearest__row { min-height: 26px; font-size: 12px; font-weight: 500; line-height: 1.45; }
+:root[data-theme="ops"] .nearest__row--add { color: var(--text-2); font-weight: 400; }
+:root[data-theme="ops"] .nearest__row--add:hover { color: var(--text); }
+
+/* One way to open and close a group, here and in Rooms: the name on the grid line, the count and a chevron at the right. */
+:root[data-theme="ops"] .place-group > summary { display: flex; align-items: center; gap: 8px; list-style: none; padding: 8px 0; }
+:root[data-theme="ops"] .place-group > summary::-webkit-details-marker { display: none; }
+:root[data-theme="ops"] .place-group > summary::after,
+:root[data-theme="ops"] .rooms__chevron { content: ""; flex: none; width: 6px; height: 6px; margin: 0 3px 0 auto; border-right: 1px solid var(--text-2); border-bottom: 1px solid var(--text-2);
+  transform: rotate(45deg) translate(-2px, -2px); transition: transform var(--fast) var(--ease); }
+:root[data-theme="ops"] .place-group[open] > summary::after,
+:root[data-theme="ops"] .rooms__toggle[aria-expanded="true"] .rooms__chevron { transform: rotate(-135deg) translate(-1px, -1px); }
+:root[data-theme="ops"] .rooms__chevron { order: 3; margin-left: 4px; }
+:root[data-theme="ops"] .rooms__count { order: 2; margin-left: auto; color: var(--text-2); font-size: 11px; }
+:root[data-theme="ops"] .rooms__toggle:hover .rooms__chevron,
+:root[data-theme="ops"] .place-group > summary:hover::after { border-color: var(--text); }
+:root[data-theme="ops"] .rooms__find { height: 32px; margin: 12px 0 8px; padding: 0 10px; border-color: var(--ops-line-2); background: transparent; font-size: 12px; }
+:root[data-theme="ops"] .room-card { border: 1px solid var(--line); background: transparent; }
+
+/* Layers: the plan's key in the menu's small sizes. */
+:root[data-theme="ops"] .plan-key { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+:root[data-theme="ops"] .plan-key__line { color: var(--text-2); font-size: 12px; }
+:root[data-theme="ops"] .plan-key__numbers { color: var(--text-2); font-size: 11px; }
+:root[data-theme="ops"] .switch { font-size: 12px; }
+
+/* The log: the body size of the menu, the time on the words' baseline. */
+:root[data-theme="ops"] .log { gap: 8px; }
+:root[data-theme="ops"] .log li { align-items: baseline; font-size: 12px; line-height: 1.45; }
+:root[data-theme="ops"] .log time { color: var(--text-3); }

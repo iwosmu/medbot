@@ -17,7 +17,7 @@ export function createDrillCard() {
   document.head.append(h("style", { text: CARD_STYLE }));
 
   // --- not running ---------------------------------------------------------------------------
-  const intro = h("p", { class: "drill-intro", text: "The building's fire systems, simulated: a fire grows, smoke and heat spread, smoke detectors trip, sprinkler heads open one by one, the alarm sounds. The way out goes round the smoke." });
+  const intro = h("p", { class: "drill-intro", text: "The building's fire systems, simulated: fire, smoke and heat spread, detectors trip, sprinklers open, the alarm sounds. The way out avoids the smoke." });
   const startBtn = h("button", { class: "button", type: "button", text: "Start a fire drill", onclick: () => placeFire() });
   const asking = h("p", { class: "drill-ask", role: "status" });
   const cancelBtn = h("button", { class: "button", type: "button", text: "Cancel", onclick: () => cancel() });

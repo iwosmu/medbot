@@ -539,6 +539,18 @@ layers), the system (connections, link loss, the fire drill), the log. The
 places' two groups are closed at the start, as the rooms are; a group opens
 for a place selected in it.
 
+In the ops look the menu keeps one grid (the end block of `ops.css`): every section has
+the same padding and the same 12 px from its name to what it says; a section's name is
+white, a reading's name grey. Battery and signal show their figures at one size (28 px,
+the unit small and grey) and their lines on the same rows: "about N min left" over
+"used N Wh", "no walls crossed" over "Laptop −N dBm" with its framed "measured"; the
+space for a long signal line is kept, so nothing below moves. Pickers have a 120 px
+label column in both Search and Lead to safety, and every select and checkbox of the
+menu is drawn by the page, not the browser. "Simulated" is a quiet grey word on every
+section, the fire drill's too. Groups open and close the same way in Places and Rooms:
+the name on the grid line, the count and a chevron at the right. No line in the menu
+ends with one word alone (`text-wrap: pretty`).
+
 The clean model's tones are worked out from the tokens (`scene/model.js`). A look
 may name them itself: `--scene-floor`, `--scene-wall` (the walls' sides),
 `--scene-wall-top` (where the walls are cut), `--scene-thing`,
