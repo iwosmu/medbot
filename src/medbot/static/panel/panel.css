@@ -44,6 +44,9 @@ button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 #stage {
+  /* A drag turns the map: it must not select the rooms' names on the way (Safari did, and drew them as marked text). */
+  -webkit-user-select: none;
+  user-select: none;
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -902,3 +905,15 @@ button { cursor: pointer; }
   background: color-mix(in srgb, var(--surface, #FFFFFF) 92%, transparent); border: 1px solid var(--line, #E3E3E8); border-radius: 999px;
 }
 .lead-person__mark { width: 7px; height: 7px; flex: none; background: var(--sim-person); }
+
+/* --- less to read ---------------------------------------------------------------------------
+   The menu says a thing once. With the real robot the twin's battery and signal are not the robot's,
+   so they are not shown; the state's word stands beside its button. A fold's head has no marks. */
+#stage :is(input, textarea) { -webkit-user-select: text; user-select: text; }
+.status.is-real { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; row-gap: 8px; align-items: center; }
+.status.is-real > * { grid-column: 1 / -1; margin: 0; }
+.status.is-real > .status__grid { grid-column: 1; display: block; }
+.status.is-real > .status__grid > .stat { padding: 0; border: 0; min-height: 0; }
+.status.is-real > .odom__place { grid-column: 2; grid-row: 1; margin: 0; padding: 0; border: 0; }
+.fold__aside .drill-mark { display: none; }
+.head__line:not(:has(.links__bar:not([hidden]))) { display: none; }

@@ -79,6 +79,7 @@ export function createLead() {
     shown = key;
     mark.classList.toggle("mark--walk", real);
     put(mark, real ? "real robot" : "simulated");
+    mark.hidden = real; // the header's badge says "Real robot" once
     const idle = !r || r.state === "idle";
     // The row's state: short. A lead that cannot start says why under the row.
     put(title, leadRowState(w));

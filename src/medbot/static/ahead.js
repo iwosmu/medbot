@@ -16,7 +16,8 @@ const el = (tag, cls, text) => {
 };
 const put = (n, text) => { if (n.textContent !== text) n.textContent = text; };
 
-export function createAhead() {
+// brief: the panel's menu. One short line (blocked ahead, the ultrasound's distance) and no notes; the Drive page says all of it.
+export function createAhead({ brief = false } = {}) {
   const node = el("div", "ahead");
   // Made by the HTML parser, which puts <svg> and what is in it in the SVG namespace.
   const holder = document.createElement("div");
@@ -69,12 +70,15 @@ export function createAhead() {
     else if (a.stop) words = "A walk would stand still here.";
     else words = "Stop under " + a.stop_m.toFixed(1) + " m, slow under " + a.slow_m.toFixed(1) + " m" + (a.person ? " (doubled: a person)" : "") + ".";
     if (a.ultrasound_m != null) words += " Ultrasound: " + a.ultrasound_m.toFixed(2) + " m.";
+    if (brief) words = [a.seen && a.stop ? "Blocked ahead" : "", a.ultrasound_m != null ? "Ultrasound " + a.ultrasound_m.toFixed(2) + " m" : ""].filter(Boolean).join(" · ");
     put(line, words);
+    line.hidden = !words;
     const pw = a.people;
     let n = "";
     if (pw && pw.why && pw.why.startsWith("no person detector")) n = "Person check off: " + pw.why.replace(/^no person detector: /, "") + ". The rest of the check runs.";
     else if (pw && !pw.on) n = "Person check: runs during a walk.";
     if (a.teleop_guard) n = (n ? n + " " : "") + "Teleop guard on: driving forward slows and stops too.";
+    if (brief) n = pw && pw.why && pw.why.startsWith("no person detector") ? "Person check off" : "";
     put(note, n);
     note.hidden = !n;
   }
