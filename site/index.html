@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Florian · the robot goes in first</title>
+  <meta name="description" content="Florian is a system for a rescue operator who sends Cerber, a four-legged robot, into a place that is not safe to enter.">
+  <meta name="theme-color" content="#1D1D1F">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%231E9E52'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="florian.css?v=14">
+</head>
+<body>
+
+<!-- The facts of sections 5 to 8 (mission, partners, evidence, state) are not in this file.
+     They are in state.js, and florian.js puts them on the page. -->
+
+<a class="skip" href="#main">Skip to the content</a>
+
+<aside class="notice" aria-label="Announcement">
+  <p>Built at Big Berlin Hack, 28 to 29 November 2026. <a id="notice-video" hidden>Watch the 2-minute demo</a></p>
+</aside>
+
+<header class="bar">
+  <a class="bar__name" href="#top">Florian</a>
+  <nav class="bar__nav" aria-label="Sections">
+    <a href="#partners">Partners</a>
+  </nav>
+  <a class="button button--fill" id="bar-action" href="https://github.com/iwosmu/medbot">Read the code</a>
+</header>
+
+<main id="main">
+
+  <section class="hero" id="top" aria-labelledby="hero-title">
+    <div class="hero__media">
+      <!-- The video's first frame is the still picture under it (florian.css). The video does
+           not load by itself: the script below starts it where that is wanted. -->
+      <div class="hero__still"></div>
+      <video class="hero__video" id="hero-video" aria-hidden="true" tabindex="-1" muted loop playsinline disablepictureinpicture preload="none">
+        <source src="media/hero.webm?v=7" type="video/webm">
+        <source src="media/hero.mp4?v=7" type="video/mp4">
+      </video>
+      <script>
+        // The recording starts by itself on a wide screen only. With reduced motion, on a
+        // small screen (a phone) or when the browser asks to save data, the still picture
+        // stays, and the square button at the lower right starts the recording.
+        (function () {
+          var video = document.getElementById("hero-video");
+          var asks = function (query) { return !!window.matchMedia && window.matchMedia(query).matches; };
+          var saving = !!(navigator.connection && navigator.connection.saveData);
+          if (asks("(prefers-reduced-motion: reduce)") || asks("(max-width: 700px), (max-height: 500px)") || saving) return;
+          video.preload = "auto";
+          var started = video.play();
+          if (started && started.catch) started.catch(function () {});
+        })();
+      </script>
+    </div>
+    <div class="hero__in wrap">
+      <div class="hero__say">
+        <h1 id="hero-title">The robot goes in first.</h1>
+        <p class="hero__line">Florian is a system for a rescue operator who sends Cerber, a four-legged robot, into a place that is not safe to enter.</p>
+      </div>
+      <div class="hero__side">
+        <p class="hero__note"><span class="mark">staged</span> Three recordings from 28 to 29 November 2026: Cerber leaving a lift, a staged search in a corridor, and Cerber's own camera with its person detector. The labels on the picture were added in the edit.</p>
+        <button class="square" id="hero-pause" type="button" hidden aria-label="Pause the recording">
+          <svg class="square__pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3h2.4v10H4.5zM9.1 3h2.4v10H9.1z"/></svg>
+          <svg class="square__play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.8v10.4L13 8z"/></svg>
+        </button>
+      </div>
+    </div>
+  </section>
+
+
+  <section class="statement" aria-labelledby="statement">
+    <div class="wrap">
+      <p class="points__kicker">WHAT IT IS</p>
+      <h2 class="statement__text" id="statement">Florian — the robot goes first.</h2>
+      <ol class="points" aria-label="What Florian is">
+        <li><span class="points__n">01</span><button class="points__open" type="button" data-large="media/points/01-teleoperation-large.jpg?v=1" aria-label="Open the screen larger: The Drive page: Stop, the move keys and the floor map"><img class="points__shot" src="media/points/01-teleoperation.jpg?v=1" alt="The Drive page: Stop, the move keys and the floor map" width="1200" height="750" loading="lazy"></button><span class="points__name">Teleoperation platform for quadrupeds</span></li>
+        <li><span class="points__n">02</span><button class="points__open" type="button" data-large="media/points/02-knowledge-large.jpg?v=1" aria-label="Open the screen larger: The 3D panel: a made-up demo floor with its rooms, walls and exits"><img class="points__shot" src="media/points/02-knowledge.jpg?v=1" alt="The 3D panel: a made-up demo floor with its rooms, walls and exits" width="1200" height="750" loading="lazy"></button><span class="points__name">Knowledge layer for buildings</span></li>
+        <li><span class="points__n">03</span><button class="points__open" type="button" data-large="media/points/03-interview-large.jpg?v=1" aria-label="Open the screen larger: Cerber beside a seated person, with the interview's first questions"><img class="points__shot" src="media/points/03-interview.jpg?v=1" alt="Cerber beside a seated person, with the interview's first questions" width="1200" height="750" loading="lazy"></button><span class="points__name">Autonomous interviews</span></li>
+        <li><span class="points__n">04</span><button class="points__open" type="button" data-large="media/points/04-incident-large.jpg?v=1" aria-label="Open the screen larger: Cerber's camera: a person detected at 90 % confidence"><img class="points__shot" src="media/points/04-incident.jpg?v=1" alt="Cerber's camera: a person detected at 90 % confidence" width="1200" height="750" loading="lazy"></button><span class="points__name">First at the incident</span></li>
+      </ol>
+    </div>
+  </section>
+
+
+  <section class="part" id="partners" aria-labelledby="partners-title">
+    <div class="wrap">
+      <div class="head">
+        <h2 id="partners-title">Partners</h2>
+        <p class="head__sub" id="partners-count" hidden></p>
+      </div>
+      <ol class="index" id="partners-list"></ol>
+    </div>
+  </section>
+
+
+
+  <section class="closing dark" aria-label="Where to go next">
+    <ul class="wrap">
+      <li id="close-video-item" hidden><a id="close-video">Watch the demo <span class="arrow" aria-hidden="true">→</span></a></li>
+      <li><a id="close-code" href="https://github.com/iwosmu/medbot">Read the code <span class="arrow" aria-hidden="true">→</span></a></li>
+    </ul>
+  </section>
+
+</main>
+
+<footer class="foot dark">
+  <div class="foot__in wrap">
+    <p>Florian. The repository and the command are named <code>medbot</code>.</p>
+    <p id="team" hidden></p>
+  </div>
+  <p class="foot__word" aria-hidden="true">Florian</p>
+</footer>
+
+<!-- The points' screens, large (florian.js, screens()). -->
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Screen" hidden>
+  <figure class="viewer__frame">
+    <img class="viewer__img" id="viewer-img" alt="">
+    <figcaption class="viewer__cap"><span class="viewer__n" id="viewer-n"></span><span id="viewer-name"></span></figcaption>
+  </figure>
+  <button class="viewer__btn viewer__close" id="viewer-close" type="button" aria-label="Close">&#x2715;</button>
+  <button class="viewer__btn viewer__prev" id="viewer-prev" type="button" aria-label="The screen before">&#x2190;</button>
+  <button class="viewer__btn viewer__next" id="viewer-next" type="button" aria-label="The next screen">&#x2192;</button>
+</div>
+
+<noscript>
+  <p class="noscript">This page shows its facts with JavaScript. They are in the file state.js, next to this page.</p>
+</noscript>
+
+<script src="state.js?v=8"></script>
+<script src="florian.js?v=14"></script>
+</body>
+</html>

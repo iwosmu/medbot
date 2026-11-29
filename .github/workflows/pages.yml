@@ -1,0 +1,52 @@
+# Publishes site/ (static files, no build step) to GitHub Pages: on a push to main that touches it, or by hand.
+# The repo is private today, so this deploys nothing yet. Its owner will make it public and set Pages to "GitHub Actions".
+# This workflow changes no repository setting and does not switch Pages on.
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time. A running deploy is left to finish; of the ones waiting, only the newest runs.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build (site/ as the Pages artifact)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    name: deploy (GitHub Pages)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # These replace the top-level permissions: this job reads no code, it only deploys the artifact.
+    permissions:
+      pages: write # to create the Pages deployment
+      id-token: write # for the OIDC token that Pages checks to see which run and branch the deploy comes from
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # Here and not in the build job: it reads the Pages settings, and only this job's token has a pages permission.
+      # It fails with a plain message while Pages is off or not set to "GitHub Actions".
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
