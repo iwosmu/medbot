@@ -1,606 +1,505 @@
+/* The medic workspace (fleet.html) in the "ops" look: the same as the sign-in (fleet-login.css)
+   and the operator panel (panel/ops.css, loaded with <html data-theme="ops"> so the 3D scene is dark).
+
+   A black page, greys with no tint, hairlines instead of filled cards, square corners.
+   White is the brand and the one primary action (.action). Red is an error's dot and nothing else.
+   Three text roles: title 20 px, body 15 px, small 13 px. Two weights: 400 and 600.
+   Mono only for figures: times, counts, coordinates, ids. Spaces are multiples of 4 px.
+
+   Contrast (WCAG): --text 17.7 and --text-2 8.1 on the page, 16.5 and 7.5 on the panel;
+   --text-3 5.0 on the page, 4.7 on the panel; a field's edge 3.0 against the page. */
+
 .fleet-app {
-  --ink: #173b36;
-  --muted: #526660;
-  --line: #d8dfd5;
-  --paper: #f6f5ed;
-  --surface: #fffff8;
-  --teal: #0d5652;
+  --page: #0A0A0A;
+  --panel: #141414;
+  --field: #0A0A0A;
+  --line: #262626;
+  --edge: #636363;
+  --hover: #1F1F1F;
+  --text: #F2F2F2;
+  --text-2: #A6A6A6;
+  --text-3: #808080;
+  --bad: #FF453A;
+  --sans: -apple-system, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --ease: cubic-bezier(.23, 1, .32, 1);
+  --fpad: 24px; /* not --pad: ops.css sets that on body */
+  --control: 40px;
+
   margin: 0;
-  background: var(--paper);
-  color: var(--ink);
-  font-family: Inter, "Helvetica Neue", Arial, sans-serif;
-  font-size: 16px;
-  line-height: 1.45;
+  min-height: 100dvh;
+  background: var(--page);
+  color: var(--text);
+  color-scheme: dark;
+  caret-color: var(--text);
+  font: 400 15px/22px var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  scrollbar-color: var(--edge) transparent;
 }
-.fleet-app * {
-  box-sizing: border-box;
-}
-.fleet-app [hidden] {
-  display: none !important;
-}
-.fleet-app button,
-.fleet-app input,
-.fleet-app textarea,
-.fleet-app select {
-  font: inherit;
-}
+.fleet-app *, .fleet-app *::before, .fleet-app *::after { box-sizing: border-box; }
+.fleet-app [hidden] { display: none !important; }
+.fleet-app ::selection { background: var(--text); color: var(--page); }
+.fleet-app :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+.fleet-app h1, .fleet-app h2, .fleet-app h3, .fleet-app p, .fleet-app figure { margin: 0; }
+.fleet-app h1, .fleet-app h2 { font-size: 20px; font-weight: 600; line-height: 28px; letter-spacing: -0.02em; text-wrap: balance; }
+.fleet-app h3 { font-size: 15px; font-weight: 600; line-height: 22px; }
+.fleet-app small { font-size: 13px; line-height: 20px; color: var(--text-3); }
+.fleet-app strong { font-weight: 600; }
+.fleet-app code, .fleet-app time, .fleet-app pre, .fleet-app kbd { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.fleet-app time { font-size: 13px; }
+.fleet-app a { color: var(--text); text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; }
+.fleet-app a:hover { text-decoration-color: var(--text); }
+.fleet-app .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The small secondary line under a title: a robot's kind, the scene, a partner's name. Never a kicker. */
+.fleet-app .overline, .fleet-app .partner { margin: 0; color: var(--text-2); font-size: 13px; line-height: 20px; }
+
+/* --- the top bar: the cross and the name, the page, the medic -------------------------------- */
+
 .fleet-app .topbar {
   display: flex;
-  padding: 0 max(5vw, 1.1rem);
-  min-height: 68px;
   align-items: center;
-  background: #173a36;
-  color: #f4f7ec;
-  gap: 1rem;
+  gap: 16px;
+  min-height: 56px;
+  padding: 0 var(--fpad);
+  border-bottom: 1px solid var(--line);
 }
-.fleet-app .brand {
-  font-weight: 800;
-  font-size: 1.4rem;
-  letter-spacing: -0.06em;
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-}
-.fleet-app .brand i {
-  width: 29px;
-  height: 29px;
-  border: 2px solid #9ee4bb;
-  border-radius: 8px;
-  position: relative;
-}
-.fleet-app .brand i:after,
-.fleet-app .brand i:before {
-  content: "";
-  position: absolute;
-  background: #a7e5bd;
-  left: 5px;
-  right: 5px;
-  height: 5px;
-  top: 10px;
-}
-.fleet-app .brand i:after {
-  transform: rotate(90deg);
-}
-.fleet-app .product {
-  border-left: 1px solid #56736c;
-  padding-left: 1rem;
-  color: #c0d2c7;
-}
-.fleet-app .top-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 1.25rem;
-}
-.fleet-app a {
-  color: var(--teal);
-}
-.fleet-app .top-actions a {
-  color: #d9eee0;
-  font-size: 0.88rem;
-  text-decoration: none;
-}
-.fleet-app main {
-  max-width: 1400px;
-  margin: auto;
-  padding: 2.35rem max(5vw, 1.1rem) 5rem;
-}
-.fleet-app .page-head,
-.fleet-app .section-head,
-.fleet-app .aside-title,
-.fleet-app .scene-header,
-.fleet-app .scene-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-.fleet-app .overline,
-.fleet-app .count,
-.fleet-app .session,
-.fleet-app .coords,
-.fleet-app .scene-footer strong,
-.fleet-app .event-list time {
-  font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace;
-}
-.fleet-app .overline {
-  margin: 0 0 0.35rem;
-  font-size: 0.68rem;
-  text-transform: uppercase;
-  letter-spacing: 0.13em;
-  font-weight: 700;
-  color: var(--muted);
-}
-.fleet-app h1,
-.fleet-app h2,
-.fleet-app h3,
-.fleet-app p {
-  margin: 0;
-}
-.fleet-app h1 {
-  font-size: clamp(2.1rem, 5vw, 3.6rem);
-  line-height: 1.02;
-  font-weight: 620;
-  letter-spacing: -0.06em;
-}
-.fleet-app h2 {
-  font-size: 1.5rem;
-  letter-spacing: -0.045em;
-  line-height: 1.18;
-}
-.fleet-app h3 {
-  font-size: 1rem;
-}
-.fleet-app .session {
-  font-size: 0.76rem;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-.fleet-app .session i {
-  display: inline-block;
-  width: 0.48rem;
-  height: 0.48rem;
-  background: #438464;
-  border-radius: 50%;
-}
-.fleet-app button,
-.fleet-app .action {
+.fleet-app .brand { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; line-height: 24px; letter-spacing: -0.02em; }
+.fleet-app .brand svg { width: 16px; height: 16px; flex: none; color: var(--text); }
+.fleet-app .product { padding-left: 16px; border-left: 1px solid var(--line); color: var(--text-2); font-size: 13px; font-weight: 400; line-height: 20px; letter-spacing: 0; }
+.fleet-app .top-actions { display: flex; align-items: center; gap: 16px; min-width: 0; margin-left: auto; }
+.fleet-app .session { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); font-size: 13px; line-height: 20px; }
+.fleet-app .session #user { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-app .session i { flex: none; width: 8px; height: 8px; background: var(--text); }
+.fleet-app .top-actions button { height: 36px; }
+
+.fleet-app main { max-width: 1440px; margin: 0 auto; padding: var(--fpad) var(--fpad) 64px; }
+.fleet-app main > .notice:not(:empty) { margin: 0 0 16px; }
+.fleet-app noscript { display: block; margin-top: 16px; color: var(--text); }
+
+/* --- buttons: white is the one action; the rest are quiet hairline buttons -------------------- */
+
+.fleet-app button, .fleet-app input, .fleet-app textarea, .fleet-app select { font: inherit; color: inherit; border-radius: 0; }
+.fleet-app button, .fleet-app .action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--surface);
-  border: 1px solid #bdc9bf;
-  color: var(--ink);
-  border-radius: 0.55rem;
-  padding: 0.6rem 0.95rem;
-  font-weight: 600;
-  font-size: 0.88rem;
-  cursor: pointer;
-  min-height: 41px;
-  text-decoration: none;
-}
-.fleet-app button:hover,
-.fleet-app a.action:hover {
-  filter: brightness(0.95);
-}
-.fleet-app button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.fleet-app :focus-visible {
-  outline: 3px solid #007275;
-  outline-offset: 3px;
-}
-.fleet-app .top-actions button {
-  color: #eef1e9;
-  border-color: #68817a;
+  gap: 8px;
+  min-height: var(--control);
+  padding: 0 16px;
+  border: 1px solid var(--edge);
   background: transparent;
-  min-height: 34px;
-  font-size: 0.82rem;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color .16s var(--ease), border-color .16s var(--ease), color .16s var(--ease);
 }
+@media (hover: hover) and (pointer: fine) {
+  .fleet-app button:hover:enabled { border-color: var(--text-2); background: var(--hover); }
+}
+.fleet-app button:disabled { border-color: var(--line); color: var(--text-3); cursor: default; }
+.fleet-app .action { border-color: var(--text); background: var(--text); color: var(--page); }
+@media (hover: hover) and (pointer: fine) {
+  .fleet-app .action:hover:enabled, .fleet-app a.action:hover { border-color: #FFFFFF; background: #FFFFFF; }
+}
+.fleet-app .action:active:enabled, .fleet-app a.action:active { background: #D9D9D9; }
+.fleet-app .action:disabled { border-color: var(--line); background: var(--line); color: var(--text-3); }
+.fleet-app .plain, .fleet-app button.plain:hover:enabled {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-weight: 400;
+  text-decoration: underline;
+  text-decoration-color: var(--edge);
+  text-underline-offset: 3px;
+}
+.fleet-app button.plain { min-height: 44px; }
+.fleet-app .plain:hover { color: var(--text); }
+
+/* --- fields -------------------------------------------------------------------------------- */
+
+.fleet-app label { display: block; color: var(--text-2); font-size: 13px; line-height: 20px; }
+.fleet-app label small { margin-left: 4px; color: var(--text-3); }
+.fleet-app input:not([type="checkbox"]):not([type="file"]), .fleet-app select, .fleet-app textarea {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--edge);
+  background: var(--field);
+  color: var(--text);
+  font-size: 15px;
+  appearance: none;
+  transition: border-color .16s var(--ease);
+}
+.fleet-app textarea { height: auto; min-height: 76px; padding: 10px 12px; resize: vertical; line-height: 22px; }
+.fleet-app select {
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 4l4 4 4-4' fill='none' stroke='%23A6A6A6' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 12px;
+  cursor: pointer;
+}
+.fleet-app select option { background: var(--panel); color: var(--text); }
+.fleet-app ::placeholder { color: var(--text-3); opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .fleet-app :is(input, select, textarea):hover:enabled { border-color: var(--text-2); }
+}
+.fleet-app :is(input, select, textarea):focus-visible { border-color: var(--text); outline: 1px solid var(--text); outline-offset: 0; }
+.fleet-app :is(input, select, textarea):disabled { border-color: var(--line); color: var(--text-3); cursor: default; }
+.fleet-app input:-webkit-autofill { -webkit-text-fill-color: var(--text); box-shadow: 0 0 0 100px var(--field) inset; }
+.fleet-app input[type="file"] { width: 100%; color: var(--text-2); font-size: 13px; }
+.fleet-app input[type="file"]::file-selector-button {
+  height: var(--control);
+  margin-right: 12px;
+  padding: 0 16px;
+  border: 1px solid var(--edge);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: 600 15px/20px var(--sans);
+  cursor: pointer;
+}
+.fleet-app input[type="file"]:disabled::file-selector-button { border-color: var(--line); color: var(--text-3); cursor: default; }
+
+/* A consent or a choice: a square box, the words beside it. The whole row is the target. */
+.fleet-app .check { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; padding: 10px 0; color: var(--text-2); font-size: 13px; line-height: 20px; cursor: pointer; }
+.fleet-app .check:has(input:disabled) { cursor: default; }
+.fleet-app input[type="checkbox"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--edge);
+  background: var(--field) center / 14px no-repeat;
+  appearance: none;
+  cursor: inherit;
+}
+.fleet-app input[type="checkbox"]:checked {
+  border-color: var(--text);
+  background-color: var(--text);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 7.5l2.5 2.5L11 4.5' fill='none' stroke='%230A0A0A' stroke-width='2'/%3E%3C/svg%3E");
+}
+.fleet-app input[type="checkbox"]:disabled { border-color: var(--line); background-color: transparent; }
+.fleet-app input[type="checkbox"]:checked:disabled { background-color: var(--text-3); border-color: var(--text-3); }
+.fleet-app .check:has(input:checked) { color: var(--text); }
+
+.fleet-app .form-stack { display: grid; gap: 8px; max-width: 640px; margin: 24px 0 0; padding: 0; border: 0; min-width: 0; }
+.fleet-app .form-stack > label:not(.check) { margin-top: 8px; }
+.fleet-app .form-stack > label:first-child, .fleet-app .form-stack > legend + label { margin-top: 0; }
+.fleet-app .form-stack > :is(button, select, .action) { justify-self: start; }
+.fleet-app .form-stack > select { width: auto; min-width: min(320px, 100%); }
+.fleet-app .form-stack > .check + :is(button, .action) { margin-top: 8px; }
+.fleet-app .form-stack > small { display: block; }
+.fleet-app #venue-inputs:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.fleet-app #venue-inputs input { margin-top: 8px; }
+.fleet-app #note-call, .fleet-app #note-turn-picker { display: grid; gap: 8px; justify-items: start; }
+.fleet-app #note-turn-picker:not([hidden]) { width: 100%; margin-top: 8px; }
+
+/* --- status and notice lines: words, and a red square before an error ------------------------ */
+
+.fleet-app .notice { color: var(--text-2); font-size: 13px; line-height: 20px; }
+.fleet-app .notice:not(:empty) { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; }
+.fleet-app .notice:empty { display: none; }
+.fleet-app .notice.error:not(:empty) { color: var(--text); }
+.fleet-app .notice.error:not(:empty)::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: 6px; background: var(--bad); }
+
+/* --- the robots and the scene ---------------------------------------------------------------- */
+
 .fleet-app .fleet-layout {
   display: grid;
-  grid-template-columns: minmax(210px, 0.87fr) minmax(0, 2.3fr);
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
   border: 1px solid var(--line);
-  border-radius: 1.05rem;
-  overflow: hidden;
-  margin-top: 1.5rem;
-  background: var(--surface);
 }
-.fleet-app aside {
-  padding: 1.35rem 1rem;
+.fleet-app aside { min-width: 0; border-right: 1px solid var(--line); }
+.fleet-app .aside-title, .fleet-app .scene-header, .fleet-app .scene-footer, .fleet-app .section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
 }
-.fleet-app .aside-title {
-  padding: 0 0.45rem 0.9rem;
-}
-.fleet-app .aside-title h2 {
-  font-size: 1.04rem;
-  letter-spacing: -0.02em;
-}
-.fleet-app .count {
-  font-size: 0.74rem;
-  color: var(--muted);
-}
-.fleet-app #sites {
-  display: grid;
-  gap: 0.45rem;
-}
+.fleet-app .aside-title { align-items: baseline; padding: 16px; border-bottom: 1px solid var(--line); }
+.fleet-app .count { color: var(--text-3); font: 13px/20px var(--mono); font-variant-numeric: tabular-nums; }
+.fleet-app #sites { display: grid; }
 .fleet-app .site-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 0.88rem 0.8rem;
-  border: 1px solid transparent;
-  background: transparent;
-}
-.fleet-app .site-item[aria-pressed="true"] {
-  background: #e5efe3;
-  border-color: #b6cdb8;
-}
-.fleet-app .site-item span,
-.fleet-app .site-item small {
-  display: block;
-}
-.fleet-app .site-item .machine {
-  font-size: 0.73rem;
-  color: var(--muted);
-  margin-bottom: 0.16rem;
-  font-weight: 500;
-}
-.fleet-app .site-item .location {
-  font-size: 1rem;
-  line-height: 1.25;
-}
-.fleet-app .site-item small {
-  font-size: 0.71rem;
-  font-weight: 500;
-  color: var(--muted);
-  margin-top: 0.26rem;
-}
-.fleet-app .scene-card {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 1rem;
-  background: var(--stage);
-}
-.fleet-app .scene-header,
-.fleet-app .scene-footer {
-  padding: 0.85rem 1.25rem;
-  background: var(--surface);
-}
-.fleet-app .scene-header { align-items: flex-start; border-bottom: 1px solid var(--line); }
-.fleet-app .scene-header h2 { font-size: 1.5rem; }
-.fleet-app #scene-name {
-  color: var(--muted);
-  font-size: 0.8rem;
-  text-align: right;
-}
-.fleet-app fleet-scene {
-  display: block;
-  position: relative;
-  flex: 1;
-  min-height: clamp(300px, 37vw, 510px);
-  background: var(--stage);
-}
-.fleet-app .scene-canvas:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; }
-.fleet-app .scene-footer { border-top: 1px solid var(--line); }
-.fleet-app .scene-footer strong, .fleet-app .scene-footer small { display: block; }
-.fleet-app .scene-footer strong { font-size: 0.79rem; }
-.fleet-app .scene-footer small { color: var(--muted); font-size: 0.74rem; }
-.fleet-app .zoom { display: flex; gap: 0.35rem; }
-.fleet-app .zoom button {
-  min-width: 36px;
-  min-height: 36px;
-  color: var(--ink);
-  font-size: 1.05rem;
-  background: white;
-  border: 1px solid var(--line);
-  border-radius: 0.4rem;
-}
-.fleet-app .tools {
-  margin-top: 1.35rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 1rem;
-  overflow: hidden;
-}
-.fleet-app #tabs {
-  display: flex;
-  align-items: center;
-  overflow: auto;
-  white-space: nowrap;
-  padding: 0.42rem 0.9rem 0;
-  border-bottom: 1px solid var(--line);
-}
-.fleet-app [role="tab"] {
-  border: 0;
-  border-radius: 0;
-  border-bottom: 3px solid transparent;
-  background: transparent;
-  padding: 0.8rem 1rem;
-  color: var(--muted);
-}
-.fleet-app [role="tab"][aria-selected="true"] {
-  color: var(--teal);
-  border-color: var(--teal);
-}
-.fleet-app .panel {
-  padding: 1.6rem clamp(1rem, 3.5vw, 2.45rem) 2rem;
-}
-.fleet-app .panel p:not(.overline) {
-  color: var(--muted);
-  margin-top: 0.45rem;
-  max-width: 70ch;
-}
-.fleet-app .action {
-  background: var(--teal);
-  color: #fff;
-  border-color: var(--teal);
-}
-.fleet-app .plain {
-  background: transparent;
-  border: 0;
-  color: var(--teal);
-  padding-left: 0;
-  text-decoration: underline;
-}
-.fleet-app .split {
   display: grid;
-  grid-template-columns: minmax(220px, 1.3fr) minmax(210px, 0.7fr);
-  gap: 2rem;
-}
-.fleet-app label {
-  display: block;
-  font-weight: 600;
-  font-size: 0.9rem;
-}
-.fleet-app label small {
-  color: var(--muted);
+  justify-items: start;
+  justify-content: stretch;
+  gap: 0;
+  width: 100%;
+  min-height: 0;
+  padding: 12px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
   font-weight: 400;
-}
-.fleet-app input:not([type="checkbox"]),
-.fleet-app select,
-.fleet-app textarea {
-  border: 1px solid #acbcb2;
-  border-radius: 0.45rem;
-  padding: 0.55rem 0.7rem;
-  background: white;
-  color: var(--ink);
-  width: 100%;
-  min-width: 0;
-}
-.fleet-app .inline {
-  display: flex;
-  gap: 0.45rem;
-  margin-top: 0.3rem;
-}
-.fleet-app #otp {
-  max-width: 9rem;
-  letter-spacing: 0.12em;
-}
-.fleet-app .form-stack {
-  display: grid;
-  gap: 0.6rem;
-  margin: 1.1rem 0 0;
-  max-width: 44rem;
-  border: 0;
-  padding: 0;
-}
-.fleet-app #venue-inputs:not([hidden]) {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  gap: 0.7rem;
-}
-.fleet-app #venue-inputs input { display: block; width: 100%; }
-.fleet-app .form-stack button,
-.fleet-app .form-stack select {
-  justify-self: start;
-  width: auto;
-}
-.fleet-app .form-stack textarea {
-  resize: vertical;
-}
-.fleet-app .check {
-  display: flex;
-  align-items: start;
-  gap: 0.55rem;
-  color: var(--muted);
-  font-weight: 450;
-  margin: 0.32rem 0;
-}
-.fleet-app input[type="checkbox"] {
-  width: 1rem;
-  height: 1rem;
-  flex: none;
-  accent-color: var(--teal);
-  margin: 0.14rem 0;
-}
-.fleet-app .notice:not(:empty) {
-  padding: 0.55rem 0.75rem;
-  background: #eaf1e7;
-  border-left: 3px solid #8fae92;
-  margin: 0.8rem 0 0;
-  border-radius: 0.2rem;
-  font-size: 0.9rem;
-}
-.fleet-app .notice.error:not(:empty) {
-  color: #792d24;
-  background: #f9e8e0;
-  border-color: #c17761;
-}
-.fleet-app .sources,
-.fleet-app .event-list {
-  padding: 0;
-  margin: 0.8rem 0 0;
-  list-style: none;
-}
-.fleet-app .sources li,
-.fleet-app .event-list li,
-.fleet-app #brief-result:not(:empty) {
-  padding: 0.8rem 0;
-  border-top: 1px solid var(--line);
-}
-.fleet-app .sources li a {
-  font-weight: 650;
-}
-.fleet-app .sources small,
-.fleet-app #brief-result small {
-  display: block;
-  color: var(--muted);
-  margin-top: 0.2rem;
-}
-.fleet-app .event-list li {
-  display: flex;
-  gap: 1.2rem;
-  align-items: baseline;
-  overflow-wrap: anywhere;
-}
-.fleet-app .event-list time {
-  font-size: 0.74rem;
-  color: var(--muted);
-}
-.fleet-app .sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-@media (max-width: 700px) {
-  .fleet-app main {
-    padding-top: 1.4rem;
-  }
-  .fleet-app .topbar {
-    min-height: 56px;
-    gap: 0.6rem;
-  }
-  .fleet-app .product {
-    display: none;
-  }
-  .fleet-app .top-actions {
-    gap: 0.62rem;
-  }
-  .fleet-app .top-actions a {
-    font-size: 0.77rem;
-  }
-  .fleet-app .session {
-    max-width: 40%;
-    overflow-wrap: anywhere;
-  }
-  .fleet-app .fleet-layout {
-    grid-template-columns: 1fr;
-  }
-  .fleet-app .scene-card {
-    min-height: 280px;
-  }
-  .fleet-app aside {
-    padding: 0.8rem;
-  }
-  .fleet-app #sites {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.15rem;
-  }
-  .fleet-app .site-item {
-    padding: 0.5rem 0.4rem;
-  }
-  .fleet-app .site-item .location {
-    font-size: 0.85rem;
-  }
-  .fleet-app .aside-title {
-    padding: 0 0.3rem 0.5rem;
-  }
-  .fleet-app .split {
-    grid-template-columns: 1fr;
-    gap: 0.85rem;
-  }
-  .fleet-app .section-head {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .fleet-app .panel {
-    padding: 1.1rem;
-  }
-  .fleet-app #tabs {
-    padding-left: 0.3rem;
-  }
-  .fleet-app [role="tab"] {
-    padding: 0.72rem 0.68rem;
-    font-size: 0.82rem;
-  }
-}
-.fleet-app .trials-title {
-  margin: 1.45rem 0 0.5rem;
-}
-.fleet-app #trials-list {
-  overflow: auto;
-}
-.fleet-app #trials-list table {
-  border-collapse: collapse;
-  font-size: 0.83rem;
-  width: 100%;
-}
-.fleet-app #trials-list th,
-.fleet-app #trials-list td {
-  padding: 0.5rem 0.75rem 0.5rem 0;
   text-align: left;
-  white-space: nowrap;
-  border-bottom: 1px solid var(--line);
 }
-.fleet-app #station-sample,
-.fleet-app #native-tracking {
-  padding: 0.85rem 1rem;
-  margin-top: 1.25rem;
-  border: 1px solid var(--line);
-  border-radius: 0.6rem;
-}
-.fleet-app .coordinate-readout,
-.fleet-app .mission-code code {
-  font:
-    0.9rem ui-monospace,
-    Menlo,
-    monospace;
-  overflow-wrap: anywhere;
-}
-.fleet-app #station-sample small,
-.fleet-app #native-tracking small,
-.fleet-app .event-list small {
-  display: block;
-  font-size: 0.76rem;
-  color: var(--muted);
-  margin-top: 0.2rem;
-}
-.fleet-app .shared-handoff {
-  margin-top: 1rem;
-  padding: 1rem 1.2rem;
-  background: #edf3e8;
-  border: 1px solid #c5d4c0;
-  border-radius: 0.65rem;
-}
-.fleet-app #approval-state,
-.fleet-app #approved-result small {
-  display: block;
-  margin-top: 0.3rem;
-  font-size: 0.78rem;
-  color: var(--muted);
-}
-.fleet-app #approved-result p,
-.fleet-app #brief-result p {
-  overflow-wrap: anywhere;
-}
-.fleet-app #approve-brief {
-  margin-top: 0.6rem;
-}
-/* The camera occupies the lower-right corner of the map. */
-.fleet-app .map-stage { position: relative; }
+.fleet-app .site-item span, .fleet-app .site-item small { display: block; max-width: 100%; overflow-wrap: anywhere; }
+.fleet-app .site-item .machine { color: var(--text); font-size: 15px; font-weight: 600; line-height: 22px; }
+.fleet-app .site-item .location { font-size: 13px; line-height: 20px; }
+.fleet-app .site-item small { color: var(--text-3); }
+@media (hover: hover) and (pointer: fine) { .fleet-app .site-item:hover:enabled { border-color: var(--line); background: var(--hover); } }
+.fleet-app .site-item[aria-pressed="true"] { background: var(--panel); box-shadow: inset 1px 0 0 var(--text); }
+.fleet-app .site-item[aria-pressed="true"] .location { color: var(--text); }
+
+.fleet-app .scene-card { display: flex; flex-direction: column; min-width: 0; }
+.fleet-app .scene-header { padding: 16px var(--fpad); border-bottom: 1px solid var(--line); }
+.fleet-app .scene-header > div { min-width: 0; }
+.fleet-app #site-title { overflow-wrap: anywhere; }
+.fleet-app #scene-name { max-width: 40%; color: var(--text-3); font-size: 13px; line-height: 20px; text-align: right; overflow-wrap: anywhere; }
+.fleet-app .map-stage { position: relative; flex: 1; display: flex; flex-direction: column; background: var(--stage, #000000); }
+.fleet-app fleet-scene { display: block; position: relative; flex: 1; min-height: clamp(320px, 40vw, 560px); background: var(--stage, #000000); }
+.fleet-app .scene-canvas:focus-visible, .fleet-app fleet-scene canvas:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.fleet-app .scene-footer { align-items: center; padding: 12px var(--fpad); border-top: 1px solid var(--line); }
+.fleet-app .scene-footer > div:first-child { min-width: 0; }
+.fleet-app .scene-footer small { display: block; color: var(--text-2); overflow-wrap: anywhere; }
+.fleet-app .scene-footer small:empty { display: none; }
+.fleet-app #sim-position { font-family: var(--mono); color: var(--text-3); }
+.fleet-app .zoom { display: flex; flex: none; }
+.fleet-app .zoom button { width: 40px; min-height: 40px; padding: 0; font-size: 18px; font-weight: 400; }
+.fleet-app .zoom button + button { border-left: 0; }
+
+/* The camera sits in the lower-right corner of the map. */
 .fleet-app #camera-dock {
   position: absolute;
-  right: .65rem;
-  bottom: .65rem;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
   width: max-content;
-  max-width: min(19rem, 65%);
-  padding: .4rem;
-  background: var(--paper, white);
+  max-width: min(320px, calc(100% - 24px));
+  padding: 8px;
   border: 1px solid var(--line);
-  border-radius: .5rem;
+  background: var(--panel);
 }
-.fleet-app .camera-tools { display: flex; flex-wrap: wrap; gap: .35rem; }
-.fleet-app #camera-dock button { font-size: .8rem; padding: .3rem .5rem; }
-.fleet-app #camera-dock video { display: block; margin-top: .35rem; width: 100%; max-height: 10rem; background: #151b1d; }
-.fleet-app #camera-status:not(:empty) { display: block; font-size: .75rem; padding-top: .25rem; }
-.fleet-app #frame-selection { margin: 0; }
-.fleet-app #selected-frame { max-width: min(20rem, 100%); max-height: 12rem; }
-.fleet-app #frame-selection figcaption { font-size: .8rem; }
-.fleet-app #after-action { margin: 1.5rem 0; }
-.fleet-app #review-history { margin-top: .8rem; }
+.fleet-app .camera-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.fleet-app #camera-dock button { min-height: 36px; padding: 0 12px; font-size: 13px; }
+.fleet-app #camera-dock video, .fleet-app #camera-screen video { display: block; width: 100%; max-height: 180px; margin-top: 8px; background: #000000; }
+.fleet-app #camera-status:not(:empty) { display: block; padding-top: 4px; color: var(--text-2); }
 
-.fleet-app #mission-notes { padding-left: 1.4rem; }
-.fleet-app #mission-notes > li { margin: 1rem 0; overflow-wrap: anywhere; }
-.fleet-app #mission-notes small { display: block; color: var(--muted); }
-.fleet-app #mission-notes details { margin-top: .4rem; }
-.fleet-app #notebook-inputs { margin-top: 1rem; }
+/* --- the tools: tabs, then one panel ---------------------------------------------------------- */
 
-#handoff-revisions pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-app .tools { margin-top: var(--fpad); border: 1px solid var(--line); }
+.fleet-app #tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: none; }
+.fleet-app [role="tab"] {
+  flex: none;
+  min-height: 48px;
+  padding: 0 var(--fpad);
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.fleet-app [role="tab"]:hover:enabled { border-color: var(--line); color: var(--text); }
+.fleet-app [role="tab"][aria-selected="true"] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: inset 0 -1px 0 var(--text); }
+.fleet-app [role="tab"]:focus-visible { outline-offset: -2px; }
+
+.fleet-app .panel { padding: var(--fpad) var(--fpad) 32px; }
+.fleet-app .panel p { max-width: 72ch; }
+.fleet-app .panel p:not(.overline, .partner, .notice) { color: var(--text-2); }
+.fleet-app .section-head + p, .fleet-app #control-intro { margin-top: 8px; }
+.fleet-app .split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(260px, .7fr); gap: 32px; }
+.fleet-app .control-tools { display: grid; gap: 12px; align-content: start; justify-items: start; }
+.fleet-app .control-tools > .action { width: 100%; }
+.fleet-app #verify { width: 100%; }
+.fleet-app .inline { display: flex; gap: 8px; margin-top: 8px; }
+.fleet-app #otp { flex: 1; max-width: 160px; font-family: var(--mono); font-size: 18px; letter-spacing: .3em; font-variant-numeric: tabular-nums; }
+.fleet-app .inline .action { flex: 1; min-height: 44px; }
+
+.fleet-app #station-sample, .fleet-app #native-tracking { display: grid; gap: 4px; margin-top: var(--fpad); padding-top: var(--fpad); border-top: 1px solid var(--line); }
+.fleet-app .coordinate-readout, .fleet-app .mission-code code { font-family: var(--mono); font-size: 13px; line-height: 20px; color: var(--text); overflow-wrap: anywhere; }
+.fleet-app .coordinate-readout:empty { display: none; }
+.fleet-app #native-sources p { margin-top: 8px; color: var(--text); }
+.fleet-app :is(#station-sample, #native-tracking, .event-list) small { display: block; }
+
+/* A part of a panel: a hairline above it, no box. */
+.fleet-app .shared-handoff { margin-top: 32px; padding-top: var(--fpad); border-top: 1px solid var(--line); }
+.fleet-app .shared-handoff > h3 + p, .fleet-app .shared-handoff > .section-head + p { margin-top: 4px; }
+.fleet-app .shared-handoff > :is(div, small, a, details) { margin-top: 12px; }
+.fleet-app .shared-handoff > small, .fleet-app .shared-handoff > a { display: block; }
+.fleet-app .shared-handoff p + p, .fleet-app .shared-handoff p + small { margin-top: 8px; }
+.fleet-app #research-summary p, .fleet-app #approved-result p, .fleet-app #brief-result p { color: var(--text); overflow-wrap: anywhere; }
+.fleet-app #research-summary a { font-family: var(--mono); font-size: 13px; }
+.fleet-app #venue-schedule > h3 + p { margin-top: 4px; }
+.fleet-app #venue-schedule > p, .fleet-app #venue-schedule > small, .fleet-app #venue-schedule > a { display: block; margin-top: 8px; }
+
+/* Generated text: a handoff, a review, a note. Body text, figures in mono, lists with a hairline rhythm. */
+.fleet-app :is(#approved-result, #brief-result, #review-result, #handoff-revisions, #review-history-list) {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.fleet-app #brief-result:not(:empty) { margin-top: var(--fpad); padding-top: var(--fpad); border-top: 1px solid var(--line); }
+.fleet-app :is(#approved-result, #brief-result, #review-result) > * { max-width: 72ch; }
+.fleet-app :is(#approved-result, #brief-result) h3 { margin-top: 8px; }
+.fleet-app :is(#approved-result, #brief-result, #review-result) small { display: block; }
+.fleet-app #review-result:not(:empty) { margin-top: 16px; }
+.fleet-app #review-result > strong { margin-top: 8px; }
+.fleet-app #review-result > p, .fleet-app #review-result li { color: var(--text); }
+.fleet-app :is(#approved-result, #brief-result, #review-result) :is(ul, ol), .fleet-app details ul, .fleet-app details ol { margin: 0; padding-left: 20px; }
+.fleet-app :is(#approved-result, #brief-result, #review-result) li + li, .fleet-app details li + li { margin-top: 4px; }
+.fleet-app #approve-brief { margin-top: 16px; }
+.fleet-app #approval-state { color: var(--text-2); font-size: 13px; line-height: 20px; }
+.fleet-app #readback-work:not([hidden]) { display: grid; justify-items: start; gap: 4px; }
+
+/* Folded detail: a chevron, the summary in the secondary voice, the body under a hairline. */
+.fleet-app details { width: 100%; max-width: 72ch; border-top: 1px solid var(--line); }
+.fleet-app details:last-child { border-bottom: 1px solid var(--line); }
+.fleet-app details + details { border-top: 1px solid var(--line); }
+.fleet-app summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+  list-style: none;
+}
+.fleet-app summary::-webkit-details-marker { display: none; }
+.fleet-app summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform .16s var(--ease);
+}
+.fleet-app details[open] > summary::before { transform: rotate(45deg); }
+.fleet-app summary:hover, .fleet-app details[open] > summary { color: var(--text); }
+.fleet-app details > :not(summary) { margin: 0 0 12px; }
+.fleet-app details p { color: var(--text-2); }
+.fleet-app details details { margin: 0; }
+.fleet-app pre {
+  max-height: 320px;
+  margin: 0 0 12px;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--field);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fleet-app blockquote { margin: 4px 0 8px; padding-left: 12px; border-left: 1px solid var(--edge); color: var(--text); }
+.fleet-app #handoff-revisions pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-app #older-handoffs { margin-bottom: 12px; }
+
+/* --- the photo for a handoff ------------------------------------------------------------------ */
+
+.fleet-app #frame-selection:not([hidden]) { display: grid; gap: 8px; justify-items: start; }
+.fleet-app #selected-frame { display: block; max-width: min(320px, 100%); max-height: 200px; border: 1px solid var(--line); }
+.fleet-app #frame-selection figcaption { color: var(--text-3); font-size: 13px; line-height: 20px; }
+
+/* --- Venue research: the sources ---------------------------------------------------------------- */
+
+.fleet-app .sources, .fleet-app .event-list, .fleet-app #mission-notes { margin: 16px 0 0; padding: 0; list-style: none; }
+.fleet-app .sources:empty, .fleet-app .event-list:empty, .fleet-app #mission-notes:empty { display: none; }
+.fleet-app .sources li { display: grid; gap: 4px; padding: 16px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.fleet-app .sources li:last-child { border-bottom: 1px solid var(--line); }
+.fleet-app .sources li > a { font-weight: 600; }
+.fleet-app .sources small { display: block; }
+
+/* --- Mission events ------------------------------------------------------------------------------ */
+
+.fleet-app .mission-code { display: flex; flex-wrap: wrap; column-gap: 8px; margin-top: 16px; color: var(--text-2); font-size: 13px; line-height: 20px; }
+.fleet-app #export-status { margin-top: 4px; color: var(--text-3); font-size: 13px; line-height: 20px; }
+.fleet-app #export-status:empty { display: none; }
+.fleet-app .event-list li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.fleet-app .event-list time { color: var(--text-3); line-height: 22px; white-space: nowrap; }
+.fleet-app .event-list span { color: var(--text); }
+.fleet-app .event-list span::first-letter { text-transform: uppercase; }
+.fleet-app #after-action { margin-top: 40px; }
+.fleet-app #review-work:not([hidden]) { display: grid; justify-items: start; gap: 4px; margin-top: 12px; }
+.fleet-app #review-history { margin-top: 16px; }
+.fleet-app #review-history-list > details { border-top: 1px solid var(--line); }
+.fleet-app #review-history-list > details > button { margin-bottom: 12px; }
+
+.fleet-app .trials-title { margin: 40px 0 0; padding-top: var(--fpad); border-top: 1px solid var(--line); }
+.fleet-app #trials-list { margin-top: 12px; overflow-x: auto; }
+.fleet-app #trials-list:focus-visible { outline-offset: 4px; }
+.fleet-app #trials-list table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 20px; }
+.fleet-app #trials-list th, .fleet-app #trials-list td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.fleet-app #trials-list th { color: var(--text-3); font-weight: 400; vertical-align: bottom; }
+.fleet-app #trials-list td { color: var(--text); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.fleet-app #trials-list td time { color: inherit; }
+
+/* --- Mission notebook ------------------------------------------------------------------------------ */
+
+.fleet-app #notebook-locked { margin-top: 4px; }
+.fleet-app #notebook-work { margin-top: 0; }
+.fleet-app #notebook-inputs { margin-top: 16px; }
+.fleet-app #notebook-inputs > small { margin-top: -4px; }
+.fleet-app #note-count { display: block; margin-top: 16px; }
+.fleet-app #note-count:empty { display: none; }
+.fleet-app #mission-notes > li { display: grid; gap: 4px; justify-items: start; padding: 16px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.fleet-app #mission-notes > li > time { color: var(--text-3); }
+.fleet-app #mission-notes > li > p { color: var(--text); }
+.fleet-app #mission-notes > li > small { display: block; }
+.fleet-app #mission-notes details { margin-top: 4px; }
+.fleet-app #mission-notes > li > button { margin-top: 8px; }
+
+/* --- the phone: one column, nothing cut, every control 44 px -------------------------------------- */
+
+@media (max-width: 860px) {
+  .fleet-app .fleet-layout { grid-template-columns: minmax(0, 1fr); }
+  .fleet-app aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  .fleet-app .split { grid-template-columns: minmax(0, 1fr); gap: var(--fpad); }
+}
+@media (max-width: 720px) {
+  .fleet-app { --fpad: 16px; --control: 44px; }
+  .fleet-app .topbar { gap: 12px; }
+  .fleet-app .product { display: none; }
+  .fleet-app .top-actions { gap: 12px; }
+  .fleet-app .top-actions button { height: 44px; }
+  .fleet-app main { padding-top: 16px; }
+  .fleet-app .aside-title { padding: 12px var(--fpad); }
+  .fleet-app #sites { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .fleet-app .site-item { padding: 12px; border-right: 1px solid var(--line); border-bottom: 0; }
+  .fleet-app .site-item:nth-child(3n) { border-right: 0; }
+  .fleet-app .site-item:nth-child(n + 4) { border-top: 1px solid var(--line); }
+  .fleet-app .site-item[aria-pressed="true"] { box-shadow: inset 0 -1px 0 var(--text); }
+  .fleet-app .scene-header { flex-direction: column; gap: 4px; }
+  .fleet-app #scene-name { max-width: none; text-align: left; }
+  .fleet-app fleet-scene { min-height: 300px; }
+  .fleet-app .zoom button { width: 44px; min-height: 44px; }
+  .fleet-app #tabs { display: grid; grid-template-columns: 1fr 1fr; overflow: visible; }
+  .fleet-app [role="tab"] { min-height: 48px; padding: 0 12px; white-space: normal; border-bottom: 1px solid var(--line); }
+  .fleet-app [role="tab"]:nth-child(2n) { border-right: 0; }
+  .fleet-app [role="tab"]:nth-last-child(-n + 2) { border-bottom: 0; }
+  .fleet-app .panel { padding: var(--fpad) var(--fpad) 24px; }
+  .fleet-app .form-stack { margin-top: 16px; }
+  .fleet-app .form-stack > :is(button, .action, select) { justify-self: stretch; width: 100%; }
+  .fleet-app :is(#readback-work, #review-work, #note-call, #note-turn-picker, #frame-selection) > button { justify-self: stretch; width: 100%; }
+  .fleet-app #approve-brief { width: 100%; }
+  .fleet-app .event-list li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .fleet-app #camera-dock { right: 8px; bottom: 8px; max-width: calc(100% - 16px); }
+  .fleet-app #camera-dock button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .fleet-app * { transition: none !important; } }
