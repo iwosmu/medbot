@@ -189,6 +189,10 @@ async def test_objective_assessment_requires_mission_evidence_and_an_explicit_ob
     async def answer(payload, *, selected=None):
         submitted = json.loads(payload["contents"][0]["parts"][0]["text"])
         assert "mission_evidence" in submitted
+        rubric = payload["systemInstruction"]["parts"][0]["text"]
+        assert "score the simulated milestones" in rubric
+        assert "inline citation to the record supporting that specific claim" in rubric
+        assert "Use unknown if the objective is absent" in rubric
         return selected or partners.GEMINI_MODEL, json.dumps(
             {
                 "summary": "A handoff was recorded [N1].",

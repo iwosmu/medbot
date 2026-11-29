@@ -11,7 +11,7 @@ from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import fleet_partners as partners
-from .fleet_notes import notes_evidence
+from .fleet_notes import notes_evidence, review_note_provenance
 from .fleet_sites import SITES
 
 TABLES = """
@@ -263,7 +263,7 @@ class DrillReports:
                     raise
                 self.fleet.emit(robot_id, "drill_finished")
             self._recheck(request, robot_id, grant)
-            generated = await partners.mission_review(evidence)
+            generated = await partners.mission_review(review_note_provenance(evidence))
             self._recheck(request, robot_id, grant)
             report = {
                 **generated,

@@ -9,13 +9,17 @@ fleet HTTP routes. Only staged evidence is shared. No physical station is select
 import argparse
 import asyncio
 import base64
+import hashlib
 import json
+import math
 import os
+import re
 import secrets
 import tempfile
 import threading
 import time
-from datetime import UTC, datetime
+import wave
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -82,6 +86,177 @@ def finish_review(client, mission):
         return post(client, path, body)
     response.raise_for_status()
     return response.json()
+
+
+def audit_rehearsal(output: Path) -> dict:
+    """Compare the archived simulator evidence at the frozen mission cut-off, offline."""
+
+    def load(name):
+        return json.loads((output / f"{name}.json").read_text(encoding="utf-8"))
+
+    mission, review = load("mission"), load("after-action")
+    encounter, track = load("encounter"), load("encounter-track")
+    receipt, video = load("clip-receipt"), load("full-video-review")
+    dialogue, handoff = load("dialogue"), load("handoff")
+    opening, contact = load("opening-note"), load("contact-note")
+    evidence = review["evidence"]
+    timeline = evidence["T2"]["events"]
+    incident_id = dialogue["incident_id"]
+    clip_id = receipt["clip"]["clip_id"]
+    kinds = [event["kind"] for event in timeline]
+
+    def matches(kind, correlation=None):
+        return [
+            event
+            for event in timeline
+            if event["kind"] == kind
+            and (correlation is None or event.get("correlation_id") == correlation)
+        ]
+
+    marker = track["person_tag"]
+    last_pose = track["samples"][-1]["pose"]
+    measured_range = math.hypot(
+        last_pose["x"] - marker["x"], last_pose["y"] - marker["y"]
+    )
+    at_final_pose = any(
+        math.hypot(e["x"] - last_pose["x"], e["y"] - last_pose["y"]) <= 0.02
+        for e in matches("simulated_arrived")
+    )
+    media = (output / "robot-camera.webm").read_bytes()
+    digest = hashlib.sha256(media).hexdigest()
+    capture = receipt["capture"]
+    duration_ms = round(1000 * capture["video_duration_s"])
+    with wave.open(str(output / "check-in.wav"), "rb") as wav:
+        audio_seconds = wav.getnframes() / wav.getframerate()
+        recorded_speech = wav.getnchannels() == 1 and any(
+            wav.readframes(wav.getnframes())
+        )
+
+    times = [datetime.fromisoformat(event["captured_at"]) for event in timeline]
+    stages = iter(kinds)
+    required_in_order = (
+        "mission_started",
+        "robot_verified",
+        "reference_requested",
+        "reference_returned",
+        "mission_note_saved",
+        "simulated_search_started",
+        "simulated_person_found",
+        "simulated_person_reported",
+        "simulated_arrived",
+        "camera_clip_saved",
+        "voice_output",
+        "voice_input",
+        "exercise_dialogue",
+        "mission_note_saved",
+        "handoff_ready",
+        "handoff_reviewed",
+    )
+    events_ordered = all(stage in stages for stage in required_in_order)
+    frozen_notes = {
+        row["note_id"]: row
+        for row in evidence.values()
+        if isinstance(row, dict) and "note_id" in row
+    }
+    note_ids = [opening["id"], contact["id"]]
+    clouds = evidence["C1"]
+    local_counts = evidence["T1"]["counts"]
+    reply = dialogue["participant_reply"].strip()
+    script_words = re.findall(r"\w+", dialogue["participant_script"].casefold())
+    transcript_words = re.findall(r"\w+", reply.casefold())
+    checks = {
+        "same_simulated_mission": mission["simulated"] is True
+        and evidence["T1"]["transport"] == "simulated"
+        and all(
+            item["mission_id"] == mission["mission_id"]
+            for item in (encounter, track, dialogue, handoff, video, review)
+        ),
+        "staged_contact_reported": marker["type"] == "sim_person"
+        and track["reported_incident"]["id"]
+        == incident_id
+        == encounter["reported_incident"]["id"]
+        and bool(
+            matches("incident_created", marker["id"])
+            and matches("simulated_person_reported", incident_id)
+        ),
+        "arrived_within_two_metres": at_final_pose
+        and 0 <= measured_range <= 2.0
+        and abs(measured_range - encounter["approach"]["distance_to_person_m"]) <= 0.02,
+        "recording_matches_full_video_review": video["clip_id"]
+        == clip_id
+        == encounter["clip"]["clip_id"]
+        and len(media) == receipt["clip"]["bytes"] == video["bytes"]
+        and digest == video["sha256"]
+        and duration_ms == video["duration_ms"] > 0
+        and capture["kind"] == video["source"] == "synthetic_camera_replay"
+        and bool(video["visual_summary"].strip() and video["model"])
+        and any(
+            e.get("duration_ms") == duration_ms
+            and e.get("frame_count") == capture["frame_count"]
+            for e in matches("camera_clip_saved", clip_id)
+        ),
+        "staged_voice_and_transcription": dialogue["source"] == "simulated_checkin"
+        and dialogue["tts_provider"] == "Gradium"
+        and "Gradium ASR" in dialogue["transcript_source"]
+        and bool(
+            recorded_speech
+            and audio_seconds > 1
+            and dialogue["robot_question"]
+            and reply
+        )
+        and encounter["transcript"] == dialogue
+        and video["scripted_dialogue_summary"] == reply
+        and all(
+            matches(kind, incident_id)
+            for kind in ("voice_output", "voice_input", "exercise_dialogue")
+        ),
+        "medic_notes_and_approved_handoff": len(set(note_ids)) == 2
+        and all(
+            item["status"] == "ready"
+            and bool(item["summary"])
+            and frozen_notes.get(item["id"], {}).get("created_at") == item["created_at"]
+            for item in (opening, contact)
+        )
+        and contact["frame_source"] == "local_recording"
+        and reply in contact["conversation_outcome"]
+        and video["visual_summary"] in contact["conversation_outcome"]
+        and frozen_notes[contact["id"]]["operator_reported_conversation_outcome"]
+        == contact["conversation_outcome"]
+        and handoff["status"] == "approved"
+        and bool(handoff["summary"])
+        and evidence["H1"]["summary"] == handoff["summary"],
+        "utc_milestones_in_order": events_ordered
+        and all(t.utcoffset() == timedelta(0) for t in times)
+        and times == sorted(times)
+        and evidence["T2"]["timezone"] == "UTC",
+        "clickhouse_matches_frozen_local_counts": clouds["status"] == "queried"
+        and clouds["counts_match_local"] is True
+        and bool(local_counts)
+        and local_counts == clouds["counts"],
+    }
+    return {
+        "mission_id": mission["mission_id"],
+        "objective": mission["objective"],
+        "scope": "fictional simulator rehearsal",
+        "all_measured_checks_passed": all(checks.values()),
+        "checks": checks,
+        "measurements": {
+            "incident_id": incident_id,
+            "clip_id": clip_id,
+            "clip_sha256": digest,
+            "clip_bytes": len(media),
+            "video_duration_ms": duration_ms,
+            "video_model": video["model"],
+            "range_to_marker_m": round(measured_range, 4),
+            "staged_audio_seconds": round(audio_seconds, 3),
+            "script_and_transcript_words_match": script_words == transcript_words,
+            "note_ids": note_ids,
+            "utc_milestones": len(times),
+            "frozen_local_rows": sum(local_counts.values()),
+            "frozen_clickhouse_rows": sum(clouds["counts"].values()),
+        },
+        "original_model_verdict": {"model": review["model"], **review["outcome"]},
+    }
 
 
 def rehearse(client, output):
@@ -190,33 +365,13 @@ def rehearse(client, output):
         or review["mission_id"] != mission
     ):
         raise RuntimeError("The completed report did not round-trip for this mission.")
-    evidence = review["evidence"]
-    timeline = evidence["T2"]["events"]
-    kinds = {event["kind"] for event in timeline}
-    required = {
-        "simulated_person_found",
-        "simulated_arrived",
-        "camera_clip_saved",
-        "mission_note_saved",
-        "handoff_reviewed",
-    }
-    if required - kinds:
-        raise RuntimeError(
-            "Missing recorded stages: " + ", ".join(sorted(required - kinds))
-        )
-    if not any(
-        event.get("correlation_id") == encounter["clip"]["clip_id"]
-        for event in timeline
-    ):
-        raise RuntimeError(
-            "The saved recording is not linked to this mission's timeline."
-        )
-    if evidence["C1"].get("counts_match_local") is not True:
-        raise RuntimeError(
-            "The mission was saved, but ClickHouse readback did not match the local cut-off."
-        )
+    audit = audit_rehearsal(output)
+    write_json(output / "exercise-checks.json", audit)
+    if not audit["all_measured_checks_passed"]:
+        failed = [name for name, passed in audit["checks"].items() if not passed]
+        raise RuntimeError("Rehearsal evidence checks failed: " + ", ".join(failed))
     print(
-        f"Verified {len(timeline)} timed milestones in the completed {review['model']} review.",
+        f"Verified {audit['measurements']['utc_milestones']} timed milestones in the completed {review['model']} review.",
         flush=True,
     )
     return review
