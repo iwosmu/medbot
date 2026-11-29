@@ -939,7 +939,8 @@ the robot stays for it (`docs/phone-robot-link.md`).
   with no model on the phone, or no permission, no interview starts and the
   app says why. **No sound is kept.**
 - **The call card** on the panel shows the switch, the phone's interview
-  state and each interview the phone sent, as text.
+  state and each interview the phone sent, as text. An interview with no answer at all is not
+  listed and not announced (its tag on the map and its pictures stay).
 - **On the laptop** (`src/medbot/phonefind.py`, `--phone-pose 47800
   --phone-find 47802`): the find becomes an Injured person tag where the
   robot stood (only when the phone knew where it was on this map: a
