@@ -5,7 +5,9 @@ import { createLink } from "./link.js";
 
 const $ = (sel) => document.querySelector(sel);
 const HEARS = { off: ["off", ""], starting: ["connecting…", ""], on: ["live", "ok"], waiting: ["the operator's page is not on", "bad"], lost: ["lost, trying again", "bad"], failed: ["no connection, trying again", "bad"] };
-const HEARD = { off: ["off", ""], starting: ["connecting…", ""], on: ["sending", "ok"], waiting: ["no connection, trying again", "bad"], lost: ["lost, trying again", "bad"], failed: ["no connection, trying again", "bad"], "no microphone": ["no microphone", "bad"] };
+const HEARD = { off: ["off", ""], starting: ["connecting…", ""], on: ["sending", "ok"], waiting: ["no connection, trying again", "bad"], lost: ["lost, trying again", "bad"], failed: ["no connection, trying again", "bad"], "no microphone": ["no microphone", "bad"],
+  // One phone at a time (409 from the server): two tabs would take the path from each other, and both would say "sending".
+  taken: ["another tab, or the phone, is sending already", "bad"] };
 
 // The robot's own voice is there only while the robot talks: its being away is the usual case, not a fault.
 const ROBOT = { ...HEARS, waiting: ["the robot is not talking", ""] };

@@ -251,6 +251,33 @@ def test_the_file_is_what_assess_reads_and_keeps_the_words_as_they_came():
     json.dumps(file)  # nothing in it that JSON cannot carry
 
 
+def test_a_question_that_met_silence_is_not_made_one_with_the_next():
+    """Joined, "Are you allergic to anything? I am still here. Can you hear me?" has the answer "yes", and a line the
+    medic cut off is one question with its own repeat: no question ever shows as not answered."""
+    it = Interview(1000.0, "en", "fake")
+    for at, long, channel, text in [
+        (1, 2, ROBOT, "Are you allergic to anything?"),
+        (18, 3, ROBOT, "I am still here. Can you hear me? Say something if you can."),  # 15 s of silence after the question
+        (22, 1, SCENE, "yes"),
+        (30, 1, ROBOT, "Where does it hurt, Ja…"),  # the medic spoke over it
+        (31, 2, MEDIC, "Jane, this is the medic."),
+        (33 + iv.SAME_QUESTION_S - 0.5, 1, MEDIC, "Stay where you are."),  # a breath between two sentences: one turn each
+        (33.5 + iv.SAME_QUESTION_S + 8.5, 2, ROBOT, "Where does it hurt, Jane?"),  # the robot again, when the medic has been silent for a while
+        (60, 1, SCENE, "my leg"),
+        (70, 2, MEDIC, "Can you move it?"),
+        (72 + iv.SAME_QUESTION_S + 0.5, 2, MEDIC, "Can you move your leg?"),  # asked again after a silence: another question
+    ]:
+        it.word(channel, text, 1000.0 + at)
+        it.close(channel, 1000.0 + at + long)
+    file = it.as_file()
+    assert file["qa"] == [
+        {"question": "I am still here. Can you hear me? Say something if you can.", "answer": "yes"},
+        {"question": "Where does it hurt, Jane?", "answer": "my leg"},
+    ]
+    assert file["unanswered"] == ["Are you allergic to anything?", "Where does it hurt, Ja… Jane, this is the medic. Stay where you are.", "Can you move it?", "Can you move your leg?"]
+    assert 2.0 < iv.SAME_QUESTION_S < 8.0  # over the pause that parts two turns (GAP_S), under the wait before the robot speaks after the medic (robot.TAKE_OVER_S)
+
+
 # --- the listeners, with a fake service and fake paths ---------------------------------------------
 
 
@@ -284,8 +311,13 @@ class FakeService:
     def __init__(self):
         self.sessions: list[FakeSession] = []
         self.refuse: str | None = None
+        self.asked = 0  # how often a stream was asked for
+        self.hold: asyncio.Event | None = None  # a service that is slow to open: it answers when this is set
 
     async def open(self, language: str) -> FakeSession:
+        self.asked += 1
+        if self.hold is not None:
+            await self.hold.wait()
         if self.refuse:
             raise stt.Refused(self.refuse)
         self.sessions.append(FakeSession(language))
@@ -440,8 +472,15 @@ async def test_a_service_that_refuses_is_said_in_one_sentence(tmp_path, paths, s
     await until(lambda: t.problem is not None)
     assert t.problem == "No transcript: Gradium refused the key." and t.snapshot()["channels"][SCENE] in ("refused", "waiting")
     service.refuse = None  # it is asked again, and when it takes the stream the sentence goes
-    paths["phone-mic"].put_nowait((960, OPUS))
+
+    async def sound_goes_on():  # the path is read while the service refuses: what comes then is dropped, not kept for later
+        for n in range(1, 400):
+            paths["phone-mic"].put_nowait((960 * n, OPUS))
+            await asyncio.sleep(0.01)
+
+    going = asyncio.create_task(sound_goes_on())
     await until(lambda: t.states[SCENE] == "listening" and t.problem is None)
+    going.cancel()
     await t.stop()
 
 
@@ -474,14 +513,14 @@ async def test_the_interview_ends_by_itself_when_the_operators_path_is_silent(tm
 
 async def test_an_operator_who_only_listens_keeps_the_interview_on(tmp_path, paths, service, monkeypatch):
     """No microphone, or a second page: nothing comes on the operator's path, but their card asks for the text."""
-    monkeypatch.setattr(iv, "IDLE_S", 0.3)
+    monkeypatch.setattr(iv, "IDLE_S", 0.8)
     monkeypatch.setattr(iv, "IDLE_LOOK_S", 0.05)
     paths["phone-mic"] = asyncio.Queue()
     t = Transcripts(tmp_path, lambda *_: None)
     await t.start()
-    for n in range(80):
+    for n in range(120):  # 1.2 s and more: longer than IDLE_S
         paths["phone-mic"].put_nowait((960 * n, OPUS))
-        if n % 10 == 0:
+        if n % 5 == 0:  # the card asks far more often than IDLE_S
             t.asked()
         await asyncio.sleep(0.01)
     assert t.on
@@ -534,6 +573,108 @@ async def test_the_medic_is_talking_when_their_page_sends_sound_and_not_when_it_
     await t.stop()
 
 
+async def test_the_medic_is_heard_to_talk_while_the_service_refuses_their_stream(tmp_path, paths, service, monkeypatch):
+    """The transcript may be down. That the medic is talking must not be: it is what stops the robot's own voice."""
+    monkeypatch.setattr(iv, "REFUSED_S", 30.0)
+    paths["phone-speaker"] = asyncio.Queue()
+    service.refuse = "too many sessions"
+    t = Transcripts(tmp_path, lambda kind, data: None)
+    await t.start()
+    t._operator_at = 0.0
+    await paths["phone-speaker"].put((0, OPUS))
+    await until(lambda: t.states[MEDIC] == "refused")
+    first = t.medic_at
+    assert first > 0 and t._operator_at == first and t.problem == "No transcript: too many sessions."
+    await asyncio.sleep(0.05)
+    for i in range(1, 6):  # the medic goes on talking: the path is still read, and the service is not asked for every packet
+        await paths["phone-speaker"].put((960 * i, OPUS))
+    await until(lambda: t.medic_at > first and paths["phone-speaker"].empty())
+    assert service.asked == 1 and t.states[MEDIC] == "refused"
+    await t.stop()
+
+
+async def test_the_medic_is_heard_to_talk_before_the_service_has_opened_their_stream(tmp_path, paths, service):
+    paths["phone-speaker"] = asyncio.Queue()
+    service.hold = asyncio.Event()  # a slow service: seconds can pass before it says "ready"
+    t = Transcripts(tmp_path, lambda kind, data: None)
+    await t.start()
+    for i in range(3):
+        await paths["phone-speaker"].put((960 * i, OPUS))
+    await until(lambda: t.medic_at > 0)
+    assert service.asked == 1 and service.sessions == [] and t.states[MEDIC] == "waiting"  # noted when the packet came, not when the stream was open
+    service.hold.set()
+    await until(lambda: service.sessions and len(service.sessions[0].pages()) == 2 + 3)
+    assert [page["packet"] for page in service.sessions[0].pages()[2:]] == [OPUS] * 3  # and what came meanwhile is not lost
+    await t.stop()
+
+
+async def test_the_medic_is_heard_to_talk_after_the_service_closed_their_stream(tmp_path, paths, service, monkeypatch):
+    monkeypatch.setattr(iv, "REFUSED_S", 30.0)
+    paths["phone-speaker"] = asyncio.Queue()
+    t = Transcripts(tmp_path, lambda kind, data: None)
+    await t.start()
+    for i in range(4):
+        await paths["phone-speaker"].put((960 * i, SILENCE))
+    await until(lambda: service.sessions and service.sessions[0].sent)
+    service.sessions[0].heard.put_nowait(stt.Refused("the service closed the stream: Session produced no output for 120 seconds"))
+    await until(lambda: t.states[MEDIC] == "refused")  # seen at the next silence that was to be sent
+    assert t.medic_at == 0.0 and service.sessions[0].closed
+    await paths["phone-speaker"].put((960 * 100, OPUS))  # now the medic holds Talk
+    await until(lambda: t.medic_at > 0)
+    assert service.asked == 1  # the service is asked again after REFUSED_S, not before
+    await t.stop()
+
+
+async def test_sound_that_comes_late_and_all_at_once_does_not_put_the_stream_ahead_of_the_clock(tmp_path, paths, service):
+    """The link stalls and then gives all it held (TCP over wifi). The hole was filled with silence as the clock went:
+    what comes for a place that is taken is dropped. Appended, every later word would be written that much late."""
+    clock = [1000.0]
+    paths["phone-mic"] = asyncio.Queue()
+    t = Transcripts(tmp_path, lambda *_: None, now=lambda: clock[0])
+    await t.start()
+    for n in range(5):
+        paths["phone-mic"].put_nowait((960 * n, OPUS))
+    await until(lambda: service.sessions and len(service.sessions[0].pages()) == 2 + 5)
+    clock[0] += 2.0  # the stall: silence is sent up to the clock, less LATE_S
+    filled = int((2.0 - iv.LATE_S) * 50)
+    await until(lambda: len(service.sessions[0].pages()) == 2 + filled)
+    for n in range(5, 105):  # the 2 s of sound that were made meanwhile
+        paths["phone-mic"].put_nowait((960 * n, OPUS))
+    await until(lambda: paths["phone-mic"].empty())
+    await asyncio.sleep(0.3)
+    got = service.sessions[0].pages()[2:]
+    assert [page["packet"] for page in got] == [OPUS] * 5 + [SILENCE] * (filled - 5) + [OPUS] * (105 - filled)  # the part whose place was still free is kept
+    assert [page["granule"] for page in got] == [960 * (n + 1) for n in range(105)]  # 2.1 s of stream for 2.1 s of sound: with the clock
+    await t.stop()
+
+
+async def test_a_sender_whose_own_clock_stood_still_while_it_sent_nothing_is_not_dropped_for_long(tmp_path, paths, service, monkeypatch):
+    """It numbers its packets and not its seconds: after a silence its sound comes for places long filled. That is
+    not a burst of old sound: it comes as fast as it is made, and after a moment it is taken again."""
+    monkeypatch.setattr(iv, "TICK_S", 0.5)  # the clock here is the test's: no tick of the real one between two of its packets
+    clock = [1000.0]
+    paths["phone-mic"] = asyncio.Queue()
+    t = Transcripts(tmp_path, lambda *_: None, now=lambda: clock[0])
+    await t.start()
+    for n in range(5):
+        paths["phone-mic"].put_nowait((960 * n, OPUS))
+    await until(lambda: service.sessions and len(service.sessions[0].pages()) == 2 + 5)
+    clock[0] += 2.0  # it sends nothing for 2 s
+    await until(lambda: len(service.sessions[0].pages()) == 2 + int((2.0 - iv.LATE_S) * 50))
+    for n in range(5, 55):  # and goes on, a packet every 20 ms, where its own clock stood
+        clock[0] += 0.02
+        paths["phone-mic"].put_nowait((960 * n, OPUS))
+        await asyncio.sleep(0.003)
+    await asyncio.sleep(0.7)  # past one tick: what was still in hand has gone to the service
+    got = [page["packet"] for page in service.sessions[0].pages()[2:]]
+    taken = sum(packet == OPUS for packet in got[5:])
+    assert got[:5] == [OPUS] * 5 and got[5:] == [SILENCE] * (len(got) - 5 - taken) + [OPUS] * taken  # silence for the pause, then its sound and nothing between
+    assert 50 - iv.LATE_S * 50 - 3 <= taken < 50  # all of it but the first LATE_S, give or take
+    granules = [page["granule"] for page in service.sessions[0].pages()[2:]]
+    assert granules == [960 * (n + 1) for n in range(len(granules))] and abs(granules[-1] / 48000 - (3.0 - iv.LATE_S)) < 0.1  # and the stream is where the clock is
+    await t.stop()
+
+
 def test_what_the_robot_asked_is_a_question_in_the_file_as_what_the_medic_asked_is():
     interview = Interview(1000.0, "en", "fake")
     said(interview, ROBOT, 1.0, "Can", "you", "hear", "me?")
@@ -549,6 +690,28 @@ def test_what_the_robot_asked_is_a_question_in_the_file_as_what_the_medic_asked_
     assert turn is None and not interview.speaking(ROBOT)
     interview.word(ROBOT, "Hello", 20.0)
     assert interview.speaking(ROBOT) and interview.close(ROBOT, 22.5)["ended"] == 22.5  # a line ends when its sound has gone out
+
+
+async def test_a_stop_that_lands_while_a_listener_tidies_up_still_ends_it(tmp_path, paths, service, monkeypatch):
+    """Seen once with a real End (2026-11-29): the cancel came while the listener waited for its own reader of the
+    path to be gone, was swallowed with that reader's, the listener went on, and stop() never came back."""
+    tidying = asyncio.Event()
+
+    async def slow_to_go(self, channel: str, url: str, arrived: asyncio.Queue) -> None:
+        try:
+            await arrived.put(rtsp.NotThere("nobody sends"))  # the listener goes to tidy up at once
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            tidying.set()
+            await asyncio.sleep(0.3)  # the reader takes a moment to be gone: the stop lands in this wait
+            raise
+
+    monkeypatch.setattr(Transcripts, "_pump", slow_to_go)
+    t = Transcripts(tmp_path, lambda kind, data: None)
+    await t.start()
+    await asyncio.wait_for(tidying.wait(), 2)
+    await asyncio.wait_for(t.stop(), 2)  # it used to wait for ever here
+    assert not t.on
 
 
 # --- the service's client, against a server on this laptop ----------------------------------------
@@ -679,7 +842,7 @@ def test_the_card_starts_and_ends_the_interview_and_reads_it(client):
     assert kinds[-2:] == ["voice.interview_started", "voice.interview_saved"]  # in the mission log, by id and counts
 
 
-@pytest.mark.parametrize("body", [b"", b"{}", b'{"on": "yes"}', b'{"on": 1}', b"[true]", b"not json"])
+@pytest.mark.parametrize("body", [b"", b"{}", b'{"on": "yes"}', b'{"on": 1}', b"[true]", b"not json", b"[" * 60000])
 def test_a_wrong_body_starts_nothing(client, body):
     r = client.post("/voice/operator/transcript", content=body, headers={**HOST, "content-type": "application/json"})
     assert r.status_code == 422 and client.made == []

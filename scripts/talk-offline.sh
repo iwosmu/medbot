@@ -10,7 +10,23 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 out="${TMPDIR:-/tmp}/medbot-talk-sample"
 mkdir -p "$out"
 app="$here/phone/MedbotPhone"
-swiftc -swift-version 6 -o "$out/talk-sample" "$here"/phone/MedbotPhone/Offline/*.swift "$here/phone/Tests/TalkSample/main.swift" \
-  "$app/Wire/PhoneLinkWire.swift" "$app/Wire/AheadSectors.swift" "$app/Wire/FloorLevel.swift" "$app/Wire/FrontCorridor.swift" \
-  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$here/phone/Tests/TalkSample/Info.plist"
+
+# The interview's files are the app's own (phone/MedbotPhone/Offline/). Each is taken by its name, wherever
+# under MedbotPhone/ it is: the folder may be moved, and this must not break on that day.
+build() {
+  set --
+  for name in FindWire FindStore FindUpload OfflineInterview OfflineRoutine PhoneSound SpeechEars SpokenVoice; do
+    found="$(find "$app" -name "$name.swift" -print | sort | head -n 1)"
+    if [ -z "$found" ]; then
+      echo "talk-offline: $name.swift is not under $app" >&2
+      exit 1
+    fi
+    set -- "$@" "$found"
+  done
+  swiftc -swift-version 6 -o "$out/talk-sample" "$@" "$here/phone/Tests/TalkSample/main.swift" \
+    "$app/Wire/PhoneLinkWire.swift" "$app/Wire/AheadSectors.swift" "$app/Wire/FloorLevel.swift" "$app/Wire/FrontCorridor.swift" \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$here/phone/Tests/TalkSample/Info.plist"
+}
+build
+# The questions: the app bundles this file; a program on the laptop is told where it is (OfflineWords).
 MEDBOT_QUESTIONS="$here/src/medbot/voice/questions.json" exec "$out/talk-sample" "$@"

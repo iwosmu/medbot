@@ -197,7 +197,9 @@ export function createTeller(labelOf = plain) {
       case "find.received": {
         const answers = d.scene_turns === 1 ? "1 answer" : (Number(d.scene_turns) || 0) + " answers";
         const pictures = d.pictures === 1 ? "1 picture" : (Number(d.pictures) || 0) + " pictures";
-        return "Person found with no connection: " + answers + ", " + pictures + (d.placed ? ", tagged on the map" : ". Not on the map: " + (d.no_place || "its place is not known"));
+        const where = !d.placed ? ". Not on the map: " + (d.no_place || "its place is not known")
+          : d.no_tag ? ". Its place is known, but no tag was made: " + d.no_tag : ", tagged on the map";
+        return "Person found with no connection: " + answers + ", " + pictures + where;
       }
       case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
       case "signal.low": return (sim ? "Simulated signal" : "Signal") + " is weak";

@@ -82,7 +82,7 @@ class GradiumVoice:
             raise Refused(f"the service closed the voice: {closed_with(e)}") from None
         except asyncio.TimeoutError:
             raise Refused("Gradium stopped in the middle of a sentence") from None
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError):  # AttributeError: a message that is JSON and not an object
             raise Refused("Gradium sent something this code does not know") from None
         finally:
             await ws.close()

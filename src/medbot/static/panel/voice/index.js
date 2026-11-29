@@ -32,7 +32,7 @@ import { createCamera } from "./camera.js";
 import { watchLinks } from "../menu/links.js";
 import { createTranscript } from "./transcript.js";
 import { createOffline } from "./offline.js";
-import { TYPE, pinFor, pinWords, pinOrigin, noteWith } from "./pin.js";
+import { TYPE, NOTE_MAX, pinFor, pinWords, pinOrigin, noteWith } from "./pin.js";
 import { STYLE } from "./style.js";
 
 // /panel?mock=1 asks the server for nothing (api.js): the card is shown, and stays still.
@@ -76,7 +76,7 @@ export function createVoice(stage, { eye = null } = {}) {
   let origin = "";     // a tag this card made says so in its note: who placed it, from which position
   let levels = 0;
   let robot = null;    // what the server says Cerber's own side of the conversation is doing; null: nothing known
-  let told = "";       // the last thing about it that was said on the panel's line
+  let told = null;     // the last thing about it that the operator must not miss; null: no answer yet since Start
   // X with no voice link on: Cerber alone has the conversation. No link from this page, no microphone, no sound
   // here, no tag: the server's interview and the robot's voice only (/voice/operator/handover starts both).
   let solo = false;
@@ -127,15 +127,18 @@ export function createVoice(stage, { eye = null } = {}) {
 
   const open = h("button", { class: "switch", id: "open", type: "button", role: "switch", "aria-checked": "false", title: "Both of you can talk at once. Wear headphones.",
     onclick: () => link.setOpen(!link.open) }, h("span", { text: "Keep microphone open" }), h("i"));
+  // In sight while the switch is on, not only in its title: a loudspeaker beside an open microphone howls.
+  const wear = h("p", { class: "call__hint", id: "wear", hidden: true, text: "Wear headphones: both of you can talk at once." });
   // The second switch hands the conversation over. Talk still works: holding it stops Cerber in the middle of its word.
   const hand = h("button", { class: "switch", id: "handover", type: "button", role: "switch", "aria-checked": "false", "aria-keyshortcuts": "X",
     title: "When you stop talking, Cerber asks the person the interview's questions in an automatic voice (shortcut: X). Hold Talk at any moment to take the conversation back.",
     onclick: (e) => { e.currentTarget.blur(); transcript.handover(!(robot && robot.on)); } }, h("span", {}, "Let Cerber talk ", h("kbd", { text: "X" })), h("i"));
   const facts = h("p", { class: "call__facts", id: "facts", hidden: true });
-  const more = h("button", { class: "link", type: "button", text: "Details", onclick: () => { facts.hidden = !facts.hidden; } });
+  // On a low stage the numbers open under the body's edge: the body is scrolled to them.
+  const more = h("button", { class: "link", type: "button", text: "Details", onclick: () => { facts.hidden = !facts.hidden; if (!facts.hidden) facts.scrollIntoView({ block: "nearest" }); } });
   const end = h("button", { class: "link link--bad", id: "end", type: "button", text: "End the voice link", onclick: finish });
 
-  const live = h("div", { class: "call__live", hidden: true }, person.row, you.row, cerber.row, transcript.node, take, talk, hint, open, hand,
+  const live = h("div", { class: "call__live", hidden: true }, person.row, you.row, cerber.row, transcript.node, take, talk, hint, open, wear, hand,
     h("div", { class: "call__foot" }, more, end), facts);
   // The phone's own interview when its link to this laptop is lost (offline.js): shown with or without the voice link.
   const offline = createOffline({ said: (text, kind) => emit("say", { text, kind }), mock: MOCK });
@@ -222,20 +225,25 @@ export function createVoice(stage, { eye = null } = {}) {
     let note = tag.note || "";
     if (origin && !note.includes(origin)) note = note ? origin + "\n" + note : origin;
     if (interviewId) note = noteWith(note, interviewId);
+    if (note.length > NOTE_MAX) return; // the server takes no longer note: the operator's own words stay as they are
     if (note !== (tag.note || "")) updateIncident(tag.id, { note });
   }
 
   // --- Cerber's own side of the conversation ------------------------------------------------
   // What the operator must not miss is said once on the panel's line: that the person needs them,
   // that Cerber stopped by itself, that something does not work.
+  // The server keeps these after a conversation has ended. So the first answer after Start says nothing: it is
+  // the last conversation's, or one this operator joins and reads in the card. And the person can only need
+  // the operator back while Cerber is the one talking.
   function tellAbout(r) {
-    const words = r.wants_medic ? "The person needs you: Cerber asks you back to the conversation." : r.ended || r.problem || "";
-    if (words && words !== told) emit("say", { text: words, kind: "warn" });
+    const words = r.on && r.wants_medic ? "The person needs you: Cerber asks you back to the conversation." : r.ended || r.problem || "";
+    if (told !== null && words && words !== told) emit("say", { text: words, kind: "warn" });
     told = words;
   }
   // The line for Cerber in the card: what it is doing now.
   function cerberNow() {
-    if (link.open && robot.state !== "starting") return ["silent while your microphone is open", ""];
+    // "Open" only when sound is really sent: with no microphone the switch does nothing, and Cerber goes on talking.
+    if (link.open && link.sending && robot.state !== "starting") return ["silent while your microphone is open", ""];
     if (link.holding) return ROBOT.waits; // at once, not when the server is next asked
     if (robot.state === "waits" && !link.holding && robot.in_s) return [`takes over in ${robot.in_s} s`, ""];
     return ROBOT[robot.state] || ROBOT.off;
@@ -247,14 +255,14 @@ export function createVoice(stage, { eye = null } = {}) {
     startedAt = Date.now();
     spoken = false;
     pinned = false; tagId = null; interviewId = null; origin = "";
-    robot = null; told = "";
+    robot = null; told = null;
     link.start();
     return transcript.start();
   }
   // Cerber alone: the interview and the robot's voice, nothing from this page but the two requests.
   async function startSolo() {
     solo = true; soloHeard = false;
-    robot = null; told = "";
+    robot = null; told = null;
     show();
     await transcript.start();
     if (solo) await transcript.handover(true);
@@ -275,12 +283,20 @@ export function createVoice(stage, { eye = null } = {}) {
   function finish() {
     if (solo && !link.on) return void endSolo();
     if (Date.now() - startedAt <= 800) return; // sooner is the second half of a double click on Start
-    transcript.stop(link.heard === "on");
+    // The interview is this page's to end unless another page has the line to the phone. This page has the
+    // line when its own talk link is on. When it is not (no microphone, or the line is taken), the server
+    // says whether anybody sends there: nobody, and this page's End ends what its Start began; somebody, and
+    // that is the operator who talks, whose interview and whose Cerber a listening page must not end.
+    transcript.stop(link.heard === "on" || !transcript.someoneTalks);
     robot = null;
     link.end();
   }
 
-  talk.addEventListener("pointerdown", (e) => { talk.setPointerCapture(e.pointerId); link.hold("button"); });
+  talk.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return; // the main button, a finger or a pen's tip: the right button opens a menu, not the microphone
+    talk.setPointerCapture(e.pointerId);
+    link.hold("button");
+  });
   for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) talk.addEventListener(name, () => link.release("button"));
   // T from anywhere on the page, except while the operator types: a tag's name with a "t" in it
   // must not open the microphone. X starts and ends Cerber's Gemini interview: alone when no voice link is on, as the switch when one is.
@@ -314,15 +330,19 @@ export function createVoice(stage, { eye = null } = {}) {
   function sentence() {
     const hears = link.hears === "on", heard = link.heard === "on";
     if (link.heard === "taken" && hears) return ["You hear the person. Another page has the line to the phone.", "warn"];
-    if (!hears && !heard && link.heard !== "taken") return ["Connecting…", ""];
-    if (!hears) return [link.hears === "waiting" ? "Waiting for the phone on the robot. Its microphone is not on yet." : "The sound from the phone is lost. Trying again…", "warn"];
+    // "Connecting…" only while something is being connected. What was tried and refused has its own sentence below.
+    const trying = (way) => way === "starting" || way === "off";
+    if (!hears && !heard && link.heard !== "taken" && (trying(link.hears) || trying(link.heard))) return ["Connecting…", ""];
+    if (link.hears === "waiting") return ["Waiting for the phone on the robot. Its microphone is not on yet.", "warn"];
+    if (link.hears === "failed") return ["No sound: medbot's sound server does not answer. Trying again…", "warn"];
+    if (!hears) return ["The sound from the phone is lost. Trying again…", "warn"];
     if (robot && robot.on && !link.holding && !link.open) {
       const back = link.mic && heard ? " Hold Talk to take over." : "";
       if (robot.wants_medic) return [`The person needs you.${link.mic && heard ? " Hold Talk to speak to them." : ""}`, "warn"];
       if (["speaks", "thinks", "listens"].includes(robot.state)) return [`Cerber is talking with the person.${back}`, "ok"];
     }
     if (!link.mic) return ["You hear the person. They cannot hear you: this page has no microphone.", "warn"];
-    if (!heard) return ["You hear the person. Your microphone is still connecting…", "warn"];
+    if (!heard) return [trying(link.heard) ? "You hear the person. Your microphone is still connecting…" : "You hear the person. They cannot hear you yet: your microphone has no connection. Trying again…", "warn"];
     if (link.open) return ["The line is open both ways.", "ok"];
     if (link.holding) return ["The person hears you. Let go to listen.", "ok"];
     return ["You hear the person. Hold Talk to speak.", "ok"];
@@ -333,7 +353,7 @@ export function createVoice(stage, { eye = null } = {}) {
     start.hidden = true;
     now.hidden = false;
     live.hidden = false;
-    for (const part of [person.row, you.row, take, talk, hint, open, hand, more, facts]) part.hidden = true;
+    for (const part of [person.row, you.row, take, talk, hint, open, wear, hand, more, facts]) part.hidden = true;
     cerber.row.hidden = false;
     put(end, "End Cerber's interview (X)");
     const r = robot;
@@ -379,6 +399,8 @@ export function createVoice(stage, { eye = null } = {}) {
       put(talkLabel, link.open && link.mic ? "Your microphone is open" : link.holding ? "Talking… let go to listen" : "Hold to talk");
       hint.hidden = spoken || link.open;
       open.setAttribute("aria-checked", String(link.open));
+      open.disabled = !link.mic; // nothing to keep open
+      wear.hidden = !link.open;
       const talks = !!(robot && robot.on);
       hand.setAttribute("aria-checked", String(talks));
       cerber.row.hidden = !talks;

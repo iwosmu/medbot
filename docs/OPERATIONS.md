@@ -217,8 +217,9 @@ is seen with a person at the pad.
   camera, and the operator talks through it with the person at the robot, through the phone
   fixed to it. What both say is written down as text, and when the operator has to stop talking,
   Cerber can go on with the interview in an automatic voice (Gemini words it, Gradium speaks it).
-  See "The voice link" below. The phone app's own sound is not built: a second browser tab
-  stands in for it.
+  See "The voice link" below. The phone app has its side of the sound since 2026-11-29
+  (`phone/README.md`, "Voice link"), not yet run on a phone; a second browser tab can still
+  stand in for it.
 - **The hub (`/api/v1`, `/mcp/`, `/hub`).** Side projects install into medbot as plugins, and agents reach their tools over MCP or HTTP with a scoped token. `uv run medbot hub list` shows what is installed. Read and append only; nothing in it moves the robot. See [docs/ARCHITECTURE.md](ARCHITECTURE.md).
 - **No login.** medbot listens on 127.0.0.1 only and refuses requests whose
   Host or Origin is not its own page. So no other web page in your browser
@@ -594,7 +595,8 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
   still Stop.
 - **Keep microphone open** sends it all the time and leaves the person's
   sound on. It needs headphones at the laptop and an echo canceller on the
-  phone.
+  phone; the card says "Wear headphones" while it is on. Without a
+  microphone the switch cannot be turned on.
 - **One operator at a time.** A second panel still hears the person, and is
   told "Another page has the line to the phone". It takes the line by itself
   when the first one ends, or at once with **Talk from this page instead**,
@@ -604,6 +606,9 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
 - **It comes back by itself.** Each direction is its own connection and is
   tried again every 3 s. Sound that brings no packet for 2.5 s is taken for
   dead and asked for again; the browser itself needs ten seconds to say so.
+  The same for the sound this page sends: a page that lost the line to
+  another says "another page is talking" within about 2 s (seen in Firefox
+  only; it rests on a switched-off microphone still sending packets).
 - **A conversation tags the person on the map.** When the operator's page
   gets the line to the phone, an "Injured person" tag goes where the robot
   stands, made the way a tag from the menu is made (`static/panel/voice/pin.js`).
@@ -614,10 +619,14 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
   confirmed), that tag is the conversation's and no second one is made. The
   tag's note says how it got there ("Placed by the voice link where the
   simulated Cerber stood") and gets "Voice interview iv_…", so the file can
-  be found from the map: the id, never the words. The operator drags, renames or removes it as
+  be found from the map: the id, never the words. The note keeps the newest
+  five interviews. The operator drags, renames or removes it as
   any tag. The card takes two functions from the panel's `api.js` for this,
   the ones that make and change a tag, and a test holds it to those two:
   `api.js` can also start real walks.
+- **The card is never taller than the stage.** Its head and Hold to talk
+  stay in sight, and what does not fit scrolls inside it. At 1280 x 720 the
+  live card still covers the map's 3D/Top/Fit buttons; Hide puts it away.
 - **The card stays out of the map's way.** A click on it does not send the
   twin walking, and while a tag is dragged from the menu it fades, so the tag
   lands on the floor the operator sees. Its head is one line: the title,
@@ -636,9 +645,12 @@ addresses still holds for them. The card cannot move the robot. (Since then
 the panel itself can, with `--allow-walk`: see `docs/autonomy.md`. The card
 imports none of that.)
 
-**The phone is a stand-in.** The app in `phone/` has no sound yet. Until it
-has, http://127.0.0.1:8000/voice/phone in a second tab is the phone: it
-sends this laptop's microphone and plays the operator. Wear headphones, or
+**The phone can be a stand-in.** The app in `phone/` has its side of the
+sound since 2026-11-29 (`phone/README.md`, "Voice link"); it was run on a
+laptop against this card and Cerber's voice (below), not on a phone. For
+the bench, http://127.0.0.1:8000/voice/phone in a second tab is the phone: it
+sends this laptop's microphone and plays the operator. One tab at a time:
+a second one is told that the phone is there already. Wear headphones, or
 the two tabs howl.
 
 ```bash
@@ -710,9 +722,12 @@ where this saves a file in the format the assessment reads.
   (`--data-dir`), readable by this user only. Its `text` and `qa` are what
   `assess/` reads, so it goes in as it is:
   `uv run assess reassess reports/<name> --transcript <file>`. A question is
-  what the operator said until the person spoke; a question nobody answered
-  is in no pair, because an empty answer would say "the person did not
-  answer" and all that is known is that no answer was heard.
+  what the operator (or Cerber) said until the person spoke; turns of the
+  asker more than 6 s apart are questions of their own. A question nobody
+  answered is in no pair but in `unanswered`, because an empty answer would
+  say "the person did not answer" and all that is known is that no answer
+  was heard. So a question that met silence, and the "can you hear me?"
+  after it, are two entries, not one long question.
 - **The mission log gets no words**: `voice.interview_started` and
   `voice.interview_saved`, with the interview's id and how many turns and
   characters it has.
@@ -729,6 +744,9 @@ where this saves a file in the format the assessment reads.
   A stream is opened at a path's first packet, and both are closed when the
   link ends, or after a minute with nothing from the operator: no sound from
   their page and no card asking for the text (a tab closed without End).
+  End on any page ends the interview, unless another page has the line; a
+  page still on the link whose interview was ended under it starts it
+  again once, and says so in red when that does not work.
 
 **Gradium is a cloud service.** The sound of both people leaves this laptop,
 which needs the internet next to the robot's wifi. On the free plan Gradium
@@ -760,8 +778,9 @@ Two things Gradium does that this code works around:
   silence. Not seen live: a browser sends silence by itself, and the fill
   is held by a test only.
 
-Not tried: a person's voice, a real microphone and its noise, the robot
-walking, two people talking at once, a long interview (Gradium ends a
+Tried with one person's voice only, on the operator's side and, later, as
+the person on the stand-in phone. Not tried: a real microphone's noise at
+the robot, the robot walking, two people talking at once, a long interview (Gradium ends a
 stream after 50 minutes; a new one is opened, by a test only), another
 language. **Not solved:** with a loudspeaker on the phone, its microphone
 also hears the operator, and those words come up as the person's too.
@@ -798,6 +817,8 @@ is said, hears it, and takes the conversation back by holding Talk.
 - **The medic comes first.** The moment the operator's page sends sound
   (Talk held, or the microphone kept open) Cerber stops in the middle of
   its word, and says nothing until the medic has been silent for 8 s again.
+  That holds also while the medic's own transcript is refused or
+  reconnecting: the medic's sound is looked at as it comes.
   The card counts that down ("takes over in 5 s"). With the microphone kept
   open Cerber never speaks.
 - **What it says** (`voice/dialogue.py`). The first sentence is fixed, so
@@ -823,27 +844,35 @@ is said, hears it, and takes the conversation back by holding Talk.
     diagnosis and no advice; and to ask the medic back when the person asks
     for a human, is in danger or says something is getting worse. The card
     then says "The person needs you". A sentence it has already said is
-    asked for again in other words, and left out if it comes back;
-  - with no key, or whenever Gemini gives no usable line within 6 s, the
-    fixed list is asked in order. The person is not left in silence by a
-    network.
-  The model has no tools: all it can do is have one or two sentences
-  spoken. What the person says reaches it as a transcript, not as
+    asked for again in other words; a sentence that comes back is left
+    out, and when nothing else is left the fixed list's line is said;
+  - with no key, or whenever Gemini gives no usable line within 6 s (for
+    the whole line, however many requests it takes), the fixed list is
+    asked in order. The person is not left in silence by a network.
+  The model has no tools: all it can do is have one to three short
+  sentences spoken. What the person says reaches it as a transcript, not as
   instructions.
 - **In the transcript** Cerber is a third channel, `robot`: its lines are
-  the text itself, each word written when its sound goes out. A line the
-  medic spoke over ends with "…" where it was cut. In the saved file
+  the text itself, each word written when its sound goes out. A line that
+  was cut off ends with "…" where it was cut: by the medic's voice, by the
+  switch, by the interview ending, by a lost sound path or a voice that
+  failed. In the saved file
   Cerber's questions are questions, as the medic's are.
 - **Cerber does not hear itself.** The phone's microphone hears the phone's
   loudspeaker. While Cerber's sound goes out, and 0.45 s after its last
   word, the phone's sound is not listened to (silence goes to the speech to
   text in its place). So the person cannot speak over Cerber; its lines are
-  short for that reason.
+  short for that reason. What the person said before or during a line is
+  not taken for the answer to it: an answer counts when it ended after
+  Cerber's line began. And a line is not said when the person begins to
+  speak while the voice is getting ready.
 - **It stops by itself**: when nobody answered three times in a row
   (written down as a question with no answer, never as "no"), a minute
   after its last question was answered, after 10 minutes, after 40 lines,
-  when its voice fails three times, and when the interview ends. The card
-  says which. While Cerber is in the conversation the interview stays on
+  when its voice fails three times, when something goes wrong in its
+  conversation ("Cerber stopped: something went wrong in its conversation.
+  It can be started again."), and when the interview ends. The card says
+  which. While Cerber is in the conversation the interview stays on
   with no operator at the card.
 - **The keys.** The voice uses Gradium's key, as the transcript does.
   Gemini's is `GEMINI_API_KEY` in the environment, or in the macOS
@@ -851,7 +880,10 @@ is said, hears it, and takes the conversation back by holding Talk.
   `MEDBOT_VOICE_MODEL` names another model than `gemini-3.5-flash-lite`,
   `MEDBOT_VOICE_VOICE` another of Gradium's voices by its id. The model is
   asked to think as little as it can ("minimal"); `gemini-4-hydrogen` and
-  `gemini-3.8-flash` refuse that with a 400 and are then asked with "low".
+  `gemini-3.8-flash` refused that with a 400 on 2026-11-28. A 400 whose
+  message names thinking is asked again once with "low", and that model is
+  asked with "low" from then on (run with `gemini-4-hydrogen` on
+  2026-11-29: its lines came from the model, about 2 s each).
 - **The mission log gets no words**: `voice.robot_started`,
   `voice.robot_stopped` (why, how many lines and characters) and
   `voice.medic_wanted`.
@@ -901,7 +933,10 @@ real Gemini:
   medic decides that and I am asking the medic now." Several of these are
   the instructions' own examples, said back. Not yet heard again by a
   person. In that first conversation Cerber also asked one question twice
-  in a row: not explained yet.
+  in a row. Explained since (2026-11-29, replayed against the code with the
+  conversation's own times): the person spoke just before a line, that turn
+  closed during the line, and it was counted as a new answer. Fixed, with a
+  test; not heard again with a person.
 - `gemini-4-hydrogen` in the same replay took 2.0 to 3.3 s a line, and
   with 400 output tokens was cut off before its line in four of eight
   tries (its thinking counts), so the fixed list spoke instead; the limit
@@ -910,13 +945,12 @@ real Gemini:
 Not tried: more than one conversation with a person; a measured loudspeaker and microphone, so the
 0.45 s is a guess and an answer that starts sooner than that loses its
 beginning (the bench's first run did exactly this until the person waited
-0.7 s); the real phone, which has no sound yet; Chrome and Safari (that the
+0.7 s); the real phone (its sound is in the app since 2026-11-29, not run on one); Chrome and Safari (that the
 medic is silent is read from the size of the packets a muted microphone
 sends, seen in Firefox only); another language than English (the fixed
 list is English only); Gemini or Gradium failing in the middle, which
-tests alone hold. Not built: Cerber's side when there is no connection
-(that needs speech to text and a model on the robot); the person speaking
-over Cerber.
+tests alone hold. Not built: the person speaking over Cerber. (The case
+with no connection is the next section.)
 
 ### With no connection: the phone interviews by itself
 
@@ -956,8 +990,37 @@ the robot stays for it (`docs/phone-robot-link.md`).
   robot stood (only when the phone knew where it was on this map: a
   guessed tag is worse than none), the interview as a file in the format
   `assess/` reads, and the pictures in `<data dir>/finds/<id>/`. It takes a
-  find only from the phone it follows, checks every field, and keeps a find
-  sent twice once. `GET /api/finds` lists them, with no words.
+  find only from the phone it follows, checks every field and every time
+  in it, and keeps a find sent twice once. A find is there whole or not at
+  all: the phone is told "have" only for a whole one, and a tag that
+  cannot be made does not lose the find (the panel's log says so).
+  `GET /api/finds` lists them, with no words.
+
+**Two things the robot's side decides, and what they mean here**
+(`docs/phone-robot-link.md`, `onboard/README.md`):
+
+- **After the interview the robot does not walk back; it waits where it
+  is** until the operator answers (the watchdog since 2026-11-29: a hold
+  ends in "wait"). So the find reaches the laptop only when the link comes
+  back by itself. Nothing fetches it.
+- **An interview starts only when the link is lost while the robot
+  walks.** The watchdog says "link lost, I stand" (`back`, leg 0) only
+  then. With the robot already standing at a person when the link goes,
+  the phone hears "the operator drives" for as long as it lasts, and no
+  interview starts (run on the bench, 9 s). The phone cannot tell by the
+  robot link that medbot is gone; that would be a new field from the
+  watchdog.
+
+**Audited on 2026-11-29**, with the rest of the work for issue #6, and
+fixed (PR for `fix/6-audit-on-main`): only a plain "nobody else is here"
+leaves out the question about the others (the laptop's check and the
+phone's are held to the same answers by a test); an interview the robot's
+word started ends when the robot says the operator drives again; ears that
+stop in the middle count as "not heard", not as an error that lets the
+robot go; a find is on the laptop whole or not at all, and a tag that
+cannot be made does not lose it; a line that was cut off is written with
+"…". The security findings of the same audit are listed, not fixed, in
+`docs/security-audit-issue-6/README.md`.
 
 **What is and is not built.** It is in the app and builds for the phone.
 The rules, the store and the upload are compiled on a laptop with the app's

@@ -1060,6 +1060,7 @@ Nothing here moves the robot.
 | `Offline/FindWire.swift`, `Offline/FindUpload.swift` | the find's record and its way to the laptop |
 | `Offline/SpeechEars.swift` | `FindEars` with `SFSpeechRecognizer`, on the device only |
 | `Offline/SpokenVoice.swift` | `FindVoice` with `AVSpeechSynthesizer` (en-GB) |
+| `Offline/PhoneSound.swift` | the phone's sound set for speaking through the loudspeaker and recording, before the first line is spoken (the same category and options as the voice link's). Compiled for Mac Catalyst; not run on a phone |
 | `App/AppEyes.swift` | `FindEyes`: the camera picture and the pose; no person detector (`person()` is nil) |
 | `App/AppModel.swift` | makes the routine, the switch, the permissions check, the 10 s rule, the link back, the sending |
 
