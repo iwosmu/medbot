@@ -3,11 +3,12 @@
 //
 //   page -> worker  {t: "grid", key, map, cells, plan}   a new floor (its cells, and the plan floor's or null)
 //                   {t: "exits", id, key, exits}         the arrows for these exits on the grid `key`
-//   worker -> page  {t: "arrows", id, key, arrows, exits, ms}  or {t: "failed", id, why}
+//   worker -> page  {t: "arrows", id, key, arrows, flow, exits, ms}  or {t: "failed", id, why}
+//                   (flow: field.js flowLines' {points, lengths}, the lines the scene animates)
 //
 // The same module serves in the page when a Worker cannot be made (serve() with a stand-in port).
 
-import { floorGrid, exitField, arrows } from "./field.js";
+import { floorGrid, exitField, arrows, flowLines } from "./field.js";
 
 export function serve(port) {
   let grid = null, gridKey = null, gridMs = 0;
@@ -25,8 +26,10 @@ export function serve(port) {
         const field = exitField(grid, m.exits);
         const fieldMs = performance.now() - began;
         const out = field.used ? arrows(grid, field) : new Float32Array(0);
-        const ms = { grid: gridMs, field: fieldMs, arrows: performance.now() - began - fieldMs };
-        port.postMessage({ t: "arrows", id: m.id, key: m.key, arrows: out, exits: field.used, ms, cells: grid.w * grid.h }, [out.buffer]);
+        const arrowsMs = performance.now() - began - fieldMs;
+        const flow = field.used ? flowLines(grid, field, out) : { points: new Float32Array(0), lengths: new Uint32Array(0) };
+        const ms = { grid: gridMs, field: fieldMs, arrows: arrowsMs, flow: performance.now() - began - fieldMs - arrowsMs };
+        port.postMessage({ t: "arrows", id: m.id, key: m.key, arrows: out, flow, exits: field.used, ms, cells: grid.w * grid.h }, [out.buffer, flow.points.buffer, flow.lengths.buffer]);
       }
     } catch (err) {
       port.postMessage({ t: "failed", id: m.id, why: err && err.message ? err.message : String(err) });

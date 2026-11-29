@@ -211,7 +211,7 @@ export function createScene(container, { viewOnly = false } = {}) {
   const areas = createAreaLabels({ placeLabels, requestRender }); // the rooms: outlines on the floor, names
   // What moves on its own (scene/fx/): the routes to the nearest, alive; the fire drill (a simulation). Each update() says when it wants its next
   // picture (0 at once, ms, or -1 at rest), so the scene still rests when nothing moves.
-  // "Ways out" first: its arrows lie under the routes on the floor (fx/evac.js; static, it never asks for a picture).
+  // "Ways out" first: its flow lies under the routes on the floor (fx/evac.js; it asks for a picture while it flows).
   const fx = [createEvacFx({ requestRender }), createPathFx({ placeLabels, requestRender })];
   if (state.drill) fx.push(createDrillFx({ placeLabels, requestRender, container, model }));
   let fxWait = -1, fxTimer = 0;

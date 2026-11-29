@@ -3,10 +3,11 @@
 // elevators are not a way out. The work is done in a worker (worker.js, field.js); this part gives it the floor
 // and the exits, and writes what came back:
 //
-//   state.evac         {arrows: Float32Array [x, y, dx, dy, ...], exits, ms, cells, map} or null; the event "evac"
+//   state.evac         {arrows: Float32Array [x, y, dx, dy, ...], flow: {points, lengths} (field.js flowLines), exits, ms,
+//                      cells, map} or null; the event "evac"
 //   state.layers.evac  the switch "Ways out": there, on at the start, while the map has an exit; else not there
 //
-// For the current floor only: the scene draws the arrows with the rest of that floor (scene/fx/evac.js). Asked again
+// For the current floor only: the scene draws the flow with the rest of that floor (scene/fx/evac.js). Asked again
 // when the floor changes (another map, a floor switch: once that floor's places came) and when an exit is added,
 // moved or removed (EXITS_MS after the last change). The floor from the plan, not scanned, is floor here too: it asks
 // /api/map/plan-floor itself, for the map it works on. A picture: nothing here plans a walk, moves the robot or
@@ -118,7 +119,7 @@ export function startEvac() {
   function onWorker(m) {
     if (m.id !== asked) return; // an answer to a question no longer asked
     if (m.t === "failed") { console.warn("evac: " + m.why); return; }
-    if (m.t === "arrows" && m.key === floorKey()) set("evac", { arrows: m.arrows, exits: m.exits, ms: m.ms, cells: m.cells, map: state.map });
+    if (m.t === "arrows" && m.key === floorKey()) set("evac", { arrows: m.arrows, flow: m.flow, exits: m.exits, ms: m.ms, cells: m.cells, map: state.map });
   }
 
   const soon = (ms = 0) => { clearTimeout(timer); timer = setTimeout(work, ms); };
