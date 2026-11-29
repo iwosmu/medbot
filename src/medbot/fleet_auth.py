@@ -201,6 +201,12 @@ class FleetAuth:
         self._login_attempts: deque[float] = deque()
         self._sms_attempts: deque[float] = deque()
 
+    def _require_provider(self) -> VonageVerify:
+        """The verification provider. A real check, not an assert: it holds under python -O too."""
+        if self._provider is None:
+            raise HTTPException(503, "Verification service unavailable.")
+        return self._provider
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> FleetAuth:
         e = os.environ if env is None else env
@@ -263,7 +269,8 @@ class FleetAuth:
     def release_drive(self, conn: HTTPConnection, robot_id: str, ticket: str) -> None:
         if self.drive_valid(conn, robot_id, ticket):
             session = self._session(conn)
-            assert session
+            if session is None:  # drive_valid found a grant, so a session: never None, also under python -O
+                raise RuntimeError("release_drive: a valid drive ticket with no session")
             if robot_id in session.simulated_grants:
                 session.simulated_grants[robot_id].drive_ticket = None
             else:
@@ -301,13 +308,13 @@ class FleetAuth:
             raise HTTPException(
                 409, "Finish the pending verification or wait for it to expire."
             )
+        provider = self._require_provider()  # before the session changes: a missing provider leaves no pending code
         self._limit(self._sms_attempts, 20, 3600)
         pending = Challenge(target=target, expires_at=now + OTP_SECONDS)
         session.pending = pending
         session.grant = None
-        assert self._provider
         try:
-            pending.request_id = await self._provider.start(self._phone)
+            pending.request_id = await provider.start(self._phone)
         except BaseException:
             if session.pending is pending:
                 session.pending = None
@@ -328,9 +335,8 @@ class FleetAuth:
             raise HTTPException(409, "Code check already in progress.")
         pending.checking = True
         pending.attempts += 1
-        assert self._provider
         try:
-            valid = await self._provider.check(pending.request_id, code)
+            valid = await self._require_provider().check(pending.request_id, code)
             if (
                 not valid
                 or session.pending is not pending

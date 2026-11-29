@@ -276,6 +276,11 @@ uv run medbot --map maps/room.yaml --robot-odom "cmd:sh nav-local/odom.sh"
 uv run medbot --map maps/room.yaml --robot-odom ~/odom.jsonl
 ```
 
+A `cmd:` command runs with no shell. medbot splits its words as a shell
+does (quotes work), and the first word is the program. A pipe or a `;` is
+refused at the start: put it in a script, or say the shell yourself
+(`cmd:sh -c '...'`).
+
 `onboard/README.md` has the SSH command for `odom.sh`. medbot does not start
 the command again when it ends: the reader stops by itself after 20
 minutes, and the status line says "The source ended (exit N)".

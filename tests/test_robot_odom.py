@@ -10,6 +10,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import shlex
 import sys
 import time
@@ -385,9 +386,43 @@ async def test_a_command_is_read_and_its_end_is_said():
     assert await wait_for(lambda: o.ended is not None)
     assert o.ended == "the source ended (exit 0)" and o.lines == 300 and o.noise == 1 and o.stand_ups == 1
     o.close()
-    o = od.RobotOdom("cmd:exit 3")
+    o = od.RobotOdom("cmd:sh -c 'exit 3'")
     await o.start()
     assert await wait_for(lambda: o.ended is not None) and o.ended == "the source ended (exit 3)"
+
+
+async def test_the_live_form_runs_a_script_with_no_shell_between(tmp_path):
+    """--robot-odom "cmd:sh /path/odom-ts-loop.sh": the form the robot runs with. The words are split, quotes kept."""
+    script = tmp_path / "odom loop.sh"  # a space in the path: one word when quoted
+    script.write_text(f'cat {shlex.quote(str(FIXTURE))}\necho "$1" >&2\n')
+    o = od.RobotOdom(f"cmd:sh {shlex.quote(str(script))} 'two words'")
+    assert o.argv == ["sh", str(script), "two words"]
+    await o.start()
+    assert await wait_for(lambda: o.ended is not None)
+    assert o.ended == "the source ended (exit 0)" and o.lines == 300
+    o.close()
+
+
+async def test_a_command_is_not_given_to_a_shell(tmp_path):
+    marker = tmp_path / "ran"
+    o = od.RobotOdom(f"cmd:echo $(touch {marker}) `touch {marker}`")  # words, not shell syntax
+    await o.start()
+    assert await wait_for(lambda: o.ended is not None) and o.ended == "the source ended (exit 0)"
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("source", "says"),
+    [
+        ("cmd:", "the command is empty"),
+        ("cmd:sh 'odom.sh", "cannot split the command"),
+        ("cmd:sh odom.sh | tee odom.jsonl", "'|' needs a shell"),
+        ("cmd:sh odom.sh ; echo done", "';' needs a shell"),
+    ],
+)
+def test_a_command_that_needs_a_shell_is_refused_at_the_start(source, says):
+    with pytest.raises(ValueError, match=re.escape(says)):
+        od.RobotOdom(source)
 
 
 async def test_closing_stops_the_command_and_what_it_started(tmp_path):

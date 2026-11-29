@@ -134,12 +134,37 @@ None of these were tried on the robot. The tests: `python3 -m unittest onboard/t
 (`StopRetryTest`, `LivenessTest`, `AllowFromTest`, `KeyTest`), `tests/test_drive_fail_closed.py`,
 `tests/test_relay_auth.py`, `tests/test_relay_hostile.py`.
 
+### Aikido, third pass (2026-11-29)
+
+| Aikido finding | Result | Fix |
+|---|---|---|
+| filelock 4.2.12 in `assess/uv.lock` (5 advisories) | Fixed | `uv lock --upgrade-package filelock`: 4.3.0 |
+| av 18.1.1 (AIKIDO-2026-381574, -409945) | Open | No fixed release on PyPI (19.0.2 is the newest). See "What is still open" |
+| Command injection via a shell (`nav/odom.py`, bandit B605) | Fixed | `--robot-odom "cmd:..."` runs with no shell: `shlex.split` and `create_subprocess_exec`. `cmd:sh odom.sh` works as before. A bare `\|`, `;`, `&&` or redirect is refused at the start with a sentence; say the shell yourself (`cmd:sh -c '...'`) |
+| `assert` as a check: `fleet_auth.py` (2), `links.py`, `recorder.py` (2) | Fixed | Real checks that also hold under `python -O`: a missing Verify provider is a 503 before the session changes; an unknown link state is a `ValueError`; no ffmpeg or no recording folder is a `RuntimeError`. The other two asserts of the same kind in `fleet_auth.py` and `recorder.py` went too |
+| SSRF via `fetch(address)`: `panel/drill/index.js`, `panel/scene/perf.js` | Fixed (a browser page: hardening) | Only a same-origin URL is fetched (`new URL(address, location.origin).origin === location.origin`); another host is refused |
+| File read: `fleet_scans.py` (the model's GLB) | Fixed | The GLB that `<map>.mesh.json` names, and the points file that `<map>.cloud.json` names, follow the map picture's rule (`mapfile.beside`): inside the map's folder (or `maps/`), links followed, a regular file. Both are served by routes |
+
+The other 12 file-read findings name no path that a request or the network
+chooses. They are listed under "False positives".
+
 ## False positives
 
 - bandit B104 (bind to all interfaces): each UDP socket marked `# nosec B104` is listen-only and must hear a phone or the robot on the wifi. The reason is on the same line.
 - bandit B404, B603 (subprocess): `video.py`, `nav/bench.py`, `localize/bench.py`, `scripts/fake-robot.py` start fixed programs with argument lists, never a shell.
 - bandit B607 (partial path): `localize/bench.py` runs `ffmpeg` from `PATH`, a bench tool on the developer's own machine.
 - bandit B311 (`random`): `scripts/fake-robot.py` and `scripts/fake-phone.py` simulate noise and lost datagrams; nothing secret.
+- Aikido `AIK_py_LFI` (file read or write), 12 places, 2026-11-29. None of the paths comes from a request:
+  - `phonefind.py` `_write`: `finds_dir` / a find id that must parse as a UUID / fixed names (`p1.jpg`, `find.json`); the interview file name is `iv_` and a time.
+  - `onboard/medbot_watchdog.py` `read_key`: `--key-file`, the operator's option on the robot.
+  - `scripts/scan-to-map.py` `read_ply`: the operator's command line, a regular file only (second pass).
+  - `events.py`: `--events FILE`, the operator's option.
+  - `localize/camera.py`, `localize/frames.py`, `localize/tagmap.py` `save`: the `medbot.localize` command line or the bench's own folder, through `files.out_path` (a `.yaml` suffix, a regular file).
+  - `nav/explore.py` `save`: the bench's own output folder and the fixed name `explored`.
+  - `phonescan.py` `/api/scan/map/image`: the picture of a map medbot wrote itself, read through `load_map`, which keeps it in the map's folder.
+  - `incidents/folder.py`: `--data-dir` and the fixed name `medbot.lock`.
+  - `nav/draw.py` `save`: the bench's or the operator's output path, through `files.out_path`.
+  - `voice/interview.py` `save`: the interviews folder and an id made from the start time.
 - gitleaks `generic-api-key`, commit `1c15e42`, `assess/tests/test_gemini_provider.py`: `test-key-0123456789`, a placeholder in a test. History is not rewritten.
 
 ## What is still open
@@ -152,7 +177,8 @@ None of these were tried on the robot. The tests: `python3 -m unittest onboard/t
   AIKIDO-2026-381574 (`deband` filter) and AIKIDO-2026-409945
   (`dynaudnorm` filter) cover av 8.0.3 to 19.0.2: heap writes out of
   bounds when a running filter is sent a new option. FFmpeg 9.1 has the
-  fixes; no av release does (19.0.2 is the newest on PyPI, 2026-11-29).
+  fixes; no av release does (19.0.2 is the newest on PyPI, checked again
+  2026-11-29 for the third Aikido pass).
   assess only decodes and builds no filter graph, so neither filter runs;
   `assess/tests/test_av_filters.py` keeps it that way. Take the first av
   release built on FFmpeg 9.1.
