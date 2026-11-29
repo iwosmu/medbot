@@ -301,6 +301,33 @@ The bridge: `tests/test_phone_bridge.py`.
 - Not done: the person flag changes nothing on the robot; it is passed on and
   logged.
 
+## The interview that uses the link (2026-11-29: written, tested on a laptop, not in the app)
+
+The app's end of the link is `Net/PhoneLinkServer.swift`, and it sends
+`interview` "none". The interview with no connection (issue #6) is what sets
+it to "running" and "ended". It is written in `phone/Offline/`, beside the
+app's sources and not among them (it has not been built with Xcode):
+
+| File in `phone/Offline/` | What |
+|---|---|
+| `OfflineInterview.swift` | the interview's rules, and when to start one: the robot's answer says `back`, leg 0, freshly, once for each lost link |
+| `OfflineRoutine.swift` | ties them to the link through two hooks: `tell` (`AppModel.interviewNow.set`) and `robot` (the server's newest answer and its age). "running" is told before anything is said or heard; "ended" with its reason when it is over; then the find is saved |
+
+Seen (`tests/test_phone_find.py`, all on 127.0.0.1): with the app's own
+`PhoneLinkServer`, the real watchdog (`--walk-back --phone-link`), the real
+bridge and medbot, the link cut by freezing medbot, the routine said
+"running" 0.1 to 0.2 s after it saw `back`, leg 0 (three runs); the
+watchdog held for the whole interview (12 s) and walked back 0.11 to
+0.13 s after it ended.
+
+`person` is still `null`: nothing sees a person. So an interview can start
+at every lost link (`OfflineStart.Rule.everyLoss`), or by hand only
+(`.byHand`); `.personSeen` waits for a detector.
+
+Not done: nothing in the app starts the routine, and it has no ears, voice
+or camera there (ears and voice are written with Apple's on-device speech
+APIs and type-check on a Mac; they have never run). See `phone/README.md`.
+
 ## To set it up on the robot
 
 For a person at the robot. One action per step.
