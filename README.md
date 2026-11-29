@@ -912,15 +912,17 @@ walked back.
 
 ### Record the camera and the voices to a file
 
-- **S**, or **Record** in the card's head, starts a recording. **Esc**, or the same button, stops it
-  and writes one file: `<data-dir>/recordings/cerber-<date>-<time>.mp4`.
+- **S**, or **Record** in the card's head, starts a recording. **F** (or Esc, or the same button)
+  stops it and writes one file: `<data-dir>/recordings/cerber-<date>-<time>.mp4`.
 - The picture is Cerber's camera stream as it comes (copied, not coded again). The sound is the
   person's microphone (`phone-mic`) and Cerber's own voice (`phone-robot`), mixed. The operator's
   voice is not in the file.
 - **X** hands the conversation to Cerber, as **Let Cerber talk** does. With no link on, X starts
   the link first.
 - In the Focus view (`/panel?view=interview`) a bar under the camera drives the robot by hand:
-  the arrow keys go forward, back and turn, Q and E go sideways, Space or **STOP** stops. It uses
+  W goes forward, A and D turn, Q and E go sideways, Space or **STOP** stops. The arrow keys do
+  the same, and the Down arrow goes back. S does not go back here as it does on the Drive page:
+  S starts the recording, so that no key both records and moves the robot. It uses
   the Drive page's socket (`/ws/drive`): one page drives at a time, and the same dead-man rule holds.
 - Limits. It needs `ffmpeg` on the laptop. A recording with no camera picture is not saved, and
   the card says so. Each sound stream is joined when it appears, so its place in time is right

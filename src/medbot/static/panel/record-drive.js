@@ -1,4 +1,5 @@
-// Camera recording (S to start, Esc to stop) + Focus-mode manual drive controls (Arrow keys + Q/E, Space = STOP).
+// Camera recording (S to start, F or Esc to stop) + Focus-mode manual drive controls (W A D or the arrow keys,
+// Q/E sideways, Space = STOP). S starts the recording here, so "back" is the Down arrow only: S never moves the robot.
 // Kept separate from voice/ so voice/ stays strictly isolated from drive routes (tests/test_voice.py).
 
 import { h, put, typing } from "./menu/dom.js";
@@ -65,6 +66,9 @@ const MOVES = {
   "turn-right": [0, 0, -1],
 };
 const KEY_TO_MOVE = {
+  KeyW: "forward",
+  KeyA: "turn-left",
+  KeyD: "turn-right",
   ArrowUp: "forward",
   ArrowDown: "back",
   ArrowLeft: "turn-left",
@@ -86,7 +90,7 @@ export function createRecordDrive() {
 
   card.append(h("style", { text: STYLE }));
 
-  // --- Camera + voice audio recorder (S = start, Esc = stop) -----------------------------
+  // --- Camera + voice audio recorder (S = start, F or Esc = stop) ------------------------
   let recState = { recording: false, seconds: 0, file: null, last_file: null, folder: "" };
   let busy = false;
   let pollId = 0;
@@ -96,7 +100,7 @@ export function createRecordDrive() {
   const recKey = h("kbd", { text: "S" });
   const recBtn = h("button", {
     class: "rec-btn", id: "rec-toggle", type: "button",
-    title: "Record raw camera + voice audio to folder (S to start, Esc to stop)",
+    title: "Record raw camera + voice audio to folder (S to start, F to stop)",
     onclick: (e) => { e.currentTarget.blur(); recState.recording ? stopRec() : startRec(); },
   }, recDot, recLabel, recKey);
   const recNote = h("span", { class: "rec-note", id: "rec-note" });
@@ -107,7 +111,7 @@ export function createRecordDrive() {
     recBtn.classList.toggle("is-on", !!recState.recording);
     if (recState.recording) {
       put(recLabel, `REC ${fmtTime(recState.seconds)}`);
-      put(recKey, "Esc");
+      put(recKey, "F");
       put(recNote, recState.file || "");
     } else {
       put(recLabel, "Record");
@@ -165,7 +169,7 @@ export function createRecordDrive() {
     }
   }
 
-  // --- Manual driving in Focus view (Arrows + Q/E, Space = STOP) -------------------------
+  // --- Manual driving in Focus view (W A D or arrows, Q/E, Space = STOP) -----------------
   let ws = null;
   let tick = 0;
   let idle = 0;
@@ -248,11 +252,11 @@ export function createRecordDrive() {
   const driveBar = h("div", { class: "fdrive", "aria-label": "Manual drive and shortcuts" },
     h("div", { class: "fdrive__pad" },
       makePadBtn("left", "Left", "Q"),
-      makePadBtn("forward", "Fwd", "↑"),
+      makePadBtn("forward", "Fwd", "W"),
       makePadBtn("back", "Back", "↓"),
       makePadBtn("right", "Right", "E"),
-      makePadBtn("turn-left", "Turn L", "←"),
-      makePadBtn("turn-right", "Turn R", "→"),
+      makePadBtn("turn-left", "Turn L", "A"),
+      makePadBtn("turn-right", "Turn R", "D"),
       stopBtn,
     ),
     h("div", { class: "fdrive__right" },
@@ -260,7 +264,7 @@ export function createRecordDrive() {
       h("span", { class: "fdrive__hints" },
         h("span", {}, h("kbd", { text: "X" }), " Cerber"),
         h("span", {}, h("kbd", { text: "S" }), " Rec"),
-        h("span", {}, h("kbd", { text: "Esc" }), " Stop rec"),
+        h("span", {}, h("kbd", { text: "F" }), " Stop rec"),
       ),
     ),
   );
@@ -273,7 +277,7 @@ export function createRecordDrive() {
       startRec();
       return;
     }
-    if (e.code === "Escape" && recState.recording) {
+    if ((e.code === "KeyF" || e.code === "Escape") && recState.recording && !e.repeat) {
       e.preventDefault();
       stopRec();
       return;
