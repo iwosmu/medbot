@@ -11,6 +11,7 @@ import { state, on, emit } from "../state.js";
 import { inWords } from "../areas.js";
 import * as api from "../api.js";
 import { h, put } from "./dom.js";
+import { askOpen } from "./fold.js";
 import { icon } from "./icons.js";
 import { clock, place, STATUSES, statusWord } from "./words.js";
 
@@ -200,13 +201,22 @@ export function createIncidents() {
   // The selected one must be seen: a filter that hides it is dropped, and the list turns to it.
   function showSelected() {
     const incident = state.incidents.find((i) => i.id === state.selected);
+    if (incident) askOpen(part); // the section opens for an incident selected on the map
     if (incident && !passes(incident)) clearFilter();
     else show();
     const row = incident && rows.get(incident.id);
     if (row) row.li.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
 
-  on("incidents", show);
+  // A new incident opens the section (fold.js): the first answer too, so a panel opened on a mission with
+  // incidents shows them. One the operator closes again stays closed until the next one arrives.
+  const known = new Set();
+  on("incidents", () => {
+    let fresh = false;
+    for (const i of state.incidents) if (!known.has(i.id)) { known.add(i.id); fresh = true; }
+    if (fresh) askOpen(part);
+    show();
+  });
   on("areas", show);
   on("layers", show);
   on("selected", showSelected);

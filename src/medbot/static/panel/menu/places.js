@@ -7,6 +7,7 @@ import { state, on, emit, isReal } from "../state.js";
 import { inWords, areaAt } from "../areas.js";
 import { addPlace, changePlace, removePlace, selectPlace, setAdding, labelOf, groupOf, showNearest as drawNearest, askNearest, NEAREST } from "../places.js";
 import { h, put } from "./dom.js";
+import { askOpen } from "./fold.js";
 import { sign } from "../../places-icons.js";
 import { num, place as at } from "./words.js";
 
@@ -20,7 +21,7 @@ const UNCHECKED = { plan: "from the plan, not checked", scan: "from the scan, no
 export function createPlaces() {
   const count = h("span", { class: "sec__count" });
   const add = h("button", { class: "link", type: "button", text: "Add place", "aria-expanded": "false", onclick: () => toggleAdd() });
-  const head = h("div", { class: "sec__head" }, h("h2", { text: "Places" }), h("div", { class: "places__head" }, count, add));
+  const head = h("div", { class: "sec__head" }, h("h2", { text: "Places" }), count, add);
 
   // --- add: the kinds, then a click on the map -----------------------------------------
   const kinds = h("div", { class: "place-kinds" });
@@ -281,7 +282,11 @@ export function createPlaces() {
   showKinds();
   show();
 
-  return h("section", { class: "sec places-sec" }, head, adding, nearest, lists, empty);
+  // A section that opens and closes (fold.js): it opens by itself for a place selected or a route picked on the map.
+  const part = h("section", { class: "sec places-sec" }, head, adding, nearest, lists, empty);
+  on("placeSelected", () => { if (state.placeSelected) askOpen(part); });
+  on("nearestShown", () => { if (state.nearestShown) askOpen(part); });
+  return part;
 }
 
 // --- the name box of a new place: where the click fell ---------------------------------------

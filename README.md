@@ -357,8 +357,9 @@ with `--allow-walk` can it move the real robot: a click, then "Walk here"
 (docs/autonomy.md). Without that option nothing here moves it: the page
 never opens the drive socket, and a whole session of twin commands sends
 the robot no datagram (`tests/test_panel_safety.py`). The
-battery and the signal are models, each marked "simulated"; only the
-laptop's own wifi reading says "measured". Stop and Space on this page stop
+battery and the signal are models: the header's badge says "Simulation" once
+(with the real robot on the page each simulated reading is marked "simulated"
+itself); only the laptop's own wifi reading says "measured". Stop and Space on this page stop
 the twin, not Cerber: the robot's STOP is on the drive page.
 
 ```bash
@@ -382,12 +383,17 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   at 0.3 m/s. 1× to 8× makes simulated time faster. A click where it cannot
   stand is moved to the nearest free place within 0.75 m, or refused; the
   line at the foot of the menu says which.
-- **The simulation cards** (issues #11, #30, #32), all marked "simulated".
-  *Link-loss walk-back* runs the robot's own watchdog,
+- **The menu.** A header (CERBER, the mode badge, the map and the links), Stop, one
+  status strip, **Mission** (one row per action: the button, its state at the right, its
+  options behind "Options"), the tags, then sections that open and close: Incidents,
+  Places, Rooms, Layers, Links, Link loss, Fire drill, Mission log. They are closed at
+  the start and remember what you open; one opens by itself when it needs you (a new
+  incident, a lost link, a place or room selected). The page links are at the very end.
+- **The simulations** (issues #11, #30, #32). *Link loss* (the walk-back section) runs the robot's own watchdog,
   `onboard/medbot_watchdog.py` (with its own numbers, as `--walk-back` starts
   it), on the twin's clock (`src/medbot/twin/recovery.py`). The twin's
   follower is medbot sending velocities. They reach the watchdog only while
-  the link is up: not cut on the card, and the twin's signal above -88 dBm.
+  the link is up: not cut in the section, and the twin's signal above -88 dBm.
   What the watchdog passes to the controller moves the twin, so the stop,
   the pause, the legs, the listens, the question and the look are the
   watchdog's, not a copy. The watchdog cannot see walls; the twin's body
@@ -410,7 +416,7 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   the nearest AED, kit and exit only the one clicked in the Places list is drawn (all three when
   a person tag is selected), and none while Cerber walks, leads or searches. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
-- **The simulated search**, one card with two starts. **Search this room**
+- **The simulated search**, two rows of Mission. **Search this room**
   walks the viewpoints that see the floor of the map; **Explore the
   building** follows passages to camera viewpoints until it has checked the
   floor reachable from the dock. Either looks round at each stop, sees the
@@ -419,8 +425,9 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   Injured person with a radius ring, named "(simulated)" in the list and
   on the pin. Stop and Space end it ([docs/search.md](docs/search.md)).
 - **Lead to safety.** Needs an exit in `<map>.places.json`. Press **Lead to safety**,
-  check the exit and the path, pick the simulated person, then **Confirm**. The card
-  shows the state, the legs, the person seen or not, and one big button. Stop and
+  check the exit and the path (the simulated person is under its "Options"), then **Confirm**
+  under the row. The row shows the state; under it the legs, the person seen or not, and
+  the button that fits the state. Stop and
   Space end it ([docs/lead.md](docs/lead.md)). The map then shows one line, from
   Cerber to the exit, and the person as a small square with "Person · 1.6 m behind";
   the routes to the nearest places are not drawn while Cerber leads, searches or walks.
@@ -437,11 +444,11 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   mono numbers, a faint grid over the stage). White is Cerber and "fine";
   colour is kept for what needs the operator: red for a fire and a fault,
   amber for a casualty and a warning, yellow for a hazard. The menu is wider
-  there (400 px), with battery and signal side by side, and laid on one grid:
-  one figure size, the same space round every section, quiet "simulated" words,
-  and selects and checkboxes drawn by the page. This browser keeps it until
+  there (400 px) and laid on one grid: one small-label style, one body size,
+  outline buttons with Stop the only filled one, and selects and checkboxes
+  drawn by the page. This browser keeps it until
   `/panel?theme=light`; the "Dark" / "Light" link beside "Hub" switches too
-  (it loads the page again). The light look stays the default. The colours are
+  (at the foot of the menu; it loads the page again). The light look stays the default. The colours are
   in `static/panel/ops.css`; the scene reads them once, when it is built, so
   the choice is made in the head of `index.html`, before anything is drawn.
   [Picture](docs/panel/img/panel-ops.jpg).
@@ -487,8 +494,9 @@ The card answers one question: what is connected now. The laptop is on the
 left. A wire goes to each link, and each link has a word, not a colour
 only. A number stands beside it where medbot measures one. Under the
 picture is one sentence: what to do about the first link that is not up.
-The same facts are a short list on the drive page. A line under the panel's
-header names the first problem, and a click on it goes to the card.
+The same facts are a short list on the drive page. On the panel it is the
+Links section; the header's second line says how many links are up, or names
+the first problem, and a click on it opens the section.
 
 | Link | Up when | Measured number |
 |---|---|---|

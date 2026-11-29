@@ -348,3 +348,23 @@ export function nextName(label, incidents) {
   }
   return label + " " + (last + 1);
 }
+
+// --- the menu's rows and lines (menu/search.js, lead.js, links.js) -----------------------------------
+
+// The header's links: "1 link up, 5 not set up" (GET /api/links' "links").
+export function linksWords(links) {
+  const n = (s) => (Array.isArray(links) ? links : []).filter((i) => i && i.state === s).length;
+  return n("up") + (n("up") === 1 ? " link up" : " links up") + (n("off") ? ", " + n("off") + " not set up" : "");
+}
+
+// The state at the right of a search row: the running (or last) mission's in its own row, "Ready" in the other.
+export function searchRowState(w, area, row) {
+  if (area !== row) return "Ready";
+  return w.title + (w.progress === null || w.progress === undefined ? "" : " " + Math.round(100 * w.progress) + " %");
+}
+
+// The state at the right of the Lead to safety row: short. Why it cannot start goes under the row.
+export function leadRowState(w) {
+  if (!w.off) return w.title;
+  return w.buttons.some(([what, , , off]) => what === "plan" && off) ? "No exit on the map" : "Off";
+}
