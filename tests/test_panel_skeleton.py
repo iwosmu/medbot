@@ -239,8 +239,9 @@ def test_the_vendored_three_needs_nothing_from_outside():
 def test_the_panel_is_a_viewer_and_cannot_move_the_robot():
     """No send code in the panel's packages, and the page never opens the drive socket.
 
-    One file of the page may: record-drive.js, the Focus view's drive bar, which the operator asked for.
-    test_panel_safety.py holds that it does so only while the Focus view is up (docs/panel/CONTRACTS.md)."""
+    One file of the page may: record-drive.js, the Focus view's drive bar and the plain panel's drive keys, which
+    the operator asked for. test_panel_safety.py holds that it does so only while the Focus view is up or at a drive
+    key, never by loading the page (docs/panel/CONTRACTS.md)."""
     for package in ("panel", "twin", "incidents"):
         for f in (ROOT / "src" / "medbot" / package).rglob("*.py"):
             for node in ast.walk(ast.parse(f.read_text())):

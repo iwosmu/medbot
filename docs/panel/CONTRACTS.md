@@ -19,12 +19,17 @@ the teleop page out. Four real things came later, each behind its own
 rule: the real robot's place with `--robot-odom` (nothing goes to the
 robot), a real walk to a clicked point only with `--allow-walk` (section 6,
 `api.js`), the call card, which carries sound and the camera picture
-and never moves the robot, and the drive bar of the Focus view
-(`/panel?view=interview`, `record-drive.js`): the operator drives by hand
-from the page that shows the camera and the interview. That one file may
-open `/ws/drive`, and only while the Focus view is up, so the plain panel
-still leaves the teleop page alone; with the Focus view and the teleop page
-both open, the one that took the socket first drives and the other says so.
+and never moves the robot, and driving by hand from the panel
+(`record-drive.js`): the drive bar of the Focus view
+(`/panel?view=interview`), and the same keys on the plain panel with
+nothing shown (W forward, S back, A and D turn, Q and E sideways, `-` and
+`=` slower and faster, Space stops). That one file may open `/ws/drive`:
+while the Focus view is up, or at a drive key or the bar's button. Loading
+the page never does, so a panel nobody drives from still leaves the teleop
+page alone. Once taken the socket is kept, as the teleop page keeps it:
+with both open, the one that took it first drives and the other says so.
+On the plain panel the arrow keys do not drive (they scroll and move in
+lists), and no key drives while the operator types in a field.
 `tests/test_panel_safety.py` holds all four.
 
 ## 1. Packages and who owns which files
@@ -452,7 +457,7 @@ the card's files are the only files of the page that may open an
 `RTCPeerConnection`. They name no address of this server outside
 `/voice/`, and the drive page's addresses (`/ws/drive`, `/api/stop`,
 `/api/stand-sit`, `/api/status`, `/whep`) stay banned in every file of
-the page but the Focus view's drive bar (`record-drive.js`, which names
+the page but the drive bar and keys (`record-drive.js`, which names
 `/ws/drive`, `/api/stop`, `/api/stand-sit` and its own `/api/record`).
 No other file of the page names a `/voice/` route. The page opens three
 sockets: `/ws/twin` and `/ws/walk` in `api.js`, and `/ws/drive` in the
