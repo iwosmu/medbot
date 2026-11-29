@@ -324,6 +324,55 @@ medbot without `--relay` over the Tailscale path still reaches the
 controller (the Jetson masquerades it). To force the watchdog for remote
 driving, also remove the 43893 line from `onboard/remote/medbot-remote-fw.sh`.
 
+### Close the camera port 8554 (robot side, not done yet)
+
+The robot's RTSP server gives the camera to anyone on the robot's wifi, with
+no password (Aikido 1241658518). These rules keep only loopback (the camera
+sender publishes to `127.0.0.1:8554`) and the Jetson (the Tailscale path).
+**Not tried on the robot.** Nothing here moves the robot, but medbot's
+picture can go: a person at the robot who can take the rules out again.
+
+1. First find out what listens and who reads today:
+   `sudo ss -tlnp | grep 8554` (the program; it also tells which RTSP server
+   the vendor runs, for a password later), then `sudo ss -tn | grep ':8554 '`
+   while medbot's page shows the picture and the vendor's app is open. Write
+   down every peer address. **If the vendor's app reads from an address that
+   is not loopback or the Jetson, add it below, or its picture stops.** If
+   the program is `docker-proxy`, stop here: Docker passes the port on before
+   the INPUT chain, and these rules would do nothing.
+2. Add the rules (they are gone after a reboot until you save them):
+
+   ```sh
+   sudo iptables -I INPUT 1 -p tcp --dport 8554 -i lo -j ACCEPT
+   sudo iptables -I INPUT 2 -p tcp --dport 8554 -s 192.168.5.100 -j ACCEPT   # the Jetson (medbot over Tailscale: medbot-remote-fw.sh masquerades it)
+   sudo iptables -I INPUT 3 -p tcp --dport 8554 -j DROP
+   ```
+
+   If step 1 showed the server on `*:8554` or `[::]:8554`, it also answers
+   over IPv6, and the lines above filter IPv4 only: a machine on the wifi
+   could still read the camera at the robot's link-local address. Then add:
+
+   ```sh
+   sudo ip6tables -I INPUT 1 -p tcp --dport 8554 -i lo -j ACCEPT
+   sudo ip6tables -I INPUT 2 -p tcp --dport 8554 -j DROP
+   ```
+
+   medbot on the robot's own wifi (`--camera rtsp://192.168.2.1:8554/test`)
+   needs one more line, **before** the DROP, with the laptop's address on
+   that wifi (`ipconfig getifaddr en0` on a Mac):
+   `sudo iptables -I INPUT 3 -p tcp --dport 8554 -s <laptop address> -j ACCEPT`.
+   The robot's wifi hands that address out, so it can change. A source
+   address can be copied on the wifi: this is not a password.
+3. Check: medbot's page shows the picture, also after the robot stood up
+   (the sender starts again and publishes on loopback). A second machine on
+   the robot's wifi that opens `rtsp://192.168.2.1:8554/test` in VLC gets no
+   picture.
+4. Remove: the same lines with `-D` in place of `-I <n>`, the `ip6tables`
+   ones too.
+
+The same rule set works with the three lines of "Close port 43893": the two
+ports do not meet.
+
 ### Roll back
 
 1. The robot stands still; nobody drives (step 6).
