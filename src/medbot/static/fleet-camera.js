@@ -41,17 +41,17 @@ export function mountFleetCamera(selectionChanged = () => {}) {
     video.addEventListener("loadeddata", () => {
       if (video !== current) return;
       $("capture-frame").hidden = false;
-      say("Live station camera");
+      say("Live");
     });
     video.addEventListener("error", () => {
       if (video !== current) return;
       close();
-      say("The browser could not play this video.");
+      say("This browser cannot play the video. Open the camera again.");
     });
     $("camera-screen").append(video);
     $("camera-open").hidden = true;
     $("camera-close").hidden = false;
-    say("Connecting to the station camera…");
+    say("Connecting…");
     try {
       receiver = openCameraReceiver({
         onTrack(stream) {
@@ -71,12 +71,12 @@ export function mountFleetCamera(selectionChanged = () => {}) {
     const scale = Math.min(1, 1080 / Math.max(source.videoWidth, source.videoHeight));
     canvas.width = Math.max(1, Math.round(source.videoWidth * scale));
     canvas.height = Math.max(1, Math.round(source.videoHeight * scale));
-    const sourceLabel = "Station camera · " + new Date().toISOString();
+    const sourceLabel = "Station camera " + new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
     try {
       canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", .78));
       if (sequence !== request || video !== source) return;
-      if (!blob || blob.size > 1_000_000) throw new Error("Select a smaller frame.");
+      if (!blob || blob.size > 1_000_000) throw new Error("Frame is over 1 MB. Capture again.");
       discard();
       $("frame").value = "";
       frame = { blob, source: "station_camera", label: sourceLabel };

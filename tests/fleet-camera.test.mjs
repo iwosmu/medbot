@@ -106,7 +106,7 @@ test("simulators offer photo upload and verified station video can supply a hand
   await node("capture-frame").onclick();
   assert.equal(camera.selectedFrame().blob, frameBlob);
   assert.equal(camera.selectedFrame().source, "station_camera");
-  assert.match(node("frame-origin").textContent, /^Station camera · /);
+  assert.match(node("frame-origin").textContent, /^Station camera \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$/);
   assert.equal(node("brief-consent").checked, false);
   node("brief-consent").checked = true;
   camera.setSite(null);

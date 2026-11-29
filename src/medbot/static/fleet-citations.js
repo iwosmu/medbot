@@ -8,14 +8,14 @@ export const missionEvidenceLabels = {
 
 const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
 
-export function citedEvidence({ robot, revision, mission, read, signal, title = "View cited evidence" }) {
+export function citedEvidence({ robot, revision, mission, read, signal, title = "Cited evidence" }) {
   const details = el("details", ""), content = el("div", "");
   details.append(el("summary", title), content);
   let loaded = false;
   details.ontoggle = async () => {
     if (!details.open || loaded || signal.aborted) return;
     loaded = true;
-    content.textContent = "Loading cited evidence…";
+    content.textContent = "Loading…";
     try {
       const path = "/api/fleet/" + encodeURIComponent(robot) + "/brief/history/" + encodeURIComponent(revision) + "/evidence";
       const result = await read(path + (mission ? "?mission_id=" + encodeURIComponent(mission) : ""), {signal});
@@ -24,11 +24,11 @@ export function citedEvidence({ robot, revision, mission, read, signal, title = 
       for (const [ref, record] of Object.entries(result.evidence)) {
         const item = el("details", "");
         const label = missionEvidenceLabels[ref] || (ref.startsWith("O") ? "Medic observation"
-          : ref.startsWith("S") ? "Public source" : ref === "F1" ? "Selected frame fingerprint" : "Mission record");
-        item.append(el("summary", ref + " · " + label), el("pre", JSON.stringify(record, null, 2)));
+          : ref.startsWith("S") ? "Public source" : ref === "F1" ? "Frame fingerprint" : "Mission record");
+        item.append(el("summary", ref + " " + label), el("pre", JSON.stringify(record, null, 2)));
         content.append(item);
       }
-      if (!content.childElementCount) content.textContent = "No cited records were saved for this revision.";
+      if (!content.childElementCount) content.textContent = "No cited records saved.";
     } catch (error) {
       if (signal.aborted || !details.isConnected) return;
       content.textContent = error.message;

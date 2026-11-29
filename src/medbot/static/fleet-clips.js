@@ -23,11 +23,11 @@
           <link rel="stylesheet" href="/static/fleet-clips.css">
           <section aria-label="Station video clips">
             <h2>Station clips</h2>
-            <label><input type="checkbox"> Participants consented to this video recording.</label>
+            <label><input type="checkbox"> Everyone in view agreed to this recording.</label>
             <div class="buttons">
               <button data-id="record">Record 10 seconds</button>
               <button data-id="discard" hidden>Discard</button>
-              <button data-id="refresh">Refresh clips</button>
+              <button data-id="refresh">Refresh</button>
             </div>
             <p role="status"></p>
             <ul aria-label="Saved clips"></ul>
@@ -54,20 +54,20 @@
       });
       on(this.$('[data-id="discard"]'), "click", () => this.cancel("Recording discarded."));
       on(this.$('[data-id="refresh"]'), "click", () => this.refresh(true));
-      on(window, "pagehide", () => this.lock("Recording ended when you left the console."));
-      on(window, "medbot:grant-revoked", () => this.lock("Verify access to this robot again."));
+      on(window, "pagehide", () => this.lock("Recording stopped. You left the page."));
+      on(window, "medbot:grant-revoked", () => this.lock("Verify the robot again."));
       on(document, "visibilitychange", () => {
-        if (document.hidden) this.lock("Recording paused while the console was hidden.");
+        if (document.hidden) this.lock("Recording stopped. The page was hidden.");
         else this.refresh(true);
       });
       on(window, "pageshow", () => this.refresh(true));
       this.clock = setInterval(() => {
         const a = this.active;
-        if (a && livePreview()?.track !== a.track) this.cancel("Camera disconnected. Recording discarded.");
+        if (a && livePreview()?.track !== a.track) this.cancel("Camera lost. Recording discarded.");
         if (a && performance.now() - this.lastProbe >= 1200) this.refresh(false);
         if (!a && this.permit && this.mime && livePreview() &&
-            this.$('[role="status"]').textContent === "Waiting for live robot video.") {
-          this.message("Video only. Clips expire after 24 hours.");
+            this.$('[role="status"]').textContent === "Waiting for robot video.") {
+          this.message("Video only. Clips expire in 24 hours.");
         }
         this.draw();
       }, 250);
@@ -128,12 +128,12 @@
       const response = await fetch(this.base, {credentials: "same-origin", cache: "no-store",
         signal: AbortSignal.any([this.lifecycle.signal, AbortSignal.timeout(3000)])});
       if (!response.ok) {
-        throw new Error(response.status === 503 ? "Station recording storage is unavailable."
-          : [401, 403].includes(response.status) ? "Verify access to this robot to use clips."
-          : "Unable to load station clips.");
+        throw new Error(response.status === 503 ? "Clip storage is unavailable."
+          : [401, 403].includes(response.status) ? "Verify the robot to use clips."
+          : "Could not load clips. Press Refresh.");
       }
       const permit = response.headers.get("X-MedBot-Clip-Grant");
-      if (!permit) throw new Error("Unable to confirm recording access.");
+      if (!permit) throw new Error("Could not confirm access. Verify the robot again.");
       return {permit, clips: (await response.json()).clips};
     }
 
@@ -152,11 +152,11 @@
         this.permit = permit;
         if (showList) {
           this.list(clips);
-          if (!this.active) this.message(!this.mime ? "WebM recording is unavailable in this browser."
-            : !livePreview() ? "Waiting for live robot video." : "Video only. Clips expire after 24 hours.");
+          if (!this.active) this.message(!this.mime ? "This browser cannot record WebM video."
+            : !livePreview() ? "Waiting for robot video." : "Video only. Clips expire in 24 hours.");
         }
       } catch (error) {
-        if (this.isConnected && epoch === this.epoch) this.lock(error.message || "Unable to confirm recording access.");
+        if (this.isConnected && epoch === this.epoch) this.lock(error.message || "Could not confirm access. Verify the robot again.");
       } finally {
         this.fetching = false;
         this.draw();
@@ -170,13 +170,13 @@
         const li = document.createElement("li");
         const button = document.createElement("button");
         const expiry = new Date(clip.expires_at);
-        button.textContent = "Play clip · " + (clip.bytes / 1024).toFixed(0)
-          + " KiB · expires " + expiry.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+        button.textContent = "Play clip, " + (clip.bytes / 1024).toFixed(0)
+          + " KiB, expires " + expiry.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
         button.addEventListener("click", () => {
           const video = this.$("video");
           video.hidden = false;
           video.src = this.base + "/" + clip.clip_id;
-          video.play().catch(() => this.message("Use the playback controls, or refresh your robot access."));
+          video.play().catch(() => this.message("Press play on the video."));
         });
         li.append(button);
         items.push(li);
@@ -194,7 +194,7 @@
         if (epoch !== this.epoch || !this.isConnected || document.hidden) return;
         if (permit !== this.permit) { this.lock("Robot access changed. Confirm consent again."); return; }
         const preview = livePreview();
-        if (!preview || !this.mime) throw new Error("Live WebM video recording is unavailable.");
+        if (!preview || !this.mime) throw new Error("Cannot record this video.");
         const {video, track} = preview;
         const recorder = new MediaRecorder(new MediaStream([track]), {
           mimeType: this.mime, videoBitsPerSecond: 1_500_000});
@@ -205,14 +205,14 @@
         recorder.ondataavailable = event => {
           if (this.active !== a || !event.data.size) return;
           a.bytes += event.data.size;
-          if (a.bytes > MAX_BYTES) this.cancel("Clip exceeded the size limit and was discarded.");
+          if (a.bytes > MAX_BYTES) this.cancel("Clip too large. Recording discarded.");
           else a.parts.push(event.data);
         };
-        recorder.onerror = () => { if (this.active === a) this.cancel("Camera recording failed."); };
+        recorder.onerror = () => { if (this.active === a) this.cancel("Recording failed. Try again."); };
         recorder.onstop = () => this.save(a);
         recorder.start(250);
         a.timer = setTimeout(() => this.finish(), MAX_MS);
-        this.message("Recording video · stops after 10 seconds.");
+        this.message("Recording. Stops after 10 seconds.");
       } catch (error) {
         if (this.epoch === epoch) this.cancel(error.message);
       } finally {
@@ -233,7 +233,7 @@
       clearTimeout(a.timer);
       if (this.active !== a) return;
       if (!a.duration || !a.bytes || document.hidden || livePreview()?.track !== a.track) {
-        this.cancel("Camera recording ended before a clip could be saved.");
+        this.cancel("Recording stopped before the clip was saved.");
         return;
       }
       this.active = null;
@@ -241,7 +241,7 @@
       this.upload = new AbortController();
       this.$("input").checked = false;
       this.draw();
-      this.message("Saving station clip…");
+      this.message("Saving clip…");
       const epoch = this.epoch;
       try {
         const params = new URLSearchParams({consent: "true", width: a.width, height: a.height,
@@ -253,16 +253,16 @@
           signal: AbortSignal.any([this.upload.signal, AbortSignal.timeout(60000)])});
         if (!response.ok) {
           const body = await response.json().catch(() => ({}));
-          throw new Error(typeof body.detail === "string" ? body.detail : "Clip could not be saved.");
+          throw new Error(typeof body.detail === "string" ? body.detail : "Could not save the clip. Try again.");
         }
         if (this.epoch !== epoch) return;
         const fresh = await this.check();
         if (this.epoch !== epoch) return;
-        if (fresh.permit !== a.permit) { this.lock("Verify this robot again to review clips."); return; }
+        if (fresh.permit !== a.permit) { this.lock("Verify the robot again to see clips."); return; }
         this.list(fresh.clips);
-        this.message("Station clip saved.");
+        this.message("Clip saved.");
       } catch (error) {
-        if (this.epoch === epoch) this.lock(error.message || "Clip could not be saved.");
+        if (this.epoch === epoch) this.lock(error.message || "Could not save the clip. Try again.");
       } finally {
         a.parts.length = 0;
         if (this.epoch === epoch) { this.upload = null; this.busy = false; }

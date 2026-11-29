@@ -10,7 +10,7 @@ export function activityTime(value) {
   const stamp = utcStamp(value);
   const time = document.createElement("time");
   if (stamp) time.dateTime = stamp;
-  time.textContent = stamp ? stamp.replace("T", " ").replace("Z", " UTC") : "—";
+  time.textContent = stamp ? stamp.replace("T", " ").replace("Z", " UTC") : "";
   return time;
 }
 
@@ -31,8 +31,8 @@ export function activityTiming(event, missionStart) {
   const measured = intervalText(event.duration_ms);
   if (measured) {
     const label = {
-      reference_returned: "Web lookup",
-      handoff_ready: "Gemini generation",
+      reference_returned: "Tavily search",
+      handoff_ready: "Gemini",
       camera_clip_saved: "Clip length",
       position_observed: "Sample age",
       position_estimated: "Sample age",
@@ -42,5 +42,5 @@ export function activityTiming(event, missionStart) {
   if (event.correlation_id && ["reference_requested", "reference_returned", "handoff_requested",
     "handoff_generation_started", "handoff_ready", "handoff_reviewed", "handoff_acknowledged"].includes(event.kind))
     fields.push("Request " + event.correlation_id);
-  return fields.join(" · ");
+  return fields.join(", ");
 }

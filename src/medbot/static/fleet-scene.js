@@ -4,8 +4,32 @@ import { createRobot } from "./panel/robot/index.js";
 import { state } from "./panel/state.js";
 import { clearStationLayers, displayStationMap, refreshStationAnnotations, sceneData, showPose } from "./fleet-planning-map.js";
 
+// The 3D view reads its colours from the page's tokens once, when it is built (panel/scene/util.js).
+// The ops look (panel/ops.css) gives it a black stage, grey lines and a white robot, as on the panel.
+// Every rule in ops.css starts with :root[data-theme="ops"], so it touches only panel and scene parts.
+function opsLook() {
+  document.documentElement.dataset.theme = "ops";
+  let link = document.querySelector('link[href$="/panel/ops.css"]');
+  if (link?.sheet) return Promise.resolve();
+  if (!link) {
+    link = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/static/panel/ops.css" });
+    document.head.append(link);
+  }
+  return new Promise((done) => {
+    link.addEventListener("load", done, { once: true });
+    link.addEventListener("error", done, { once: true });
+    setTimeout(done, 3000);
+  });
+}
+const look = opsLook();
+
 class FleetScene extends HTMLElement {
   connectedCallback() {
+    this.ready ??= look.then(() => this.build());
+  }
+
+  build() {
+    if (this.view || !this.isConnected) return;
     this.view = createScene(this, { viewOnly: true });
     this.view.setRobot(createRobot({ breathe: false }));
     this.onReturn = async () => {
@@ -24,7 +48,7 @@ class FleetScene extends HTMLElement {
     document.addEventListener("visibilitychange", this.onReturn);
     const canvas = this.querySelector("canvas");
     canvas.tabIndex = 0;
-    canvas.setAttribute("aria-label", "Planning scene preview. Drag to orbit, or use the arrow keys, plus, minus and Home.");
+    canvas.setAttribute("aria-label", "Map preview. Drag to turn it, or use the arrow keys, plus, minus and Home.");
     canvas.addEventListener("keydown", (event) => {
       const steps = {
         ArrowLeft: [-0.15, 0, 1], ArrowRight: [0.15, 0, 1],
@@ -40,20 +64,24 @@ class FleetScene extends HTMLElement {
 
   disconnectedCallback() {
     this.site = null;
+    this.ready = null;
     window.removeEventListener("focus", this.onReturn);
     document.removeEventListener("visibilitychange", this.onReturn);
     this.view?.dispose();
+    this.view = null;
   }
 
   async setSite(site, signal) {
     this.site = site;
     this.signal = signal;
     this.loading = true;
+    await this.ready;
+    if (signal.aborted || this.site !== site) return;
     this.poseRequest = 0;
     clearStationLayers();
     displaySiteScan(site.scene, null);
     document.getElementById("sim-position").textContent = "";
-    this.describe("Loading planning scene…", "");
+    this.describe("Loading map…", "");
     try {
       if (site.robot_id === "cerber") {
         await this.refreshStationMap(signal);
@@ -66,7 +94,7 @@ class FleetScene extends HTMLElement {
     } catch (error) {
       if (signal.aborted || this.site !== site) return;
       displaySiteScan(site.scene, {});
-      this.describe("Planning scene unavailable", error.message);
+      this.describe("Map unavailable", error.message);
     } finally {
       if (this.site === site) this.loading = false;
     }
@@ -106,12 +134,12 @@ class FleetScene extends HTMLElement {
     showPose(snapshot);
     const p = snapshot?.pose;
     document.getElementById("sim-position").textContent = p
-      ? "Simulated position · x " + p.x.toFixed(1) + " m · y " + p.y.toFixed(1) + " m"
+      ? "Simulated position x " + p.x.toFixed(1) + " m, y " + p.y.toFixed(1) + " m"
       : "";
   }
 
   scale(factor) {
-    this.view.adjustView?.(0, 0, factor);
+    this.view?.adjustView?.(0, 0, factor);
   }
 }
 

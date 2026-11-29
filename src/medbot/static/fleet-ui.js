@@ -36,14 +36,14 @@ async function read(path, options = {}) {
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...options });
   if (response.status === 401) {
     window.location.replace("/login");
-    throw new Error("Medic sign-in expired.");
+    throw new Error("Sign-in expired. Sign in again.");
   }
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}));
     const msg =
       typeof problem.detail === "string"
         ? problem.detail
-        : "Request failed (" + response.status + ").";
+        : "Request failed (" + response.status + "). Try again.";
     throw Object.assign(new Error(msg), { status: response.status });
   }
   return response.json();
@@ -66,7 +66,7 @@ const notebook = mountMissionNotebook({
     const still = camera.selectedFrame();
     if (still) return still;
     const upload = $("frame").files[0];
-    return upload && { blob: upload, source: "upload", label: "Uploaded scene photo" };
+    return upload && { blob: upload, source: "upload", label: "uploaded photo" };
   },
 });
 const venue = mountVenueLocation(
@@ -149,13 +149,13 @@ function paintAccess() {
   $("readback-work").hidden = missionFinished !== false || !granted || switching || !approvedRevision || !!approvedRevision.receipt;
   $("record-readback").disabled = missionFinished !== false || busy || readbackBusy || !$("readback-confirm").checked;
   $("control-intro").textContent = granted
-    ? "Open the planning panel to operate " + site.name + "."
-    : "Verify this robot to open its planning controls and mission notes.";
+    ? "Open the planning panel to drive " + site.name + "."
+    : "Verify this robot to plan and write notes.";
   setBusyNav();
 }
 function siteLabel(s) {
   if (s.robot_id !== "cerber") return s.location || s.name;
-  if (!s.planning_map_name) return "Station planning scene";
+  if (!s.planning_map_name) return "Station map";
   return s.planning_map_label || s.planning_map_name;
 }
 function renderSites() {
@@ -172,7 +172,7 @@ function renderSites() {
     b.append(
       machine,
       location,
-      element("small", s.simulated ? "Simulated robot" : "Physical robot"),
+      element("small", s.simulated ? "Simulated robot" : "Real robot"),
     );
     b.onclick = () => void selectSite(s);
     $("sites").append(b);
@@ -184,12 +184,13 @@ function renderSources(data) {
   $("sources").replaceChildren();
   const context = data?.location_context;
   const scope = $("research-context");
-  scope.textContent = context ? describeLocation(context) : data ? "Coordinate source unavailable." : "";
+  const where = context ? describeLocation(context) : data ? "No location source." : "";
+  scope.textContent = where && !where.endsWith(".") ? where + "." : where;
   const match = describeMatch(context);
   if (match) {
-    scope.append(element("span", " · " + match + " "));
+    scope.append(element("span", " " + match + " "));
     if (context.source_url?.startsWith("https://")) {
-      const link = element("a", "Place reference");
+      const link = element("a", "Open place page");
       Object.assign(link, {href:context.source_url,target:"_blank",rel:"noopener noreferrer"});
       scope.append(link);
     }
@@ -208,38 +209,39 @@ function renderSources(data) {
   }
   const retrieved = Date.parse(data?.retrieved_at);
   const details = [];
-  if (data?.calendar_date) details.push("Berlin calendar date " + data.calendar_date);
+  if (data?.calendar_date) details.push("Date in Berlin " + data.calendar_date);
   if (Number.isFinite(retrieved)) {
-    details.push("Tavily retrieved sources at " + new Date(retrieved).toLocaleString(undefined, {
+    details.push("Tavily searched at " + new Date(retrieved).toLocaleString(undefined, {
       timeZone: "Europe/Berlin", timeZoneName: "short",
     }));
   }
   if (data?.unavailable_categories?.length)
-    details.push("Search unavailable for " + data.unavailable_categories.join(", "));
-  $("research-time").textContent = details.join(" · ");
+    details.push("Tavily could not search " + data.unavailable_categories.join(", "));
+  $("research-time").textContent = details.length ? details.join(". ") + "." : "";
   const section = $("venue-schedule");
   section.replaceChildren();
   const schedule = data?.schedule;
   section.hidden = !schedule;
   if (schedule) {
-    const heading = element("h3", "Organizer schedule for " + schedule.date);
+    const heading = element("h3", "Organizer schedule, " + schedule.date);
     if (schedule.source_id) heading.id = "venue-source-" + encodeURIComponent(schedule.source_id);
     section.append(heading);
     section.append(element("p", schedule.scope));
     if (schedule.status === "matched") {
       for (const excerpt of schedule.excerpts) section.append(element("p", excerpt));
-      if (schedule.verification_method === "publisher_direct_after_tavily")
-        section.append(element("small", "Tavily found venue sources. The date was verified directly on the organizer’s website."));
-      section.append(element("small", "Scheduled by the organizer. On-site conditions need confirmation."));
+      section.append(element("small", (schedule.verification_method === "publisher_direct_after_tavily"
+        ? "Tavily found the page. The date was checked on the organizer's site. " : "") + "This is the organizer's plan. Check on site."));
     } else {
       section.append(element("p", schedule.status === "no_match"
-        ? "No listing with this date was identified on the checked calendar."
-        : "The calendar could not be read. Open the organizer’s page to check."));
+        ? "The calendar has no entry for this date."
+        : "Could not read the calendar. Open the organizer's page."));
     }
     if (schedule.url?.startsWith("https://")) {
-      const link = element("a", [schedule.source_id, "Open organizer calendar"].filter(Boolean).join(" · "));
+      const link = element("a", [schedule.source_id, "Open calendar"].filter(Boolean).join(" "));
       Object.assign(link, { href: schedule.url, target: "_blank", rel: "noopener noreferrer" });
-      section.append(link);
+      const line = element("p", "");
+      line.append(link);
+      section.append(line);
     }
   }
   for (const s of data?.sources ?? []) {
@@ -259,7 +261,7 @@ function renderSources(data) {
     if (s.id) li.id = "venue-source-" + encodeURIComponent(s.id);
     li.append(
       link,
-      element("small", [s.id, s.kind, url.hostname, s.published_at && "Page published " + s.published_at].filter(Boolean).join(" · ")),
+      element("small", [s.id, s.kind, url.hostname, s.published_at && "published " + s.published_at].filter(Boolean).join(", ")),
       element("p", s.snippet),
     );
     $("sources").append(li);
@@ -269,7 +271,7 @@ function axisText(sample) {
   return ["x", "y", "z"]
     .filter((axis) => Number.isFinite(sample[axis]))
     .map((axis) => axis.toUpperCase() + " " + sample[axis].toFixed(2) + " m")
-    .join(" · ");
+    .join(", ");
 }
 function showStation(sample) {
   clearTimeout(stationTimer);
@@ -302,15 +304,15 @@ function showTracking(sources) {
   for (const [key, label] of Object.entries(trackingLabels)) {
     const sample = sources?.[key];
     if (!sample) continue;
-    const row = element("p", label + " · " + sample.state);
+    const row = element("p", label + ": " + sample.state);
     const fields = [];
-    if (Number.isFinite(sample.age_s)) fields.push("Sample age " + sample.age_s.toFixed(1) + " s");
+    if (Number.isFinite(sample.age_s)) fields.push("Age " + sample.age_s.toFixed(1) + " s");
     if (granted && sample.pose) {
-      fields.push("Estimated in station map · " + axisText(sample.pose));
+      fields.push("Map position " + axisText(sample.pose));
       if (Number.isFinite(sample.pose.heading))
         fields.push("Heading " + ((sample.pose.heading * 180) / Math.PI).toFixed(0) + "°");
     }
-    if (fields.length) row.append(element("small", fields.join(" · ")));
+    if (fields.length) row.append(element("small", fields.join(", ")));
     list.append(row);
     panel.hidden = false;
   }
@@ -321,21 +323,17 @@ function telemetryDetail(ev) {
   if (ev.kind === "drive_commanded") {
     const axes = ["vx", "vy", "yaw"].filter((k) => Number.isFinite(ev[k]));
     if (axes.length)
-      fields.push("Joystick " + axes.map((k) => k + " " + ev[k].toFixed(2)).join(" / "));
+      fields.push("Joystick " + axes.map((k) => k + " " + ev[k].toFixed(2)).join(", "));
   }
   if (ev.kind === "simulated_position" || ev.kind === "position_observed") {
     const pos = axisText(ev);
     if (pos)
       fields.push(
-        (ev.kind === "simulated_position" ? "Simulated " : "Observed · gateway frame ") + pos,
+        (ev.kind === "simulated_position" ? "Simulated " : "Measured, gateway frame, ") + pos,
       );
   }
   if (ev.kind === "position_estimated") {
-    fields.push(
-      [trackingLabels[ev.source] || "Station tracking", "estimated", axisText(ev)]
-        .filter(Boolean)
-        .join(" · "),
-    );
+    fields.push((trackingLabels[ev.source] || "Station tracking") + " estimate " + axisText(ev));
   }
   if (Number.isFinite(ev.frame_count))
     fields.push(
@@ -345,24 +343,23 @@ function telemetryDetail(ev) {
     fields.push(ev.width + " × " + ev.height + " px");
   const timing = activityTiming(ev);
   if (timing) fields.push(timing);
-  return fields.join(" · ");
+  return fields.join(", ");
 }
 function renderEvents(data) {
   const status = data.telemetry || {};
   $("export-status").textContent = status.storage_error
-    ? "Local recording error."
+    ? "Could not save events on the gateway. Check its disk."
     : status.upload_error
-      ? "ClickHouse export delayed. Local events are visible below."
+      ? "ClickHouse export is late. Local events show below."
       : status.clickhouse_configured
-        ? "ClickHouse configured · " +
-          (status.exported_this_process || 0) +
-          " events exported this process."
-        : "Events recorded locally. ClickHouse export is not configured.";
+        ? "ClickHouse: " + (status.exported_this_process || 0) + " events sent"
+        : "Events saved locally. ClickHouse is not set up.";
   $("event-list").replaceChildren();
   for (const ev of (data.events || []).slice(-25).reverse()) {
     const li = element("li", "");
     const time = activityTime(ev.captured_at);
-    const desc = String(ev.kind).replaceAll("_", " ");
+    const kind = String(ev.kind).replaceAll("_", " ");
+    const desc = kind.charAt(0).toUpperCase() + kind.slice(1);
     const body = element("span", desc);
     const details = telemetryDetail(ev);
     if (details) body.append(element("small", details));
@@ -415,10 +412,10 @@ async function selectSite(next, initialAuth) {
     notice("access-status");
     $("site-title").textContent = siteLabel(site);
     $("mission-id").textContent = site.mission_id || "";
-    $("scene-type").textContent = site.name + " · Planning scene preview";
+    $("scene-type").textContent = site.name;
     $("sim-position").textContent = "";
     $("robot-name").textContent = site.name;
-    $("robot-kind").textContent = site.simulated ? "Simulation" : "Physical robot";
+    $("robot-kind").textContent = site.simulated ? "Simulated robot" : "Real robot";
     void $("scene").setSite(site, controller.signal);
     ++trialRequest;
     $("trials-list").replaceChildren();
@@ -431,7 +428,7 @@ async function selectSite(next, initialAuth) {
     $("approve-brief").hidden = true;
     $("approve-brief").disabled = false;
     $("approved-result").replaceChildren();
-    $("approval-state").textContent = "Loading the mission record…";
+    $("approval-state").textContent = "Loading…";
     $("brief-form").reset();
     $("brief-result").replaceChildren();
     $("event-list").replaceChildren();
@@ -444,7 +441,7 @@ async function selectSite(next, initialAuth) {
     here.searchParams.set("site", site.robot_id);
     history.replaceState(null, "", here);
   } catch (e) {
-    notice("global-status", "Could not release the previous robot. " + e.message, true);
+    notice("global-status", "Could not release the last robot. " + e.message, true);
   } finally {
     switching = false;
     venue.setVisible(!$("venue").hidden && !document.hidden);
@@ -469,7 +466,7 @@ async function refresh() {
     if (authVersion === v && !authBusy) {
       if (granted && !data.control) {
         revokeUI();
-        notice("access-status", "Robot access ended. Verify to reconnect.");
+        notice("access-status", "Access ended. Verify the robot again.");
       }
       if (data.control) {
         granted = true;
@@ -495,7 +492,7 @@ async function refresh() {
     if (valid(token)) {
       showStation(null);
       showTracking(null);
-      notice("global-status", "Overview unavailable. " + e.message, true);
+      notice("global-status", "Could not load the robot status. " + e.message, true);
     }
   } finally {
     if (valid(token)) {
@@ -515,15 +512,15 @@ async function accessAction(action, data) {
     const result = await post(authPath(id, action), data);
     if (result.status === "code_sent") {
       pending = true;
-      notice("access-status", "Enter the verification code for this robot.");
+      notice("access-status", "Enter the code from the SMS.");
     }
     if (result.status === "connected") {
       granted = true;
       pending = false;
       $("otp").value = "";
-      notice("access-status", "Access verified for " + site.name + ".");
+      notice("access-status", site.name + " verified.");
     }
-    if (result.status === "disconnected") notice("access-status", "Robot access released.");
+    if (result.status === "disconnected") notice("access-status", "Robot released.");
   } catch (e) {
     notice("access-status", e.message, true);
     // A failed code may exhaust the challenge. Reconcile against this session.
@@ -578,14 +575,14 @@ const base64File = (file) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).split(",")[1]);
-    reader.onerror = () => reject(new Error("Could not read the image."));
+    reader.onerror = () => reject(new Error("Could not read the image. Choose another file."));
     reader.readAsDataURL(file);
   });
 function renderHandoff(container, result, references) {
   if (result.researched_at) {
     const at = new Date(result.researched_at);
     if (Number.isFinite(at.getTime()))
-      container.append(element("small", "Venue researched " + at.toISOString().replace("T", " ").replace("Z", " UTC")));
+      container.append(element("small", "Venue searched " + at.toISOString().replace("T", " ").replace("Z", " UTC")));
   }
   container.append(element("p", result.summary));
   if (result.unknowns?.length) {
@@ -597,14 +594,14 @@ function renderHandoff(container, result, references) {
   container.append(
     element(
       "small",
-      [result.model, ids.length ? "Evidence: " + ids.join(", ") : ""].filter(Boolean).join(" · "),
+      [result.model, ids.length ? "Evidence: " + ids.join(", ") : ""].filter(Boolean).join(". "),
     ),
   );
   const missionRefs = ids.filter(id => missionEvidenceLabels[id]);
   if (missionRefs.length)
-    container.append(element("p", missionRefs.map(id => id + " · " + missionEvidenceLabels[id]).join(" / ")));
+    container.append(element("p", missionRefs.map(id => id + " " + missionEvidenceLabels[id]).join(", ")));
   for (const [id, observation] of Object.entries(result.observations || {}))
-    if (ids.includes(id)) container.append(element("p", id + " · " + observation));
+    if (ids.includes(id)) container.append(element("p", id + " " + observation));
   for (const source of references || []) {
     if (!ids.includes(source.id)) continue;
     let url;
@@ -614,7 +611,7 @@ function renderHandoff(container, result, references) {
       continue;
     }
     if (!["https:", "http:"].includes(url.protocol)) continue;
-    const a = element("a", source.id + " · " + source.title);
+    const a = element("a", source.id + " " + source.title);
     a.href = url.href;
     a.rel = "noopener noreferrer";
     a.target = "_blank";
@@ -633,17 +630,17 @@ function showApproved(handoff) {
   if ($("handoff-history").open) void loadHandoffHistory();
   $("approved-result").replaceChildren();
   if (!handoff) {
-    $("approval-state").textContent = "No handoff has been approved for this mission.";
+    $("approval-state").textContent = "No approved handoff yet.";
     return;
   }
   const time = new Date(handoff.approved_at);
   $("approval-state").textContent = Number.isFinite(time.getTime())
     ? "Approved " + time.toISOString().replace("T", " ").replace("Z", " UTC")
-    : "Approval time unavailable.";
+    : "Approved. Time unknown.";
   if (handoff.receipt) {
-    $("approval-state").append(" · Receiving medic’s read-back recorded by operator ", activityTime(handoff.receipt.recorded_at));
+    $("approval-state").append(". Read-back recorded ", activityTime(handoff.receipt.recorded_at));
   } else {
-    $("approval-state").append(" · No receiving medic read-back recorded.");
+    $("approval-state").append(". No read-back yet.");
   }
   // The signed-off evidence belongs to this snapshot, regardless of later venue searches.
   renderHandoff($("approved-result"), handoff, handoff.sources);
@@ -658,13 +655,13 @@ async function loadHandoffHistory(before = null) {
   try {
     const page = await read(endpoint(robot, "brief/history") + (before ? "?before=" + encodeURIComponent(before) : ""), {signal: controller.signal});
     if (sequence !== historyVersion || !granted || !$("handoff-history").open) return;
-    if (!page.revisions.length && !before) list.append(element("p", "No approved revisions yet."));
+    if (!page.revisions.length && !before) list.append(element("p", "No approved handoffs yet."));
     for (const revision of page.revisions) {
       const detail = element("details", ""), label = element("summary", "Approved ");
       label.append(activityTime(revision.approved_at));
       detail.append(label);
       renderHandoff(detail, revision, revision.sources);
-      const receipt = element("p", revision.receipt ? "Operator recorded read-back " : "No receiving medic read-back recorded.");
+      const receipt = element("p", revision.receipt ? "Read-back recorded " : "No read-back.");
       if (revision.receipt) receipt.append(activityTime(revision.receipt.recorded_at));
       detail.append(receipt);
       if (revision.revision_id) detail.append(citedEvidence({
@@ -722,14 +719,14 @@ $("brief-form").onsubmit = async (e) => {
   $("build-brief").disabled = true;
   $("brief-result").replaceChildren();
   const accessVersion = authVersion;
-  notice("brief-status", "Researching the selected location with Tavily and collecting mission evidence for Gemini…");
+  notice("brief-status", "Tavily is searching. Gemini is writing the handoff…");
   try {
     const selected = camera.selectedFrame();
     const file = selected?.blob || $("frame").files[0];
     if (file && (file.type !== "image/jpeg" || file.size > 1000000))
-      throw new Error("Choose a JPEG up to 1 MB.");
+      throw new Error("Choose a JPEG of 1 MB or less.");
     const location = venue.lookupCoordinates();
-    if (!location) throw new Error("Choose a current location in Venue research, then generate the handoff again.");
+    if (!location) throw new Error("Pick a location in Venue research, then try again.");
     const data = { drill_consent: true };
     if (Object.keys(location).length) data.location = location;
     if ($("observation").value.trim()) data.observation = $("observation").value.trim();
@@ -741,7 +738,7 @@ $("brief-form").onsubmit = async (e) => {
     renderHandoff($("brief-result"), result, result.sources);
     draftId = result.draft_id || null;
     $("approve-brief").hidden = !draftId;
-    notice("brief-status", "Handoff ready for human review.");
+    notice("brief-status", "Handoff ready. Review it before you approve.");
   } catch (err) {
     if (valid(token) && !missionFinished) {
       notice("brief-status", err.message, true);
@@ -760,7 +757,7 @@ $("approve-brief").onclick = async () => {
   ++approvalVersion;
   $("approve-brief").disabled = true;
   $("build-brief").disabled = true;
-  notice("brief-status", "Submitting your approval…");
+  notice("brief-status", "Saving your approval…");
   try {
     const response = await post(
       endpoint(id, "brief/approve"),
@@ -774,7 +771,7 @@ $("approve-brief").onclick = async () => {
     draftId = null;
     $("approve-brief").hidden = true;
     $("brief-result").replaceChildren();
-    notice("brief-status", "Your approval was recorded for this mission.");
+    notice("brief-status", "Approval saved.");
   } catch (error) {
     if (!valid(token) || missionFinished) return;
     if ([403, 404, 409, 410].includes(error.status)) {
@@ -796,15 +793,15 @@ async function loadTrials() {
   if (switching || !site) return;
   const token = epoch,
     requestId = ++trialRequest;
-  notice("trials-status", "Loading mission trials…");
+  notice("trials-status", "Loading missions…");
   try {
     const data = await read(endpoint(site.robot_id, "trials"), { signal: controller.signal });
     if (!valid(token) || requestId !== trialRequest) return;
     $("trials-list").replaceChildren();
     const trials = data.trials || [];
-    let message = trials.length ? "" : "No recorded trials for this robot.";
-    if (data.archive_status === "retrying") message = "Showing local history while the gateway retries ClickHouse.";
-    if (data.archive_status === "query unavailable") message = "Showing local history. The last ClickHouse query was unavailable.";
+    let message = trials.length ? "" : "No missions yet for this robot.";
+    if (data.archive_status === "retrying") message = "Local history. The gateway is retrying ClickHouse.";
+    if (data.archive_status === "query unavailable") message = "Local history. ClickHouse did not answer.";
     notice("trials-status", message);
     if (!trials.length) return;
     const table = document.createElement("table");
@@ -819,15 +816,15 @@ async function loadTrials() {
       ["Joystick commands", "joystick_requests"],
       ["Drive stops", "stops"],
       ["Clips", "clips"],
-      ["Rejected drive commands", "rejections"],
+      ["Rejected drives", "rejections"],
       ["Drive timeouts", "drive_timeouts"],
     ];
     for (const title of [
       "Mission",
       "Started (UTC)",
-      "Drill finished (UTC)",
-      "Start to finish",
-      "Gateway session",
+      "Finished (UTC)",
+      "Duration",
+      "Session",
       "Events",
       ...counts.map(([label]) => label),
       "Source",
@@ -839,18 +836,18 @@ async function loadTrials() {
     const body = table.createTBody();
     for (const trial of trials) {
       const tr = body.insertRow();
-      const name = String(trial.mission_id || "").slice(0, 8) + (trial.current ? " · current" : "");
+      const name = String(trial.mission_id || "").slice(0, 8) + (trial.current ? " (current)" : "");
       tr.insertCell().textContent = name;
       tr.insertCell().append(activityTime(trial.started_at));
       tr.insertCell().append(activityTime(trial.drill_finished_at));
       for (const value of [
-        intervalText(trial.drill_elapsed_ms) || "—",
+        intervalText(trial.drill_elapsed_ms),
         trial.status,
         trial.event_count,
         ...counts.map(([, field]) => trial[field]),
         trial.source,
       ])
-        tr.insertCell().textContent = String(value ?? "—");
+        tr.insertCell().textContent = String(value ?? "");
     }
     $("trials-list").append(table);
   } catch (e) {
@@ -861,8 +858,8 @@ try {
   const [data, auth] = await Promise.all([read("/api/fleet"), read("/api/auth/status")]);
   for (const s of data.sites) sites.set(s.robot_id, s);
   $("site-count").textContent = String(sites.size);
-  $("user").textContent = auth.username || "Medic session";
-  if (!sites.size) notice("global-status", "No fleet locations are configured.");
+  $("user").textContent = auth.username || "Medic";
+  if (!sites.size) notice("global-status", "No robots are set up.");
   else {
     const requested = sites.get(new URLSearchParams(location.search).get("site"));
     await selectSite(

@@ -25,7 +25,7 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
     $("note-frame").disabled = !available() || !!writing || !image;
     $("note-frame-label").textContent = image
       ? "Attach " + image.label + " to the next note"
-      : "Select a frame or JPEG above to attach it to a note";
+      : "Pick a frame or JPEG to attach it to a note";
     for (const button of $("mission-notes").querySelectorAll("button")) {
       button.disabled = !permitted() || !!writing;
     }
@@ -63,23 +63,23 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
       turns = (snapshot.turns || []).filter(turn => turn.final === true &&
         ["scene", "medic"].includes(turn.channel) && typeof turn.text === "string" && turn.text.trim()).slice(-20);
       if (!turns.length) {
-        status("No finalized turns in the latest station call. You can write a conversation outcome below.");
+        status("No finished turns in the last call. Write the outcome below.");
         return;
       }
-      const choose = el("option", "Select a turn");
+      const choose = el("option", "Pick a turn");
       choose.value = "";
       $("note-turn").append(choose);
       for (const [index, turn] of turns.entries()) {
         const who = turn.channel === "scene" ? "Person" : "Medic";
         const at = new Date(turn.started * 1000);
-        const when = Number.isFinite(+at) ? " · " + at.toLocaleString() : "";
-        const option = el("option", who + when + " · " + turn.text);
+        const when = Number.isFinite(+at) ? ", " + at.toLocaleString() : "";
+        const option = el("option", who + when + ": " + turn.text);
         option.value = String(index);
         $("note-turn").append(option);
       }
       $("note-turn").value = "";
       $("note-turn-picker").hidden = false;
-      status("Select a turn only if it belongs to this mission, then review and remove identifying details.");
+      status("Pick a turn from this mission only. Remove names and other personal details.");
     } catch (error) {
       if (!signal.aborted && request === turnRequest) status(error.message);
     }
@@ -96,7 +96,7 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
     $("note-conversation").value = (turn.channel === "scene" ? "Person: " : "Medic: ") + turn.text.trim();
     forgetTurns();
     paint();
-    status("Review this draft and shorten it to 400 characters before sharing it with Gemini.");
+    status("Check the draft. Cut it to 400 characters before you send it to Gemini.");
     $("note-conversation").focus();
   };
   function finished() {
@@ -105,7 +105,7 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
     cancelWrites();
     selectionChanged();
     $("note-consent").checked = false;
-    status("This mission is finished. Its notes are available below.");
+    status("Mission finished. Its notes are below.");
   }
   function render(notes) {
     const list = $("mission-notes");
@@ -113,22 +113,22 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
     for (const note of [...notes].reverse()) {
       const item = el("li", "");
       const at = new Date(note.created_at);
-      const time = el("time", Number.isFinite(+at) ? at.toLocaleString() : "Time unavailable");
+      const time = el("time", Number.isFinite(+at) ? at.toLocaleString() : "No time");
       if (Number.isFinite(+at)) time.dateTime = at.toISOString();
-      item.append(time, el("small", [note.periodic ? "Periodic note" : "Medic-requested note",
-        note.model || "Generation pending"].join(" · ")));
+      item.append(time, el("small", [note.periodic ? "Periodic note" : "Medic note",
+        note.model || "Gemini pending"].join(", ")));
       if (note.summary) item.append(el("p", note.summary));
-      if (note.unknowns?.length) item.append(el("p", "Needs confirmation · " + note.unknowns.join(" ")));
+      if (note.unknowns?.length) item.append(el("p", "Needs confirmation: " + note.unknowns.join(" ")));
       const evidence = el("details", "");
       evidence.append(el("summary", "Inputs and evidence"));
-      if (note.objective) evidence.append(el("p", "Objective · " + note.objective));
-      if (note.conversation_outcome) evidence.append(el("p", "Medic’s conversation note · " + note.conversation_outcome));
-      if (note.frame_source) evidence.append(el("p", "Frame · " + (sourceNames[note.frame_source] || "Unknown source")));
+      if (note.objective) evidence.append(el("p", "Objective: " + note.objective));
+      if (note.conversation_outcome) evidence.append(el("p", "Conversation: " + note.conversation_outcome));
+      if (note.frame_source) evidence.append(el("p", "Frame: " + (sourceNames[note.frame_source] || "Unknown source")));
       for (const [id, source] of Object.entries(note.evidence || {})) {
         const description = typeof source === "string" ? source : source.description || source.title || source.kind;
-        const entry = el("p", id + (note.source_ids?.includes(id) ? " (cited)" : "") + (description ? " · " + description : ""));
+        const entry = el("p", id + (note.source_ids?.includes(id) ? " (cited)" : "") + (description ? " " + description : ""));
         if (typeof source?.url === "string" && source.url.startsWith("https://")) {
-          const link = el("a", " Open publication");
+          const link = el("a", " Open source");
           Object.assign(link, { href: source.url, target: "_blank", rel: "noopener noreferrer" });
           entry.append(link);
         }
@@ -154,8 +154,8 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
       loaded = true;
       rows = response.notes || [];
       const total = response.total ?? rows.length;
-      $("note-count").textContent = total > rows.length ? "Showing the latest " + rows.length + " of " + total + " notes"
-        : total === 1 ? "1 saved note" : total + " saved notes";
+      $("note-count").textContent = total > rows.length ? "Latest " + rows.length + " of " + total + " notes"
+        : total === 1 ? "1 note" : total + " notes";
       if (response.period_seconds > 0) interval = Math.max(120000, response.period_seconds * 1000);
       if (!$("note-objective").value && !writing) {
         const last = [...rows].reverse().find((item) => item.objective);
@@ -174,12 +174,12 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
   async function save(periodic = false, retry = null) {
     if (!permitted() || writing || (periodic && !$("note-periodic").checked)) return;
     if (!periodic && !retry && $("note-conversation").value.trim().length > 400) {
-      status("Summarize the conversation outcome in 400 characters or fewer before sharing it.");
+      status("Cut the conversation to 400 characters or fewer.");
       return;
     }
     const controller = new AbortController(), image = attachment;
     if (retry?.frame_source && (!image || image.source !== retry.frame_source)) {
-      status("Select the same frame and enable attachment to retry this note.");
+      status("To retry, pick the same frame and tick attach.");
       return;
     }
     clearTimeout(timer);
@@ -206,16 +206,16 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
         $("note-frame").checked = false;
       }
       if (!current()) return;
-      status("Gemini is preparing a mission note…");
+      status("Gemini is writing the note…");
       const result = await post(endpoint(), data, controller.signal);
       if (!current()) return;
       if (result.status === "skipped") {
-        status(result.reason || "No new mission evidence for this interval.");
+        status(result.reason || "No new evidence since the last note.");
       } else {
         if (!periodic && !retry && $("note-conversation").value.trim() === outcome) $("note-conversation").value = "";
         if (result.status === "pending") stopAutomatic();
         status(result.status === "pending"
-          ? "Evidence saved. Gemini’s note is pending." + (result.reason ? " " + result.reason : "") : "Mission note saved.");
+          ? "Evidence saved. The Gemini note is pending." + (result.reason ? " " + result.reason : "") : "Note saved.");
       }
       await refresh();
     } catch (error) {
@@ -246,7 +246,7 @@ export function mountMissionNotebook({ read, post, encode, selectedImage }) {
   };
   $("note-periodic").onchange = () => {
     schedule();
-    status($("note-periodic").checked ? "Periodic notes are enabled for this robot." : "Periodic notes stopped.");
+    status($("note-periodic").checked ? "Periodic notes on." : "Periodic notes off.");
   };
   function pause() {
     forgetTurns();
