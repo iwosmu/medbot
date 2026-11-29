@@ -119,9 +119,9 @@ export function createVoice(stage, { eye = null } = {}) {
   const open = h("button", { class: "switch", id: "open", type: "button", role: "switch", "aria-checked": "false", title: "Both of you can talk at once. Wear headphones.",
     onclick: () => link.setOpen(!link.open) }, h("span", { text: "Keep microphone open" }), h("i"));
   // The second switch hands the conversation over. Talk still works: holding it stops Cerber in the middle of its word.
-  const hand = h("button", { class: "switch", id: "handover", type: "button", role: "switch", "aria-checked": "false",
-    title: "When you stop talking, Cerber asks the person the interview's questions in an automatic voice. Hold Talk at any moment to take the conversation back.",
-    onclick: (e) => { e.currentTarget.blur(); transcript.handover(!(robot && robot.on)); } }, h("span", { text: "Let Cerber talk" }), h("i"));
+  const hand = h("button", { class: "switch", id: "handover", type: "button", role: "switch", "aria-checked": "false", "aria-keyshortcuts": "X",
+    title: "When you stop talking, Cerber asks the person the interview's questions in an automatic voice (shortcut: X). Hold Talk at any moment to take the conversation back.",
+    onclick: (e) => { e.currentTarget.blur(); transcript.handover(!(robot && robot.on)); } }, h("span", {}, "Let Cerber talk ", h("kbd", { text: "X" })), h("i"));
   const facts = h("p", { class: "call__facts", id: "facts", hidden: true });
   const more = h("button", { class: "link", type: "button", text: "Details", onclick: () => { facts.hidden = !facts.hidden; } });
   const end = h("button", { class: "link link--bad", id: "end", type: "button", text: "End the voice link", onclick: finish });
@@ -233,14 +233,18 @@ export function createVoice(stage, { eye = null } = {}) {
   }
 
   // --- start, end, Talk -------------------------------------------------------------------
-  function begin(e) {
-    e.currentTarget.blur(); // Space is Stop on this page: a button that kept the focus would take it as a press
+  // A new conversation: the link to the phone, and the transcript. Resolves when the server has the conversation.
+  function startLink() {
     startedAt = Date.now();
     spoken = false;
     pinned = false; tagId = null; interviewId = null; origin = "";
     robot = null; told = "";
     link.start();
-    transcript.start();
+    return transcript.start();
+  }
+  function begin(e) {
+    e.currentTarget.blur(); // Space is Stop on this page: a button that kept the focus would take it as a press
+    startLink();
   }
   function finish() {
     if (Date.now() - startedAt <= 800) return; // sooner is the second half of a double click on Start
@@ -252,9 +256,20 @@ export function createVoice(stage, { eye = null } = {}) {
   talk.addEventListener("pointerdown", (e) => { talk.setPointerCapture(e.pointerId); link.hold("button"); });
   for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) talk.addEventListener(name, () => link.release("button"));
   // T from anywhere on the page, except while the operator types: a tag's name with a "t" in it
-  // must not open the microphone. Not Space: Space is Stop, and one key must not mean two things.
+  // must not open the microphone. X toggles Cerber's Gemini interview (starting the voice link if needed).
+  // Not Space: Space is Stop, and one key must not mean two things.
   document.addEventListener("keydown", (e) => {
-    if (e.code === "KeyT" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target)) link.hold("key");
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+    if (e.code === "KeyT") link.hold("key");
+    if (e.code === "KeyX" && !MOCK) {
+      e.preventDefault();
+      if (!link.on) {
+        // Cerber can be handed the conversation only once the server has it: wait for the start.
+        Promise.resolve(startLink()).then(() => transcript.handover(true));
+      } else {
+        transcript.handover(!(robot && robot.on));
+      }
+    }
   });
   document.addEventListener("keyup", (e) => { if (e.code === "KeyT") link.release("key"); });
   // A key let go in another window never reaches this page: let Talk go when the page loses focus.
