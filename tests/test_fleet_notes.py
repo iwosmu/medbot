@@ -41,6 +41,40 @@ def report(observations, sources=(), image=None):
     }
 
 
+def test_review_copy_corrects_historical_labels_preserving_attributed_text_and_original():
+    account = "Staged reply (Gradium): yes. Full simulated video (Gemini): a figure is on the floor."
+    prefix = "Operator-reported conversation outcome (no transcript)"
+    original = {
+        "N2": {
+            "operator_reported_conversation_outcome": account,
+            "operator_selected_frame_source": "local_recording",
+            "confidence_basis": "Operator-reported statements and model interpretations require confirmation; no independent transcript or confidence score.",
+            "draft_summary": "The operator reported no transcript for an earlier call.",
+            "cited_evidence": {
+                "F1": "Explicitly selected frame (local_recording), as labelled by the operator. Camera pixels are not retained.",
+                "O2": f"{prefix}: {account}",
+                "O3": f"{prefix} from 2026-11-29: {account}",
+                "O4": "Operator stated that no transcript was found.",
+            },
+        },
+        "H1": {"summary": "The medic approved this handoff."},
+    }
+    saved = json.dumps(original)
+    updated = notes.review_note_provenance(original)
+    assert json.dumps(original) == saved
+    assert updated["H1"] == original["H1"]
+    note = updated["N2"]
+    assert note["operator_reported_conversation_outcome"] == account
+    assert note["draft_summary"] == original["N2"]["draft_summary"]
+    cites = note["cited_evidence"]
+    assert cites["O2"] == f"{notes.ACCOUNT_LABEL}: {account}"
+    assert cites["O3"] == f"{notes.ACCOUNT_LABEL} from 2026-11-29: {account}"
+    assert cites["O4"] == original["N2"]["cited_evidence"]["O4"]
+    assert "fingerprint" in cites["F1"] and "separately saved clip" in cites["F1"]
+    assert note["confidence_basis"] == notes.NOTE_PROVENANCE
+    assert notes.review_note_provenance(updated) == updated
+
+
 def test_notes_need_robot_consent_and_strict_source(tmp_path, monkeypatch):
     async def forbidden(*args, **kwargs):
         pytest.fail("a rejected request must not reach Gemini")
@@ -126,7 +160,7 @@ def test_operator_and_periodic_notes_scope_deduplicate_and_freeze(
         }
         r = c.post(PATH, json=body).json()
         assert r["status"] == "saved" and r["note"]["status"] == "ready"
-        assert "Visitor asked" in " ".join(r["note"]["evidence"].values())
+        assert f"{notes.ACCOUNT_LABEL}: Visitor asked for a call back" in r["note"]["evidence"].values()
         assert c.post(PATH, json=body).json()["note"]["id"] == r["note"]["id"]
         assert len(calls) == 1
         assert (
@@ -213,6 +247,7 @@ def test_provider_outage_saves_text_and_only_frame_reference_then_retries(
         ).json()
         assert r["status"] == "pending" and r["note"]["summary"] is None
         assert r["note"]["frame_source"] == "local_recording"
+        assert "separately saved clip" in r["note"]["evidence"]["F1"]
         retry = {**CONSENT, "retry_note_id": r["note"]["id"]}
         assert c.post(PATH, json=retry).status_code == 409
         with sqlite3.connect(app.state.fleet.recorder.db) as db:

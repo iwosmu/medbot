@@ -8,8 +8,10 @@ import binascii
 import json
 import sqlite3
 import time
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -25,7 +27,7 @@ from .fleet_handoffs import mount_handoffs
 from .fleet_media import mount_clips
 from .fleet_native import NativeTelemetry
 from .fleet_notes import mount_notes
-from .fleet_pose import GPS_PATH, POSE_PATH, mount_station_pose
+from .fleet_pose import GPS_FRESH_SECONDS, GPS_PATH, POSE_PATH, mount_station_pose
 from .fleet_sites import SITES, SimulatedLink
 
 STATIC = Path(__file__).parent / "static"
@@ -53,6 +55,23 @@ class PublicPin(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+
+
+class DeviceFix(PublicPin):
+    origin: Literal["device_gps"]
+    observed_ms: int = Field(ge=0, le=2**48)
+    accuracy_m: float = Field(ge=0, le=10000)
+
+    def public_pin(self):
+        age = time.time() - self.observed_ms / 1000
+        if not -1 <= age < GPS_FRESH_SECONDS:
+            raise HTTPException(422, "That device location has expired. Request a new fix.")
+        return {
+            **self.model_dump(exclude={"observed_ms"}),
+            "observed_at": datetime.fromtimestamp(self.observed_ms / 1000, UTC).isoformat(),
+            "age_s": round(max(0, age), 1),
+            "fix_stale": False,
+        }
 
 
 class Fleet:
@@ -339,7 +358,11 @@ class Fleet:
             station_map = app.state.panel.floor_map
             return {
                 "sites": [
-                    {**self.site_details(s, station_map), "mission_id": self.missions[k]}
+                    {
+                        **self.site_details(s, station_map),
+                        "mission_id": self.missions[k],
+                        "location_context": self.station_pose.gps_context(s),
+                    }
                     for k, s in SITES.items()
                 ],
                 "telemetry": self.recorder.status(),
@@ -384,8 +407,9 @@ class Fleet:
             self.require_app(request)
             if robot_id not in SITES:
                 raise HTTPException(404, "Unknown robot")
-            rows = await self.recorder.trials(robot_id)
+            rows, archive_status = await self.recorder.trial_history(robot_id)
             return {
+                "archive_status": archive_status,
                 "trials": [
                     {**row, "current": row["mission_id"] == self.missions[robot_id]}
                     for row in rows
@@ -444,7 +468,9 @@ class Fleet:
                 raw = await self.bounded_body(request, 1024)
                 try:
                     query = json.loads(raw) if raw else {}
-                    if query != {}:
+                    if isinstance(query, dict) and query.get("origin") == "device_gps":
+                        pin = DeviceFix.model_validate(query).public_pin()
+                    elif query != {}:
                         coordinates = PublicPin.model_validate(query)
                         pin = {
                             **coordinates.model_dump(),
@@ -508,7 +534,7 @@ class Fleet:
                     image = base64.b64decode(body.image_base64, validate=True)
                 except (ValueError, binascii.Error) as exc:
                     raise HTTPException(422, "Invalid scene JPEG") from exc
-            milestones = await self.recorder.milestones(self.missions[robot_id])
+            milestones = await self.recorder.milestones(self.missions[robot_id], robot_id)
             observations = []
             for row in milestones:
                 metrics = ", ".join(

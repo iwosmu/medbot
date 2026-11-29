@@ -75,7 +75,7 @@ The Mac preview runs three simulated robots. The medic hub shows Cerber 01’s a
 
 ## Try the app on a Mac
 
-For a rehearsal with configured cloud services and saved mission history, double-click [Open MedBot Rescue Drill.command](../Open%20MedBot%20Rescue%20Drill.command) in Finder. You can also run the launcher from Terminal.
+The preview delivers sign-in and robot verification codes in Terminal. To use configured cloud services and save mission history with those Terminal codes, run the following command or double-click the [Rescue Drill launcher](../Open%20MedBot%20Rescue%20Drill.command).
 
 ```sh
 "./Open MedBot Preview.command" --services
@@ -95,18 +95,18 @@ In Cerber 01’s planning panel, open **Search → Explore the building**. The d
 
 ### Run a medic handoff
 
-1. Sign in and select Cerber 01. You can inspect its station map immediately. For venue research, supply public coordinates or use a fresh station GPS fix. The training map has no geographic address. Cerber 02 and Cerber 03 have assigned public venue pins for rehearsals.
+1. Sign in and select Cerber 01. For venue research, choose the station’s GPS fix or configured deployment pin, or supply public coordinates in **Venue research**. The bundled simulation labels its Delta Campus pin as a rehearsal location.
 2. Verify Cerber 01 separately. In the station workspace the lower-right camera uses the existing station video feed. The hardware-free preview offers **Open local video** for recorded footage. Video selected from disk stays in the browser until the medic explicitly shares a still.
 3. In **Handoff brief**, enter a short non-identifying observation or select **Use current video frame**. Confirm sharing and generate the brief. The draft distinguishes an operator's observation, visible details and public venue sources. Review the citations and approve the handoff for colleagues.
-4. Open the planning panel to move the simulator. Click a reachable spot on the floor to set its destination. For a conversation with the person at the scene, use the voice link below Cerber’s camera. [Patient voice link](../README.md#the-voice-link-a-card-on-the-panel)
-5. In **Handoff brief**, open the mission notebook. Enter the operational objective and a non-identifying account of what the medic heard. Include a selected camera frame only with permission. Save a note manually or opt into periodic notes while this robot is open. Notes distinguish the reported conversation outcome, selected camera evidence, published venue sources and robot telemetry.
+4. On a simulator, click a reachable spot in the planning panel to set a destination. For a patient call at the physical station, enable **Voice link** in the robot phone’s app. In the verified Cerber 01 planning panel, choose **Talk with the person** below the camera and hold **Talk** to speak. [Phone voice link setup](../phone/README.md#voice-link-the-live-calls-sound-issue-6)
+5. In **Handoff brief**, open the mission notebook. Enter the objective and a non-identifying summary of the conversation. At the physical station, **Read latest finalized call turns** lets you select a turn, edit it and confirm sharing before saving. Include a selected camera frame only with permission. Save the note manually or opt into periodic notes while this robot is open.
 6. In **Activity**, confirm sharing, then choose **Finish mission and generate review**. The review uses a snapshot of mission telemetry, the medic-approved handoff and the venue research. When ClickHouse is connected, it queries the same mission and robot there. The final assessment cites the sources behind its conclusion. If the team recorded no objective, the result is “unknown.” **Previous missions** opens saved reviews.
 
 ### Configure Tavily venue research
 
 1. Sign in to the [Tavily dashboard](https://app.tavily.com/home) and copy your API key.
 2. From the checkout, run `open -e .env` on a Mac. Add or replace `TAVILY_API_KEY=your-key-here` and save the file. The private configuration is ignored by Git.
-3. Open **Venue research**. Select **Current station fix or assigned pin**, confirm sharing the location, and choose **Research this location**. The gateway identifies the venue from the coordinates, rounds them to three decimal places before external lookup, and requests fresh public sources. The result includes the location source, retrieval time, links, and a cited summary.
+3. Open **Venue research** and select **Station fix or deployment pin**. If the station has no fix and your device is on site, choose **Use this device at the scene → Get this device’s location** and allow browser location access on localhost or HTTPS. If you are remote, select **Enter public coordinates** instead. Confirm sharing and choose **Research this location**. The gateway rounds coordinates to three decimals before external lookup. The result includes the location source, retrieval time, links and cited summary.
 4. Check the organizer, event date and source links in the returned research. When an organizer page is available, the gateway can check it directly if the search excerpts have no matching date. A day with no verified listing is reported as unconfirmed.
 5. To compare known public pins, select Futurium on Cerber 02 or Tempelhofer Feld on Cerber 03. Their venue pins are research inputs. The 3D scans carry their own names and coordinate frames. [Futurium calendar](https://futurium.de/en/events) · [Park calendar](https://www.tempelhoferfeld.de/entdecken-erleben/veranstaltungskalender/)
 6. Choose **Enter public coordinates** to try another place. Outside the local catalog, the gateway looks up nearby public landmarks and reports uncertainty when multiple places are plausible.
@@ -172,14 +172,10 @@ Set these values in `.env` and restart the gateway. Use newly issued server keys
 | --- | --- |
 | Tavily | Set `TAVILY_API_KEY` and open **Venue research**. Visitor information, calendar entries and public notices are searched from the resolved location, with links and excerpts. The registered public venues also use designated publishers and official calendars. [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) |
 | Gemini | Set `GEMINI_API_KEY`. The gateway tries `gemini-4-neon` first. If Google returns model-not-found (404) or unavailable (503), or Neon returns a completed draft with invalid evidence citations, it tries `gemini-4-hydrogen` once and keeps the working fallback until restart. Drafts and reviews record the model that answered. Credential, quota and blocked-content errors surface to the operator. |
-| Gradium | Set `GRADIUM_API_KEY` and optionally `GRADIUM_VOICE_ID`. The patient voice link can transcribe a staged interview. In automatic interview mode, Gradium speaks the questions that Gemini prepares. [Gradium documentation](https://docs.gradium.ai/) |
+| Gradium | For nonemergency exercises, set `GRADIUM_API_KEY` at the gateway to transcribe both sides of the live station call. If the medic selects **Let Cerber talk**, Gradium reads the interview questions aloud. Gemini can phrase the next question when configured. To choose a Gradium voice, set `MEDBOT_VOICE_VOICE` to its ID. [Gradium documentation](https://docs.gradium.ai/) |
 | ClickHouse | For an existing Cloud service, use [Connect MedBot ClickHouse.command](../Connect%20MedBot%20ClickHouse.command). It provisions the telemetry table and saves the dedicated application login after a write/readback check. Mission recording also works offline and replays pending events. See [Cloud and local setup, schema and queries](FLEET_EVENTS.md). |
 
 To enable short drill recordings on the Cerber console, choose a private persistent directory for `MEDBOT_CLIPS_DIR`. With participant consent, the operator can save a ten-second video-only clip of the displayed feed. The file stays on the gateway under robot-scoped authorization. ClickHouse receives its identifier and measured metadata. A disabled camera, missing hardware or absent API key stays visible as unavailable.
-
-
-To repeat the Gemini image drill, select Cerber 01 and open **Handoff brief**. Attach the [staged Gate A exercise image](../tests/fixtures/cerber-gate-a-drill.jpg) and add the operator observation “Marked Gate A is the rehearsal meeting point.” Confirm sharing and generate the draft. Check which statements cite the image and which cite the operator. Whether the door is unlocked requires a separate observation.
-
 
 ### Connect real position measurements
 
@@ -189,7 +185,15 @@ An optional loopback-only HTTP input also accepts measurements from a station es
 
 The fleet overview shows fresh physical measurements separately from the training scan. ClickHouse stores sample receipt time and age. Set `MEDBOT_RECORD_POSITION=1` to also persist the measured coordinates. With no active positioning source, Cerber 01 has no measured trace.
 
-A station with a GNSS receiver can use the same loopback credential to submit WGS84 fixes to `POST /api/station/cerber/gps`. Send the current `mission_id`, UTC `measured_at`, numeric `latitude`, `longitude` and `accuracy_m`. A fix is fresh for two minutes. If none is fresh, the venue tab identifies the assigned public pin as its source. The preview uses assigned pins until you select a different public point.
+A station with a GNSS receiver can use the same loopback credential to submit WGS84 fixes to `POST /api/station/cerber/gps`. Send the current `mission_id`, UTC `measured_at`, numeric `latitude`, `longitude` and `accuracy_m`. A fix is fresh for two minutes. When a fix expires, the venue tab returns to the deployment pin if one was configured. A physical primary station with no deployment pin shows an unknown location until it receives a fresh fix or the operator supplies a location for a lookup. The iPhone tracking feed provides local map coordinates in metres. Venue research needs geographic latitude and longitude.
+
+A station computer physically beside Cerber 01 can provide a fresh fix using its browser and the same authenticated receiver. With the station gateway running, export its existing `MEDBOT_STATION_POSE_TOKEN` in the local shell and run the following from the checkout. Replace the port with the gateway's port and the mission ID with the value shown in **Activity**.
+
+```sh
+.venv/bin/python scripts/share_station_gps.py --gateway-port 8000 YOUR_MISSION_ID
+```
+
+Open the station terminal’s one-use link and select **Share this station’s current location once**. The helper passes the sample to the gateway on loopback. The browser never receives the station credential. In the medic hub, select **Station fix or deployment pin**, confirm sharing, and choose **Research this location**. The result labels this source **Station GPS fix**. Renew it with another explicit capture when it expires. Use **Use this device at the scene** for a single medic-device lookup instead. The standard hardware-free preview keeps the station input disabled.
 
 ## 4. Verify the build and submission
 

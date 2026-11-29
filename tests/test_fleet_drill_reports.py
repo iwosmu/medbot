@@ -41,6 +41,7 @@ async def test_debrief_compares_persisted_mission_events_with_actual_clickhouse_
         local, archive = await rec.drill_metrics("exercise-1", ROBOT)
         assert local["counts"] == {"simulated_goal": 1}
         assert archive["counts"] == {"simulated_goal": 2} and queried == [True]
+        assert archive["counts_match_local"] is False
     finally:
         await rec.stop()
 
@@ -188,11 +189,15 @@ async def test_objective_assessment_requires_mission_evidence_and_an_explicit_ob
     async def answer(payload, *, selected=None):
         submitted = json.loads(payload["contents"][0]["parts"][0]["text"])
         assert "mission_evidence" in submitted
+        rubric = payload["systemInstruction"]["parts"][0]["text"]
+        assert "score the simulated milestones" in rubric
+        assert "inline citation to the record supporting that specific claim" in rubric
+        assert "Use unknown if the objective is absent" in rubric
         return selected or partners.GEMINI_MODEL, json.dumps(
             {
                 "summary": "A handoff was recorded [N1].",
                 "unknowns": [],
-                "source_ids": ["N1", "R1"],
+                "source_ids": ["N1", "R1", "T2"],
                 "improvements": ["Record the receiving team in the next handoff [N1]."],
                 "outcome": status,
             }
@@ -205,9 +210,16 @@ async def test_objective_assessment_requires_mission_evidence_and_an_explicit_ob
             "conversation_outcome": "Medic reported handing over to the receiving team."
         },
         "R1": {"quoted_excerpt": "An organizer scheduled a public event."},
+        "T2": {
+            "events": [
+                {"kind": "handoff_reviewed", "captured_at": "2026-11-29T01:30:00Z"}
+            ]
+        },
     }
     report = await partners.mission_review(evidence)
     assert report["outcome"]["status"] == "met"
+    status["assessment"] = "The handoff approval was recorded at 01:30 UTC [T2]."
+    assert (await partners.mission_review(evidence))["outcome"]["status"] == "met"
     no_goal = await partners.mission_review({**evidence, "N0": {"objective": None}})
     assert no_goal["outcome"]["status"] == "unknown" and "N0" in no_goal["source_ids"]
     status["assessment"] = "The organizer scheduled the event [R1]."

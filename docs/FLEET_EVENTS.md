@@ -131,6 +131,10 @@ The station forwards successful new incident creates, edits and deletions from i
 
 ### Evidence in the mission review
 
+In **Activity → After-action review**, **Mission timeline (UTC)** (`T2`) shows when the gateway recorded events such as incident creation, a saved mission note and handoff approval. For each event type, the timeline lists the first two and last two occurrences and gives the total number omitted. SQLite retains the full sequence.
+
+**Mission database evidence** (`C1`) compares ClickHouse event counts with SQLite for the same robot and mission at the review cutoff. **Recent trials** can show the local history while the gateway retries a ClickHouse query.
+
 `T1.operational_metrics` summarizes committed events for the selected robot and mission. `C1.operational_metrics` is computed independently from a parameterized ClickHouse query using `FINAL`. A partial archive can give different results while the gateway replays pending events. The ClickHouse response identifies whether its query succeeded. Each metric counts only observations present in its named source.
 
 - `start_to_first_robot_verification_ms` and `start_to_first_medic_approved_handoff_ms` measure elapsed gateway time from the recorded start. Approval requires a persisted `handoff_reviewed` event. Either elapsed time is null if a required event is absent or out of order.

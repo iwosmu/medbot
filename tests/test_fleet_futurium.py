@@ -64,6 +64,11 @@ def test_explicit_event_year_and_times_match(detail):
     )
 
 
+def test_calendar_card_includes_the_title_plus_workshop_type_and_link_label():
+    assert futurium_dated_event(DETAIL, DAY, HOURS, f"{TITLE} Drop-in workshop More details") == f"28 Nov 2026 · {HOURS} · {TITLE}"
+    assert futurium_dated_event(DETAIL, DAY, HOURS, "An unrelated tour More details") is None
+
+
 async def test_tavily_confirms_and_cites_individual_futurium_event(monkeypatch):
     class Today(datetime):
         @classmethod

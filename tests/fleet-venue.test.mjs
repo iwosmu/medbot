@@ -104,3 +104,28 @@ test("an unlocated planning map needs public coordinates or a current station fi
   await f.node("lookup").onclick();
   assert.deepEqual(calls, [{latitude:52.5, longitude:13.45}]);
 });
+
+test("a device GPS fix is shared only after permission and consent, and a response for another site is discarded", async t => {
+  const calls = [], f = form(t, async body => calls.push(body));
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  let found;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable:true, value:{geolocation:{getCurrentPosition(success) {found = success;}}},
+  });
+  t.after(() => original ? Object.defineProperty(globalThis, "navigator", original) : delete globalThis.navigator);
+  const position = {coords:{latitude:52.47991, longitude:13.43944, accuracy:8}, timestamp:Date.now()};
+  f.edit("venue-mode", "device_gps");
+  assert.equal(f.node("lookup").disabled, true);
+  f.node("venue-device").onclick();
+  found(position);
+  assert.match(f.node("venue-location").textContent, /Operator device location/);
+  assert.equal(f.node("lookup").disabled, true);
+  f.consent();
+  await f.node("lookup").onclick();
+  assert.deepEqual(calls, [{origin:"device_gps", latitude:52.47991, longitude:13.43944, accuracy_m:8, observed_ms:position.timestamp}]);
+  f.node("venue-device").onclick();
+  f.venue.setSite(f.park);
+  found(position);
+  assert.match(f.node("venue-location").textContent, /Assigned venue pin/);
+  assert.match(describeLocation({origin:"simulation_pin", latitude:52.48, longitude:13.439}), /Simulated deployment pin.*rehearsal/);
+});

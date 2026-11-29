@@ -278,7 +278,7 @@ async def test_scoped_operational_metrics_distinguish_pose_sources_and_missing_h
             assert b"uniqExactIf(tuple(source, source_session)" in request.content
             assert (
                 b"LIMIT 256" in request.content
-                and b"max_execution_time=1" in request.content
+                and request.url.params["max_execution_time"] == "1"
             )
             return httpx.Response(200, json={"data": reply})
         return httpx.Response(200)
@@ -402,7 +402,8 @@ async def test_archive_stays_responsive_and_one_read_wakes_an_idle_cloud(tmp_pat
                             create_table=False, transport=httpx.MockTransport(cloud))
     await archive.start()
     try:
-        await archive.trials("cerber")
+        rows, status = await archive.trial_history("cerber")
+        assert rows == [] and status == "retrying"
         await asyncio.wait_for(started.wait(), timeout=1)
         await archive.trials("cerber")
         assert wakeups == 1
@@ -429,3 +430,36 @@ async def test_cold_read_retries_a_timeout_and_rejects_writes():
         with pytest.raises(ValueError):
             await read_clickhouse_when_ready(client, url, params={}, content=b"INSERT INTO t VALUES (1)")
         assert len(calls) == 2
+
+
+async def test_timed_review_and_handoff_keep_scope_and_find_amid_repeated_navigation(tmp_path):
+    rec = FleetRecorder(tmp_path / "ledger")
+    await rec.start()
+    try:
+        assert rec.record("m", "cerber", "simulated_search_started", source="map_simulator")
+        assert rec.record("m", "cerber", "simulated_person_found", source="map_simulator", x=1, y=2)
+        for x in range(9):
+            assert rec.record("m", "cerber", "simulated_goal", source="map_simulator", x=x, y=0)
+        for kind in ("driver_connected", "tracking_waiting", "camera_idle", "camera_ready",
+                     "medic_joined", "robot_selected", "driver_disconnected", "stop_commanded"):
+            assert rec.record("m", "cerber", kind)
+        assert rec.record("m", "cerber", "camera_clip_saved", correlation_id="staged-clip", duration_ms=1250)
+        assert rec.record("m", "another", "handoff_ready")
+
+        local, _ = await rec.drill_metrics("m", "cerber")
+        timeline = local["timeline"]
+        entries = timeline["events"]
+        assert timeline["timezone"] == "UTC" and timeline["omitted_events"] == 5
+        assert timeline["total_events"] == len(entries) + 5
+        assert [e["x"] for e in entries if e["kind"] == "simulated_goal"] == [0, 1, 7, 8]
+        assert entries[-1]["kind"] == "camera_clip_saved" and entries[-1]["correlation_id"] == "staged-clip"
+        assert entries[-1]["duration_ms"] == 1250
+        assert all(e["captured_at"].endswith("Z") for e in entries)
+        assert [e["captured_at"] for e in entries] == sorted(e["captured_at"] for e in entries)
+        assert "handoff_ready" not in {e["kind"] for e in entries}
+
+        handoff = await rec.milestones("m", "cerber")
+        assert len(handoff) == 11 and all(e["robot_id"] == "cerber" for e in handoff)
+        assert {"simulated_person_found", "camera_clip_saved"} <= {e["kind"] for e in handoff}
+    finally:
+        await rec.stop()

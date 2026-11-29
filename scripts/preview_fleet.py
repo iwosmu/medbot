@@ -28,7 +28,7 @@ from starlette.config import Config
 from medbot.app import create_app
 from medbot.fleet_auth import FleetAuth, VonageVerify, hash_password
 from medbot.fleet_events import FleetRecorder
-from medbot.fleet_sites import SimulatedLink
+from medbot.fleet_sites import DELTA, SimulatedLink
 
 HOST = "127.0.0.1"
 PREFERRED_PORT = 8766
@@ -41,6 +41,9 @@ SERVICE_SETTINGS = (
     "TAVILY_ALLOWED_DOMAINS",
     "GRADIUM_API_KEY",
     "GRADIUM_VOICE_ID",
+    "MEDBOT_VOICE_VOICE",
+    "MEDBOT_VOICE_MODEL",
+    "MEDBOT_VOICE_LANGUAGE",
     "CLICKHOUSE_URL",
     "CLICKHOUSE_DATABASE",
     "CLICKHOUSE_USER",
@@ -178,6 +181,8 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False, sta
         os.environ.update(settings)
         root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
         os.environ["MEDBOT_EVENTS_DB"] = str(root / "medbot/preview.sqlite3")
+        # Keep consented simulator footage separate from recordings at a physical station.
+        os.environ["MEDBOT_CLIPS_DIR"] = str(root / "medbot/preview-clips")
         recorder = FleetRecorder.from_env()
     else:
         recorder = FleetRecorder(state_dir / "events.sqlite")
@@ -191,7 +196,8 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False, sta
     )
     # Place edits are written beside the selected map. Keep the bundled example
     # pristine and leave a user-selected map's normal station behavior intact.
-    if station_map is None:
+    bundled_floor = station_map is None
+    if bundled_floor:
         panel_dir = state_dir / "station-floor"
         if not panel_dir.is_dir():
             shutil.copytree(DEMO_FLOOR, panel_dir)
@@ -207,6 +213,9 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False, sta
         simulation_floor=station_map,
         recorder=recorder,
     )
+
+    if bundled_floor:
+        app.state.fleet.station_pose.simulation_place = DELTA
 
     delivery = (
         "real verification codes by SMS"

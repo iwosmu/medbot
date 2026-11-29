@@ -169,13 +169,15 @@
           <div class="form-stack">
             <label for="venue-mode">Location to research</label>
             <select id="venue-mode">
-              <option value="default">Current station fix or assigned pin</option>
+              <option value="default">Station fix or deployment pin</option>
+              <option value="device_gps">Use this device at the scene</option>
               <option value="manual_pin">Enter public coordinates</option>
             </select>
             <div id="venue-inputs" hidden>
               <label for="venue-lat">Latitude<input id="venue-lat" type="number" min="-90" max="90" step="any" inputmode="decimal" /></label>
               <label for="venue-lon">Longitude<input id="venue-lon" type="number" min="-180" max="180" step="any" inputmode="decimal" /></label>
             </div>
+            <button id="venue-device" type="button" hidden>Get this device’s location</button>
             <button id="venue-reset" type="button" hidden>Clear coordinates and use station location</button>
             <p id="venue-location" class="coordinate-readout" aria-live="polite"></p>
             <label class="check"><input id="venue-consent" type="checkbox" /><span>Share this public location with the external lookup services and Tavily to research it for this mission.</span></label>
