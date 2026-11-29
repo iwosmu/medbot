@@ -129,22 +129,40 @@ The old `front` number stays in every pose.
 - **Slow and stop.** Nearer than 1.0 m along the way: slower, in proportion,
   to 25 % at least. Nearer than 0.5 m: stand still.
 - **Not seen is not clear.** A sector with under 20 % of its pixels trusted
-  (a dark or glass thing can do that) may hold a thing at the phone's near
-  limit, 0.12 m: the check puts one there, so any motion whose path crosses
-  it stops. A report that does not see straight ahead is no reading, and so
-  is one narrower than 40° (ASSUMED; the app's is about 65°). A distance of
-  0 m counts as a thing at the body, never as clear.
+  (a dark or glass thing, or open space past LiDAR range) may hold a thing at
+  the phone's near limit, 0.12 m: the check puts one there, so any motion
+  whose path crosses it stops (`stop: a sector ahead along the way is not
+  seen`). A report that does not see straight ahead is no reading, and so is
+  one narrower than 40° (ASSUMED; the app's is about 65°). A distance of 0 m
+  counts as a thing at the body, never as clear.
+  - **Brief flicker on an edge sector (2026-11-29).** Seen on Cerber: with
+    `--phone-mount 0.3,0,0`, a far open hall at 5–6 m in the leftmost sector
+    flickered under 20 % confidence many times a second, putting its 0.12 m
+    point inside the grown body and latching `"something was 0.00 m ahead"`.
+    Now: (1) a non-centre sector last seen clear past `slow_m` (1.0 m) keeps
+    its last distance (shrunk by `top_speed × dt`) for up to `0.5 s`
+    (`unseen_hold_s`) while the pose frame stays the same and the heading
+    turns at most 2.5 half-widths; straight ahead is never held. (2) A stop
+    that comes **only** from unseen sectors does **not** latch: the robot
+    still stands immediately, and ends `"blocked"` if it stays unseen for
+    3 s, but resumes if the sector reads clear again.
+  - **What stays unprotected:** if a dark or glass object enters a side
+    sector that was clear past 1.0 m less than 0.5 s ago and yields no depth
+    return at all, the robot can continue for up to 0.5 s (0.15 m at 0.3 m/s)
+    before stopping; and an unseen sector that flickers in and out faster
+    than 3 s will pause repeatedly rather than latching permanently.
 - **Blind sides.** Moving where the phone does not look (sideways, back):
   half speed at most. A turn on the spot too: **the phone does not see the
   sides in a turn**, and the body's corners sweep 0.49 m from its centre.
   Things the phone saw are kept for 1.5 s on the pose's frame (ASSUMED), each
   report once, so a turn just after it saw something still counts it. A walk's
   first turn has nothing in that memory.
-- **A near stop holds.** A walk stopped for a thing nearer than the stop
-  distance does not go on by itself: the walk ends "blocked" after 3 s. A thing
-  that near can drop under the view's lower edge while its sector reads the
-  floor beyond as clear (sectors have no height). The operator starts a new
-  walk. A slow-down is not held, and the Drive page's check does not hold.
+- **A near stop holds.** A walk stopped for a thing **seen** nearer than the
+  stop distance does not go on by itself: the walk ends "blocked" after 3 s. A
+  thing that near can drop under the view's lower edge while its sector reads
+  the floor beyond as clear (sectors have no height). The operator starts a new
+  walk. A stop from unseen sectors alone is not held (above), a slow-down is
+  not held, and the Drive page's check does not hold.
 - **A person.** The person detector (`detect/person.py`) runs on the camera
   picture about twice a second while a walk runs. A person within 20° of the
   way of motion (ASSUMED), seen in the last 1.5 s, doubles both distances
@@ -161,7 +179,14 @@ The old `front` number stays in every pose.
   sees glass: the phone's depth sees through it (seen on 2026-11-29). Without
   `--robot-odom` there is no ultrasound: medbot says so at start, and the walk
   says "No ultrasound: the robot does not see glass." `--walk-need-ultrasound`
-  refuses a walk without a fresh reading.
+  refuses a walk without a fresh reading. `--us-stop-m M` sets the ultrasound
+  stop threshold (0 to 2 m, default 0.50; 0 turns the ultrasound stop off;
+  refused with `--walk-need-ultrasound`). **Seen on Cerber (2026-11-29):** at
+  a start corner (walls 0.72 m side, 0.62 m back) the wide beam reads 0.43 m
+  and blocks every start at 0.50 m. **What stays unprotected:** lowering
+  `--us-stop-m` below 0.50 m leaves less than 0.39 m stopping room before
+  glass at 0.3 m/s (and 0 disables the only sensor that sees glass); medbot
+  prints a warning at start whenever `--us-stop-m` is below 0.50 m.
   **Seen on Cerber (2026-11-29, a search leg):** the robot ended close in
   front of a glass wall. The phone's sectors read 3.5–6.5 m through the
   glass, and the ultrasound read 4.5 m (no echo: the glass stood at an
