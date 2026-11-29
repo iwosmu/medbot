@@ -15,8 +15,9 @@ export const STYLE = `
 .call.is-large { width: min(760px, calc(100% - 2 * var(--space-4))); }
 .call.is-under { opacity: .15; pointer-events: none; }
 
-.call__head { display: flex; align-items: baseline; gap: var(--space-3); padding: var(--space-3) var(--space-4) 10px; }
-.call__head h2 { flex: 1; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+/* One line: the title, then Record (record-drive.js), then the links. The title gives way last, with an ellipsis. */
+.call__head { display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-3) var(--space-4) 10px; white-space: nowrap; }
+.call__head h2 { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 
 /* The picture's place. Empty, it is the quiet grey of the page's other wells, with a camera on it. */
 .call__view { position: relative; aspect-ratio: 16 / 9; background: var(--surface-2); border-block: 1px solid var(--line); }
@@ -118,7 +119,7 @@ body.is-interview-focus #stage {
   border: 0; border-radius: 0; box-shadow: none;
   display: grid; grid-template-columns: minmax(0, 1fr) clamp(340px, 24vw, 460px); grid-template-rows: auto minmax(0, 1fr);
 }
-.call.is-focus .call__head { grid-column: 1 / -1; border-bottom: 1px solid var(--line); padding: var(--space-3) var(--space-5); }
+.call.is-focus .call__head { grid-column: 1 / -1; gap: var(--space-3); border-bottom: 1px solid var(--line); padding: var(--space-3) var(--space-5); }
 .call.is-focus .call__head h2 { font-size: 16px; }
 .call.is-focus .call__view { aspect-ratio: auto; height: 100%; min-height: 0; border-block: 0; border-right: 1px solid var(--line); background: #0E0F12; }
 .call.is-focus .call__view video { background: #0E0F12; object-fit: contain; }

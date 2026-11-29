@@ -556,7 +556,9 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
   `api.js` can also start real walks.
 - **The card stays out of the map's way.** A click on it does not send the
   twin walking, and while a tag is dragged from the menu it fades, so the tag
-  lands on the floor the operator sees.
+  lands on the floor the operator sees. Its head is one line: the title,
+  Record, Focus, Larger and Hide; the Focus view adds Record's key and the
+  "Saved …" note.
 - **Sound never moves the robot.** `src/medbot/voice/` does not import the
   drive code, and a test holds it to that.
 
