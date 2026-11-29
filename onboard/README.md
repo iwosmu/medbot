@@ -325,6 +325,14 @@ from the laptop's Tailscale address. The repo's
 `onboard/remote/medbot-remote-fw.sh` is the same (`LAPTOP` at its top). The
 steps below are how to add the motion computer's rules again.
 
+To have them at every boot: `onboard/medbot-robot-fw.sh` adds the same set
+(the three ports, `lo` and the Jetson) in a chain of its own, and
+`onboard/medbot-robot-fw.service` runs it before the network comes up.
+Install and remove: the head of the script. It also closes the three ports
+over IPv6 but for loopback (`IPV6=off` leaves that out); whether IPv6 rules
+were typed by hand on Cerber is not recorded. **Not installed on Cerber and not tried on the robot**;
+tried in Linux containers (`scripts/test-robot-fw.sh`).
+
 The controller (`jy_exe`) takes commands on UDP 43893 from every interface,
 with no authentication. These rules keep only loopback (the watchdog) and
 the Jetson. A person at the pad for all of it; the robot on the stand.

@@ -18,3 +18,7 @@ out/
 .env
 .env.*
 !.env.example
+
+# the watchdog's shared key (onboard/README.md, "Who may send"): a secret, never in git
+relay.key
+*.key

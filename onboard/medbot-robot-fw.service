@@ -1,0 +1,19 @@
+# On the robot's motion computer: the rules of medbot-robot-fw.sh at every boot, before the
+# network comes up, so the three ports are never open on the wifi first. Install and remove:
+# the head of medbot-robot-fw.sh. NOT tried on the robot.
+[Unit]
+Description=medbot: only this computer and the Jetson reach the controller, the camera and the watchdog
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /usr/local/sbin/medbot-robot-fw.sh start
+ExecStop=/bin/sh /usr/local/sbin/medbot-robot-fw.sh stop
+
+[Install]
+WantedBy=multi-user.target
