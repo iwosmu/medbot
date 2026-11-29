@@ -412,6 +412,10 @@ async def test_mission_handoff_uses_attributed_records_and_fresh_reference(monke
         instruction = payload["systemInstruction"]["parts"][0]["text"]
         assert "chronological order" in instruction and "recorded roles" in instruction
         assert "on-site confirmation" in instruction and "80 words" not in instruction
+        assert (
+            "event time distinct" in instruction and "owner and deadline" in instruction
+        )
+        assert "Neither proves dispatch" in instruction
         return partners.GEMINI_MODEL, json.dumps(
             {
                 "summary": summary,
@@ -433,6 +437,7 @@ async def test_mission_handoff_uses_attributed_records_and_fresh_reference(monke
     ("summary", "unknowns", "declared"),
     [
         ("A find was logged.", [], ["A4"]),
+        ("A find was logged [A4].\n\nA crew is en route.", [], ["A4"]),
         ("A find was logged [A7].", [], ["A7"]),
         ("A find was logged [A4].", ["Any details [A4, N1]?"], ["A4"]),
         ("A find was logged [A4] [A7.", [], ["A4"]),

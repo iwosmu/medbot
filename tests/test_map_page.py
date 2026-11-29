@@ -143,11 +143,17 @@ def test_map_is_behind_the_host_and_origin_guard(map_file):
 def test_load_map_reads_what_map_server_reads(tmp_path, map_file):
     m = load_map(map_file)
     assert m["file"] == (tmp_path / "room.png").resolve() and (m["width"], m["height"]) == (40, 30)
-    # origin with no yaw, thresholds left out, the picture in another folder.
+    # origin with no yaw, thresholds left out, the picture in a folder below the YAML file.
+    (tmp_path / "pics").mkdir()
+    (tmp_path / "pics" / "room.png").write_bytes((tmp_path / "room.png").read_bytes())
+    (tmp_path / "m.yaml").write_text("image: pics/room.png\nresolution: 0.1\norigin: [1, 2]\n")
+    m = load_map(tmp_path / "m.yaml")
+    assert m["origin"] == [1.0, 2.0, 0.0] and m["occupied_thresh"] == 0.65 and m["free_thresh"] == 0.196 and m["negate"] == 0
+    # Above the YAML's folder: refused (tests/test_mapfile_containment.py has the rest).
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "m.yaml").write_text("image: ../room.png\nresolution: 0.1\norigin: [1, 2]\n")
-    m = load_map(tmp_path / "sub" / "m.yaml")
-    assert m["origin"] == [1.0, 2.0, 0.0] and m["occupied_thresh"] == 0.65 and m["free_thresh"] == 0.196 and m["negate"] == 0
+    with pytest.raises(ValueError, match="outside the map's folder"):
+        load_map(tmp_path / "sub" / "m.yaml")
 
 
 @pytest.mark.parametrize(
@@ -197,3 +203,20 @@ def test_scan_to_map_output_loads(tmp_path):
         # Each cell reaches the page as the script meant it.
         meant = {s2m.OCCUPIED: IN_THE_WAY, s2m.FREE: FLOOR, s2m.UNKNOWN: NOT_SEEN}
         assert client.get("/api/map/cells").content == bytes(meant[v] for v in fm.grid.ravel().tolist())
+
+
+def test_the_map_picture_route_sends_only_the_map_png(map_file, tmp_path):
+    # The route reads the picture again on each request: a file swapped after the start is not sent (Aikido 1241633922).
+    picture = tmp_path / "room.png"
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not for the page")
+    with TestClient(app(map_file), base_url="http://127.0.0.1:8000") as client:
+        assert client.get("/api/map/image").content == png(40, 30)
+        picture.unlink()
+        picture.symlink_to(secret)  # a link to another file
+        r = client.get("/api/map/image")
+        assert r.status_code == 404 and b"not for the page" not in r.content
+        picture.unlink()
+        picture.write_bytes(b"not a png at all")  # other bytes under the same name
+        r = client.get("/api/map/image")
+        assert r.status_code == 404 and b"not a png" not in r.content

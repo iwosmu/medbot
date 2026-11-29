@@ -1,4 +1,5 @@
 import {test} from "node:test";
+import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {describeLocation, describeMatch, mountVenueLocation} from "../src/medbot/static/fleet-venue.js";
 
@@ -109,28 +110,10 @@ test("an unlocated planning map needs public coordinates or a current station fi
   assert.deepEqual(calls, [{latitude:52.5, longitude:13.45}]);
 });
 
-test("a device GPS fix is shared only after permission and consent, and a response for another site is discarded", async t => {
-  const calls = [], f = form(t, async body => calls.push(body));
-  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  let found;
-  Object.defineProperty(globalThis, "navigator", {
-    configurable:true, value:{geolocation:{getCurrentPosition(success) {found = success;}}},
-  });
-  t.after(() => original ? Object.defineProperty(globalThis, "navigator", original) : delete globalThis.navigator);
-  const position = {coords:{latitude:52.47991, longitude:13.43944, accuracy:8}, timestamp:Date.now()};
-  f.edit("venue-mode", "device_gps");
-  assert.equal(f.node("lookup").disabled, true);
-  f.node("venue-device").onclick();
-  found(position);
-  assert.match(f.node("venue-location").textContent, /Operator device location/);
-  assert.equal(f.node("lookup").disabled, true);
-  f.consent();
-  await f.node("lookup").onclick();
-  assert.deepEqual(calls, [{origin:"device_gps", latitude:52.47991, longitude:13.43944, accuracy_m:8, observed_ms:position.timestamp}]);
-  f.node("venue-device").onclick();
-  f.venue.setSite(f.park);
-  found(position);
-  assert.match(f.node("venue-location").textContent, /Assigned venue pin/);
+test("the venue selector offers station location and entered public coordinates", () => {
+  const html = readFileSync(new URL("../src/medbot/static/fleet.html", import.meta.url), "utf8");
+  const selector = html.match(/<select id="venue-mode">([\s\S]*?)<\/select>/)[1];
+  assert.deepEqual([...selector.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ["default", "manual_pin"]);
   assert.match(describeLocation({origin:"simulation_pin", latitude:52.48, longitude:13.439}), /Simulated deployment pin.*rehearsal/);
 });
 
@@ -225,29 +208,17 @@ test("station GPS updates retain searches for the same usable public pin", async
   assert.equal(f.node("lookup").disabled, true);
 });
 
-test("one device capture can be selected for handoff, and expiry clears live results", async t => {
-  let shown, found, requests = 0;
-  const f = form(t, async () => { requests++; return {sources:[]}; }, data => { shown = data; });
-  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", {
-    configurable:true, value:{geolocation:{getCurrentPosition(success) {found = success;}}},
-  });
-  t.after(() => original ? Object.defineProperty(globalThis, "navigator", original) : delete globalThis.navigator);
-  const at = Date.now();
-  const position = {coords:{latitude:52.47991, longitude:13.43944, accuracy:8}, timestamp:at};
-  f.edit("venue-mode","device_gps");
-  f.node("venue-device").onclick(); found(position);
-  assert.equal(requests,0);
-  f.consent(); await f.node("lookup").onclick();
+test("a handoff keeps the selected public pin across tabs and uses the station after reset", async t => {
+  const f = form(t, () => assert.fail("Changing selection cannot start research"));
+  f.venue.setContext({origin:"station_gps", latitude:52.48, longitude:13.44});
+  f.edit("venue-mode", "manual_pin");
+  f.edit("venue-lat", "52.51"); f.edit("venue-lon", "13.39");
   f.venue.setVisible(false);
-  assert.equal(shown, null);
-  assert.equal(f.venue.lookupCoordinates().observed_ms, at);
+  assert.deepEqual(f.venue.lookupCoordinates(), {latitude:52.51, longitude:13.39});
   f.venue.setVisible(true);
-  f.consent(); await f.node("lookup").onclick();
-  assert.deepEqual(shown, {sources:[]});
-  t.mock.method(Date, "now", () => at + 120001);
+  f.node("venue-reset").onclick();
+  f.venue.setVisible(false);
+  assert.deepEqual(f.venue.lookupCoordinates(), {});
+  f.venue.setContext({origin:"unknown"});
   assert.equal(f.venue.lookupCoordinates(), null);
-  assert.equal(shown, null);
-  assert.equal(f.node("lookup").disabled, true);
-  assert.equal(requests, 2);
 });

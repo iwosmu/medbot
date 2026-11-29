@@ -1,3 +1,4 @@
+import { citedEvidence, missionEvidenceLabels } from "./fleet-citations.js";
 import { describeLocation, describeMatch, mountVenueLocation } from "./fleet-venue.js";
 import { mountMissionReview } from "./fleet-review.js";
 import { activityTime, activityTiming, intervalText } from "./fleet-activity.js";
@@ -15,8 +16,9 @@ let granted = false,
   pending = false,
   controller = new AbortController();
 let refreshing = false, refreshTimer;
+let missionFinished = null;
 let draftId = null,
-  approvedStamp,
+  approvedStamp, approvedRevision, historyCursor, historyVersion = 0, readbackBusy = false,
   approvalBusy = false,
   approvalVersion = 0;
 let trialRequest = 0,
@@ -74,7 +76,18 @@ const venue = mountVenueLocation(
     notice("research-status", message, error);
   },
 );
-const review = mountMissionReview({ read, post, notebook });
+const review = mountMissionReview({ read, post, notebook, onFinished: closeHandoff });
+
+function closeHandoff() {
+  if (missionFinished) return;
+  missionFinished = true;
+  draftId = null;
+  $("approve-brief").hidden = true;
+  $("readback-confirm").checked = false;
+  $("brief-result").replaceChildren();
+  notice("brief-status");
+  paintAccess();
+}
 
 function selectTab(id) {
   venue.setVisible(id === "venue" && !document.hidden && !switching);
@@ -130,6 +143,11 @@ function paintAccess() {
   notebook.setSite(granted && !switching ? site?.robot_id : null, site?.robot_id === "cerber" && !site.simulated);
   review.setSite(granted && !switching ? site?.robot_id : null);
   camera.setSite(granted && !switching ? site : null);
+  $("handoff-history").hidden = !granted || switching;
+  $("brief-form").hidden = missionFinished !== false;
+  $("brief-closed").hidden = missionFinished !== true;
+  $("readback-work").hidden = missionFinished !== false || !granted || switching || !approvedRevision || !!approvedRevision.receipt;
+  $("record-readback").disabled = missionFinished !== false || busy || readbackBusy || !$("readback-confirm").checked;
   $("control-intro").textContent = granted
     ? "Open the planning panel to operate " + site.name + "."
     : "Verify this robot to open its planning controls and mission notes.";
@@ -362,6 +380,11 @@ function revokeUI() {
     notice("brief-status");
   }
   granted = pending = false;
+  ++historyVersion;
+  readbackBusy = false;
+  $("handoff-history").open = false;
+  $("handoff-revisions").replaceChildren();
+  $("readback-confirm").checked = false;
   showStation(null);
   showTracking(null);
   $("otp").value = "";
@@ -385,6 +408,7 @@ async function selectSite(next, initialAuth) {
       if (id && id !== next.robot_id && !retained.has(id)) await post(authPath(id, "disconnect"));
     }
     site = next;
+    missionFinished = null;
     renderSites();
     selectTab("control");
     notice("global-status");
@@ -402,6 +426,7 @@ async function selectSite(next, initialAuth) {
     draftId = null;
     approvalBusy = false;
     approvedStamp = undefined;
+    approvedRevision = null;
     ++approvalVersion;
     $("approve-brief").hidden = true;
     $("approve-brief").disabled = false;
@@ -439,6 +464,8 @@ async function refresh() {
     const approvalAtRequest = approvalVersion;
     const data = await read(endpoint(id, "overview"), { signal: controller.signal });
     if (!valid(token)) return;
+    if (data.mission_finished) closeHandoff();
+    else if (missionFinished === null) missionFinished = false;
     if (authVersion === v && !authBusy) {
       if (granted && !data.control) {
         revokeUI();
@@ -554,12 +581,6 @@ const base64File = (file) =>
     reader.onerror = () => reject(new Error("Could not read the image."));
     reader.readAsDataURL(file);
   });
-const missionEvidenceLabels = {
-  A1: "Local mission activity", A2: "ClickHouse archive", A3: "Mission stage times",
-  A4: "Recorded milestones", A5: "Evidence gaps", A6: "Objective and note coverage",
-  A7: "Submitted conversation accounts", A8: "Selected frame observations",
-  A9: "Incident and clip records", A10: "Fresh venue lookup",
-};
 function renderHandoff(container, result, references) {
   if (result.researched_at) {
     const at = new Date(result.researched_at);
@@ -603,9 +624,13 @@ function renderHandoff(container, result, references) {
   }
 }
 function showApproved(handoff) {
-  const stamp = handoff ? (handoff.draft_id || "") + "|" + handoff.approved_at : null;
+  const stamp = handoff ? (handoff.revision_id || handoff.approved_at) + "|" + (handoff.receipt?.recorded_at || "") : null;
   if (stamp === approvedStamp) return;
   approvedStamp = stamp;
+  approvedRevision = handoff;
+  $("readback-confirm").checked = false;
+  paintAccess();
+  if ($("handoff-history").open) void loadHandoffHistory();
   $("approved-result").replaceChildren();
   if (!handoff) {
     $("approval-state").textContent = "No handoff has been approved for this mission.";
@@ -615,13 +640,75 @@ function showApproved(handoff) {
   $("approval-state").textContent = Number.isFinite(time.getTime())
     ? "Approved " + time.toISOString().replace("T", " ").replace("Z", " UTC")
     : "Approval time unavailable.";
+  if (handoff.receipt) {
+    $("approval-state").append(" · Receiving medic’s read-back recorded by operator ", activityTime(handoff.receipt.recorded_at));
+  } else {
+    $("approval-state").append(" · No receiving medic read-back recorded.");
+  }
   // The signed-off evidence belongs to this snapshot, regardless of later venue searches.
   renderHandoff($("approved-result"), handoff, handoff.sources);
 }
+async function loadHandoffHistory(before = null) {
+  if (!site || !granted || switching || !$("handoff-history").open) return;
+  const sequence = ++historyVersion, robot = site.robot_id;
+  const list = $("handoff-revisions");
+  if (!before) list.replaceChildren();
+  const older = $("older-handoffs");
+  older.hidden = true;
+  try {
+    const page = await read(endpoint(robot, "brief/history") + (before ? "?before=" + encodeURIComponent(before) : ""), {signal: controller.signal});
+    if (sequence !== historyVersion || !granted || !$("handoff-history").open) return;
+    if (!page.revisions.length && !before) list.append(element("p", "No approved revisions yet."));
+    for (const revision of page.revisions) {
+      const detail = element("details", ""), label = element("summary", "Approved ");
+      label.append(activityTime(revision.approved_at));
+      detail.append(label);
+      renderHandoff(detail, revision, revision.sources);
+      const receipt = element("p", revision.receipt ? "Operator recorded read-back " : "No receiving medic read-back recorded.");
+      if (revision.receipt) receipt.append(activityTime(revision.receipt.recorded_at));
+      detail.append(receipt);
+      if (revision.revision_id) detail.append(citedEvidence({
+        robot, revision: revision.revision_id, mission: revision.mission_id, read, signal: controller.signal,
+      }));
+      list.append(detail);
+    }
+    historyCursor = page.next_before;
+    older.hidden = !historyCursor;
+  } catch (error) {
+    if (sequence === historyVersion && granted) list.append(element("p", error.message));
+  }
+}
+$("handoff-history").ontoggle = () => {
+  if ($("handoff-history").open) void loadHandoffHistory();
+  else ++historyVersion;
+};
+$("older-handoffs").onclick = () => void loadHandoffHistory(historyCursor);
+$("readback-confirm").onchange = paintAccess;
+$("record-readback").onclick = async () => {
+  if (missionFinished !== false || !approvedRevision || approvedRevision.receipt || !granted || switching || readbackBusy || !$("readback-confirm").checked) return;
+  const token = epoch, access = authVersion, revision = approvedRevision.revision_id;
+  if (!revision) return;
+  readbackBusy = true;
+  ++approvalVersion;
+  paintAccess();
+  try {
+    const result = await post(endpoint(site.robot_id, "brief/acknowledge"), {revision_id: revision, confirmed: true}, controller.signal);
+    if (valid(token) && access === authVersion && approvedRevision?.revision_id === revision) showApproved(result);
+  } catch (error) {
+    if (valid(token) && access === authVersion) notice("brief-status", error.message, true);
+  } finally {
+    if (valid(token) && access === authVersion) {
+      ++approvalVersion;
+      readbackBusy = false;
+      paintAccess();
+    }
+  }
+};
 $("brief-form").onsubmit = async (e) => {
   e.preventDefault();
   if (
     !site ||
+    missionFinished !== false ||
     switching ||
     approvalBusy ||
     $("build-brief").disabled ||
@@ -647,22 +734,25 @@ $("brief-form").onsubmit = async (e) => {
     if (Object.keys(location).length) data.location = location;
     if ($("observation").value.trim()) data.observation = $("observation").value.trim();
     if (file) data.image_base64 = await base64File(file);
-    if (!valid(token) || !$("brief-consent").checked || (selected && selected !== camera.selectedFrame())) return;
+    if (!valid(token) || missionFinished || !$("brief-consent").checked || (selected && selected !== camera.selectedFrame())) return;
     const result = await post(endpoint(id, "brief"), data, controller.signal);
-    if (!valid(token) || (result.robot_scoped && (!granted || accessVersion !== authVersion))) return;
+    if (!valid(token) || missionFinished || (result.robot_scoped && (!granted || accessVersion !== authVersion))) return;
     $("brief-result").append(element("h3", "Draft handoff"));
     renderHandoff($("brief-result"), result, result.sources);
     draftId = result.draft_id || null;
     $("approve-brief").hidden = !draftId;
     notice("brief-status", "Handoff ready for human review.");
   } catch (err) {
-    if (valid(token)) notice("brief-status", err.message, true);
+    if (valid(token) && !missionFinished) {
+      notice("brief-status", err.message, true);
+      if (err.status === 409) void refresh();
+    }
   } finally {
     if (valid(token)) $("build-brief").disabled = false;
   }
 };
 $("approve-brief").onclick = async () => {
-  if (!site || switching || !draftId || approvalBusy || $("build-brief").disabled) return;
+  if (!site || missionFinished || switching || !draftId || approvalBusy || $("build-brief").disabled) return;
   const token = epoch,
     id = site.robot_id,
     reviewed = draftId;
@@ -686,11 +776,11 @@ $("approve-brief").onclick = async () => {
     $("brief-result").replaceChildren();
     notice("brief-status", "Your approval was recorded for this mission.");
   } catch (error) {
-    if (!valid(token)) return;
+    if (!valid(token) || missionFinished) return;
     if ([403, 404, 409, 410].includes(error.status)) {
       draftId = null;
       $("approve-brief").hidden = true;
-      notice("brief-status", error.message + " Generate a new draft to review.", true);
+      notice("brief-status", error.message, true);
     } else notice("brief-status", error.message, true);
   } finally {
     if (valid(token)) {

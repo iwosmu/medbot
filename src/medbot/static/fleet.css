@@ -602,3 +602,5 @@
 .fleet-app #mission-notes small { display: block; color: var(--muted); }
 .fleet-app #mission-notes details { margin-top: .4rem; }
 .fleet-app #notebook-inputs { margin-top: 1rem; }
+
+#handoff-revisions pre { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -10,6 +10,8 @@ from collections.abc import Iterator
 import cv2
 import numpy as np
 
+from ..video import public_url  # an error message never carries the stream's user name or password
+
 
 def is_live(url: str) -> bool:
     return "://" in url and not url.startswith("file://")
@@ -29,7 +31,7 @@ def frames(url: str, *, latency: float = 0.2, every: int = 1, reconnect: bool = 
     if not is_live(url):
         cap = cv2.VideoCapture(url)
         if not cap.isOpened():
-            raise OSError(f"cannot open the video {url}")
+            raise OSError(f"cannot open the video {public_url(url)}")
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         i = 0
         while True:
@@ -77,7 +79,7 @@ def _live(url: str, latency: float, every: int, reconnect: bool, stop: threading
                 if box["n"] >= seen + every:
                     seen, img, at = box["n"], box["img"], box["at"]
                 elif box["n"] == 0 and (box["dead"] or time.time() - started > open_timeout):
-                    raise OSError(f"no picture from {url} (is the stream up, and is this laptop on its network?)")
+                    raise OSError(f"no picture from {public_url(url)} (is the stream up, and is this laptop on its network?)")
                 elif box["dead"] or stop.is_set():
                     return
                 else:

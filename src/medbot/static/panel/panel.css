@@ -734,7 +734,12 @@ button { cursor: pointer; }
 
 /* Labels that would lie on a more important one give way (scene/declutter.js). The box stays, so the next look
    measures the same; the pin under the pointer says its name again. */
-.pin span.is-crowded, .fx-label.is-crowded, .area-label.is-crowded { visibility: hidden; }
+.pin span.is-crowded, .fx-label.is-crowded, .area-label.is-crowded, .place.is-crowded { visibility: hidden; }
+/* A name whose own side is taken stands on another side of its dot. */
+.pin span[data-side="left"] { left: auto; right: calc(100% + 8px); }
+.pin.is-selected span[data-side="left"] { left: auto; right: calc(100% + 12px); }
+.pin span[data-side="above"] { left: 50%; top: auto; bottom: calc(100% + 8px); translate: -50% 0; }
+.pin span[data-side="below"] { left: 50%; top: calc(100% + 8px); translate: -50% 0; }
 .pin:hover span.is-crowded { visibility: visible; }
 /* Of the three paths to the nearest, only the one the operator asked for says its length on the map; a pale one
    speaks only when it must (smoke on it, a closed door). The menu's "nearest" box has all three. */

@@ -130,14 +130,43 @@ def test_a_transcript_quote_must_be_in_the_transcript(evidence):
     assert any("not in the transcript" in n and "My arm is bleeding" in n for n in notes)
 
 
-def test_a_quote_may_join_sentences_of_the_transcript_but_not_add_one(evidence):
-    transcript = Transcript(qa=[{"question": "Can you hear me?", "answer": "Yes, I can hear you."}, {"question": "Are you hurt?", "answer": "My left leg hurts."}])
-    joined = {"value": "yes", "confidence": "high", "images": [], "transcript_quote": "A: Yes, I can hear you. A: My left leg hurts.", "reason": "x"}
-    findings, notes = check(answer(responds=joined, conscious={"value": "yes", "confidence": "medium", "images": ["img1"], "transcript_quote": None, "reason": "Eyes open."}), evidence, transcript)
-    assert findings.responds.value == "yes" and notes == []
-    padded = {**joined, "transcript_quote": "Yes, I can hear you. I feel fine."}
+def test_a_quote_may_join_a_question_and_its_own_answer_but_not_add_a_sentence(evidence):
+    transcript = Transcript(qa=[{"question": "Can you hear me?", "answer": "Yes, I can hear you. My left leg hurts."}])
+    eyes = {"value": "yes", "confidence": "medium", "images": ["img1"], "transcript_quote": None, "reason": "Eyes open."}
+    for quote in ("A: Yes, I can hear you. A: My left leg hurts.", "Q: Can you hear me? A: Yes, I can hear you."):
+        joined = {"value": "yes", "confidence": "high", "images": [], "transcript_quote": quote, "reason": "x"}
+        findings, notes = check(answer(responds=joined, conscious=eyes), evidence, transcript)
+        assert findings.responds.value == "yes" and notes == [], quote
+    padded = {"value": "yes", "confidence": "high", "images": [], "transcript_quote": "Yes, I can hear you. I feel fine.", "reason": "x"}
     findings, _ = check(answer(responds=padded), evidence, transcript)
     assert findings.responds.value == "cannot_tell"
+
+
+def quote_kept(transcript, quote, evidence) -> bool:
+    item = {"value": "yes", "confidence": "high", "images": [], "transcript_quote": quote, "reason": "x"}
+    findings, _ = check(answer(bleeding_or_injuries=item), evidence, transcript)
+    return findings.bleeding_or_injuries.transcript_quote is not None
+
+
+def test_a_quote_cannot_join_words_from_two_questions(evidence):
+    # "Are you bleeding?" was answered "No"; the "Yes" belongs to another question.
+    transcript = Transcript(qa=[{"question": "Are you bleeding?", "answer": "No."}, {"question": "Can you move your hand?", "answer": "Yes."}])
+    assert not quote_kept(transcript, "Are you bleeding? Yes.", evidence)
+    assert quote_kept(transcript, "Are you bleeding? No.", evidence)
+
+
+def test_a_quote_cannot_leave_out_words_or_match_inside_a_word(evidence):
+    transcript = Transcript(text="I am not bleeding. My arm is scratched.")
+    assert not quote_kept(transcript, "I am bleeding", evidence)  # the "not" was left out
+    assert not quote_kept(transcript, "arm is scratch", evidence)  # part of a word
+    assert not quote_kept(transcript, "I am not bleeding. My leg is scratched.", evidence)
+    assert quote_kept(transcript, "i am NOT bleeding... my arm is scratched", evidence)  # case and punctuation do not count
+
+
+def test_a_plain_text_interview_with_q_and_a_marks_is_quoted_by_its_words(evidence):
+    transcript = Transcript(text="Q: Are you bleeding?\nA: No.\nQ: Can you move your hand?\nA: Yes.")
+    assert quote_kept(transcript, "Q: Are you bleeding? A: No.", evidence)
+    assert not quote_kept(transcript, "Are you bleeding? Yes.", evidence)
 
 
 def test_an_unanswered_question_can_be_quoted_as_the_source(evidence):

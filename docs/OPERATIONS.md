@@ -48,7 +48,13 @@ is seen with a person at the pad.
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
   Run on Cerber by hand on 2026-11-28 (PR #23's version): it stopped the
   robot after a staged cut and on 9 real link breaks. It does not start at
-  boot yet (issue #2).
+  boot yet (issue #2). Optional, off by default: a shared key on the relay
+  link (`MEDBOT_RELAY_KEY_FILE` here, `--key-file` on the watchdog) and a
+  sender list (`--allow-from`). See "Who may send" in `onboard/README.md`.
+- **A stop that fails stays due.** When a stop, or a write while the robot
+  walks, does not leave the laptop in full, medbot counts the robot as
+  walking. It refuses stand/sit and sends the stop again every 100 ms until
+  one goes out. The watchdog does the same towards the controller.
 - **Walking back after a lost link (the watchdog's `--walk-back`, issue #11).**
   The robot stops after 500 ms of silence. After 4 s more of silence it walks
   back the way it came, from a record of its last 4 s of movement (at most
@@ -107,6 +113,9 @@ is seen with a person at the pad.
   hand: 30 poses a second over Tailscale, a 147 m walk that ended 0.36 m from its start, a
   room scan of 1.1 million points made into a map with no options, and after a restart of
   the app the phone found the saved place and stood within about 0.15 m of where it was.
+  Add `--phone-pose-from ADDR[,ADDR]` to take poses only from the phone's addresses
+  (e.g. `100.64.0.0/10` for Tailscale); the listener also drops oversized datagrams and
+  floods before it parses them ([docs/security.md](security.md)).
   Also seen taped on the walking Cerber, 2026-11-28 ([docs/autonomy.md](autonomy.md)).
   The app is in `phone/`.
 - **The robot's own odometry (`--robot-odom`).** The robot's Jetson
@@ -245,6 +254,12 @@ run `uv self update`. It was tried with uv 0.11.30. With that setting uv takes a
 version only after it has been public for 7 days. `get-mediamtx.sh` checks the download
 against a pinned SHA-256 and refuses a file that does not match.
 
+MediaMTX's API (`127.0.0.1:9997`) needs a password, also on this laptop. medbot
+makes a new one each run and gives it to the MediaMTX it starts. To call the API
+by hand, start medbot with `MEDBOT_MEDIAMTX_PASS=<a password>` and use the user
+`medbot`. After a pull that changes `mediamtx.yml`, restart medbot: MediaMTX
+reads the changed file at once, and the old medbot does not know the new rules.
+
 ## Run with Cerber
 
 You need: a person at the robot with the vendor's pad or app, and an open
@@ -256,6 +271,8 @@ space. The first time, put the robot on a stand with its legs free.
    use `--host 192.168.1.120`. The camera may then be at another address:
    set it with `--camera`.
 2. Check the camera without medbot: open `rtsp://192.168.2.1:8554/test` in VLC.
+   The robot serves this stream with no password: anyone on its wifi can open
+   it the same way (docs/security.md, "What is still open").
 3. Start medbot:
    ```bash
    uv run medbot                  # robot at 192.168.2.1
@@ -408,7 +425,9 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   selected pin to move it; a drag that starts on any other pin, a sign or a room's name turns
   the view, as a drag on the floor does. On the map a pin says its name, and the selected one
   its room too. Where labels would lie on one another the less important one gives way: a
-  room's name to everything, a pin's name to another incident's disc. Of the three paths to
+  room's name to everything, a pin's name to another incident's disc or a place's sign (the name
+  first moves to another side of its dot), and of two signs that meet, the one that matters more
+  in an emergency stays (an AED before an elevator). Zoom in to see them all. Of the three paths to
   the nearest AED, kit and exit only the one clicked in the Places list is drawn (all three when
   a person tag is selected), and none while Cerber walks, leads or searches. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
@@ -922,7 +941,8 @@ the robot stays for it (`docs/phone-robot-link.md`).
   with no model on the phone, or no permission, no interview starts and the
   app says why. **No sound is kept.**
 - **The call card** on the panel shows the switch, the phone's interview
-  state and each interview the phone sent, as text.
+  state and each interview the phone sent, as text. An interview with no answer at all is not
+  listed and not announced (its tag on the map and its pictures stay).
 - **On the laptop** (`src/medbot/phonefind.py`, `--phone-pose 47800
   --phone-find 47802`): the find becomes an Injured person tag where the
   robot stood (only when the phone knew where it was on this map: a

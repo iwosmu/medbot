@@ -27,6 +27,8 @@ from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Request
 
+from .video import api_auth_header
+
 log = logging.getLogger("medbot.recorder")
 
 RTSP_BASE = "rtsp://127.0.0.1:8554"
@@ -45,7 +47,8 @@ def _find_ffmpeg() -> str | None:
 
 def _path_ready(name: str, api_base: str = MTX_API) -> bool:
     try:
-        with urllib.request.urlopen(f"{api_base}/v3/paths/get/{name}", timeout=0.6) as r:
+        ask = urllib.request.Request(f"{api_base}/v3/paths/get/{name}", headers=api_auth_header())  # the API needs medbot's password
+        with urllib.request.urlopen(ask, timeout=0.6) as r:
             if r.status != 200:
                 return False
             return bool(json.loads(r.read()).get("ready"))

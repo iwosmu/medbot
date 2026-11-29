@@ -18,6 +18,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 
+from .fleet_mission_evidence import correlated_timings
+
 try:
     import fcntl
 except ImportError:  # The gateway still exports on platforms without POSIX locks.
@@ -46,6 +48,7 @@ KINDS = frozenset(
         "handoff_generation_started",
         "handoff_ready",
         "handoff_reviewed",
+        "handoff_acknowledged",
         "mission_note_saved",
         "camera_drill_captured",
         "drill_encounter_reported",
@@ -105,14 +108,14 @@ TIMELINE_KINDS = (
     "simulated_search_stopped", "simulated_goal", "simulated_arrived", "simulated_goal_rejected",
     "simulated_stopped", "camera_drill_captured", "camera_clip_saved", "voice_input",
     "voice_output", "exercise_dialogue", "mission_note_saved",
-    "handoff_requested", "handoff_generation_started", "handoff_ready", "handoff_reviewed",
+    "handoff_requested", "handoff_generation_started", "handoff_ready", "handoff_reviewed", "handoff_acknowledged",
     "drill_encounter_reported", "drill_crew_requested", "drill_observation_continued",
     "drill_finished", "drill_debrief_ready", "mission_ended",
 )
 HANDOFF_KINDS = (
     "simulated_person_found", "simulated_person_reported", "exercise_dialogue",
     "simulated_search_started", "simulated_search_completed", "simulated_search_stopped",
-    "simulated_arrived", "camera_clip_saved", "mission_note_saved", "handoff_reviewed",
+    "simulated_arrived", "camera_clip_saved", "mission_note_saved", "handoff_reviewed", "handoff_acknowledged",
 )
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,95}\Z")
 TABLE = "medbot_fleet_events"
@@ -486,6 +489,26 @@ class FleetRecorder:
         }
         self._insert_rows(db, [row])
 
+    def store_handoff_event(
+        self, db, mission, robot, kind, revision, correlation, stamp
+    ):
+        """Persist the exportable milestone in the same transaction as its private record."""
+        if kind not in {"handoff_reviewed", "handoff_acknowledged"} or not all(
+            _label(value) for value in (mission, robot, revision, correlation)
+        ):
+            raise ValueError("Invalid handoff event")
+        self._insert_rows(db, [{
+            "event_id": str(uuid5(NAMESPACE_URL, f"medbot:{kind}/{mission}/{robot}/{revision}")),
+            "mission_id": mission,
+            "robot_id": robot,
+            "source": "operator_readback" if kind == "handoff_acknowledged" else "operator_approval",
+            "source_session": self._session,
+            "source_seq": next(self._seq),
+            "kind": kind,
+            "correlation_id": correlation,
+            "captured_at": stamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+        }])
+
     def wake_exporter(self):
         """Call on the gateway loop after a synchronous local note transaction commits."""
         self._wake.set()
@@ -704,10 +727,40 @@ class FleetRecorder:
                 pass
         return await asyncio.to_thread(self._milestones, mission_id, robot_id)
 
-    async def save_venue_research(self, mission, robot, evidence):
-        """The latest successful public lookup belongs to this mission and this robot."""
+    async def save_venue_research(
+        self, mission, robot, evidence, correlation=None, duration_ms=None
+    ):
+        """Persist a public lookup and its scoped return milestone in one local transaction."""
         if not self._initialized:
             raise OSError("Local venue research storage unavailable")
+        event = None
+        if correlation is not None:
+            # The request milestones use the FIFO writer. Commit them before the
+            # direct return transaction, including when both share a millisecond.
+            await self.flush_mission_events()
+            if (
+                not all(_label(value) for value in (mission, robot, correlation))
+                or not _number(duration_ms)
+                or duration_ms < 0
+            ):
+                raise ValueError("Invalid lookup milestone")
+            event = {
+                "event_id": str(
+                    uuid5(
+                        NAMESPACE_URL,
+                        f"medbot:reference-returned/{mission}/{robot}/{correlation}",
+                    )
+                ),
+                "mission_id": mission,
+                "robot_id": robot,
+                "kind": "reference_returned",
+                "source": "gateway",
+                "source_session": self._session,
+                "source_seq": next(self._seq),
+                "captured_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+                "correlation_id": correlation,
+                "duration_ms": duration_ms,
+            }
 
         def write():
             with self._open() as db:
@@ -716,8 +769,12 @@ class FleetRecorder:
                     "ON CONFLICT(mission_id,robot_id) DO UPDATE SET evidence=excluded.evidence",
                     (mission, robot, json.dumps(evidence)),
                 )
+                if event:
+                    self._insert_rows(db, [event])
 
         await asyncio.to_thread(write)
+        if event:
+            self.wake_exporter()
 
     @staticmethod
     def venue_research_at_finish(db, mission, robot):
@@ -728,26 +785,27 @@ class FleetRecorder:
         ).fetchone()
         return json.loads(row[0]) if row else {"R0": {"status": "no_saved_lookup"}}
 
-    def _drill_counts(self, mission_id, robot_id):
-        with self._open() as conn:
-            conn.execute("BEGIN")  # freeze counts and their timeline at the same local snapshot
-            rows = conn.execute(
-                """WITH scoped AS (
-                       SELECT json_extract(body,'$.kind') AS kind, captured_at, exported,
-                           json_extract(body,'$.x') AS x, json_extract(body,'$.y') AS y,
-                           json_extract(body,'$.source') || '/' || json_extract(body,'$.source_session') AS stream
-                       FROM events WHERE mission_id=? AND json_extract(body,'$.robot_id')=?
-                   )
-                   SELECT kind, COUNT(*), MIN(captured_at), MAX(captured_at), SUM(exported),
-                       COUNT(*) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL),
-                       COUNT(DISTINCT stream) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL),
-                       MAX(x) FILTER (WHERE y IS NOT NULL) - MIN(x) FILTER (WHERE y IS NOT NULL),
-                       MAX(y) FILTER (WHERE x IS NOT NULL) - MIN(y) FILTER (WHERE x IS NOT NULL)
-                   FROM scoped GROUP BY kind ORDER BY kind""",
-                (mission_id, robot_id),
-            ).fetchall()
-            counts = {kind: n for kind, n, *_ in rows}
-            chronology = _mission_timeline(conn, mission_id, robot_id, counts)
+    @staticmethod
+    def mission_event_evidence(conn, mission_id, robot_id):
+        """Read from the caller's transaction so private records and events can share a cutoff."""
+        rows = conn.execute(
+            """WITH scoped AS (
+                   SELECT json_extract(body,'$.kind') AS kind, captured_at, exported,
+                       json_extract(body,'$.x') AS x, json_extract(body,'$.y') AS y,
+                       json_extract(body,'$.source') || '/' || json_extract(body,'$.source_session') AS stream
+                   FROM events WHERE mission_id=? AND json_extract(body,'$.robot_id')=?
+               )
+               SELECT kind, COUNT(*), MIN(captured_at), MAX(captured_at), SUM(exported),
+                   COUNT(*) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL),
+                   COUNT(DISTINCT stream) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL),
+                   MAX(x) FILTER (WHERE y IS NOT NULL) - MIN(x) FILTER (WHERE y IS NOT NULL),
+                   MAX(y) FILTER (WHERE x IS NOT NULL) - MIN(y) FILTER (WHERE x IS NOT NULL)
+               FROM scoped GROUP BY kind ORDER BY kind""",
+            (mission_id, robot_id),
+        ).fetchall()
+        counts = {kind: n for kind, n, *_ in rows}
+        chronology = _mission_timeline(conn, mission_id, robot_id, counts)
+        timings = correlated_timings(conn, mission_id, robot_id, chronology)
         first = {kind: begin for kind, _, begin, *_ in rows}
         last = {kind: end for kind, _, _, end, *_ in rows}
         coordinates = {r[0]: r[5:] for r in rows}
@@ -758,22 +816,38 @@ class FleetRecorder:
             "first_seen": first,
             "last_seen": last,
             "timeline": chronology,
+            "correlated_timings": timings,
             "exported_rows": sum(r[4] for r in rows),
             "operational_metrics": _operational_metrics(
                 counts, first, last, coordinates
             ),
         }
 
-    async def drill_metrics(self, mission_id, robot_id):
-        """A time-bounded, persisted per-kind snapshot with optional independent ClickHouse counts."""
+    def _drill_counts(self, mission_id, robot_id):
+        with self._open() as conn:
+            conn.execute("BEGIN")
+            return self.mission_event_evidence(conn, mission_id, robot_id)
+
+    async def flush_mission_events(self):
         if not self._initialized or not self._live:
             raise OSError("Mission storage unavailable")
-        # Freeze requires committed events. Never present a partial local flush as complete.
         await asyncio.wait_for(self._queue.join(), timeout=3)
+
+    async def drill_metrics(self, mission_id, robot_id):
+        """A persisted event snapshot with an independent ClickHouse comparison."""
+        await self.flush_mission_events()
         ledger = await asyncio.to_thread(self._drill_counts, mission_id, robot_id)
+        return ledger, await self.compare_archive(mission_id, robot_id, ledger)
+
+    async def compare_archive(self, mission_id, robot_id, ledger):
+        """Compare only the supplied ledger horizon; never replace its event counts."""
         if not self._http:
-            return ledger, {"database": "ClickHouse", "status": "not configured"}
-        cutoff = max(ledger["last_seen"].values(), default=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f"))
+            return {"database": "ClickHouse", "status": "not configured"}
+        cutoff = max(ledger["last_seen"].values(), default=None)
+        if cutoff is None:
+            # Replaying an empty completed mission must retain its original horizon.
+            stamp = datetime.fromisoformat(ledger["exercise_finished_at"]) if "exercise_finished_at" in ledger else datetime.now(UTC)
+            cutoff = stamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         cloud_host = (urlsplit(self._url).hostname or "").endswith(".clickhouse.cloud")
         # The uploader already owns the write. Give it a short chance to acknowledge
         # the final handoff/note before the independent, time-scoped archive read.
@@ -820,10 +894,14 @@ class FleetRecorder:
             counts = {
                 row["kind"]: int(row["n"]) for row in rows if _label(row["kind"])
             }
-            return ledger, {
+            return {
                 "database": "ClickHouse",
                 "status": "queried",
+                "cutoff_utc": cutoff.replace(" ", "T") + "Z",
+                "comparison_scope": "Counts by kind through the inclusive UTC millisecond cutoff. A late event with the same timestamp can change archive counts.",
                 "counts": counts,
+                "archived_event_count": sum(counts.values()),
+                "distinct_event_kinds": len(counts),
                 "counts_match_local": counts == ledger["counts"],
                 "operational_metrics": _operational_metrics(
                     counts,
@@ -849,7 +927,7 @@ class FleetRecorder:
             TypeError,
         ) as error:
             self._wake_cold_service(error)
-            return ledger, {"database": "ClickHouse", "status": "query unavailable"}
+            return {"database": "ClickHouse", "status": "query unavailable"}
 
     def _local_trials(self, robot_id, limit, archived_ids=()):
         # Also look up any archived candidates outside the local top N. A late remote

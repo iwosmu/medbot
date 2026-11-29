@@ -25,8 +25,49 @@ laptop: medbot ──UDP 43990──► robot computer: watchdog ──UDP 43893
 - Stops the robot (3 zeros, then manual mode) when the robot walks and
   no velocity comes from medbot for 500 ms. Pings and dropped datagrams do
   not count. One stop, not a stream.
+- A stop that does not reach the controller in full (its socket fails) stays
+  due. The watchdog sends the whole stop again every 100 ms until one goes
+  out. Until then it passes no velocity and no stand/sit, walks nothing by
+  itself, and its ack says "moving". A velocity that does not reach the
+  controller is followed by a stop. On shutdown it tries the stop 3 times.
 - Never sends stand/sit by itself, and drops medbot's while the robot walks.
-- One client at a time.
+- One client at a time. Only a datagram medbot can send (a known frame, a
+  ping, an answer) holds the client's place. Junk gets no ack and holds
+  nothing.
+
+## Who may send (`--listen`, `--allow-from`, `--key-file`)
+
+All three are off by default, so the setup of today works as before. Use
+them together for the best result.
+
+- `--listen ADDRESS:43990` binds the watchdog to one address, not to
+  `0.0.0.0`.
+- `--allow-from A,B/NN` takes datagrams only from these IPv4 addresses or
+  networks. Others get no ack and change nothing. Over the Tailscale relay
+  (`onboard/remote/`) the Jetson masquerades medbot's datagrams, so the
+  watchdog sees the Jetson's inner address (`192.168.5.100` on Cerber). Add
+  the laptop's wifi address if medbot also sends over the robot's wifi. A
+  source address can be spoofed on the wifi, so this is not authentication.
+- `--key-file FILE` turns on an HMAC on every datagram. medbot needs the
+  same key: start it with `MEDBOT_RELAY_KEY_FILE=FILE`. Each datagram from
+  medbot carries a counter that only goes up and the watchdog's nonce for
+  this run, so a copied datagram is dropped. Each ack carries an HMAC and the
+  counter it answers, so medbot drops a copied ack. A watchdog with a key
+  drops every datagram without one; medbot without the key then shows
+  "watchdog silent". So set the key on both sides in the same step.
+
+Make a key once, and copy the same file to the laptop and the robot:
+
+```bash
+python3 -c "import secrets; print(secrets.token_hex(32))" > relay.key && chmod 600 relay.key
+scp relay.key <robot>:medbot/relay.key
+# on the robot (deploy step 10): python3 medbot_watchdog.py --controller 127.0.0.1:43893 --key-file relay.key --allow-from 192.168.5.100
+# on the laptop: MEDBOT_RELAY_KEY_FILE=relay.key uv run medbot --relay <jetson>:43990
+```
+
+medbot's counter starts from the laptop's clock. If the laptop's clock goes
+back between two runs of medbot, the watchdog drops medbot as a replay until
+the watchdog restarts. Its log then shows no client.
 
 ## Walking back after a lost link (`--walk-back`, issue #11)
 
@@ -179,8 +220,10 @@ What is on the robot (2026-11-28, read only; details in issue #10):
    `127.0.0.1:43893`.
 2. Python 3.8.10 and systemd 245 are there. The login is the vendor's (ask
    the robot's owner). A unit that starts at boot needs `sudo`.
-3. Not solved: a sender on the robot's wifi can still reach port 43893
-   directly and go around the watchdog. Closing that needs a firewall rule.
+3. Not solved on the robot: a sender on the robot's wifi can still reach
+   port 43893 directly and go around the watchdog. Close it with a firewall
+   rule on the motion computer (below, "Close port 43893"). No code in this
+   repo can do it.
 4. The controller runs the gait on this machine. Keep the watchdog light,
    and check on the stand that the robot walks the same with it running.
 5. The watchdog that runs there now was started by hand
@@ -252,6 +295,34 @@ Both rows are from the watchdog's own model on the laptop
 shorter than that heals by itself: the robot stops, and driving goes on.
 `--probe-max-s` is capped at `--record-s`, so "look for connection" lasts
 4 s at most with the defaults.
+
+### Close port 43893 (robot side, not done yet)
+
+The controller (`jy_exe`) takes commands on UDP 43893 from every interface,
+with no authentication. These rules keep only loopback (the watchdog) and
+the Jetson. A person at the pad for all of it; the robot on the stand.
+
+1. First find out who sends to 43893 today:
+   `sudo timeout 30 tcpdump -ni any udp dst port 43893`. Use the pad
+   meanwhile. Write down every source address. **If the vendor's pad sends
+   from an address that is not loopback or the Jetson, add it below, or the
+   pad stops working.**
+2. Add the rules (they are gone after a reboot until you save them):
+
+   ```sh
+   sudo iptables -I INPUT 1 -p udp --dport 43893 -i lo -j ACCEPT
+   sudo iptables -I INPUT 2 -p udp --dport 43893 -s 192.168.5.100 -j ACCEPT   # the Jetson (vendor software, Tailscale path)
+   sudo iptables -I INPUT 3 -p udp --dport 43893 -j DROP
+   ```
+
+3. Check on the stand: the pad drives and stops the robot; medbot through
+   the watchdog drives and stops it; a datagram to `<robot>:43893` from the
+   wifi does nothing.
+4. Remove: the same three lines with `-D` in place of `-I <n>`.
+
+medbot without `--relay` over the Tailscale path still reaches the
+controller (the Jetson masquerades it). To force the watchdog for remote
+driving, also remove the 43893 line from `onboard/remote/medbot-remote-fw.sh`.
 
 ### Roll back
 

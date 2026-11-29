@@ -10,6 +10,7 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -137,7 +138,7 @@ class Fleet:
             data.extend(chunk)
         return bytes(data)
 
-    async def lookup_venue(self, request, robot_id, mission, location, *, archive_for_review=False):
+    async def lookup_venue(self, request, robot_id, mission, location):
         if robot_id in self._service_calls:
             raise HTTPException(
                 409, "Venue lookup already running. Try again when it finishes."
@@ -173,21 +174,25 @@ class Fleet:
                     409,
                     "The mission changed. Select the current mission and try again.",
                 )
-            self.recorder.record(
-                mission,
-                robot_id,
-                "reference_returned",
-                correlation_id=correlation,
-                duration_ms=(time.monotonic() - started) * 1000,
-            )
-            if archive_for_review:
-                try:
-                    await self.recorder.save_venue_research(
-                        mission, robot_id, partners.venue_review_evidence(result)
-                    )
-                except (OSError, sqlite3.Error):
-                    # The live response remains usable if historical review storage is down.
-                    result["archive_status"] = "unavailable"
+            duration_ms = (time.monotonic() - started) * 1000
+            try:
+                await self.recorder.save_venue_research(
+                    mission,
+                    robot_id,
+                    partners.venue_review_evidence(result),
+                    correlation,
+                    duration_ms,
+                )
+            except (OSError, sqlite3.Error):
+                # The live response remains usable if historical review storage is down.
+                result["archive_status"] = "unavailable"
+                self.recorder.record(
+                    mission,
+                    robot_id,
+                    "reference_returned",
+                    correlation_id=correlation,
+                    duration_ms=duration_ms,
+                )
             return result
         finally:
             self._service_calls.discard(robot_id)
@@ -200,7 +205,10 @@ class Fleet:
             driver.on_auto_event = partial(self.emit, key, source="nav_follower")
             if key != PRIMARY:
                 driver.start()
-            self.emit(key, "mission_started")
+            self.emit(
+                key, "mission_started",
+                source="simulator" if isinstance(driver.link, SimulatedLink) else "station",
+            )
         if self.native is not None:
             self.native.start()
         self._monitor = asyncio.create_task(self._watch_media())
@@ -446,6 +454,7 @@ class Fleet:
                 "site": self.site_details(site, app.state.panel.floor_map),
                 "mission_id": self.missions[robot_id],
                 "control": self.auth.robot_allowed(request, robot_id),
+                "mission_finished": self.drill_reports.finished(robot_id),
                 "pose": self.drivers[robot_id].link.pose() if site.simulated else None,
                 "native_tracking": self.native.snapshot(
                     include_pose=self.auth.robot_allowed(request, robot_id)
@@ -547,7 +556,7 @@ class Fleet:
             request.state.research_mission = mission = self.missions[robot_id]
             request.state.research_id = uuid4().hex
             return await self.lookup_venue(
-                request, robot_id, mission, location, archive_for_review=True
+                request, robot_id, mission, location
             )
 
         @app.post("/api/fleet/{robot_id}/brief")
@@ -596,6 +605,10 @@ class Fleet:
                 if grant and self.auth.robot_grant(request, robot_id) != grant:
                     raise HTTPException(403, "Robot verification expired.")
 
+                if self.drill_reports.finished(robot_id):
+                    raise HTTPException(409, "This mission's evidence is already frozen.")
+
+            check_access()
             self.recorder.record(
                 mission, robot_id, "handoff_requested", correlation_id=correlation
             )
@@ -654,7 +667,13 @@ class Fleet:
             result["sources"] = [
                 {key: row[key] for key in ("id", "url", "title")} for row in sources
             ]
+            evidence = {**context, **{
+                row["id"]: row for row in partners.brief_source_records(observations, sources)
+            }}
+            if image:
+                evidence["F1"] = {"source": "operator_selected_jpeg", "sha256": sha256(image).hexdigest()}
             result["draft_id"] = self.handoffs.draft(
-                request, robot_id, result, sources, correlation_id=correlation, robot_grant=grant
+                request, robot_id, result, sources, correlation_id=correlation, robot_grant=grant,
+                evidence={key: evidence[key] for key in result["source_ids"] if key in evidence},
             )
             return result

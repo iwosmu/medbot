@@ -5,18 +5,32 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="$HERE/media"
-mkdir -p "$DEST"
+DEST="${TEST_MEDIA_DIR:-$HERE/media}"
+
+# The media folder must be a real folder of this user, not a link to somewhere else.
+[ -L "$DEST" ] && { echo "$DEST is a symlink: refusing to write through it" >&2; exit 1; }
+(umask 077; mkdir -p "$DEST")
+[ -O "$DEST" ] || { echo "$DEST belongs to another user: refusing to write there" >&2; exit 1; }
 
 fetch() {  # name, url, sha256
-    local file="$DEST/$1"
+    local file="$DEST/$1" tmp
+    if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+        echo "$file is a symlink or not a regular file: refusing to replace it" >&2
+        exit 1
+    fi
     if [ -f "$file" ] && echo "$3  $file" | shasum -a 256 -c --status; then
         echo "$1 is already in $DEST"
         return
     fi
     echo "fetching $1"
-    curl -fL --progress-bar -A "test-media-fetch/0.1" -o "$file" "$2"
-    echo "$3  $file" | shasum -a 256 -c --status || { echo "$1: wrong checksum" >&2; exit 1; }
+    # Download to a new file (mktemp makes it, it cannot exist before), check it, then
+    # move it into place. mv renames: it replaces a link, it never writes through one.
+    tmp="$(mktemp "$DEST/.$1.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    curl -fL --progress-bar -A "test-media-fetch/0.1" -o "$tmp" "$2"
+    echo "$3  $tmp" | shasum -a 256 -c --status || { echo "$1: wrong checksum" >&2; exit 1; }
+    mv -f "$tmp" "$file"
+    trap - EXIT
 }
 
 # "Save a Life Cymru - Training video", Welsh Government, CC BY 3.0. A staged

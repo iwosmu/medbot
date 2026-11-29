@@ -202,3 +202,45 @@ async def test_listener_sends_nothing_unless_told_to_subscribe():
     assert data == reports.SUBSCRIBE and sender[1] == port  # the relay answers to the listening socket
     asking.close()
     relay.close()
+
+
+async def test_a_flood_of_rubbish_cannot_grow_the_count_without_end():
+    """Aikido 1241658545: the sender chooses (length, first int); seen keeps at most MAX_SEEN kinds."""
+    listener = reports.ReportListener()
+    for n in range(10_000):
+        listener.datagram_received(struct.pack("<i", n), ("127.0.0.1", 1))
+    listener.datagram_received(reports.encode(Pose2D(1.0, 0.0, 0.0)), ("127.0.0.1", 1))
+    listener.datagram_received(reports.IMU.pack(reports.IMU_CODE, 40, 1, 0, *([0.0] * 9)), ("127.0.0.1", 1))
+    assert len(listener.seen) <= reports.MAX_SEEN + len(reports.KNOWN)
+    assert sum(listener.seen.values()) == 10_002 and listener.seen[reports.OTHER] > 9_000
+    assert listener.seen[(220, reports.STATE_CODE)] == 1 and listener.seen[(52, reports.IMU_CODE)] == 1  # the robot's own kinds are still counted
+    assert listener.ignored == 10_000 and listener.state.x == 1.0
+
+
+async def test_reports_come_from_one_sender_only():
+    """Aikido 1241658539: loopback by default; another address needs only_from or a relay to subscribe to."""
+    with pytest.raises(ValueError, match="only_from"):
+        await reports.ReportListener().start("0.0.0.0", 0)
+    loose = reports.ReportListener()
+    await loose.start(port=0)  # the default is loopback
+    assert loose._transport.get_extra_info("sockname")[0] == "127.0.0.1"
+    loose.close()
+    relay = reports.ReportListener()
+    await relay.start("127.0.0.1", 0, subscribe=("127.0.0.1", 9))  # the relay is the one sender
+    assert relay.only_from == "127.0.0.1"
+    with pytest.raises(ValueError, match="only_from"):  # a relay named by host name gives no address to check against
+        await reports.ReportListener().start("0.0.0.0", 0, subscribe=("robot.local", 43899))
+    relay.close()
+    fixed = reports.ReportListener(only_from="192.0.2.7")
+    fixed.datagram_received(reports.encode(Pose2D(5.0, 0.0, 0.0)), ("192.0.2.8", 43897))
+    assert fixed.state is None and fixed.ignored == 1 and not fixed.seen  # another sender: not even counted
+    fixed.datagram_received(reports.encode(Pose2D(5.0, 0.0, 0.0)), ("192.0.2.7", 43897))
+    assert fixed.state.x == 5.0
+
+
+def test_the_layout_check_is_no_assert():
+    """Aikido 1241633933: the size check must run under python -O too."""
+    import ast
+    import inspect
+
+    assert not any(isinstance(n, ast.Assert) for n in ast.walk(ast.parse(inspect.getsource(reports))))

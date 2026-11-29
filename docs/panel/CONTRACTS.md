@@ -661,8 +661,15 @@ text above differ, this section holds.
     another pin, a place's sign or a room's name is the camera's: past a click's 5 px
     `scene/index.js` gives the canvas the press. The label is the name; the selected
     pin's says the room too. `scene/declutter.js` sets `is-crowded` on a pin's label,
-    a route's label or a room's name that lies on a more important thing (discs and
-    signs never give way); `panel.css` hides it with `visibility`, so its box stays.
+    a place's sign (the `.place` element), a route's label or a room's name that lies on
+    a more important thing; `panel.css` hides it with `visibility`, so its box stays.
+    Discs never give way. Of two signs that meet, the kind that matters more stays (AED,
+    Stop the bleed kit, exit, entry, assembly point, first aid kit, fire extinguisher,
+    fire alarm, stretcher, stairs, elevator); the sign that is selected, under the
+    pointer, or the end of the shown route (`is-target`, set by `scene/places.js`) always
+    stays. A pin's name whose place is taken stands on another side of its dot first:
+    `data-side` = `left`, `above` or `below` on the `<span>` (none: right); it gives way
+    only when every side is taken. A route's label may lie over a sign.
     A route's label shows only while its path is the strong one, or warns.
 13. **Spacing tokens.** `--space-1` 4px, `--space-2` 8px, `--space-3` 12px,
     `--space-4` 16px, `--space-5` 24px, `--space-6` 32px. T4 adds them.

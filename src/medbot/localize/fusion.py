@@ -190,6 +190,10 @@ class PoseFilter:
     lost_after: int = 5         # this many rejected fixes in a row ...
     lost_span_s: float = 1.5    # ... spread over at least this long: lost
     sources_window_s: float = 5.0
+    # A printed tag is no proof of where it hangs: anyone can print a tag of the map and hold it up. So by default the
+    # first pose comes from the operator (reset) or from a source the caller trusts (update_pose). True: the first tag
+    # fix that knows its turn may set it (the bench, a building whose tags nobody can move).
+    tag_may_start: bool = False
 
     def __post_init__(self):
         self.x = np.zeros(3)
@@ -316,7 +320,9 @@ class PoseFilter:
     def update_tag(self, fix: TagFix) -> FixResult:
         """Use one tag fix, at the time its picture was taken."""
         if not self.ok:
-            # No start pose: a fix that knows the tag's turn gives one.
+            if not self.tag_may_start:
+                return FixResult(False, fix.stamp, fix.tag_id, "no start pose yet: the operator gives one (a tag alone does not)", 0.0, 0.0, ())
+            # No start pose, and tags may give one: a fix that knows the tag's turn does.
             if fix.turn is None or fix.pose_on_map is None:
                 return FixResult(False, fix.stamp, fix.tag_id, "no start pose yet, and this fix alone cannot give one", 0.0, 0.0, ())
             c = np.asarray(fix.cov, dtype=float)

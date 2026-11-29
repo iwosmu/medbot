@@ -1,9 +1,10 @@
-import { activityTime, activityTiming } from "./fleet-activity.js";
+import { activityTime, activityTiming, intervalText } from "./fleet-activity.js";
+import { citedEvidence } from "./fleet-citations.js";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
 
-export function mountMissionReview({ read, post, notebook }) {
+export function mountMissionReview({ read, post, notebook, onFinished }) {
   let id = null, controller, visible = false, latest = 0, busy = false, reports = {};
   const path = (suffix) => "/api/fleet/" + encodeURIComponent(id) + "/drill/" + suffix;
   const status = (message) => { $("review-status").textContent = message; };
@@ -71,7 +72,7 @@ export function mountMissionReview({ read, post, notebook }) {
     }
     box.append(details);
   }
-  function reportCopy(box, data) {
+  function reportCopy(box, data, mission = data?.mission_id) {
     if (!data?.summary) return;
     const objective = data.evidence?.N0?.objective;
     if (objective) box.append(el("strong", "Declared objective"), el("p", objective));
@@ -81,19 +82,30 @@ export function mountMissionReview({ read, post, notebook }) {
       box.append(el("strong", "Objective assessment · " + (outcomeLabels[data.outcome.status] || "Unknown")));
       if (data.outcome.assessment) box.append(el("p", data.outcome.assessment));
     }
-    for (const [label, values] of [["Improvements", data.improvements], ["Evidence limitations", data.unknowns]]) {
+    for (const [label, values] of [["What went well", data.strengths], ["Gaps in this mission", data.gaps], ["Changes for the next mission", data.improvements], ["Evidence limitations", data.unknowns]]) {
       if (!values?.length) continue;
       const list = el("ul", "");
       for (const value of values) list.append(el("li", value));
       box.append(el("strong", label), list);
     }
     box.append(el("small", [data.model, ...(data.source_ids || [])].filter(Boolean).join(" · ")));
+    const revision = data.evidence?.H1?.revision_id;
+    if (revision && mission) box.append(citedEvidence({
+      robot: id, revision, mission, read, signal: controller.signal, title: "Approved handoff evidence",
+    }));
     const ledger = data.evidence?.T1, archive = data.evidence?.C1;
     if (ledger?.counts) {
       const details = el("details", ""), list = el("ul", "");
       details.append(el("summary", "Mission database evidence"));
       for (const [kind, count] of Object.entries(ledger.counts)) {
         list.append(el("li", kind.replaceAll("_", " ") + " · " + count));
+      }
+      const counts = Object.values(ledger.counts);
+      const total = counts.reduce((sum, n) => sum + n, 0);
+      details.append(el("p", "Local record at finish · " + total + " committed events across " + counts.length + " event types"));
+      if (archive?.status === "queried" && archive.counts) {
+        const archived = Object.values(archive.counts);
+        details.append(el("p", "ClickHouse at that cutoff · " + archived.reduce((sum, n) => sum + n, 0) + " events across " + archived.length + " event types"));
       }
       details.append(el("p", "SQLite events exported by review time · " + ledger.exported_rows),
         el("p", "ClickHouse at review time · " + (archive?.status || "unknown")), list);
@@ -103,6 +115,24 @@ export function mountMissionReview({ read, post, notebook }) {
           : "ClickHouse and local mission event counts differed at review time."));
       }
       box.append(details);
+    }
+    const timing = data.evidence?.T3;
+    if (timing?.request_intervals?.length) {
+      const details = el("details", ""), list = el("ul", "");
+      details.append(el("summary", "Measured mission intervals"));
+      for (const phase of timing.request_intervals) {
+        if (!phase.from_count && !phase.to_count) continue;
+        const row = el("li", phase.from_kind.replaceAll("_", " ") + " → " + phase.to_kind.replaceAll("_", " "));
+        if (phase.latest_pair) row.append(" · Latest matched interval " + intervalText(phase.latest_pair.elapsed_ms) + " · ", activityTime(phase.latest_pair.start_at), " to ", activityTime(phase.latest_pair.end_at));
+        row.append(" · " + phase.paired + " matched, " + phase.from_count + " starts, " + phase.to_count + " ends");
+        if (phase.latest_approval) {
+          const receipt = {operator_readback_recorded: "operator recorded read-back",
+            no_linked_readback_recorded: "no linked read-back recorded"}[phase.latest_approval.receipt_status];
+          row.append(" · Latest approval · " + (receipt || "read-back status unknown"));
+        }
+        list.append(row);
+      }
+      if (list.children.length) { details.append(list); box.append(details); }
     }
     showTimeline(box, data.evidence);
     const notes = Object.entries(data.evidence || {}).filter(([id]) => /^N[1-9][0-9]*$/.test(id));
@@ -135,7 +165,7 @@ export function mountMissionReview({ read, post, notebook }) {
       const detail = el("details", ""), name = el("summary", previous.finished_at || previous.mission_id);
       detail.append(name);
       if (previous.after_action?.summary) {
-        reportCopy(detail, previous.after_action);
+        reportCopy(detail, previous.after_action, previous.mission_id);
       } else {
         const retry = el("button", "Generate saved mission review");
         retry.type = "button";
@@ -154,7 +184,10 @@ export function mountMissionReview({ read, post, notebook }) {
       const data = await read(path("reports"), { signal });
       if (signal.aborted || sequence !== latest) return;
       reports = data;
-      if (data.finished) notebook.finished();
+      if (data.finished) {
+        notebook.finished();
+        onFinished();
+      }
       paint();
     } catch (e) {
       if (!signal.aborted && sequence === latest) status(e.message);
@@ -171,7 +204,10 @@ export function mountMissionReview({ read, post, notebook }) {
     try {
       await post(path("finish"), { drill_consent: true, ...(missionId ? {mission_id: missionId} : {}) }, signal);
       if (!signal.aborted) {
-        if (!missionId) notebook.finished();
+        if (!missionId) {
+          notebook.finished();
+          onFinished();
+        }
         status("After-action review saved.");
       }
     } catch (e) {

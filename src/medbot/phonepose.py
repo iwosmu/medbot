@@ -24,6 +24,7 @@ from +x toward +y, in radians: a left turn makes it larger.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import math
 import socket
@@ -57,6 +58,12 @@ QUAT_NORM_TOLERANCE = 1e-3  # q comes from 32-bit floats: its length is 1 only t
 MAX_DATAGRAM = 4096
 MAX_SEQ = 2**53  # 30 a second for 9 million years; a larger one would freeze the marker ("late" for ever)
 STALE_S = 0.5  # no pose for this long (15 missed at 30 a second) and the position is old
+# The listener's work limits, before any parsing. The app sends 30 poses a second on each path (two paths: wifi
+# and Tailscale), so these leave room for four times that. Anything over them is dropped and counted.
+SENDER_RATE = 120.0  # datagrams a second from one sender address
+TOTAL_RATE = 400.0  # datagrams a second from all senders together
+SESSION_SENDERS = 8  # addresses kept for one session (Tracker.session_senders)
+RATE_SENDERS = 64  # sender addresses with a budget of their own; the one heard from longest ago goes first
 # Steeper than this the camera's forward says little about the heading: the phone looks at the floor or the ceiling.
 STEEP = 0.34  # cos 70 deg
 
@@ -464,6 +471,10 @@ class Tracker:
         self.last_error = ""
         self.hello: Hello | None = None
         self.sender: str | None = None
+        # The addresses that sent poses of the current session (at most SESSION_SENDERS). A new session from one of them
+        # takes over at once (the app was restarted); from any other address only once the current session is stale.
+        self.session_senders: set[str | None] = set()
+        self.refused_sessions = 0  # new sessions refused because the current one was still live
         self.alignment: Alignment | None = None  # the operator's ("The phone is here"); it wins over the place's
         self.place: PlaceFrame | None = None  # from the map, when it was made in our app's place frame
 
@@ -502,8 +513,15 @@ class Tracker:
             if message.session in self.gone:
                 self.late += 1
                 return message
+            if self.session is not None and sender not in self.session_senders and self.at is not None and now - self.at <= STALE_S:
+                # Another address with another session while the phone's own is live: not the phone. It would drop
+                # the operator's alignment and the marker. The phone's next session comes from an address it used.
+                self.refused_sessions += 1
+                self.last_error = f"a new session from {sender} while the current session is live"
+                return None
             if self.session is not None:
                 self.gone.append(self.session)
+            self.session_senders.clear()
             # A new session is a new origin: the old alignment is wrong for it, and seq starts again.
             self.session, self.next_seq, self.alignment = message.session, None, None
             self.lost = self.late = self.repeat = self.poses = 0
@@ -524,6 +542,8 @@ class Tracker:
         self._take(message.seq)
         self.poses += 1
         self.pose, self.at, self.sender = message, now, sender
+        if len(self.session_senders) < SESSION_SENDERS:
+            self.session_senders.add(sender)
         self.arrivals.append(now)
         self.rate(now)  # keeps the list to one second, also when no page asks
         return message
@@ -589,6 +609,7 @@ class Tracker:
             "late": self.late,  # older than the newest pose: out of order
             "repeat": self.repeat,  # a second copy of a pose already taken (two paths from the phone)
             "refused": self.invalid,
+            "refused_sessions": self.refused_sessions,  # a new session from another address while the current one was live
             "refused_why": self.last_error,
             "device": self.hello.device if self.hello else None,
             "sender": self.sender,
@@ -612,6 +633,16 @@ class Tracker:
 
 
 # --- the listener and the routes ---------------------------------------------------
+
+
+def senders(spec: str | None) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] | None:
+    """--phone-pose-from: addresses or networks, comma-separated (e.g. "100.64.0.0/10,192.168.1.23"). None: any sender."""
+    if spec is None or not spec.strip():
+        return None
+    try:
+        return tuple(ipaddress.ip_network(part.strip(), strict=False) for part in spec.split(",") if part.strip())
+    except ValueError as e:
+        raise ValueError(f"--phone-pose-from {spec}: give addresses or networks, comma-separated ({e})") from None
 
 
 def listen(spec: str) -> socket.socket:
@@ -660,8 +691,15 @@ class PhonePose:
     ACK_KEEP_S after a sender's last valid pose, with "heard" 0 once its poses stop.
     """
 
-    def __init__(self, sock: socket.socket, clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time) -> None:
+    def __init__(self, sock: socket.socket, clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
+                 allow: tuple | None = None) -> None:  # fmt: skip
+        """allow: the sender networks a datagram may come from (senders()); None: any, as before --phone-pose-from."""
         self.sock, self.clock, self.wall = sock, clock, wall
+        self.allow = allow
+        # Datagrams dropped before the parser: from a sender not in allow, larger than MAX_DATAGRAM, over the rate limits.
+        self.dropped = {"sender": 0, "size": 0, "rate": 0}
+        self._budgets: dict[str, list[float]] = {}  # sender address -> [tokens, when last filled]
+        self._total = [TOTAL_RATE, -math.inf]
         self.address = "%s:%d" % sock.getsockname()[:2]
         self.tracker = Tracker()
         self.peers: dict[tuple[str, int], Peer] = {}
@@ -690,8 +728,44 @@ class PhonePose:
             await asyncio.sleep(0.2)
             self.send_acks(self.clock())
 
+    def _allowed(self, host: str) -> bool:
+        if self.allow is None:
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return any(ip in net for net in self.allow)
+
+    def _spend(self, budget: list[float], rate: float, now: float) -> bool:
+        """A token bucket: up to one second's worth at once, then `rate` a second."""
+        budget[0] = min(rate, budget[0] + (now - budget[1]) * rate) if budget[1] > -math.inf else rate
+        budget[1] = now
+        if budget[0] < 1.0:
+            return False
+        budget[0] -= 1.0
+        return True
+
+    def _within_rate(self, host: str, now: float) -> bool:
+        mine = self._budgets.get(host)
+        if mine is None:
+            if len(self._budgets) >= RATE_SENDERS:
+                del self._budgets[min(self._budgets, key=lambda h: self._budgets[h][1])]
+            mine = self._budgets[host] = [SENDER_RATE, -math.inf]
+        return self._spend(mine, SENDER_RATE, now) and self._spend(self._total, TOTAL_RATE, now)
+
     def received(self, data: bytes, addr: tuple[str, int]) -> None:
         now = self.clock()
+        # Cheap checks first: the parser and the tracker run in the event loop that also serves the page and the driver.
+        if not self._allowed(addr[0]):
+            self.dropped["sender"] += 1
+            return
+        if len(data) > MAX_DATAGRAM:
+            self.dropped["size"] += 1
+            return
+        if not self._within_rate(addr[0], now):
+            self.dropped["rate"] += 1
+            return
         pose = self.tracker.feed(data, now, addr[0])
         if pose is None:
             return  # rubbish, a hello or a foreign message: never a reason to send
@@ -759,7 +833,8 @@ class PhonePose:
     def snapshot(self) -> dict:
         now = self.clock()
         acks = {"to": sorted("%s:%d" % a for a in self.peers), "sent": self.acks_sent, "errors": self.ack_errors}
-        return {"listening": self.address, "acks": acks, "paths": self.paths(now)} | self.tracker.snapshot(now)
+        only = None if self.allow is None else [str(n) for n in self.allow]
+        return {"listening": self.address, "only_from": only, "dropped": dict(self.dropped), "acks": acks, "paths": self.paths(now)} | self.tracker.snapshot(now)
 
 
 def add_routes(app: FastAPI, guard: Callable, phone: PhonePose | None, map_file: Path | None = None, robot=None) -> None:
