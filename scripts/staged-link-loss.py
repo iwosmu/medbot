@@ -52,8 +52,8 @@ def main() -> None:
     p.add_argument("--listen", default="127.0.0.1:43990", help="where medbot's --relay points")
     p.add_argument("--edge", type=float, default=2.0, help="the link is lost this many metres ahead of the start")
     p.add_argument("--strip", type=float, default=0.0, help="only a strip this wide is dead, coverage again behind it")
-    p.add_argument("--pause-ms", type=int, default=2000, help="silence after the stop before the walk back")
-    p.add_argument("--record-s", type=float, default=10.0, help="the most the robot ever walks back")
+    p.add_argument("--pause-ms", type=int, default=4000, help="silence after the stop before the walk back (the watchdog's default)")
+    p.add_argument("--record-s", type=float, default=4.0, help="the most the robot ever walks back (the watchdog's default)")
     p.add_argument("--picture-port", type=int, default=8001)
     a = p.parse_args()
 

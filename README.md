@@ -48,8 +48,10 @@ is seen with a person at the pad.
   robot after a staged cut and on 9 real link breaks. It does not start at
   boot yet (issue #2).
 - **Walking back after a lost link (the watchdog's `--walk-back`, issue #11).**
-  The robot stops after 500 ms of silence. After 2 s more of silence it walks
-  back the way it came, from a record of its last 10 s of movement: slowly
+  The robot stops after 500 ms of silence. After 4 s more of silence it walks
+  back the way it came, from a record of its last 4 s of movement (at most
+  2.4 m; until 2026-11-29: 2 s and 10 s). The walk back is blind behind the
+  robot, so these small values are the defaults: slowly
   (0.15 m/s), in legs of about 1 m with a 5 s listen for the link after each,
   and never farther than the robot can have walked forward. It stops as soon
   as the link is back. Then the page asks the person: stay in teleop,
@@ -70,7 +72,9 @@ is seen with a person at the pad.
   works with that old watchdog (the leg rides in the state's high byte, and
   the old watchdog sends 0). Do not run `--walk-back` on the floor until the
   new watchdog is copied to the robot and one run is seen with a person at
-  the pad.
+  the pad. Copy it with the numbered deploy list in `onboard/README.md`
+  (stop-only first, `--walk-back` later); its first floor test, whether the
+  vendor's pad wins during a walk back, has no result yet.
   `scripts/staged-link-loss.py` still stages a loss with the watchdog on the
   laptop.
   The plan and what is open: `docs/plans/2026-11-28-link-loss-walk-back.md`.
@@ -79,7 +83,8 @@ is seen with a person at the pad.
   is on a USB cable to the Jetson; `onboard/phone_bridge.py` passes its state
   on to the watchdog. When the link is lost while the phone interviews a
   person, the robot stays until the interview ends (or the phone is silent for
-  10 s, or 600 s pass), then walks back. The page says "stays with the person:
+  10 s, or 600 s pass). Then it waits for the person's answer: no walk back
+  after a hold. The page says "stays with the person:
   interview" and offers "Drive now". Something near ahead, from the phone's
   LiDAR, ends a leg that goes forward or a look forward; a normal walk back
   goes backwards, where the phone does not look. The phone never starts a
