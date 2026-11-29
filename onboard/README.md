@@ -8,8 +8,8 @@ Status (2026-11-29): **runs on Cerber with the relay key**, as the user systemd 
 `medbot-watchdog.service` on the motion computer (the watchdog from `main`, f452dab). Its
 ExecStart is `python3 -u medbot_watchdog.py --controller 127.0.0.1:43893 --key-file relay.key --allow-from 192.168.5.100`;
 its log says "HMAC: on". The laptop's medbot runs with `MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key`.
-The firewall rules on the motion computer and the Jetson are in place but not saved (below,
-"Close port 43893"). Start at boot is not checked: a user unit needs `loginctl enable-linger`.
+The firewall rules on the motion computer start at boot (the unit `medbot-cerber-fw.service`,
+since 2026-11-29; to be replaced by this repo's `medbot-robot-fw`); the Jetson's forward only from the laptop (below, "Close port 43893"). The watchdog's own start at boot is not checked: a user unit needs `loginctl enable-linger`.
 Seen on the real robot (2026-11-28, on the motion computer, a person at the pad): after a staged
 cut the robot stood still about 0.4 s later; in a range walk it stopped the robot within 0.5 s on
 each of 9 real link breaks (issue #2, PR #23). The rest of this file is tests or simulation only
@@ -316,98 +316,126 @@ shorter than that heals by itself: the robot stops, and driving goes on.
 
 ### Close port 43893 (robot side)
 
-Status (2026-11-29, done by a person at the robot): on the motion computer,
-UDP 43893, TCP 8554 and UDP 43990 take datagrams and connections only from
-`lo` and `192.168.5.100` (the Jetson); everything else is dropped. **The
-rules are not saved: a reboot removes them.** On the Jetson,
-`medbot-remote-fw.sh` forwards no 43893, and forwards 8554 and 43990 only
-from the laptop's Tailscale address. The repo's
-`onboard/remote/medbot-remote-fw.sh` is the same (`LAPTOP` at its top). The
-steps below are how to add the motion computer's rules again.
-
-To have them at every boot: `onboard/medbot-robot-fw.sh` adds the same set
-(the three ports, `lo` and the Jetson) in a chain of its own, and
-`onboard/medbot-robot-fw.service` runs it before the network comes up.
-Install and remove: the head of the script. It also closes the three ports
-over IPv6 but for loopback (`IPV6=off` leaves that out); whether IPv6 rules
-were typed by hand on Cerber is not recorded. **Not installed on Cerber and not tried on the robot**;
-tried in Linux containers (`scripts/test-robot-fw.sh`).
+Status (2026-11-29): **Cerber runs the IPv4 rule set at boot.** The unit
+`medbot-cerber-fw.service` (with `/usr/local/sbin/medbot-cerber-fw.sh`, put
+on the robot by hand, not in this repo) starts at every boot. On the motion
+computer, UDP 43893 (the controller), TCP 8554 (the camera) and UDP 43990
+(the watchdog) then take datagrams and connections only from `lo` and
+`192.168.5.100` (the Jetson). Everything else is dropped. IPv4 only. On the
+Jetson, `medbot-remote-fw.sh` forwards no 43893, and forwards 8554 and 43990
+only from the laptop's Tailscale address (`LAPTOP` at its top).
 
 The controller (`jy_exe`) takes commands on UDP 43893 from every interface,
-with no authentication. These rules keep only loopback (the watchdog) and
-the Jetson. A person at the pad for all of it; the robot on the stand.
+with no authentication. With these rules only loopback (the watchdog) and the
+Jetson reach it. medbot's direct mode (`--direct-insecure`) sends the
+vendor's frames to 43893 and stays a bench mode: from the robot's wifi it
+reaches nothing.
 
-1. First find out who sends to 43893 today:
-   `sudo timeout 30 tcpdump -ni any udp dst port 43893`. Use the pad
-   meanwhile. Write down every source address. **If the vendor's pad sends
-   from an address that is not loopback or the Jetson, add it below, or the
-   pad stops working.**
-2. Add the rules (they are gone after a reboot until you save them):
+The repo's version of the same rules is `medbot-robot-fw.sh` with
+`medbot-robot-fw.service`: the same ports and senders, in a chain of its
+own, with `status` and extra senders (`ALLOW`). It replaces
+`medbot-cerber-fw` on Cerber when someone is at the pad. Install, check and
+remove: the head of `medbot-robot-fw.sh`. **On Cerber set `IPV6=off` in
+`/etc/default/medbot-robot-fw`**: its kernel has no `ip6_tables` module, so
+no IPv6 rule can go in. `medbot-robot-fw` is not tried on the robot; it is
+tried in Linux containers (`scripts/test-robot-fw.sh`). Before its start,
+take the old unit out:
 
-   ```sh
-   sudo iptables -I INPUT 1 -p udp --dport 43893 -i lo -j ACCEPT
-   sudo iptables -I INPUT 2 -p udp --dport 43893 -s 192.168.5.100 -j ACCEPT   # the Jetson (vendor software, Tailscale path)
-   sudo iptables -I INPUT 3 -p udp --dport 43893 -j DROP
-   ```
+```sh
+sudo systemctl disable --now medbot-cerber-fw.service   # its stop removes its rules
+sudo rm /usr/local/sbin/medbot-cerber-fw.sh /etc/systemd/system/medbot-cerber-fw.service
+sudo systemctl daemon-reload
+```
 
-3. Check on the stand: the pad drives and stops the robot; medbot through
-   the watchdog drives and stops it; a datagram to `<robot>:43893` from the
-   wifi does nothing.
-4. Remove: the same three lines with `-D` in place of `-I <n>`.
-
-`onboard/remote/medbot-remote-fw.sh` forwards no 43893 since 2026-11-29, so
-over the Tailscale path only the watchdog reaches the controller.
+Before either one, find out who sends to 43893 today:
+`sudo timeout 30 tcpdump -ni any udp dst port 43893`, while the pad is used.
+**If the vendor's pad sends from an address that is not loopback or the
+Jetson, add it (`ALLOW`), or the pad stops working.** Check after: the pad
+drives and stops the robot; medbot through the watchdog drives and stops it;
+a datagram to `<robot>:43893` from the wifi does nothing.
 
 ### Close the camera port 8554 (robot side)
 
-In place on Cerber since 2026-11-29, not saved (see "Close port 43893").
+Part of the boot rules above since 2026-11-29. The robot's RTSP server gave
+the camera to anyone on the robot's wifi, with no password (Aikido
+1241658518). The rules keep only loopback (the camera sender publishes to
+`127.0.0.1:8554`) and the Jetson (the Tailscale path). The password on the
+camera itself is the next section.
 
-The robot's RTSP server gives the camera to anyone on the robot's wifi, with
-no password (Aikido 1241658518). These rules keep only loopback (the camera
-sender publishes to `127.0.0.1:8554`) and the Jetson (the Tailscale path).
-**Not tried on the robot.** Nothing here moves the robot, but medbot's
-picture can go: a person at the robot who can take the rules out again.
+Two cases need more:
 
-1. First find out what listens and who reads today:
-   `sudo ss -tlnp | grep 8554` (the program; it also tells which RTSP server
-   the vendor runs, for a password later), then `sudo ss -tn | grep ':8554 '`
-   while medbot's page shows the picture and the vendor's app is open. Write
-   down every peer address. **If the vendor's app reads from an address that
-   is not loopback or the Jetson, add it below, or its picture stops.** If
-   the program is `docker-proxy`, stop here: Docker passes the port on before
-   the INPUT chain, and these rules would do nothing.
-2. Add the rules (they are gone after a reboot until you save them):
+- **IPv6.** The robot's MediaMTX listens on `*:8554` (both IPv4 and IPv6),
+  and Cerber's kernel has no `ip6_tables` module, so no firewall rule covers
+  IPv6: a machine on the robot's wifi reaches port 8554 at the robot's
+  link-local address. **The camera's password paths are what close that
+  path** (next section): `/test` answers loopback only, and `/medbot` needs
+  the password.
+- **medbot on the robot's own wifi** (`--camera rtsp://192.168.2.1:8554/medbot`,
+  the default) needs the laptop's address on that wifi (`ipconfig getifaddr en0`
+  on a Mac) let in. With `medbot-robot-fw`: `ALLOW=<laptop address>` in
+  `/etc/default/medbot-robot-fw`. With `medbot-cerber-fw`: a rule before
+  its DROP for 8554 (`sudo iptables -L INPUT --line-numbers` gives the number
+  N; `sudo iptables -I INPUT N -p tcp --dport 8554 -s <laptop address> -j ACCEPT`;
+  gone after a reboot; remove with `-D`). The robot's wifi hands that address
+  out, so it can change. A source address can be copied on the wifi: it is no
+  password; the camera's password is.
+
+### The camera's password (robot side)
+
+Status (2026-11-29): the paths section was tried on Cerber by hand and works.
+**`robot-camera-auth.sh` itself has not run on the robot**; its tests run it
+with stand-ins (`tests/test_camera_auth.py`).
+
+The robot's own MediaMTX (v1.4.2, `~/rtsp_stream/mediamtx.yml` on the motion
+computer, run by `rtsp_stream.service`) served the camera at `/test` with no
+password (Aikido 1241658518). The vendor's camera sender publishes `/test`,
+and the vendor's track app reads it, both on loopback; neither knows a
+password. So `/test` stays as it is for this computer only, and everyone else
+reads a copy, `/medbot`, as user `medbot` with a password:
+
+| Path | Who |
+|---|---|
+| `test` | publish and read from `127.0.0.1` and `::1` only |
+| `medbot` | reads `rtsp://127.0.0.1:8554/test` when the first reader comes (`sourceOnDemand`); readers need user `medbot` and the password |
+| `all_others` | publish and read from loopback only |
+
+| File | What it is |
+|---|---|
+| `robot-mediamtx-paths.yml` | The paths section, with `CAMERA_PASSWORD` where the password goes. Keep the IPv6 addresses quoted |
+| `robot-camera-auth.sh` | Puts it in place: backs up `mediamtx.yml` (`mediamtx.yml.medbot-bak-<time>`), replaces its `paths:` section, checks the new file with `./mediamtx mediamtx.yml` (the backup comes back if MediaMTX refuses it), restarts `rtsp_stream.service`, then stops the `gst-launch-1.0` senders so their loops connect again (a config change stalls them). `--restore` puts the newest backup back |
+
+Install:
+
+1. On the laptop, make the password (the script takes 16 or more of
+   letters, digits and `- . _ ~`):
 
    ```sh
-   sudo iptables -I INPUT 1 -p tcp --dport 8554 -i lo -j ACCEPT
-   sudo iptables -I INPUT 2 -p tcp --dport 8554 -s 192.168.5.100 -j ACCEPT   # the Jetson (medbot over Tailscale: medbot-remote-fw.sh masquerades it)
-   sudo iptables -I INPUT 3 -p tcp --dport 8554 -j DROP
+   mkdir -p ~/.config/medbot && (umask 077; openssl rand -hex 24 > ~/.config/medbot/camera.pass)
    ```
 
-   If step 1 showed the server on `*:8554` or `[::]:8554`, it also answers
-   over IPv6, and the lines above filter IPv4 only: a machine on the wifi
-   could still read the camera at the robot's link-local address. Then add:
+2. Copy `camera.pass`, `robot-camera-auth.sh` and `robot-mediamtx-paths.yml`
+   into one folder on the motion computer (e.g. `~/medbot/`).
+3. On the motion computer, as the user that owns `~/rtsp_stream` (not with
+   sudo; the script calls sudo itself): `sh robot-camera-auth.sh camera.pass`.
+   Then `rm camera.pass`: the password is now in `mediamtx.yml`.
+4. Check: the vendor's track app still shows the picture; medbot on the
+   laptop with the password shows it (below); `rtsp://<robot>:8554/medbot`
+   in VLC without the password asks for one; `/test` from another machine
+   gets nothing.
+5. Roll back: `sh robot-camera-auth.sh --restore`.
 
-   ```sh
-   sudo ip6tables -I INPUT 1 -p tcp --dport 8554 -i lo -j ACCEPT
-   sudo ip6tables -I INPUT 2 -p tcp --dport 8554 -j DROP
-   ```
+On the laptop, medbot reads `rtsp://<host>:8554/medbot` by default and
+refuses to start without the password for a camera beyond the laptop:
 
-   medbot on the robot's own wifi (`--camera rtsp://192.168.2.1:8554/test`)
-   needs one more line, **before** the DROP, with the laptop's address on
-   that wifi (`ipconfig getifaddr en0` on a Mac):
-   `sudo iptables -I INPUT 3 -p tcp --dport 8554 -s <laptop address> -j ACCEPT`.
-   The robot's wifi hands that address out, so it can change. A source
-   address can be copied on the wifi: this is not a password.
-3. Check: medbot's page shows the picture, also after the robot stood up
-   (the sender starts again and publishes on loopback). A second machine on
-   the robot's wifi that opens `rtsp://192.168.2.1:8554/test` in VLC gets no
-   picture.
-4. Remove: the same lines with `-D` in place of `-I <n>`, the `ip6tables`
-   ones too.
+```sh
+export MEDBOT_CAMERA_PASS_FILE=~/.config/medbot/camera.pass   # or --camera-pass-file FILE
+```
 
-The same rule set works with the three lines of "Close port 43893": the two
-ports do not meet.
+medbot puts the user `medbot` and the file's password into the address it
+hands its own MediaMTX, in MediaMTX's environment (`MTX_PATHS_CAM_SOURCE`):
+never in a command line, never in a log. Over Tailscale, give the Jetson's
+address: `--camera rtsp://J:8554/medbot`. `--camera-insecure` reads a camera
+with no password (a bench or a closed network).
 
 ### Roll back
 

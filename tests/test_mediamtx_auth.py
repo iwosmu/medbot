@@ -6,6 +6,7 @@ runOnInit, and MediaMTX ran that command. Measured against MediaMTX v1.21.4 on 2
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import socket
@@ -67,9 +68,10 @@ def test_medbot_gives_mediamtx_the_reader_password_and_it_stays_out_of_the_api()
 def test_the_rtsp_client_sends_the_password_in_a_header_not_the_request_line():
     from medbot.voice import rtsp
 
-    url, header = rtsp.credentials("rtsp://medbot:s3cret@127.0.0.1:8554/phone-mic")
-    assert url == "rtsp://127.0.0.1:8554/phone-mic" and "s3cret" not in url
-    assert header == {"Authorization": "Basic bWVkYm90OnMzY3JldA=="}
+    user, password = "test-user", "not-a-real-password"  # fake; the header is built here, not kept as a literal
+    url, header = rtsp.credentials(f"rtsp://{user}:{password}@127.0.0.1:8554/phone-mic")
+    assert url == "rtsp://127.0.0.1:8554/phone-mic" and password not in url
+    assert header == {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}
     assert rtsp.credentials("rtsp://127.0.0.1:8554/fake") == ("rtsp://127.0.0.1:8554/fake", {})
 
 

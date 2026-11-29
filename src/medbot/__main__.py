@@ -8,6 +8,7 @@ import math
 import os
 import sys
 from pathlib import Path
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import uvicorn
 
@@ -28,6 +29,10 @@ from .areas import Areas
 from .phonepose import PhonePose, listen, senders
 from . import phonefind, phonescan
 from .announce import SERVICE, Announcer
+from .video import camera_source, public_url
+
+CAMERA_PASS_ENV = "MEDBOT_CAMERA_PASS_FILE"
+CAMERA_USER = "medbot"  # the robot's MediaMTX gives its camera path "medbot" to this user (onboard/robot-mediamtx-paths.yml)
 
 
 def command_link(a: argparse.Namespace, env: dict | None = None) -> Lite3Link:
@@ -63,6 +68,43 @@ def command_link(a: argparse.Namespace, env: dict | None = None) -> Lite3Link:
     return Lite3Link(a.host, a.cmd_port, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=False, robot_net=a.robot_net, insecure=True)
 
 
+def camera_url(a: argparse.Namespace, env: dict | None = None) -> str:
+    """The camera's address for MediaMTX. Secure by default (Aikido 1241658518):
+
+    --camera-pass-file FILE (else MEDBOT_CAMERA_PASS_FILE) puts the user "medbot" and the file's password into the
+    address. The address goes to MediaMTX in its environment, never in a command line, and medbot logs it without them.
+    A camera beyond this laptop with no password needs --camera-insecure. Raises ValueError with what to do."""
+    env = os.environ if env is None else env
+    url = a.camera.format(host=a.host)
+    pass_file = a.camera_pass_file or env.get(CAMERA_PASS_ENV)
+    try:
+        parts = urlsplit(url)
+        has_password = parts.password is not None
+    except ValueError:
+        raise ValueError("--camera: not a valid address") from None
+    rtsp = parts.scheme.lower() in ("rtsp", "rtsps")
+    if pass_file:
+        which = "--camera-pass-file" if a.camera_pass_file else CAMERA_PASS_ENV
+        if a.camera_insecure:
+            raise ValueError(f"a camera password ({which}) and --camera-insecure: choose one")
+        if not rtsp:
+            raise ValueError(f"{which} needs an rtsp:// or rtsps:// camera")
+        if "@" in parts.netloc:
+            raise ValueError(f"--camera carries a user and {which} gives one too: take the user and password out of --camera")
+        try:
+            password = Path(pass_file).expanduser().read_text().strip()
+        except (OSError, UnicodeDecodeError) as e:
+            raise ValueError(f"the camera password ({which}): {e}") from None
+        if not password:
+            raise ValueError(f"the camera password file ({which}) is empty")
+        return urlunsplit(parts._replace(netloc=f"{CAMERA_USER}:{quote(password, safe='')}@{parts.netloc}"))
+    if rtsp and not has_password and not a.camera_insecure and camera_source(url) != "stand-in":
+        raise ValueError(f"the camera {public_url(url)} is beyond this laptop and medbot has no password for it: "
+                         f"give the robot camera's password with --camera-pass-file FILE or {CAMERA_PASS_ENV}=FILE "
+                         "(onboard/README.md, \"The camera's password\"); or, on a bench or a closed network, --camera-insecure")  # fmt: skip
+    return url
+
+
 def main() -> None:
     if sys.argv[1:2] == ["hub"]:  # medbot hub ...: the capability hub's plugins and tokens (docs/ARCHITECTURE.md)
         from .hub.cli import main as hub_main
@@ -76,7 +118,10 @@ def main() -> None:
     p.add_argument("--relay-insecure", action="store_true", help="with --relay: no key, for a watchdog started with --insecure-no-key. Any host on the network can then drive the robot and fake its acks")
     p.add_argument("--direct-insecure", action="store_true", help="without --relay: send straight to the motion controller, which authenticates nothing. A bench or a closed network only")
     p.add_argument("--robot-net", help="the robot's network; medbot refuses to send from elsewhere (default: --host's /24)")
-    p.add_argument("--camera", default="rtsp://{host}:8554/test", help="the camera's RTSP address")
+    p.add_argument("--camera", default="rtsp://{host}:8554/medbot", help="the camera's RTSP address (default: the robot's path for others than itself, with a password)")
+    p.add_argument("--camera-pass-file", metavar="FILE", help=f"the robot camera's password (user medbot), e.g. ~/.config/medbot/camera.pass; default: ${CAMERA_PASS_ENV}. "
+                   "It goes to MediaMTX in its environment, never in a command line or a log")  # fmt: skip
+    p.add_argument("--camera-insecure", action="store_true", help="read a camera beyond this laptop with no password: anyone who reaches it sees the picture. A bench or a closed network only")
     p.add_argument("--port", type=int, default=8000, help="this page, on 127.0.0.1")
     p.add_argument("--vx", type=float, default=0.6, help="m/s forward at full stick: the Speed slider at 100 %% (the watchdog clamps at 0.6)")
     p.add_argument("--vy", type=float, default=0.3, help="m/s sideways at full stick (the watchdog clamps at 0.3)")
@@ -228,10 +273,15 @@ def main() -> None:
         except ValueError as e:
             p.error(f"--robot-odom: {e}")
 
+    try:
+        camera = camera_url(a)
+    except ValueError as e:
+        p.error(str(e))
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # the status poll, once a second
     try:
-        app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
+        app = create_app(link, camera, a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
                          walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=50.0 if a.walk_free else a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m,
                                               free=a.walk_free, **({"margin_per_m": 0.0} if a.walk_free else {}),
                                               hold_s=a.walk_hold_s, need_ultrasound=a.walk_need_ultrasound, need_front=not (a.walk_no_front or a.walk_free), pose=a.walk_pose, limits=Limits(vx=a.walk_speed, vy=0.0, yaw=0.3)),
