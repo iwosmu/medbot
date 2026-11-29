@@ -712,6 +712,8 @@ button { cursor: pointer; }
 }
 
 .pin:hover i { scale: 1.1; }
+/* Only the selected pin moves with the pointer (scene/pins.js): the others take a click. */
+.pin:not(.is-selected, .is-dragging) { cursor: pointer; }
 
 /* Selected: a ring in the type's colour, and the label turns dark. */
 .pin.is-selected { z-index: 2; }
@@ -725,6 +727,14 @@ button { cursor: pointer; }
 /* A chip on its way to the floor: where it would stand, not yet there. */
 .pin--ghost { pointer-events: none; opacity: .75; }
 .pin--ghost span { display: none; }
+
+/* Labels that would lie on a more important one give way (scene/declutter.js). The box stays, so the next look
+   measures the same; the pin under the pointer says its name again. */
+.pin span.is-crowded, .fx-label.is-crowded, .area-label.is-crowded { visibility: hidden; }
+.pin:hover span.is-crowded { visibility: visible; }
+/* Of the three paths to the nearest, only the one the operator asked for says its length on the map; a pale one
+   speaks only when it must (smoke on it, a closed door). The menu's "nearest" box has all three. */
+.fx-label:not(.is-strong, .is-warn) { display: none !important; }
 
 /* The Labels layer off: only the selected pin, or the one under the pointer, says its name. */
 :root[data-labels="off"] .pin:not(.is-selected, :hover) span { display: none; }

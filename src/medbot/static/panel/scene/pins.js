@@ -51,6 +51,19 @@ export function createPins({ pickFloor, placeLabels }) {
     el.addEventListener("pointerdown", (down) => {
       if (down.button !== 0) return;
       down.preventDefault();
+      // Only the selected pin moves with the pointer. A drag that starts on any other pin is the camera's
+      // (index.js gives the canvas the press), so turning the view does not move an incident that
+      // happens to be under the pointer. A press and release in place selects it; then it can be moved.
+      if (pin.incident.id !== state.selected) {
+        const press = new AbortController();
+        el.addEventListener("pointerup", (up) => {
+          if (Math.hypot(up.clientX - down.clientX, up.clientY - down.clientY) <= CLICK_PX) emit("pin-click", { id: pin.incident.id });
+        }, { signal: press.signal });
+        const over = () => { press.abort(); window.removeEventListener("pointerup", over); window.removeEventListener("pointercancel", over); };
+        window.addEventListener("pointerup", over);
+        window.addEventListener("pointercancel", over);
+        return;
+      }
       el.setPointerCapture(down.pointerId);
       // Where on the dot it was taken: the pin does not jump under the pointer.
       const box = el.getBoundingClientRect();
@@ -104,8 +117,12 @@ export function createPins({ pickFloor, placeLabels }) {
     const { el, incident } = pin;
     const dragging = el.classList.contains("is-dragging");
     el.className = classOf(incident.type) + (incident.id === state.selected ? " is-selected" : "") + (dragging ? " is-dragging" : "");
-    const span = el.lastElementChild, label = shownName(incident) + inWords(incident.x, incident.y); // "Injured person 1 · in Kitchen"
+    // On the map the pin stands in its room, so its name is enough: "Fire 1". The selected one says the room too:
+    // "Fire 1 · in Kitchen". Short names leave the map readable where incidents are close together.
+    const span = el.lastElementChild, full = shownName(incident) + inWords(incident.x, incident.y);
+    const label = incident.id === state.selected ? full : shownName(incident);
     if (span.textContent !== label) span.textContent = label;
+    if (el.title !== full) el.title = full;
     // CSS2DRenderer writes each pin's z-index itself, nearest on top. This puts the one in the hand over the selected one over the rest.
     pin.at.renderOrder = dragging ? 3 : incident.id === state.selected ? 2 : 0;
   }
