@@ -56,7 +56,7 @@
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
     renderer.setClearColor(token("--stage") || "#FAFAFA");
-    view.append(renderer.domElement);
+    view.appendChild(renderer.domElement);   // an element this page made, never markup
 
     const scene = new THREE.Scene();
     // The two lights the panel's scene has. These strengths are this page's: white shells stay just under white.
@@ -98,17 +98,19 @@
       controls.update();
     }
 
+    // A button's speed: its data-v and data-w as numbers, 0 for anything that is not one. Nothing read here goes into the page as markup.
+    const speedOf = (b, name) => { const n = Number.parseFloat(b.dataset[name]); return Number.isFinite(n) ? n : 0; };
     function setMotion(ahead, turn) {
       v = ahead;
       w = turn;
-      for (const b of document.querySelectorAll("#bar button[data-v]")) b.setAttribute("aria-pressed", String(+b.dataset.v === v && +b.dataset.w === w));
+      for (const b of document.querySelectorAll("#bar button[data-v]")) b.setAttribute("aria-pressed", speedOf(b, "v") === v && speedOf(b, "w") === w ? "true" : "false");
     }
     function setTop(on) {
       top = on;
       document.getElementById("top").setAttribute("aria-pressed", String(top));
       look();
     }
-    for (const b of document.querySelectorAll("#bar button[data-v]")) b.addEventListener("click", () => setMotion(+b.dataset.v, +b.dataset.w));
+    for (const b of document.querySelectorAll("#bar button[data-v]")) b.addEventListener("click", () => setMotion(speedOf(b, "v"), speedOf(b, "w")));
     document.getElementById("top").addEventListener("click", () => setTop(!top));
 
     // One step of the page's own twin, and of the model. The speed changes at once, as the twin's does: the easing is the model's.
@@ -142,7 +144,7 @@
     look();
 
     // ?hold=1 stops the page's own clock: a check then moves time itself, through window.demo.
-    const hold = new URLSearchParams(location.search).has("hold");
+    const hold = new URLSearchParams(window.location.search).has("hold") === true;   // a yes or no, never shown
     let last = 0;
     function frame(now) {
       if (!hold) step(last ? Math.min(0.1, (now - last) / 1000) : 0);

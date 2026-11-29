@@ -34,6 +34,7 @@ import { createTranscript } from "./transcript.js";
 import { createOffline } from "./offline.js";
 import { TYPE, NOTE_MAX, pinFor, pinWords, pinOrigin, noteWith } from "./pin.js";
 import { STYLE } from "./style.js";
+import { svgElement } from "../../svg.js";
 
 // /panel?mock=1 asks the server for nothing (api.js): the card is shown, and stays still.
 const MOCK = new URLSearchParams(location.search).has("mock");
@@ -58,11 +59,10 @@ const HEARD = {
 };
 
 // A camera, drawn here as the menu's icons are (menu/icons.js): a 16 x 16 grid, one filled shape,
-// nothing from the network. Parsed as HTML, so the <svg> gets its namespace without this file naming it.
+// nothing from the network. Made with the DOM's calls (svg.js): no markup is parsed.
 function cameraSign() {
-  const box = document.createElement("template");
-  box.innerHTML = '<svg class="call__sign" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M5.6 3.2 6.5 2h3l.9 1.2h2.1c.8 0 1.5.7 1.5 1.5v6.8c0 .8-.7 1.5-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5V4.7c0-.8.7-1.5 1.5-1.5zM8 5.4a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4z"/></svg>';
-  return box.content.firstChild;
+  return svgElement("svg", { class: "call__sign", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false" },
+    [["path", { "fill-rule": "evenodd", d: "M5.6 3.2 6.5 2h3l.9 1.2h2.1c.8 0 1.5.7 1.5 1.5v6.8c0 .8-.7 1.5-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5V4.7c0-.8.7-1.5 1.5-1.5zM8 5.4a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4z" }]]);
 }
 
 // eye: the scene's setEye(canvas, drawn) (scene/index.js), or nothing when the page cannot draw 3D.

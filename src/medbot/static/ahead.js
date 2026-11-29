@@ -7,6 +7,8 @@
 // the slow distance. Amber: inside it, the robot slows. Red: inside the stop
 // distance, the robot stands. Grey: the phone does not see that sector now.
 
+import { svgElement } from "./svg.js";
+
 const PX_PER_M = 36, SHOW_M = 2.0;
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -19,11 +21,9 @@ const put = (n, text) => { if (n.textContent !== text) n.textContent = text; };
 // brief: the panel's menu. One short line (blocked ahead, the ultrasound's distance) and no notes; the Drive page says all of it.
 export function createAhead({ brief = false } = {}) {
   const node = el("div", "ahead");
-  // Made by the HTML parser, which puts <svg> and what is in it in the SVG namespace.
-  const holder = document.createElement("div");
-  holder.innerHTML = '<svg class="ahead__fan" viewBox="-52 -78 104 94" role="img" aria-label="What the phone sees ahead of the robot">' +
-    '<g></g><rect class="ahead__body"/></svg>';
-  const fan = holder.firstElementChild;
+  // Made with the DOM's calls (svg.js): no markup is parsed.
+  const fan = svgElement("svg", { class: "ahead__fan", viewBox: "-52 -78 104 94", role: "img", "aria-label": "What the phone sees ahead of the robot" },
+    [["g", {}], ["rect", { class: "ahead__body" }]]);
   const wedges = fan.querySelector("g"), body = fan.querySelector("rect");
   const warn = el("p", "ahead__warn");
   warn.setAttribute("role", "alert");
@@ -45,7 +45,7 @@ export function createAhead({ brief = false } = {}) {
     const key = JSON.stringify([a.sectors, m]);
     if (key !== drawn) {
       drawn = key;
-      let paths = "";
+      const paths = [];
       for (const s of a.sectors || []) {
         const r = Math.min(SHOW_M, s.r == null ? SHOW_M : s.r) * PX_PER_M;
         const t0 = s.b + m.look - s.hw, t1 = s.b + m.look + s.hw;
@@ -54,12 +54,12 @@ export function createAhead({ brief = false } = {}) {
         const d = "M" + ox.toFixed(1) + " " + oy.toFixed(1) + "L" + x0.toFixed(1) + " " + y0.toFixed(1) +
           "A" + r.toFixed(1) + " " + r.toFixed(1) + " 0 0 1 " + x1.toFixed(1) + " " + y1.toFixed(1) + "Z";
         const colour = ["green", "amber", "red", "grey"].includes(s.colour) ? s.colour : "grey";
-        paths += '<path class="ahead__wedge is-' + colour + '" d="' + d + '"/>';
+        paths.push(svgElement("path", { class: "ahead__wedge is-" + colour, d }));
         if (s.obstacle && s.r != null && s.r <= SHOW_M) {
-          paths += '<path class="ahead__edge is-' + colour + '" d="M' + x0.toFixed(1) + " " + y0.toFixed(1) + "A" + r.toFixed(1) + " " + r.toFixed(1) + " 0 0 1 " + x1.toFixed(1) + " " + y1.toFixed(1) + '"/>';
+          paths.push(svgElement("path", { class: "ahead__edge is-" + colour, d: "M" + x0.toFixed(1) + " " + y0.toFixed(1) + "A" + r.toFixed(1) + " " + r.toFixed(1) + " 0 0 1 " + x1.toFixed(1) + " " + y1.toFixed(1) }));
         }
       }
-      wedges.innerHTML = paths;
+      wedges.replaceChildren(...paths);
     }
     fan.classList.toggle("is-unseen", !a.seen);
     warn.hidden = !a.warning;

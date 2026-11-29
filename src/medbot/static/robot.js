@@ -28,7 +28,7 @@
   marks.removeAttribute("hidden");
   el("robot-where").hidden = false;
   const key = document.querySelector("#map .key");  // the map's key gets one more entry
-  if (key) { const s = document.createElement("span"); s.innerHTML = '<i class="robot"></i>the robot (odometry)'; key.append(s); }
+  if (key) { const s = document.createElement("span"); const dot = document.createElement("i"); dot.className = "robot"; s.append(dot, "the robot (odometry)"); key.append(s); }
   fromPhone.hidden = !phoneOn;
   sheet.closest("main").classList.add("has-pose");
 
