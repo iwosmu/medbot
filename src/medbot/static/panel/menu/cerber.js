@@ -58,7 +58,7 @@ export function createHeader() {
 
   function show() {
     lamp.classList.toggle("is-on", state.online);
-    put(line, (state.online ? "Simulation running" : "Simulation not connected") + " · " + (state.map ? state.map.name : "no map"));
+    put(line, (state.online ? "Simulation running" : "Simulation not connected") + " · " + (state.map ? state.map.display_name || state.map.name : "no map"));
   }
   on("online", show);
   on("map", show);

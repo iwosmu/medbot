@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import webbrowser
+from importlib.metadata import entry_points
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,6 +30,8 @@ from medbot.app import create_app
 from medbot.fleet_auth import FleetAuth, VonageVerify, hash_password
 from medbot.fleet_events import FleetRecorder
 from medbot.fleet_sites import DELTA, SimulatedLink
+from medbot.hub.api import GROUP
+from medbot.hub.config import HubConfig
 
 HOST = "127.0.0.1"
 PREFERRED_PORT = 8766
@@ -202,13 +205,21 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False, sta
         if not panel_dir.is_dir():
             shutil.copytree(DEMO_FLOOR, panel_dir)
         station_map = panel_dir / "demo-floor.yaml"
+    mission_dir = state_dir / "missions"
+    if settings.get("TAVILY_API_KEY") and any(
+        point.value == "medbot_research:plugin" and point.dist.name == "medbot-research"
+        for point in entry_points(group=GROUP, name="research")
+    ):
+        hub_config = HubConfig.load(mission_dir)
+        hub_config.set_enabled("research", builtin=False, on=True)
+        hub_config.save()
     app = create_app(
         SimulatedLink(),
         "",
         port,
         spawn_video=False,
         auth=auth,
-        data_dir=state_dir / "missions",
+        data_dir=mission_dir,
         maps_dir=LOCAL_ENV.parent / "maps",
         simulation_floor=station_map,
         recorder=recorder,

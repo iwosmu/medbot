@@ -1,7 +1,7 @@
 [project]
 name = "medbot-research"
-version = "0.1.0"
-description = "Venue research with citations for medbot's hub (Tavily, issue #20); a fixture stand-in until the client is built"
+version = "0.2.0"
+description = "Live Tavily venue research with dated citations for the MedBot Hub"
 requires-python = ">=3.12"
 # medbot itself is not a dependency: the plugin is installed into medbot's own environment
 # (uv pip install -e plugins/medbot-research), where medbot.hub.api already is.

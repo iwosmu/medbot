@@ -1,5 +1,6 @@
 import { describeLocation, describeMatch, mountVenueLocation } from "./fleet-venue.js";
 import { mountMissionReview } from "./fleet-review.js";
+import { activityTime, activityTiming, intervalText } from "./fleet-activity.js";
 import { mountFleetCamera } from "./fleet-camera.js";
 import { mountMissionNotebook } from "./fleet-notebook.js";
 
@@ -12,7 +13,6 @@ let site,
   authBusy = false;
 let granted = false,
   pending = false,
-  research = null,
   controller = new AbortController();
 let refreshing = false, refreshTimer;
 let draftId = null,
@@ -67,10 +67,17 @@ const notebook = mountMissionNotebook({
     return upload && { blob: upload, source: "upload", label: "Uploaded scene photo" };
   },
 });
-const venue = mountVenueLocation(loadVenue);
+const venue = mountVenueLocation(
+  (coordinates, signal, robot) => post(endpoint(robot, "research"), coordinates, signal),
+  (result, message, error) => {
+    renderSources(result);
+    notice("research-status", message, error);
+  },
+);
 const review = mountMissionReview({ read, post, notebook });
 
 function selectTab(id) {
+  venue.setVisible(id === "venue" && !document.hidden && !switching);
   review.setVisible(id === "events");
   for (const b of $("tabs").querySelectorAll("button")) {
     const selected = b.getAttribute("aria-controls") === id;
@@ -131,7 +138,7 @@ function paintAccess() {
 function siteLabel(s) {
   if (s.robot_id !== "cerber") return s.location || s.name;
   if (!s.planning_map_name) return "Station planning scene";
-  return s.planning_map_name === "demo-floor" ? "Demo floor" : s.planning_map_name;
+  return s.planning_map_label || s.planning_map_name;
 }
 function renderSites() {
   $("sites").replaceChildren();
@@ -155,11 +162,11 @@ function renderSites() {
   setBusyNav();
 }
 function renderSources(data) {
-  research = data || null;
+  $("research-result").hidden = !data;
   $("sources").replaceChildren();
   const context = data?.location_context;
   const scope = $("research-context");
-  scope.textContent = data ? context ? describeLocation(context) : "This saved lookup has no recorded coordinate source." : "No lookup saved for this mission yet.";
+  scope.textContent = context ? describeLocation(context) : data ? "Coordinate source unavailable." : "";
   const match = describeMatch(context);
   if (match) {
     scope.append(element("span", " · " + match + " "));
@@ -318,12 +325,8 @@ function telemetryDetail(ev) {
     );
   if (Number.isFinite(ev.width) && Number.isFinite(ev.height))
     fields.push(ev.width + " × " + ev.height + " px");
-  if (Number.isFinite(ev.duration_ms))
-    fields.push(
-      (["position_observed", "position_estimated"].includes(ev.kind) ? "Sample age " : "") +
-        Math.round(ev.duration_ms) +
-        " ms",
-    );
+  const timing = activityTiming(ev);
+  if (timing) fields.push(timing);
   return fields.join(" · ");
 }
 function renderEvents(data) {
@@ -340,7 +343,7 @@ function renderEvents(data) {
   $("event-list").replaceChildren();
   for (const ev of (data.events || []).slice(-25).reverse()) {
     const li = element("li", "");
-    const time = element("time", String(ev.captured_at).slice(11, 19) + " UTC");
+    const time = activityTime(ev.captured_at);
     const desc = String(ev.kind).replaceAll("_", " ");
     const body = element("span", desc);
     const details = telemetryDetail(ev);
@@ -350,6 +353,14 @@ function renderEvents(data) {
   }
 }
 function revokeUI() {
+  if (granted) {
+    ++authVersion;
+    draftId = null;
+    $("approve-brief").hidden = true;
+    $("brief-result").replaceChildren();
+    $("brief-form").reset();
+    notice("brief-status");
+  }
   granted = pending = false;
   showStation(null);
   showTracking(null);
@@ -359,6 +370,7 @@ function revokeUI() {
 async function selectSite(next, initialAuth) {
   if (!next || switching || authBusy || site === next) return;
   switching = true;
+  venue.setVisible(false);
   ++epoch;
   ++authVersion;
   clearTimeout(refreshTimer);
@@ -380,13 +392,6 @@ async function selectSite(next, initialAuth) {
     $("site-title").textContent = siteLabel(site);
     $("mission-id").textContent = site.mission_id || "";
     $("scene-type").textContent = site.name + " · Planning scene preview";
-    const visitor = $("venue-visitor");
-    visitor.hidden = !site.visitor_url?.startsWith("https://");
-    if (visitor.hidden) visitor.removeAttribute("href");
-    else {
-      visitor.href = site.visitor_url;
-      visitor.textContent = "Assigned venue visitor guide · " + site.location;
-    }
     $("sim-position").textContent = "";
     $("robot-name").textContent = site.name;
     $("robot-kind").textContent = site.simulated ? "Simulation" : "Physical robot";
@@ -407,8 +412,6 @@ async function selectSite(next, initialAuth) {
     $("event-list").replaceChildren();
     $("build-brief").disabled = false;
     venue.setSite(site);
-    renderSources(null);
-    notice("research-status");
     notice("brief-status");
     granted = (auth.robot_ids || []).includes(site.robot_id);
     pending = auth.pending_robot_id === site.robot_id;
@@ -419,6 +422,7 @@ async function selectSite(next, initialAuth) {
     notice("global-status", "Could not release the previous robot. " + e.message, true);
   } finally {
     switching = false;
+    venue.setVisible(!$("venue").hidden && !document.hidden);
     refreshing = false;
     paintAccess();
     if (site) void refresh();
@@ -445,8 +449,9 @@ async function refresh() {
         pending = false;
       }
     }
-    if (data.site && site.robot_id === "cerber" && data.site.planning_map_name !== site.planning_map_name) {
+    if (data.site && site.robot_id === "cerber" && (data.site.planning_map_name !== site.planning_map_name || data.site.planning_map_label !== site.planning_map_label)) {
       site.planning_map_name = data.site.planning_map_name;
+      site.planning_map_label = data.site.planning_map_label;
       $("site-title").textContent = siteLabel(site);
       renderSites();
     }
@@ -455,12 +460,6 @@ async function refresh() {
     showTracking(site.simulated ? null : data.native_tracking);
     $("mission-id").textContent = data.mission_id || site.mission_id || "";
     venue.setContext(data.location_context);
-    if (
-      data.research &&
-      research?.retrieved_at !== data.research.retrieved_at &&
-      !venue.busy
-    )
-      renderSources(data.research);
     if (approvalAtRequest === approvalVersion && !approvalBusy)
       showApproved(data.approved_handoff || null);
     renderEvents(data);
@@ -539,22 +538,15 @@ $("logout").onclick = async () => {
     $("logout").disabled = false;
   }
 };
-window.addEventListener("pagehide", () => controller.abort());
-async function loadVenue(coordinates) {
-  if (!site || switching) return;
-  const token = epoch;
-  notice("research-status", "Looking up the selected public location and its published references…");
-  try {
-    const result = await post(endpoint(site.robot_id, "research"), coordinates, controller.signal);
-    if (!valid(token)) return;
-    renderSources(result);
-    const count = result.sources?.length || 0;
-    notice("research-status", count
-      ? count + " public references saved for this mission." : "Lookup saved. No matching public references were found.");
-  } catch (error) {
-    if (valid(token)) notice("research-status", error.message, true);
-  }
+window.addEventListener("pagehide", () => {
+  venue.setVisible(false);
+  controller.abort();
+});
+function syncVenueVisibility() {
+  venue.setVisible(!document.hidden && !$("venue").hidden && !switching);
 }
+window.addEventListener("pageshow", syncVenueVisibility);
+document.addEventListener("visibilitychange", syncVenueVisibility);
 const base64File = (file) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -562,7 +554,18 @@ const base64File = (file) =>
     reader.onerror = () => reject(new Error("Could not read the image."));
     reader.readAsDataURL(file);
   });
+const missionEvidenceLabels = {
+  A1: "Local mission activity", A2: "ClickHouse archive", A3: "Mission stage times",
+  A4: "Recorded milestones", A5: "Evidence gaps", A6: "Objective and note coverage",
+  A7: "Submitted conversation accounts", A8: "Selected frame observations",
+  A9: "Incident and clip records", A10: "Fresh venue lookup",
+};
 function renderHandoff(container, result, references) {
+  if (result.researched_at) {
+    const at = new Date(result.researched_at);
+    if (Number.isFinite(at.getTime()))
+      container.append(element("small", "Venue researched " + at.toISOString().replace("T", " ").replace("Z", " UTC")));
+  }
   container.append(element("p", result.summary));
   if (result.unknowns?.length) {
     const list = document.createElement("ul");
@@ -576,6 +579,9 @@ function renderHandoff(container, result, references) {
       [result.model, ids.length ? "Evidence: " + ids.join(", ") : ""].filter(Boolean).join(" · "),
     ),
   );
+  const missionRefs = ids.filter(id => missionEvidenceLabels[id]);
+  if (missionRefs.length)
+    container.append(element("p", missionRefs.map(id => id + " · " + missionEvidenceLabels[id]).join(" / ")));
   for (const [id, observation] of Object.entries(result.observations || {}))
     if (ids.includes(id)) container.append(element("p", id + " · " + observation));
   for (const source of references || []) {
@@ -628,20 +634,24 @@ $("brief-form").onsubmit = async (e) => {
   $("approve-brief").hidden = true;
   $("build-brief").disabled = true;
   $("brief-result").replaceChildren();
-  notice("brief-status", "Preparing a logistics handoff…");
+  const accessVersion = authVersion;
+  notice("brief-status", "Researching the selected location with Tavily and collecting mission evidence for Gemini…");
   try {
     const selected = camera.selectedFrame();
     const file = selected?.blob || $("frame").files[0];
     if (file && (file.type !== "image/jpeg" || file.size > 1000000))
       throw new Error("Choose a JPEG up to 1 MB.");
+    const location = venue.lookupCoordinates();
+    if (!location) throw new Error("Choose a current location in Venue research, then generate the handoff again.");
     const data = { drill_consent: true };
+    if (Object.keys(location).length) data.location = location;
     if ($("observation").value.trim()) data.observation = $("observation").value.trim();
     if (file) data.image_base64 = await base64File(file);
     if (!valid(token) || !$("brief-consent").checked || (selected && selected !== camera.selectedFrame())) return;
     const result = await post(endpoint(id, "brief"), data, controller.signal);
-    if (!valid(token)) return;
+    if (!valid(token) || (result.robot_scoped && (!granted || accessVersion !== authVersion))) return;
     $("brief-result").append(element("h3", "Draft handoff"));
-    renderHandoff($("brief-result"), result, result.sources ?? research?.sources);
+    renderHandoff($("brief-result"), result, result.sources);
     draftId = result.draft_id || null;
     $("approve-brief").hidden = !draftId;
     notice("brief-status", "Handoff ready for human review.");
@@ -725,7 +735,9 @@ async function loadTrials() {
     for (const title of [
       "Mission",
       "Started (UTC)",
-      "Status",
+      "Drill finished (UTC)",
+      "Start to finish",
+      "Gateway session",
       "Events",
       ...counts.map(([label]) => label),
       "Source",
@@ -737,13 +749,12 @@ async function loadTrials() {
     const body = table.createTBody();
     for (const trial of trials) {
       const tr = body.insertRow();
-      const start = String(trial.started_at || "")
-        .replace("T", " ")
-        .slice(0, 19);
       const name = String(trial.mission_id || "").slice(0, 8) + (trial.current ? " · current" : "");
+      tr.insertCell().textContent = name;
+      tr.insertCell().append(activityTime(trial.started_at));
+      tr.insertCell().append(activityTime(trial.drill_finished_at));
       for (const value of [
-        name,
-        start,
+        intervalText(trial.drill_elapsed_ms) || "—",
         trial.status,
         trial.event_count,
         ...counts.map(([, field]) => trial[field]),

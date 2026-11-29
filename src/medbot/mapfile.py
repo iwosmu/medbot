@@ -169,7 +169,9 @@ def load_map(path: Path) -> dict:
         width, height, cells = map_cells(png, negate, occupied, free)
     except ValueError as e:
         raise ValueError(f"{path}: {image.name} is {e}") from None
+    label = meta.get("display_name")
     return {
+        **({"display_name": label.strip()} if isinstance(label, str) and label.strip() else {}),
         "file": image,
         "cells": cells,
         "name": path.stem,

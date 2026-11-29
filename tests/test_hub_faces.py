@@ -33,7 +33,7 @@ from medbot.lite3 import FullStick, Lite3Link
 ROOT = Path(__file__).resolve().parents[1]
 RESEARCH_SRC = ROOT / "plugins" / "medbot-research" / "src"
 sys.path.insert(0, str(RESEARCH_SRC))
-VENUE = {"venue": "Fixture Hall", "locality": "Testtown", "date": "2026-11-28"}
+VENUE = {"venue": "City Hall", "locality": "Testtown", "date": "2026-11-28"}
 
 
 class FakePhone:
@@ -66,6 +66,15 @@ def server(tmp_path_factory):
     config.save()
     mp = pytest.MonkeyPatch()
     mp.setenv("MEDBOT_HUB_NO_KEYCHAIN", "1")
+    mp.setenv("TAVILY_API_KEY", "offline-test-key")
+    from medbot import fleet_partners
+
+    async def research(venue, locality, *, on_date, topics, api_key):
+        assert venue == VENUE["venue"] and on_date.isoformat() == VENUE["date"]
+        assert locality == VENUE["locality"] and topics and api_key == "offline-test-key"
+        return {"sources": [], "schedule": None, "retrieved_at": "2026-11-28T12:00:00+00:00"}
+
+    mp.setattr(fleet_partners, "search_venue", research)
     real = registry.discover
     mp.setattr(registry, "discover", lambda: real() + [EntryPoint("research", "medbot_research:plugin", GROUP)])
     port = free_port()
@@ -151,7 +160,7 @@ async def test_the_three_faces_give_the_same_answer(server):
         for answer in (python, http, result.structured_content):
             answer.pop("retrieved_at", None)
         assert python == http == result.structured_content, tool_id
-    assert python["source"] == "fixture"
+    assert python["source"] == "live" and python["claims"] == [] and python["unknowns"]
     pos = server.hub.call("position.get", Principal.system())
     assert (pos.state, pos.x, pos.y, pos.placed_by) == ("live", 1.25, -0.5, "operator")
 
@@ -162,7 +171,7 @@ async def test_a_research_only_token_cannot_read_position_on_any_face(server):
     assert r.status_code == 403 and r.json()["detail"] == "needs scope position:read"
     result = await mcp(server, research, lambda c: c.call_tool("position_get", {}))
     assert result.is_error and "needs scope position:read" in result.content[0].text
-    assert post(server, "/research/venue", research, VENUE).json()["source"] == "fixture"
+    assert post(server, "/research/venue", research, VENUE).json()["source"] == "live"
     with pytest.raises(Exception):
         await mcp(server, research, lambda c: c.read_resource("medbot://position/now"))
 
@@ -202,7 +211,7 @@ def test_the_hub_page_lists_the_plugins(server):
     assert httpx.get(server.url + "/hub/static/../app.py").status_code == 404
     data = httpx.get(server.url + "/hub/api/plugins").json()
     states = {p["name"]: p["state"] for p in data["plugins"]}
-    assert states["research"] == "stand_in" and states["drive"] == "not_wired" and states["position"] == "live"
+    assert states["research"] == "live" and states["drive"] == "not_wired" and states["position"] == "live"
 
 
 async def test_the_stdio_face_bridges_to_the_running_server(server):

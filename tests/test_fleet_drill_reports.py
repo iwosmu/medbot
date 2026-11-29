@@ -134,8 +134,8 @@ def test_finish_freezes_latest_public_research_with_source_dates_and_robot_scope
         app.state.test_medic.connect(c, ROBOT)
         for _ in range(2):
             assert c.post("/api/fleet/cerber/research", json=public_pin).is_success
-        # Prove the review reads the persisted record independently of the live site's cache.
-        app.state.fleet.research.clear()
+        # Live screens have no saved lookup to reload. Only the retrospective reads the archive.
+        assert c.get("/api/fleet/cerber/overview").json()["research"] is None
         frozen = c.post(DRILL + "/finish", json=CONSENT).json()
         evidence = seen[0]
         assert evidence["R0"]["berlin_calendar_date"] == "2026-11-28"

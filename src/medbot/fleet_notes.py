@@ -229,7 +229,7 @@ def review_note_provenance(evidence):
     return updated
 
 
-def notes_evidence(db, mission, robot):
+def notes_evidence(db, mission, robot, *, coverage_only=False):
     """Read a bounded sample inside the caller's mission-freeze transaction, including older databases."""
     counts = {
         "total": 0,
@@ -258,6 +258,8 @@ def notes_evidence(db, mission, robot):
     ).fetchone()
     if objective:
         counts.update(objective=objective[0], objective_at=objective[1])
+    if coverage_only:
+        return evidence
     # Whole literal queries: every value is a bound parameter (the CI semgrep check, sqlalchemy-execute-raw-query).
     first = cur.execute(
         "SELECT * FROM mission_notes WHERE mission=? AND robot=? ORDER BY id LIMIT 1", where
@@ -431,50 +433,19 @@ class MissionNotes:
                         :500
                     ]
                 )
-            venue = self.fleet.recorder.venue_research_at_finish(db, mission, robot)
-            sources = [
-                {
-                    "id": f"S{i}",
-                    "url": r["url"],
-                    "title": r["title"],
-                    "snippet": r["quoted_excerpt"],
-                    "kind": r.get("category"),
-                    "published_at": r.get("page_publication_date"),
-                }
-                for i, r in enumerate(
-                    (
-                        r
-                        for key, r in venue.items()
-                        if key != "R0"
-                        and r.get("url")
-                        and r.get("title")
-                        and r.get("quoted_excerpt")
-                    ),
-                    1,
-                )
-                if i <= 5
-            ]
-            if not observations and not sources and not body.source:
+            if not observations and not body.source:
                 return "skipped", None, "No mission evidence yet"
             refs = {f"O{i}": value for i, value in enumerate(observations, 1)}
-            refs.update(
-                {
-                    s["id"]: (
-                        "Published venue information: " + s["title"] + " " + s["url"]
-                    )[:500]
-                    for s in sources
-                }
-            )
             if body.source:
                 refs["F1"] = _frame_label(body.source)
             inputs = {
-                "venue": venue.get("R0", {}).get("venue") or SITES[robot].location,
+                "venue": SITES[robot].location,
                 "objective": body.objective,
                 "conversation_outcome": body.conversation_outcome,
                 "frame_source": body.source,
                 "frame_hash": image_hash,
                 "observations": observations,
-                "sources": sources,
+                "sources": [],
                 "evidence": refs,
             }
             packed = json.dumps(inputs, ensure_ascii=False, sort_keys=True)
@@ -571,11 +542,20 @@ class MissionNotes:
             if status != "generate":
                 return response
             inputs = json.loads(row["inputs"])
+            # Older pending notes can have venue results frozen alongside their mission
+            # evidence. A retry uses only the original observations and selected frame.
+            observations = [_account_label(value) for value in inputs["observations"]]
+            if not observations and jpeg is None:
+                return {
+                    **response,
+                    "status": "skipped",
+                    "reason": "This note contains only historical venue research. Add a new note with a mission observation or frame.",
+                }
             try:
                 result = await partners.logistics_brief(
-                    inputs.get("venue") or SITES[robot_id].location,
-                    [_account_label(value) for value in inputs["observations"]],
-                    inputs["sources"],
+                    SITES[robot_id].location,
+                    observations,
+                    [],
                     image_jpeg=jpeg,
                 )
             except partners.PartnerError as error:

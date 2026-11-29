@@ -79,7 +79,7 @@ async function measure(count) {
     if (!map || !facts) return say("The server has no map with a cloud: start medbot with --map, beside a .cloud.json."), null;
     map = { ...map, walkable: "/api/twin/walkable" };
     say("the server's cloud  " + facts.count + " points: " + facts.ranges.coarse + " coarse, " + facts.ranges.medium + " medium, " + facts.ranges.below_ceiling + " under the ceiling"
-      + "; map " + map.name + ", " + map.width + " × " + map.height + " cells");
+      + "; map " + (map.display_name || map.name) + ", " + map.width + " × " + map.height + " cells");
   }
 
   // The map first. For a made cloud a rest too, so the cloud's time is the cloud's alone.

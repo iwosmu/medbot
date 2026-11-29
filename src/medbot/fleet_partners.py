@@ -13,7 +13,7 @@ import os
 import re
 import wave
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
@@ -349,10 +349,11 @@ async def _futurium_schedule(schedule, raw, day, headers, domains):
 
 
 async def search_venue(
-    venue: str, city: str = "Berlin", *, public_pin: tuple[float, float] | None = None
+    venue: str, city: str = "Berlin", *, public_pin: tuple[float, float] | None = None,
+    on_date: date | None = None, topics: Iterable[str] | None = None, api_key: str | None = None,
 ) -> dict:
     venue = _field(venue, "Public venue name", 140)
-    city = _field(city, "City", 90) if city else ""
+    city = _field(city, "City", 120) if city else ""
     location = ", ".join(part for part in (venue, city) if part)
     if public_pin is not None:
         latitude, longitude = public_pin
@@ -363,7 +364,8 @@ async def search_venue(
         if s.strip()
     ]
     domains = configured or VENUE_DOMAINS.get(venue, [])
-    today = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    current_date = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    today = on_date or current_date
     public_place = next(
         (p for p in PUBLIC_PLACES if p.venue == venue and city.casefold() == "berlin"),
         None,
@@ -403,7 +405,24 @@ async def search_venue(
             f"{location}: official public notices about venue access or nearby public transit disruptions at {stops}; "
             "BVG Berlin Aufzug Störung Haltestelle Umleitung accessibility update"
         )
-    headers = {"Authorization": "Bearer " + _key("TAVILY_API_KEY")}
+    if topics is not None:
+        selected = set(topics)
+        categories = {"calendar": {"program"}, "maps": {"access", "layout"}, "notices": {"notices"}}
+        queries = {kind: query for kind, query in queries.items() if selected & categories[kind]}
+        if not queries:
+            raise PartnerError(422, "Select a public venue research topic.")
+        if "maps" in queries:
+            terms = []
+            if "layout" in selected:
+                terms.append("public visitor map floor plan")
+            if "access" in selected:
+                terms.append("public entrances step-free access accessibility")
+            queries["maps"] = f"{location}: official {' and '.join(terms)}"
+        if on_date is not None:
+            for kind in ("maps", "notices"):
+                if kind in queries:
+                    queries[kind] += f" for {on_date.isoformat()}"
+    headers = {"Authorization": "Bearer " + (_key("TAVILY_API_KEY") if api_key is None else api_key)}
     base = {
         "topic": "general",
         "search_depth": "basic",
@@ -421,7 +440,7 @@ async def search_venue(
             {
                 **base,
                 "query": query,
-                **({"time_range": "week"} if kind == "notices" else {}),
+                **({"time_range": "week"} if kind == "notices" and today == current_date else {}),
             },
         )
         for kind, query in queries.items()
@@ -435,8 +454,8 @@ async def search_venue(
         return not domains or any(host == d or host.endswith("." + d) for d in domains)
 
     # The same deployment domain restriction applies to search results and registered Extract URLs.
-    seed = seed if seed and domain_allowed(seed[1]) else None
-    visitor_source = DELTA_FACTS if campus and domain_allowed(DELTA_FACTS) else None
+    seed = seed if "calendar" in queries and seed and domain_allowed(seed[1]) else None
+    visitor_source = DELTA_FACTS if "maps" in queries and campus and domain_allowed(DELTA_FACTS) else None
     urls = ([seed[1]] if seed else []) + ([visitor_source] if visitor_source else [])
     campus_calendar = CALENDARS[DELTA_CAMPUS][1]
     if hack_weekend and seed and domain_allowed(campus_calendar):
@@ -472,6 +491,10 @@ async def search_venue(
                     content[source] = raw
         elif not isinstance(extracted, PartnerError):
             raise extracted
+    if api_key is not None and not content and not any(
+        isinstance(result, dict) and isinstance(result.get("results"), list) for result in results
+    ):
+        raise PartnerError(502, "Tavily venue research is unavailable.")
     schedule = None
     if seed:
         scope, source_url = seed
@@ -1015,12 +1038,46 @@ class _Brief(BaseModel):
     source_ids: list[str] = Field(min_length=1, max_length=20)
 
 
+HANDOFF_SUMMARY_LIMIT = 2000
+# Twelve mission records, twelve observations, five pages and a frame.
+HANDOFF_SOURCE_LIMIT = 30
+
+
+class _MissionHandoff(_Brief):
+    summary: str = Field(min_length=1, max_length=HANDOFF_SUMMARY_LIMIT)
+    source_ids: list[str] = Field(min_length=1, max_length=HANDOFF_SOURCE_LIMIT)
+
+
+def _check_handoff_context(context: dict) -> None:
+    if not isinstance(context, dict) or len(context) > 12:
+        raise PartnerError(422, "Use at most twelve structured mission records.")
+    for key, record in context.items():
+        if not (
+            isinstance(key, str)
+            and re.fullmatch(r"A(?:[1-9]|1[0-2])", key)
+            and isinstance(record, dict)
+            and record
+        ):
+            raise PartnerError(422, "Use mission records identified by A1 through A12.")
+        try:
+            packed = json.dumps(
+                record, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode()
+        except (TypeError, ValueError, RecursionError):
+            raise PartnerError(
+                422, "A mission record contains invalid JSON data."
+            ) from None
+        if len(packed) > 8192:
+            raise PartnerError(422, "A mission record exceeds the handoff size limit.")
+
+
 async def logistics_brief(
     venue: str,
     observations: list[str],
     sources: list[dict],
     *,
     image_jpeg: bytes | None = None,
+    mission_context: dict | None = None,
 ) -> dict:
     venue = _field(venue, "Mission venue", 180)
     if (
@@ -1055,6 +1112,12 @@ async def logistics_brief(
                 "title": _field(source.get("title"), "Source title", 200),
                 "excerpt": excerpt,
                 "scope": str(source.get("kind") or "public reference")[:50],
+                **({"category": kind[:64]} if isinstance(kind, str) else {}),
+                **(
+                    {"nearby_stop": source["nearby_stop"][:90]}
+                    if isinstance(source.get("nearby_stop"), str)
+                    else {}
+                ),
                 "page_publication_date": str(source.get("published_at") or "unknown")[
                     :50
                 ],
@@ -1063,13 +1126,12 @@ async def logistics_brief(
     ids = [entry["id"] for entry in evidence]
     if len(ids) != len(set(ids)):
         raise PartnerError(422, "Evidence identifiers must be unique.")
-    inputs = [
-        {
-            "text": json.dumps(
-                {"mission_venue": venue, "evidence": evidence}, ensure_ascii=False
-            )
-        }
-    ]
+    account = {"mission_venue": venue, "evidence": evidence}
+    if mission_context is not None:
+        _check_handoff_context(mission_context)
+        account["mission_context"] = mission_context
+        ids.extend(mission_context)
+    inputs = [{"text": json.dumps(account, ensure_ascii=False)}]
     if image_jpeg is not None:
         if (
             not isinstance(image_jpeg, bytes)
@@ -1100,7 +1162,12 @@ async def logistics_brief(
         "properties": {
             "summary": {
                 "type": "string",
-                "description": "Two to four short sentences. Cite the supplied IDs in square brackets.",
+                "description": (
+                    "A chronological handoff for the relieving medic, up to 2000 characters. "
+                    "Cite factual claims with the supplied IDs in square brackets."
+                    if mission_context is not None
+                    else "Two to four short sentences. Cite the supplied IDs in square brackets."
+                ),
             },
             "unknowns": {
                 "type": "array",
@@ -1110,14 +1177,41 @@ async def logistics_brief(
             "source_ids": {
                 "type": "array",
                 "minItems": 1,
-                "items": {"type": "string", "enum": ids},
+                # A large enum can exceed the provider's grammar budget. Check the IDs locally.
+                "items": (
+                    {"type": "string"}
+                    if mission_context is not None
+                    else {"type": "string", "enum": ids}
+                ),
             },
         },
         "required": ["summary", "unknowns", "source_ids"],
     }
-    instruction = (
-        "Draft an operational logistics handoff for the reviewing medic. "
-        "Summarize visible scene details and what the operator reported. "
+    task = (
+        "Draft a cohesive exercise mission handoff for the relieving medic. Start with the "
+        "recorded objective and latest supported status. Connect the decisive developments in "
+        "chronological order using the recorded times and time zones. Keep an event time distinct "
+        "from the time an account was saved. Include the last confirmed place or contact, what "
+        "the participant said and what the medic or operator reported, with their recorded roles. "
+        "Quote only words present in the attributed account. Distinguish human reports, visible "
+        "observations, a previous model's interpretation, simulated milestones and station records. "
+        "A clip or voice event records activity. Its contents require separate evidence. Use fresh "
+        "venue references only for practical context relevant to this mission. Cite the S ID for "
+        "each published venue claim. Distinguish lookup time, publication date and on-site confirmation. "
+        "Reserve the lookup metadata for the place, time and scope of the search. Where records conflict, "
+        "cite both accounts and explain what still needs checking. Use later evidence when it resolves "
+        "an earlier uncertainty. Keep unknowns to specific pending checks for the next medic. Omit "
+        "empty categories, routine counters and generic advice. Use a few short paragraphs when "
+        "there is enough evidence to explain what changed, up to 2000 characters of summary. "
+        "Cite each factual development inline in square brackets. Use only top-level A IDs for "
+        "mission records, O IDs for current observations, S IDs for supplied venue pages and F1 "
+        "for the current selected frame. Earlier notes can contain their own IDs. Attribute their "
+        "contents to the enclosing A record. List exactly the IDs cited in summary and unknowns. "
+        if mission_context is not None
+        else "Draft an operational logistics handoff for the reviewing medic. "
+        "Summarize visible scene details and what the operator reported. Write at most 80 words of summary. "
+    )
+    instruction = task + (
         "Preserve the named source of each quoted transcript or recording observation in the "
         "submitted account. F1 is a single selected image. Limit claims about it to visible details. "
         "If a person is visible in F1, describe their visible posture "
@@ -1126,7 +1220,7 @@ async def logistics_brief(
         "Attribute operator observations to their own evidence ID. Include legible entrances, "
         "supply labels and human-observed access conditions when relevant. "
         "Tie factual statements to source IDs inline and return those bare IDs in source_ids. "
-        "Write at most 80 words of summary. Write each unknown as one short question. "
+        "Write each unknown as one short question. "
         "Published plans cannot verify current access. Only an explicitly dated organizer schedule "
         "supports a scheduled event date. If none is supplied, leave the date unconfirmed. "
         "A page's publication date does not establish an event date or live occurrence. "
@@ -1146,17 +1240,31 @@ async def logistics_brief(
     }
 
     def validate(answer):
-        brief = _Brief.model_validate_json(answer)
-        cited = set(
-            re.findall(
-                r"\b[OSF][0-9]+\b|(?<=\[)[A-Z][0-9]+(?=\])",
-                " ".join([brief.summary, *brief.unknowns]),
-            )
-        )
-        if not set(brief.source_ids).issubset(ids) or not cited.issubset(
-            brief.source_ids
-        ):
+        model = _MissionHandoff if mission_context is not None else _Brief
+        brief = model.model_validate_json(answer)
+        prose = " ".join([brief.summary, *brief.unknowns])
+        # The mission handoff uses square brackets for citations. Bare route names
+        # such as S41 or A100 can be part of a real venue description.
+        groups = re.findall(r"\[([^\[\]]*)\]", prose)
+        cited = {
+            ref for group in groups for ref in re.findall(r"\b[A-Za-z]+[0-9]+\b", group)
+        }
+        if mission_context is None:
+            # Notebook drafts also accept the original bare reference syntax.
+            cited.update(re.findall(r"\b[OSF][0-9]+\b", prose))
+        declared = set(brief.source_ids)
+        if not cited <= declared <= set(ids):
             raise _InvalidCitation("a citation did not match the evidence provided")
+        if mission_context is not None:
+            inline = r"\[\s*[A-Z][0-9]+(?:\s*,\s*[A-Z][0-9]+)*\s*\]"
+            if (
+                not re.search(inline, brief.summary)
+                or re.search(r"[\[\]]", re.sub(inline, "", prose))
+                or cited != declared
+            ):
+                raise _InvalidCitation(
+                    "the mission handoff needs inline citations to its supplied evidence"
+                )
         if any(len(s) > 350 for s in brief.unknowns):
             raise _InvalidCitation("an unknown exceeded the length limit")
         return brief.model_dump()

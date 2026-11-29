@@ -437,6 +437,7 @@
   display: flex;
   gap: 1.2rem;
   align-items: baseline;
+  overflow-wrap: anywhere;
 }
 .fleet-app .event-list time {
   font-size: 0.74rem;
