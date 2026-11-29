@@ -667,3 +667,5 @@ code { font: inherit; }
 @media (max-width: 560px) {
   .gallery__item--tall .gallery__open { height: auto; aspect-ratio: 390 / 600; }
 }
+/* With no heading above it, the grid starts at the top of the section. */
+.gallery__grid { margin-top: 0; }
