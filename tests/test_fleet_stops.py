@@ -73,7 +73,6 @@ def test_verified_station_planner_keeps_the_patient_interview(cerber, tmp_path):
         medic.connect(client, "cerber")
         page = client.get("/panel")
         assert page.is_success and "/static/panel/main.js" in page.text
-        assert "staged-checkin-panel.js" not in page.text
         transcript = client.get("/voice/operator/transcript")
         assert transcript.is_success and transcript.json()["turns"] == []
 

@@ -22,7 +22,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from . import fleet_partners as partners
 from .drive import Driver, Moving, TooSoon
 from .fleet_auth import FleetAuth
-from .fleet_checkin import mount_checkin
 from .fleet_events import FleetRecorder
 from .fleet_handoffs import mount_handoffs
 from .fleet_media import mount_clips
@@ -276,7 +275,6 @@ class Fleet:
                 self.drivers[robot_id].link, SimulatedLink
             ),
         )
-        mount_checkin(app, self)
         mount_clips(app, self)
         mount_notes(app, self)
         self.handoffs = mount_handoffs(app, self)

@@ -423,14 +423,13 @@ def test_native_exercise_panel_separates_observation_from_control(enrolled_medic
                 assert client.post(path, json={"x": 1, "y": 1}).status_code == 403
             enrolled_medic.connect(client, SIM)
             assert client.get("/panel").status_code == 403
-            secondary = client.get("/panel", params={"site": SIM}).text
-            assert "/static/panel/site.js" in secondary and "staged-checkin-panel.js" not in secondary
+            assert "/static/panel/site.js" in client.get("/panel", params={"site": SIM}).text
             observer.send_json({"t": "goto", "id": 5, "x": 1, "y": 1})
             frame = receive_message(observer, {"rejected"})
             assert frame["t"] == "rejected" and frame["reason"] == "verify_robot"
             enrolled_medic.connect(client, PRIMARY)
             page = client.get("/panel").text
-            assert "/static/panel/main.js" in page and "/static/panel/staged-checkin-panel.js" in page
+            assert "/static/panel/main.js" in page
             assert client.post("/api/twin/stop").json()["t"] == "stopped"
             observer.send_json({"t": "goto", "id": 6, "x": 1, "y": 1})
             frame = receive_message(observer, {"path", "rejected"})

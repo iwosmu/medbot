@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse
 
 from .. import incidents, twin
 
@@ -173,19 +173,12 @@ def mount_panel(app: FastAPI, ctx: PanelContext, *, simulated_fleet: bool = Fals
 
     ctx.on_map.append(new_map)
 
-    checkin_page = None
-    if simulated_fleet:
-        page = (STATIC / "panel" / "index.html").read_text(encoding="utf-8")
-        checkin_page = page.replace("</body>", '<script type="module" src="/static/panel/staged-checkin-panel.js"></script>\n</body>', 1)
-
     @app.get("/panel")
-    async def panel_page(request: Request, site: str = "cerber") -> Response:
+    async def panel_page(request: Request, site: str = "cerber") -> FileResponse:
         ctx.guard(request)
         fleet = getattr(app.state, "fleet", None)
         if fleet is not None:
             fleet.require_robot(request, site)
-            if site == "cerber" and checkin_page is not None:
-                return HTMLResponse(checkin_page, headers={"Cache-Control": "no-store"})
         elif site != "cerber":
             raise HTTPException(404, "Site planning requires a fleet workspace")
         page = "index.html" if site == "cerber" else "site.html"

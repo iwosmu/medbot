@@ -131,13 +131,9 @@ The station forwards successful new incident creates, edits and deletions from i
 
 ### Evidence in the mission review
 
-In **Activity → After-action review**, the timeline (`T2`) lists observed stages in UTC.
-It links recorded clips to their opaque identifiers and separates the simulator's detection,
-incident report and arrival. Map coordinates on these events are simulated metres. For a repeated
-stage the review includes its first two and last two occurrences and states how many it omitted.
-The event ledger retains the complete sequence. The independent ClickHouse snapshot (`C1`)
-compares per-kind counts against SQLite for the same robot, mission and time cutoff.
-The mission history shows local records immediately if the Cloud service is waking.
+In **Activity → After-action review**, **Mission timeline (UTC)** (`T2`) shows when the gateway recorded events such as incident creation, a saved mission note and handoff approval. For each event type, the timeline lists the first two and last two occurrences and gives the total number omitted. SQLite retains the full sequence.
+
+**Mission database evidence** (`C1`) compares ClickHouse event counts with SQLite for the same robot and mission at the review cutoff. **Recent trials** can show the local history while the gateway retries a ClickHouse query.
 
 `T1.operational_metrics` summarizes committed events for the selected robot and mission. `C1.operational_metrics` is computed independently from a parameterized ClickHouse query using `FINAL`. A partial archive can give different results while the gateway replays pending events. The ClickHouse response identifies whether its query succeeded. Each metric counts only observations present in its named source.
 

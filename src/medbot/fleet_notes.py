@@ -23,10 +23,9 @@ LIST_LIMIT = 50
 PIXEL_LIMIT = 16_777_216
 ACCOUNT_LABEL = "Submitted encounter account with source attribution"
 NOTE_PROVENANCE = (
-    "The notebook preserves the submitted account with its source labels and the note model's "
-    "interpretation of any selected frame. A quoted staged ASR reply or a whole-video observation "
-    "in the account is attributed to its named source. Separate media and transcripts may exist. "
-    "This notebook entry alone does not independently verify them."
+    "The notebook preserves the submitted account and its named sources. Any interpretation of "
+    "a selected frame comes from the note model. A quoted transcript or an observation from a "
+    "separate recording retains its source attribution and may require independent confirmation."
 )
 TABLE = """
 CREATE TABLE IF NOT EXISTS mission_notes (

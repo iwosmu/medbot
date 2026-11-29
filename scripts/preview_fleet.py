@@ -41,6 +41,9 @@ SERVICE_SETTINGS = (
     "TAVILY_ALLOWED_DOMAINS",
     "GRADIUM_API_KEY",
     "GRADIUM_VOICE_ID",
+    "MEDBOT_VOICE_VOICE",
+    "MEDBOT_VOICE_MODEL",
+    "MEDBOT_VOICE_LANGUAGE",
     "CLICKHOUSE_URL",
     "CLICKHOUSE_DATABASE",
     "CLICKHOUSE_USER",
@@ -161,7 +164,7 @@ def sms_account(env_path: Path):
     return auth, password
 
 
-def preview_app(state_dir, password, port, *, sms_auth=None, services=False, station_map=None, terminal_inbox=None):
+def preview_app(state_dir, password, port, *, sms_auth=None, services=False, station_map=None):
     # The launcher owns this process. Opt-in partner access does not load station settings.
     settings = {}
     if services:
@@ -187,7 +190,7 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False, sta
         "medic",
         hash_password(password),
         "12025550143",
-        terminal_inbox or TerminalInbox(),
+        TerminalInbox(),
         # Browsers share localhost cookies across ports. Give concurrent drills separate sessions.
         cookie_name=f"medbot_preview_{port}_session",
     )

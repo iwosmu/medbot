@@ -75,7 +75,7 @@ The Mac preview runs three simulated robots. The medic hub shows Cerber 01’s a
 
 ## Try the app on a Mac
 
-For a rehearsal with configured cloud services and saved mission history, double-click [Open MedBot Rescue Drill.command](../Open%20MedBot%20Rescue%20Drill.command) in Finder. You can also run the launcher from Terminal.
+The preview delivers sign-in and robot verification codes in Terminal. To use configured cloud services and save mission history with those Terminal codes, run the following command or double-click the [Rescue Drill launcher](../Open%20MedBot%20Rescue%20Drill.command).
 
 ```sh
 "./Open MedBot Preview.command" --services
@@ -95,21 +95,11 @@ In Cerber 01’s planning panel, open **Search → Explore the building**. The d
 
 ### Run a medic handoff
 
-For a complete fictional rehearsal, run the following from the repository. It requires FFmpeg on the command path and configured Tavily, Gemini, Gradium and ClickHouse credentials. It uses their live APIs and may consume account credits.
-
-```sh
-PYTHONPATH=src uv run --frozen python scripts/rehearse_fleet_mission.py --keep-open
-```
-
-The command starts a new simulation with Terminal verification, researches the assigned public GPS pin, places a participant on reachable floor near the dock and starts the existing timed building search. After the approach it saves a WebM replay of the robot’s sampled poses and sends the entire generated clip to Gemini for a visual review. The gateway saves the resulting observation, with the separately transcribed reply, in the medic’s notebook and handoff. The private run folder also contains the original WebM, a selected frame, the spoken check-in, the full video review, both mission notes, the rehearsal-approved handoff and the timestamped after-action report. The `exercise-checks.json` file compares the archived recording, voice exchange, arrival distance, handoff and database counts with the drill objective. It also preserves Gemini’s separate assessment. The simulated participant's reply is scripted and voiced by Gradium. Its transcript comes from speech recognition on that audio.
-
-Open the URL printed in Terminal and select **Cerber 01 → Robot access** to verify the robot. In **Activity → After-action review**, expand **Mission timeline (UTC)** to see the stages and play the saved clip. **Mission database evidence** shows whether ClickHouse matched the local record at the review cutoff. Each invocation creates a new folder under `.tools/mission-runs/`; the folder keeps the exported evidence after the simulator closes. The gateway serves its own copy of the clip from the private preview clip directory for 24 hours. ClickHouse holds timestamps, telemetry and the recording ID. The gateway holds the media, transcript-derived notes and complete reports.
-
-1. Sign in and select Cerber 01. The bundled simulation uses a labelled rehearsal pin at The Delta Campus, independent of the indoor scan. An imported floor has no automatic geographic assignment. Cerber 02 and Cerber 03 have assigned public venue pins for rehearsals.
+1. Sign in and select Cerber 01. For venue research, choose the station’s GPS fix or configured deployment pin, or supply public coordinates in **Venue research**. The bundled simulation labels its Delta Campus pin as a rehearsal location.
 2. Verify Cerber 01 separately. In the station workspace the lower-right camera uses the existing station video feed. The hardware-free preview offers **Open local video** for recorded footage. Video selected from disk stays in the browser until the medic explicitly shares a still.
 3. In **Handoff brief**, enter a short non-identifying observation or select **Use current video frame**. Confirm sharing and generate the brief. The draft distinguishes an operator's observation, visible details and public venue sources. Review the citations and approve the handoff for colleagues.
-4. Open the planning panel to move the simulator. Click a reachable spot on the floor to set its destination. In the verified Cerber 01 simulator, approach within three metres of a reported participant, then allow the fictional exchange to be shared and select **Run simulated check-in** to hear the scripted exchange. On the physical station, use the voice link below Cerber’s camera to talk with the person at the scene. [Patient voice link](../README.md#the-voice-link-a-card-on-the-panel)
-5. In **Handoff brief**, open the mission notebook. Enter the operational objective and a non-identifying account of what the medic heard. Include a selected camera frame only with permission. Save a note manually or opt into periodic notes while this robot is open. Notes distinguish the reported conversation outcome, selected camera evidence, published venue sources and robot telemetry.
+4. On a simulator, click a reachable spot in the planning panel to set a destination. For a patient call at the physical station, enable **Voice link** in the robot phone’s app. In the verified Cerber 01 planning panel, choose **Talk with the person** below the camera and hold **Talk** to speak. [Phone voice link setup](../phone/README.md#voice-link-the-live-calls-sound-issue-6)
+5. In **Handoff brief**, open the mission notebook. Enter the objective and a non-identifying summary of the conversation. At the physical station, **Read latest finalized call turns** lets you select a turn, edit it and confirm sharing before saving. Include a selected camera frame only with permission. Save the note manually or opt into periodic notes while this robot is open.
 6. In **Activity**, confirm sharing, then choose **Finish mission and generate review**. The review uses a snapshot of mission telemetry, the medic-approved handoff and the venue research. When ClickHouse is connected, it queries the same mission and robot there. The final assessment cites the sources behind its conclusion. If the team recorded no objective, the result is “unknown.” **Previous missions** opens saved reviews.
 
 ### Configure Tavily venue research
@@ -182,14 +172,10 @@ Set these values in `.env` and restart the gateway. Use newly issued server keys
 | --- | --- |
 | Tavily | Set `TAVILY_API_KEY` and open **Venue research**. Visitor information, calendar entries and public notices are searched from the resolved location, with links and excerpts. The registered public venues also use designated publishers and official calendars. [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) |
 | Gemini | Set `GEMINI_API_KEY`. The gateway tries `gemini-4-neon` first. If Google returns model-not-found (404) or unavailable (503), or Neon returns a completed draft with invalid evidence citations, it tries `gemini-4-hydrogen` once and keeps the working fallback until restart. Drafts and reviews record the model that answered. Credential, quota and blocked-content errors surface to the operator. |
-| Gradium | Set `GRADIUM_API_KEY` and optionally `GRADIUM_VOICE_ID`. The patient voice link can transcribe a staged interview. In automatic interview mode, Gradium speaks the questions that Gemini prepares. [Gradium documentation](https://docs.gradium.ai/) |
+| Gradium | For nonemergency exercises, set `GRADIUM_API_KEY` at the gateway to transcribe both sides of the live station call. If the medic selects **Let Cerber talk**, Gradium reads the interview questions aloud. Gemini can phrase the next question when configured. To choose a Gradium voice, set `MEDBOT_VOICE_VOICE` to its ID. [Gradium documentation](https://docs.gradium.ai/) |
 | ClickHouse | For an existing Cloud service, use [Connect MedBot ClickHouse.command](../Connect%20MedBot%20ClickHouse.command). It provisions the telemetry table and saves the dedicated application login after a write/readback check. Mission recording also works offline and replays pending events. See [Cloud and local setup, schema and queries](FLEET_EVENTS.md). |
 
 To enable short drill recordings on the Cerber console, choose a private persistent directory for `MEDBOT_CLIPS_DIR`. With participant consent, the operator can save a ten-second video-only clip of the displayed feed. The file stays on the gateway under robot-scoped authorization. ClickHouse receives its identifier and measured metadata. A disabled camera, missing hardware or absent API key stays visible as unavailable.
-
-
-To repeat the Gemini image drill, select Cerber 01 and open **Handoff brief**. Attach the [staged Gate A exercise image](../tests/fixtures/cerber-gate-a-drill.jpg) and add the operator observation “Marked Gate A is the rehearsal meeting point.” Confirm sharing and generate the draft. Check which statements cite the image and which cite the operator. Whether the door is unlocked requires a separate observation.
-
 
 ### Connect real position measurements
 
