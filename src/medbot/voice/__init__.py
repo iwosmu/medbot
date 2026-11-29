@@ -142,7 +142,7 @@ def mount(
             url += f"/{session}"
         passed = {k: v for k, v in request.headers.items() if k.lower() in ("content-type", "if-match")}
         try:
-            r = await http.request(method, url, content=await request.body(), headers=passed)
+            r = await http.request(method, url, content=await request.body(), headers=passed, auth=api_auth())  # every path needs medbot's user
         except httpx.HTTPError as e:  # MediaMTX missing or not up yet
             raise HTTPException(503, f"no sound server: {type(e).__name__}") from None
         headers = {k: r.headers[k] for k in ("content-type", "etag", "accept-patch") if k in r.headers}

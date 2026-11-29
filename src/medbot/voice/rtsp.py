@@ -9,12 +9,13 @@ speak to this laptop's own MediaMTX only. Nothing is decoded or encoded here.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import re
 import secrets
 import struct
 from typing import AsyncIterator
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 KEEP_ALIVE_S = 20.0  # an OPTIONS this often: a session nobody speaks in is closed by the server after a minute
 OPEN_S = 5.0  # a server that does not answer within this is taken for gone
@@ -69,11 +70,25 @@ async def _answer(reader: asyncio.StreamReader) -> tuple[int, dict[str, str], by
     return int(match.group(1)), headers, body
 
 
+def credentials(url: str) -> tuple[str, dict[str, str]]:
+    """(the URL without user and password, the Authorization header they make). MediaMTX wants a user for every
+    path (mediamtx.yml): it goes in a Basic header on each request, never in the request line."""
+    parts = urlsplit(url)
+    if parts.username is None:
+        return url, {}
+    host = parts.hostname or ""
+    if parts.port:
+        host += f":{parts.port}"
+    token = base64.b64encode(f"{unquote(parts.username)}:{unquote(parts.password or '')}".encode()).decode()
+    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment)), {"Authorization": f"Basic {token}"}
+
+
 async def opus_packets(url: str) -> AsyncIterator[tuple[int, int, bytes]]:
     """Yield (sequence number, timestamp, Opus packet) from the path at 'url' until the sound stops.
 
     Raises NotThere when nobody sends there, Lost when the sound ends.
     """
+    url, auth = credentials(url)
     parts = urlsplit(url)
     try:
         reader, writer = await asyncio.wait_for(asyncio.open_connection(parts.hostname, parts.port or 554), OPEN_S)
@@ -84,7 +99,7 @@ async def opus_packets(url: str) -> AsyncIterator[tuple[int, int, bytes]]:
     def ask(method: str, target: str, **headers: str) -> None:
         nonlocal cseq
         cseq += 1
-        lines = [f"{method} {target} RTSP/1.0", f"CSeq: {cseq}", "User-Agent: medbot"] + [f"{k.replace('_', '-')}: {v}" for k, v in headers.items()]
+        lines = [f"{method} {target} RTSP/1.0", f"CSeq: {cseq}", "User-Agent: medbot"] + [f"{k.replace('_', '-')}: {v}" for k, v in (headers | auth).items()]
         writer.write(("\r\n".join(lines) + "\r\n\r\n").encode())
 
     try:
@@ -165,6 +180,7 @@ class Publisher:
 
     @classmethod
     async def open(cls, url: str) -> "Publisher":
+        url, auth = credentials(url)
         parts = urlsplit(url)
         try:
             reader, writer = await asyncio.wait_for(asyncio.open_connection(parts.hostname, parts.port or 554), OPEN_S)
@@ -175,7 +191,7 @@ class Publisher:
         async def ask(method: str, target: str, body: bytes = b"", **headers: str) -> tuple[int, dict[str, str]]:
             nonlocal cseq
             cseq += 1
-            lines = [f"{method} {target} RTSP/1.0", f"CSeq: {cseq}", "User-Agent: medbot"] + [f"{k.replace('_', '-')}: {v}" for k, v in headers.items()]
+            lines = [f"{method} {target} RTSP/1.0", f"CSeq: {cseq}", "User-Agent: medbot"] + [f"{k.replace('_', '-')}: {v}" for k, v in (headers | auth).items()]
             if body:
                 lines.append(f"Content-Length: {len(body)}")
             writer.write(("\r\n".join(lines) + "\r\n\r\n").encode() + body)

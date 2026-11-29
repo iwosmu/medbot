@@ -3,14 +3,21 @@
 # camera's address (env MTX_PATHS_CAM_SOURCE). Everything listens on loopback
 # except the WebRTC media itself, UDP 8189, and RTSP, TCP 8554: the phone's
 # voice link (phone/README.md, "Voice link") reaches its sound paths
-# there, and nothing else (authInternalUsers below). The API needs medbot's
-# password for this run, also on loopback.
+# there, and nothing else (authInternalUsers below).
+#
+# The camera and the person's microphone open to no one without a password, on
+# any interface (Aikido 1241658529, 1241658518). medbot reads with its own user
+# and the password of this run; the recorder's ffmpeg with "reader". With no
+# password: "fake" on loopback (the stand-in's test picture,
+# scripts/fake-robot.py), and the phone's own sound paths from a private
+# network (the last user below).
 
 logLevel: warn
 
 rtsp: yes
 rtspTransports: [tcp]
 rtspAddress: :8554
+rtspAuthMethods: [basic]  # medbot's RTSP client sends the password in a Basic header; never over the wifi (users below)
 
 webrtc: yes
 webrtcAddress: 127.0.0.1:8889
@@ -36,29 +43,44 @@ playback: no
 
 authMethod: internal
 authInternalUsers:
-  # The API (it can rewrite this config and start commands) needs a password,
-  # also on loopback: else any local program, or a web page that posts to
-  # 127.0.0.1:9997, could do the same (Aikido 1241658529). medbot makes a new
-  # password each run and gives it to MediaMTX in MTX_AUTHINTERNALUSERS_0_PASS
-  # (src/medbot/video.py). The hash below belongs to no known password: a
-  # MediaMTX started by hand with this file has an API nobody can use.
+  # medbot itself: the API (it can rewrite this config and start commands),
+  # every read, and the paths medbot sends on. A password also on loopback:
+  # else any local program, or a web page that posts to 127.0.0.1:9997, could
+  # do the same (Aikido 1241658529). medbot makes a new password each run and
+  # gives it to MediaMTX in MTX_AUTHINTERNALUSERS_0_PASS (src/medbot/video.py).
+  # medbot's WHEP/WHIP proxies and its RTSP reader and sender send it in a
+  # header. The hash below belongs to no known password: a MediaMTX started by
+  # hand with this file has an API and paths nobody can use.
   # Keep this user first: the variable names it by its place, 0.
   - user: medbot
     pass: sha256:kdkgL5CddZ9Y3ncLzYk50o9Co1VBfTZvGPWdBdhVEGg=
     ips: ["127.0.0.1", "::1"]
     permissions:
       - action: api
-  # Programs on this laptop may read every path and publish on the paths that
-  # take a publisher, with no password: medbot's recorder and voice link, and
-  # scripts/fake-robot.py. A program here can read the robot's camera straight
-  # from the robot too (docs/security.md), so a password on "cam" adds nothing.
+      - action: read
+      - action: publish
+        path: "~^(fake|phone-mic|phone-speaker|phone-robot|phone-robot-ahead)$"
+  # The recorder's ffmpeg (src/medbot/recorder.py): read only, the camera and
+  # the two sound paths it records. ffmpeg takes a password only in its URL,
+  # so in a command line other users of this laptop can see: so not medbot's.
+  # Its own password each run, in MTX_AUTHINTERNALUSERS_1_PASS. Keep it second.
+  - user: reader
+    pass: sha256:aBOJU/dWYzQlOk5jkfCmSJrKSUwzVYKC64OJmJjfYgI=
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: read
+        path: "~^(cam|phone-mic|phone-robot)$"
+  # The stand-in's test picture, with no password: scripts/fake-robot.py sends
+  # it, and MediaMTX reads it into "cam" when medbot runs with
+  # --camera rtsp://127.0.0.1:8554/fake. A test pattern only, nothing else.
   - user: any
     pass:
     ips: ["127.0.0.1", "::1"]
     permissions:
       - action: publish
-        path: "~^(fake|phone-mic|phone-speaker|phone-robot|phone-robot-ahead)$"
+        path: fake
       - action: read
+        path: fake
   # The phone's voice link, from a private network: the wifi, the phone's cable
   # (Personal Hotspot), link-local, or the tailnet (100.64.0.0/10, fd00::/8).
   # It may send its microphone and hear the operator and the robot (the robot on two paths, see below). Nothing
@@ -78,7 +100,10 @@ authInternalUsers:
         path: phone-robot-ahead
 
 paths:
-  # The robot's camera. Opened when the first viewer comes, closed after the last.
+  # The robot's camera. Opened when the first viewer comes, closed after the last. Read only by medbot
+  # and the recorder, with their passwords (users above). medbot sets the source (--camera); a camera
+  # that takes a user puts it in that URL (rtsp://user:pass@host:8554/path), and medbot logs the
+  # address without it. The robot's own camera server is not this file: see docs/security.md.
   cam:
     source: rtsp://192.168.2.1:8554/test
     sourceOnDemand: yes

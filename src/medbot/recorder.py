@@ -27,11 +27,11 @@ from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Request
 
-from .video import api_auth_header
+from .video import api_auth_header, reader_rtsp_base
 
 log = logging.getLogger("medbot.recorder")
 
-RTSP_BASE = "rtsp://127.0.0.1:8554"
+RTSP_BASE = reader_rtsp_base()  # the read-only user "reader" (mediamtx.yml): ffmpeg takes a password only in the URL
 MTX_API = "http://127.0.0.1:9997"
 
 

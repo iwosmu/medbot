@@ -30,11 +30,18 @@ PATH = "cam"  # the one MediaMTX path, see mediamtx.yml
 API = "http://127.0.0.1:9997"
 WHEP = f"http://127.0.0.1:8889/{PATH}/whep"
 
-# MediaMTX's API needs a password, also on loopback (mediamtx.yml, the user "medbot"). One per medbot process:
-# new each run, or MEDBOT_MEDIAMTX_PASS when a person sets it (to call the API by hand). Only this process and the
-# MediaMTX it starts know it. Each of medbot's API calls sends api_auth().
+# MediaMTX needs a password for its API and for every read of a path, also on loopback (mediamtx.yml, the user
+# "medbot"; Aikido 1241658529). One per medbot process: new each run, or MEDBOT_MEDIAMTX_PASS when a person sets it
+# (to call the API by hand). Only this process and the MediaMTX it starts know it. medbot's API calls, its WHEP/WHIP
+# proxies and its own RTSP reader and sender send it in a header, never in a command line.
 API_USER = "medbot"
 API_PASS = os.environ.get("MEDBOT_MEDIAMTX_PASS") or secrets.token_urlsafe(24)
+# The recorder's ffmpeg reads over RTSP, and ffmpeg takes a password only in the URL, so in its command line, where
+# other users of this laptop can see it (ps). So it gets a user of its own, "reader": read only, on the camera and
+# the two sound paths it records, its own password each run. Never the API's.
+READER_USER = "reader"
+READER_PASS = secrets.token_urlsafe(24)
+RTSP_HOST = "127.0.0.1:8554"
 
 
 def api_auth() -> httpx.BasicAuth:
@@ -47,13 +54,26 @@ def api_auth_header() -> dict[str, str]:
     return {"Authorization": "Basic " + base64.b64encode(f"{API_USER}:{API_PASS}".encode()).decode()}
 
 
-def mediamtx_env(camera_url: str) -> dict[str, str]:
-    """The environment MediaMTX starts with: the camera's address and the API password of this run.
+def rtsp_base() -> str:
+    """medbot's own MediaMTX over RTSP, with medbot's user. For medbot's own RTSP client (voice/rtsp.py), which turns
+    the user and password into a header; never for a command line."""
+    return f"rtsp://{API_USER}:{API_PASS}@{RTSP_HOST}"
 
-    MTX_AUTHINTERNALUSERS_0_*: MediaMTX's override of the first user in mediamtx.yml, "medbot".
+
+def reader_rtsp_base() -> str:
+    """The same for the recorder's ffmpeg: the read-only user "reader"."""
+    return f"rtsp://{READER_USER}:{READER_PASS}@{RTSP_HOST}"
+
+
+def mediamtx_env(camera_url: str) -> dict[str, str]:
+    """The environment MediaMTX starts with: the camera's address and the passwords of this run.
+
+    MTX_AUTHINTERNALUSERS_0_*: MediaMTX's override of the first user in mediamtx.yml, "medbot";
+    MTX_AUTHINTERNALUSERS_1_*: of the second, "reader".
     """
     return {**os.environ, "MTX_PATHS_CAM_SOURCE": camera_url,
-            "MTX_AUTHINTERNALUSERS_0_USER": API_USER, "MTX_AUTHINTERNALUSERS_0_PASS": API_PASS}
+            "MTX_AUTHINTERNALUSERS_0_USER": API_USER, "MTX_AUTHINTERNALUSERS_0_PASS": API_PASS,
+            "MTX_AUTHINTERNALUSERS_1_USER": READER_USER, "MTX_AUTHINTERNALUSERS_1_PASS": READER_PASS}
 
 
 # A session ID as MediaMTX gives them out. Checked before it goes into a URL.
@@ -147,4 +167,4 @@ class Video:
             raise ValueError("invalid media session")
         url = WHEP + (f"/{session}" if session else "")
         allowed = {k: v for k, v in headers.items() if k.lower() in ("content-type", "if-match")}
-        return await self._http.request(method, url, content=body, headers=allowed)
+        return await self._http.request(method, url, content=body, headers=allowed, auth=api_auth())  # reading "cam" needs medbot's user

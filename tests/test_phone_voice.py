@@ -69,6 +69,8 @@ def free_port() -> int:
 def mediamtx(tmp_path: Path, as_the_phone: bool = False):
     """medbot's mediamtx.yml on a free port, on loopback, with no camera, WebRTC or API.
 
+    Loopback here sends and hears every sound path with no password, as medbot does with its own: these tests are
+    about the sound. Who may do what, with which password, is tests/test_mediamtx_auth.py.
     as_the_phone: 127.0.0.1 gets the rights the phone gets from the network, and only those.
     """
     config = yaml.safe_load(MEDIAMTX_CONFIG.read_text())
@@ -76,10 +78,14 @@ def mediamtx(tmp_path: Path, as_the_phone: bool = False):
     config["rtspAddress"] = f"127.0.0.1:{port}"
     config["webrtc"] = config["api"] = False
     config["paths"].pop("cam")  # its source is the robot's camera: never opened from a test
+    *laptop_users, phone = config["authInternalUsers"]  # medbot, reader, loopback, then the phone (mediamtx.yml)
     if as_the_phone:
-        api_user, laptop, phone = config["authInternalUsers"]
-        api_user["ips"] = laptop["ips"] = ["::1"]
+        for user in laptop_users:
+            user["ips"] = ["::1"]
         phone["ips"] = ["127.0.0.1"]
+    else:
+        loopback = next(u for u in laptop_users if u["user"] == "any")
+        loopback["permissions"] += [{"action": a, "path": p} for p in PHONE_PATHS for a in ("publish", "read")]
     (tmp_path / "mediamtx.yml").write_text(yaml.safe_dump(config))
     proc = subprocess.Popen([str(MEDIAMTX), str(tmp_path / "mediamtx.yml")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 10
@@ -384,7 +390,7 @@ def test_from_the_network_the_phone_gets_its_sound_paths_and_nothing_else(sample
 
 def test_the_config_lets_the_network_in_to_the_phones_paths_only():
     config = yaml.safe_load(MEDIAMTX_CONFIG.read_text())
-    api_user, laptop, phone = config["authInternalUsers"]  # the API user first: tests/test_mediamtx_auth.py
+    api_user, reader, laptop, phone = config["authInternalUsers"]  # medbot first, then the recorder: tests/test_mediamtx_auth.py
     assert laptop["ips"] == ["127.0.0.1", "::1"]
     assert sorted((p["action"], p.get("path")) for p in phone["permissions"]) == [
         ("publish", voice.MIC), ("read", voice.ROBOT), ("read", voice.ROBOT_AHEAD), ("read", voice.SPEAKER),
