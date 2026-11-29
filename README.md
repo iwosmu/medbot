@@ -170,13 +170,72 @@ confidence 0.35:
 | `yolo26x`, the release | 94 % | 98 % | 0.4 s |
 
 Close to the person all four box them in every frame. One clip, one person,
-good light: no darkness, and nobody counted the boxes on nothing. The
-`yolo26x` is the largest model: the published time on the robot's Jetson is
-33 ms for a picture (640, TensorRT FP16) against 14 ms for `yolo26m`; not
-measured on Cerber. The default stays `yolo26m.pt` until that is measured.
-How the runs are compared (`scripts/judge-spotter.py`: other pictures for
-choosing than for the tables here) and the table of the final runs come with
-the next change.
+good light: no darkness.
+
+**The runs of 2026-11-29, compared.** About twenty training runs were
+compared, so the pictures that chose between them are not the pictures of
+this table (`scripts/judge-spotter.py`: `--part choose` is PST900's four
+held-back recordings, PST-RGB's recordings 24, 25, 67, 70, E-FPDS `valid/`
+and 500 held-back COCO pictures; `--part report` is PST900 `test/`, PST-RGB's
+recordings 23, 64-66, 68, 69, 71, E-FPDS `test/` and COCO val2017). On the
+report pictures, measured once, average precision (1.0 is perfect) and in
+brackets the part of the people boxed at confidence 0.35:
+
+| Detector | PST900 test | PST-RGB, other robots | E-FPDS test (fallen) | COCO val2017 (larger people) |
+|---|---|---|---|---|
+| `yolo26m.pt` as it comes | 0.30 (22 %) | 0.45 (40 %) | 0.97 (89 %) | 0.88 (91 %) |
+| `yolo26m` of 2026-11-28 ("more data", 20 epochs) | 0.80 (68 %) | 0.64 (51 %) | 0.99 (96 %) | 0.84 (89 %) |
+| `yolo26m`, 10 epochs, last 4 averaged (`yolo26m-spotter-2026-11-29.pt`) | 0.81 (68 %) | 0.76 (59 %) | 0.99 (96 %) | 0.86 (90 %) |
+| `yolo26m`, spoiled pictures, scaling 0.25 to 1.5 | 0.81 (62 %) | 0.66 (49 %) | 0.99 (96 %) | 0.85 (88 %) |
+| `yolo26l`, spoiled pictures, 10 epochs | 0.78 (59 %) | 0.88 (70 %) | 0.99 (97 %) | 0.86 (90 %) |
+| `yolo26x`, spoiled pictures, 20 epochs (`yolo26x-spotter-2026-11-29.pt`) | **0.88 (74 %)** | 0.80 (61 %) | 0.99 (98 %) | 0.86 (90 %) |
+
+And on the clips from Cerber's camera:
+
+| Detector | Lying person far away: frames with a box (95) | Two people standing: frames with a box on a reflection (294) | Time for a picture: Jetson, published / an M4 MacBook, measured |
+|---|---|---|---|
+| `yolo26m.pt` as it comes | 12 % | 9 | 14 ms / 75 ms |
+| `yolo26m-spotter-2026-11-29.pt` | 72 % | 7 | 14 ms / 75 ms |
+| `yolo26m`, spoiled pictures, scaling 0.25 to 1.5 | 98 % | 7 | 14 ms / 75 ms |
+| `yolo26l`, spoiled pictures | 90 % | 6 | 17 ms / not measured |
+| `yolo26x-spotter-2026-11-29.pt` | 94 % | 0 | 33 ms / 160 ms |
+
+The `yolo26x` is the one to use: the best in the unseen mine recordings,
+second on the other robots, no box on the reflection, 94 % on the far lying
+person. It is the slowest: 6 pictures a second on an M4 MacBook, where the
+`yolo26m` does 13. The default of `--spot-model` stays `yolo26m.pt` (it
+downloads by itself); the trained weights are given by name.
+
+On `main` the same weights, as an ONNX file, are the person detector of the
+search, the lead to safety and the walk's people watch since PR #116
+(`medbot.detect.person`, `scripts/get-person-model.sh yolo26x_spotter`): on
+the operator's laptop, not on the robot. Through that module the clip above
+gives 93 of the 95 far frames, where `main`'s YOLOX-s gives 0.
+
+What the runs showed, each on the choose-on pictures:
+
+- Two runs of one recipe differ by up to 0.04 (mine) and 0.07 (other robots)
+  of average precision. Smaller differences were not believed.
+- 10 epochs are better than 20 for `yolo26m`: on other robots the score
+  peaks around epochs 5 to 11 and then falls by 0.07.
+- Freezing the backbone is right: nothing frozen is worse on all four sets,
+  only the head trained learns nothing.
+- 12,000 COCO pictures in place of 4,000 make the mine worse (0.72 from 0.87).
+- A larger model is better on other cameras; spoiling the pictures helps the
+  larger models there (`yolo26x` 0.82 to 0.87 with it, 0.77 without).
+- A wider scaling (0.25 to 1.5, `--scale`) lifted `yolo26m` on the far lying
+  person from 88 % to 98 %, but not on the report pictures: one clip is one
+  scene. Without the spoiled pictures it changed nothing on the choose-on
+  pictures either. Worth a second look with more clips from Cerber.
+- Other families: RF-DETR Medium (Apache-2.0, `rfdetr`) as it comes boxes
+  96 % of fallen people where `yolo26m` boxes 89 %, but trained on our
+  pictures it stayed about 0.1 behind in the mine (576 px square pictures;
+  backbone frozen or not). RT-DETR-l with our recipe got worse on other robots and on everyday
+  pictures than it was.
+  The scripts for RF-DETR are not in the repo.
+
+Not done: the same run once more with the choose-on recordings added
+(`train-spotter.py --final`), and anything in the dark on Cerber's camera.
 
 Measured on 2026-11-28 with `scripts/eval-spotter.py` on the test set of
 E-FPDS (973 pictures from a patrol robot about 0.8 m tall, clean rooms and
