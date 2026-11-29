@@ -129,7 +129,11 @@ private struct GuidePanel: View {
     .confirmationDialog("Start a new place here?", isPresented: $confirmNewPlace, titleVisibility: .visible) {
       Button("New place here") { model.resetOrigin() }
     } message: {
-      Text("The phone stops looking for the saved place. A map made from now on will not fit the robot's saved place until you save this one.")
+      Text(
+        "The phone stops looking for the saved place. A map made from now on will not fit the robot's saved place until you save this one."
+          + (model.snapshot.lookingForPlace
+            ? "\nThis ends the search for the saved place. Not found yet? Hold the phone in your hand at chest height and look slowly around the place you scanned; mount it on the robot after it is found."
+            : ""))
     }
   }
 
