@@ -440,8 +440,8 @@ draws with fog the colour of its sky (`--eye-sky`) from 2.5 m to 18 m, so near
 walls stand dark against a grey distance and the horizon reads, and its near
 plane is 0.3 m, so a wall right at the eye is not cut open into a bright wedge.
 The ops look shows it in black and white (`filter: grayscale(1) contrast(1.15)`
-on `.call__sim`). The card's head in the ops look is one row of small mono
-words (Record, Focus, Larger, Hide), no underlines; "Simulated view" is a quiet
+on `.call__sim`). The card's head in the ops look is one row of small
+words (Record, Focus, Larger, Hide; sentence case, the interface face), no underlines; "Simulated view" is a quiet
 caption on the picture. The source comes from the
 Connections poller the menu runs anyway (`watchLinks`), so the view asks
 for nothing. With the robot's camera (`"source": "robot"`) the card is as
@@ -583,10 +583,16 @@ words (and the fire drill's) are not shown. A reading the page measured keeps it
 mark in both cases, and "real robot" stays. With the real robot on the page the per-reading marks
 show as before, so a simulated number next to a real one is always marked.
 
-In the ops look (the block `feat/panel-menu-redesign` at the end of `ops.css`) the menu is one
-column on one grid: space on 4 / 8 / 12 / 16 / 24 px, one left edge, one small-label style (mono,
-10 px, uppercase), one body size (12 px), hairlines only between the top-level parts, no boxes inside
-boxes, square corners, outline buttons; the Mission buttons share one width so their states line up.
+In the ops look (the last two blocks of `ops.css`) the menu is one
+column on one grid: space on 4 / 8 / 12 / 16 / 24 px, one left edge, hairlines only between the
+top-level parts, no boxes inside boxes, square corners, outline buttons; the Mission buttons share one
+width so their states line up. The chrome is quiet, after the unslop rules (github.com/heydamir/unslop,
+CC BY 4.0, Damir Sokolovsky): labels are sentence case in the interface face (12 px, weight 500), section
+names 13 px; mono is for figures and counts only; three text roles and two weights; no filled badges:
+"simulated", "measured" and "real robot" are quiet words (the last line of each status column), and the
+mode is a word with a small square beside the name; a tag chip is a 16 px glyph and a name, and only fire,
+casualty and hazard have a hue. What Stop does is the button's title, not a paragraph. The map's switches
+and the camera card's head use the same sentence case; the rooms' names on the map keep their capitals.
 Every select and checkbox of the menu is drawn by the page, not the browser. No line in the menu
 ends with one word alone (`text-wrap: pretty`).
 

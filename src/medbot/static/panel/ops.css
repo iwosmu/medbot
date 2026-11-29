@@ -8,7 +8,8 @@
    gradient fills. White is the brand and "fine": the robot, its path, a live lamp, a full bar.
    Colour is kept for what needs the operator: red is a fire, a fault and Stop's sign, amber is a
    casualty and a warning, yellow is a hazard. Nothing else on the page has a hue.
-   Small uppercase mono is for the names of readings and sections; mono figures are for numbers.
+   Names of readings and sections are sentence case in the interface face (the last block of this file);
+   mono is for figures and counts. Small uppercase mono stays on the map's own lettering (rooms).
 
    The scene reads the tokens once, when it is built (scene/util.js rgbOf). So the 3D map turns dark
    with no code of its own, as long as data-theme is on <html> before main.js runs: index.html sees to that.
@@ -574,3 +575,107 @@
 :root[data-theme="ops"] .menu__foot :is(.link, a) { color: var(--text-2); font-size: 10px; font-weight: 500; text-decoration: none; }
 :root[data-theme="ops"] .menu__foot :is(.link, a):hover { color: var(--text); }
 :root[data-theme="ops"] .mission :is(.search, .lead, .walk) { padding: 0; border-top: 0; }
+
+/* --- the menu, read again as a designer would (after github.com/heydamir/unslop, CC BY 4.0, Damir Sokolovsky) ----
+   The chrome is quiet so the map and the camera carry the picture. What that means here:
+   - labels are sentence case in the interface face, not small spaced capitals; mono is for figures and counts only;
+   - three text roles (--text, --text-2, --text-3), two weights (400, 500; 600 for the name and Stop);
+   - everything on a 4 px grid, one left edge, 16 px inside a section, a hairline between sections;
+   - no filled badges: "simulated", "measured" and "real robot" are words in a quiet role (they stay: a reading
+     must still say what it is), and the mode is a word with a small square beside the name;
+   - a tag is a glyph and a name; only fire, casualty and hazard have a hue, as everywhere in this look.
+   These rules come last and win over the older menu rules above. */
+
+:root[data-theme="ops"] #menu { --m-label: 500 12px/16px var(--font); --m-small: 400 12px/16px var(--font); }
+:root[data-theme="ops"] #menu :is(.sec h2, .sec__label, .stat__label, .fold__name, .task__name, .field__name, .place-group__name, .links__group, .step-controls legend, .reading__name, .task__opts > summary, .badge, .mark, .seg__one, .menu__foot, .menu__foot :is(a, .link), .sec__aside, .tags__hint, .drill-mark) {
+  font-family: var(--font); letter-spacing: 0; text-transform: none;
+}
+
+/* the header: the name, the mode as a word, then the map and the links, one line each */
+:root[data-theme="ops"] .head { padding: 20px var(--pad) 16px; }
+:root[data-theme="ops"] .head h1 { font: 600 16px/24px var(--font); letter-spacing: 0; text-transform: none; }
+:root[data-theme="ops"] .badge { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: 0; color: var(--text-2); font: var(--m-label); }
+:root[data-theme="ops"] .badge::before { content: ""; width: 6px; height: 6px; background: var(--text-3); }
+:root[data-theme="ops"] .badge[data-mode="real"] { color: var(--text); }
+:root[data-theme="ops"] .badge[data-mode="real"]::before { background: var(--text); }
+:root[data-theme="ops"] .badge[data-mode="off"] { border: 0; }
+:root[data-theme="ops"] .badge[data-mode="off"]::before { background: none; box-shadow: inset 0 0 0 1px var(--text-3); }
+:root[data-theme="ops"] .head__line { display: grid; gap: 4px; margin-top: 8px; font: var(--m-small); color: var(--text-3); }
+:root[data-theme="ops"] .head__dot { display: none; }
+:root[data-theme="ops"] .head__map { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-theme="ops"] .links__bar { display: flex; align-items: center; gap: 8px; min-width: 0; justify-self: start; max-width: 100%; font: var(--m-small); color: var(--text-2); }
+:root[data-theme="ops"] .links__bar .links__bartext { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; }
+:root[data-theme="ops"] .links__bar:hover { color: var(--text); }
+
+/* Stop and the time scale; what Stop does is its title, not a paragraph */
+:root[data-theme="ops"] .controls { padding: 12px var(--pad) 16px; }
+:root[data-theme="ops"] .controls__why { display: none; }
+:root[data-theme="ops"] #menu .seg__one { font: 500 12px/16px var(--ops-mono); }
+
+/* the status: three columns of the same build: label, value, detail, and what kind of reading it is */
+:root[data-theme="ops"] .status { display: grid; gap: 8px; padding: 16px var(--pad); }
+:root[data-theme="ops"] .status__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
+:root[data-theme="ops"] .stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+:root[data-theme="ops"] .stat__label { display: contents; }
+:root[data-theme="ops"] .stat__label > span:first-child { order: 0; font: var(--m-label); color: var(--text-2); }
+:root[data-theme="ops"] .stat__label > .mark { order: 9; margin-top: auto; padding-top: 4px; } /* the kind of reading: the last line of each column, on one line across the three */
+:root[data-theme="ops"] .stat__value { order: 1; display: flex; align-items: baseline; gap: 4px; min-height: 24px; margin: 0; font: 500 20px/24px var(--ops-mono); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+:root[data-theme="ops"] .stat__value.mode { font: 500 14px/24px var(--font); letter-spacing: 0; }
+:root[data-theme="ops"] :is(.battery__pct, .signal__dbm) { font: inherit; letter-spacing: inherit; }
+:root[data-theme="ops"] :is(.battery__unit, .signal__unit) { margin-left: 2px; font: 400 12px/16px var(--ops-mono); color: var(--text-3); letter-spacing: 0; }
+:root[data-theme="ops"] .signal__value .bars { align-self: center; margin-right: 4px; }
+:root[data-theme="ops"] .stat .bar { order: 2; margin: 0; }
+:root[data-theme="ops"] .stat__more, :root[data-theme="ops"] .stat .bar + .stat__more { order: 3; margin: 0; font: var(--m-small); color: var(--text-3); }
+:root[data-theme="ops"] #menu .mark { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; font: var(--m-small); color: var(--text-3); }
+:root[data-theme="ops"] #menu .mark--real { color: var(--text-2); }
+:root[data-theme="ops"] #menu .mark--walk { color: var(--text); font-weight: 500; }
+:root[data-theme="ops"] .status__line { margin: 0; font: var(--m-small); color: var(--text-3); }
+:root[data-theme="ops"] .status__line.wifi { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+:root[data-theme="ops"] .status__line.odom__why { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--text-2); }
+:root[data-theme="ops"] .odom__place { margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+:root[data-theme="ops"] #menu .odom__place .button { height: 32px; padding: 0 12px; font: 500 13px/16px var(--font); }
+
+/* Mission: a title, then one row for each thing the robot does */
+:root[data-theme="ops"] .sec.mission { display: grid; gap: 4px; padding: 16px var(--pad); }
+:root[data-theme="ops"] #menu :is(.sec__label, .sec h2, .fold__name) { font: 500 13px/20px var(--font); color: var(--text); }
+:root[data-theme="ops"] .sec__label { margin: 0 0 4px; }
+:root[data-theme="ops"] .task { padding: 0; }
+:root[data-theme="ops"] .task__row { min-height: 36px; gap: 12px; }
+:root[data-theme="ops"] #menu .button.task__go { width: 176px; height: 32px; padding: 0 12px; font: 500 13px/16px var(--font); }
+:root[data-theme="ops"] #menu .task__name { width: auto; font: 500 13px/20px var(--font); color: var(--text); }
+:root[data-theme="ops"] .task__state { display: inline-flex; align-items: baseline; gap: 8px; font: var(--m-small); color: var(--text-2); letter-spacing: 0; }
+:root[data-theme="ops"] .task__statetext { font-variant-numeric: tabular-nums; }
+:root[data-theme="ops"] .task__more { gap: 4px; margin: 0 0 8px; }
+:root[data-theme="ops"] #menu :is(.task__line, .ahead__line, .ahead__note) { margin: 0; font: var(--m-small); color: var(--text-3); }
+:root[data-theme="ops"] #menu .task__opts > summary { font: var(--m-small); color: var(--text-2); }
+
+/* Tags: a glyph and a name. Only an alarm has a hue. */
+:root[data-theme="ops"] .sec.tags { padding: 16px var(--pad); }
+:root[data-theme="ops"] .sec.tags .sec__head { margin-bottom: 8px; align-items: baseline; }
+:root[data-theme="ops"] #menu :is(.sec__aside, .tags__hint) { font: var(--m-small); color: var(--text-3); }
+:root[data-theme="ops"] .chips { gap: 4px 8px; }
+:root[data-theme="ops"] #menu .chip { height: 32px; gap: 8px; padding: 0 8px; border: 1px solid var(--line); background: transparent; box-shadow: none; font: 400 13px/16px var(--font); color: var(--text); }
+:root[data-theme="ops"] #menu .chip:hover { border-color: var(--ops-line-2); background: var(--ops-hover); box-shadow: none; }
+:root[data-theme="ops"] #menu .chip[aria-pressed="true"] { border-color: var(--text); background: var(--ops-hover); box-shadow: none; }
+:root[data-theme="ops"] #menu :is(.chip, .incident__sign) .glyph { width: 16px; height: 16px; flex: 0 0 16px; background: none; box-shadow: none; color: var(--text-2); }
+:root[data-theme="ops"] #menu :is(.chip, .incident__sign) .glyph svg { width: 16px; height: 16px; }
+:root[data-theme="ops"] #menu :is(.chip, .incident__sign) :is(.glyph--fire, .glyph--casualty, .glyph--hazard) { color: var(--glyph); }
+
+/* the sections that open and close */
+:root[data-theme="ops"] .sec.fold { padding: 0 var(--pad); }
+:root[data-theme="ops"] .fold__toggle { min-height: 40px; }
+:root[data-theme="ops"] .fold__aside, :root[data-theme="ops"] .fold__aside :is(.sec__count, .sec__aside, .rooms__count, .drill-mark, .drill-state) { font: 400 12px/16px var(--ops-mono); color: var(--text-3); letter-spacing: 0; text-transform: none; }
+:root[data-theme="ops"] .fold__body { padding-bottom: 16px; }
+:root[data-theme="ops"] #menu .filters .pick { height: 32px; font: 400 13px/16px var(--font); }
+:root[data-theme="ops"] #menu .incident__name { font: 400 13px/20px var(--font); }
+:root[data-theme="ops"] #menu .incident__status { font: var(--m-small); color: var(--text-3); }
+
+/* the page links, last */
+:root[data-theme="ops"] .menu__foot { padding: 16px var(--pad) 24px; font: var(--m-small); color: var(--text-3); }
+:root[data-theme="ops"] .menu__foot :is(.link, a) { font: var(--m-small); color: var(--text-3); text-transform: none; letter-spacing: 0; }
+
+/* the map's switches and the camera card's head speak the same way: sentence case, the interface face */
+:root[data-theme="ops"] :is(.scene-views, .scene-floors) button,
+:root[data-theme="ops"] .call__head h2,
+:root[data-theme="ops"] .call__head :is(.link, .rec-btn) { font-family: var(--font); font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+:root[data-theme="ops"] .call__head h2 { font-size: 13px; }
