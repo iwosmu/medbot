@@ -1122,8 +1122,18 @@ of the phone's loudspeaker. One switch, **Voice link**, in the side panel.
 |---|---|---|---|
 | the person to the laptop | `phone-mic` | the app (ANNOUNCE, SETUP, RECORD) | the operator's card; medbot's interview as text |
 | the operator to the person | `phone-speaker` | the operator's card (WebRTC) | the app (DESCRIBE, SETUP, PLAY) |
-| the robot's voice to the person | `phone-robot` | medbot ("Cerber talks by itself") | the app |
+| the robot's voice to the person | `phone-robot-ahead` | medbot ("Cerber talks by itself"), each line as soon as it is made | the app |
+| the robot's voice, at its own pace | `phone-robot` | medbot | the operator's card, the recorder; an app from before 2026-11-29 |
 
+- **The store before the loudspeaker** (`Audio/OpusRTP.swift`, `Playout`;
+  `Audio/VoiceLink.swift`, `Ear`). The robot's voice comes a whole line ahead
+  of its time; the app holds it (up to 30 s) and plays it evenly, and drops
+  what it holds when the sender cuts the line (a jump of the RTP clock by
+  more than 5 s, `FlushWatch`). The operator's voice is live: 120 ms to
+  start, 1 s at most, and after a stall of the network it shrinks back to
+  200 ms in the speaker's own pauses, so no word is dropped for it. Before
+  2026-11-29 both held 60 ms and dropped what came later than 200 ms, which
+  broke the voice over a relayed link.
 - **Transport.** RTSP over TCP to medbot's own MediaMTX, port 8554, with the
   RTP inside the same connection: the camera's reasons (no third-party code,
   no internet, a server the laptop runs already). `Audio/RTSPSound.swift`
@@ -1169,8 +1179,8 @@ of the phone's loudspeaker. One switch, **Voice link**, in the side panel.
 Until now medbot's MediaMTX took RTSP on loopback only, so the phone could
 not reach its paths. `mediamtx.yml` now listens on every interface on TCP
 8554 and lets a private network (the wifi, the phone's Personal Hotspot
-cable, link-local, the tailnet) do three things only: send on `phone-mic`,
-listen to `phone-speaker` and `phone-robot`. Not the camera, not the
+cable, link-local, the tailnet) do these things only: send on `phone-mic`,
+listen to `phone-speaker`, `phone-robot` and `phone-robot-ahead`. Not the camera, not the
 other paths, not the API; this laptop keeps every right on loopback. On the
 laptop that runs medbot, after the merge:
 
@@ -1204,8 +1214,9 @@ the loudspeaker), against a real MediaMTX run with medbot's
   at their pitch; the listener waits while nobody speaks and comes in once
   someone does;
 - with 127.0.0.1 given the network's rights, the phone may send on
-  `phone-mic` and listen to `phone-speaker` and `phone-robot`; it may not
-  send on those two or on `fake`, nor listen to `phone-mic` or `fake`
+  `phone-mic` and listen to `phone-speaker`, `phone-robot` and
+  `phone-robot-ahead`; it may not send on those three or on `fake`, nor
+  listen to `phone-mic` or `fake`
   (401);
 - the RTP bytes, the SDP, the RTSP reader, the playout and the rules of
   when the link runs (never beside the interview without connection).

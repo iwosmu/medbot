@@ -107,6 +107,23 @@ case "units":
   for _ in 0..<5 { playout.played() }
   let afterGap = [playout.arrived(7), playout.arrived(8), playout.arrived(9)]
   say(["case": "playout", "given": given, "dropped": dropped, "after_gap": afterGap, "queued": playout.queued])
+  // Playout with keep 2: a quiet frame never starts the playing, and is left out while more than 2 wait.
+  var calm = Playout<Int>(start: 2, most: 6, keep: 2)
+  var calmGiven: [[Int]] = [calm.arrived(1, quiet: true), calm.arrived(2), calm.arrived(3, quiet: true), calm.arrived(4), calm.arrived(5, quiet: true)]
+  calm.played()
+  calmGiven.append(calm.arrived(6, quiet: true))
+  say(["case": "playout_keep", "given": calmGiven, "skipped": calm.skipped, "dropped": calm.dropped, "queued": calm.queued])
+  // The cut of a line sent ahead: a jump of the sender's clock by more than 5 s forward, and nothing else.
+  var watch = FlushWatch()
+  var clock: UInt32 = 0xFFFF_F000  // the clock wraps round on the way
+  var cuts: [Bool] = []
+  for step: UInt32 in [0, 960, 960, 480_960, 960, 96_000] {
+    clock &+= step
+    cuts.append(watch.isFlush(clock))
+  }
+  let back = watch.isFlush(clock &- 1_000_000)
+  watch.reset()
+  say(["case": "flush", "cuts": cuts, "back": back, "after_reset": watch.isFlush(clock &+ 2_000_000)])
   // When the voice link runs, and where.
   func rule(_ change: (inout VoiceRules.Facts) -> Void) -> String {
     var facts = VoiceRules.Facts(switchOn: true, streaming: true, links: [("laptop.wifi", 99.5), ("laptop.tailnet", 99.8)], now: 100)
