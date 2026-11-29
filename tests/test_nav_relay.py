@@ -125,3 +125,35 @@ def test_it_is_python_38_and_standard_library_only():
     imported = {n.names[0].name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)}
     imported |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert imported <= {"argparse", "ipaddress", "select", "socket", "sys", "time"}
+
+
+# --- the receive path: only the controller's reports pass (Aikido 1241658539) ---------
+
+
+def test_a_listen_others_can_reach_needs_listen_from():
+    import pytest
+
+    with pytest.raises(ValueError, match="--listen-from"):
+        mr.Relay(("0.0.0.0", 0), ("127.0.0.1", 9))
+    relay = mr.Relay(("0.0.0.0", 0), ("127.0.0.1", 9), listen_from=mr.networks("192.168.1.120"))
+    assert [str(n) for n in relay.listen_from] == ["192.168.1.120/32"]
+    relay.close()
+
+
+def test_reports_from_a_sender_outside_listen_from_are_passed_to_nobody():
+    old, laptop, stranger = udp(), udp(), udp()
+    relay, listen = make(old, laptop.getsockname(), listen_from=mr.networks("192.0.2.7"))  # the controller is elsewhere
+    stranger.sendto(b"forged report", listen)
+    pump(relay)
+    assert drain(old) == [] and drain(laptop) == [] and relay.foreign == 1 and relay.received == 0
+    relay.close()
+
+
+def test_on_loopback_the_default_takes_this_computers_senders():
+    old, laptop, controller = udp(), udp(), udp()
+    relay, listen = make(old, laptop.getsockname())
+    assert [str(n) for n in relay.listen_from] == ["127.0.0.0/8"]
+    controller.sendto(b"report", listen)
+    pump(relay)
+    assert drain(old) == [b"report"] and relay.foreign == 0
+    relay.close()

@@ -195,7 +195,7 @@ def main() -> None:
         "--port", str(a.port),
         "--relay", f"127.0.0.1:{wd_gate.port}",
         "--map", str(a.map),
-        "--phone-pose", str(phone_listen_port),
+        "--phone-pose", f"127.0.0.1:{phone_listen_port}",
         "--phone-scan", str(scan_listen_port),
         "--events", str(events_file),
         "--data-dir", str(data_dir),

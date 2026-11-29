@@ -645,6 +645,13 @@ def senders(spec: str | None) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Net
         raise ValueError(f"--phone-pose-from {spec}: give addresses or networks, comma-separated ({e})") from None
 
 
+def _loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def listen(spec: str) -> socket.socket:
     """Bind UDP on "[HOST:]PORT". The host is 0.0.0.0 when not given: the phone is another machine.
 
@@ -693,7 +700,15 @@ class PhonePose:
 
     def __init__(self, sock: socket.socket, clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time,
                  allow: tuple | None = None) -> None:  # fmt: skip
-        """allow: the sender networks a datagram may come from (senders()); None: any, as before --phone-pose-from."""
+        """allow: the sender networks a datagram may come from (senders()). None (any sender) only on loopback:
+        a listener other hosts can reach must say whose poses it takes (--phone-pose-from), else ValueError
+        (Aikido 1241658539). The pose has no authentication: the sender's address is the one gate."""
+        host = sock.getsockname()[0]
+        if allow is None and not _loopback(host):
+            sock.close()
+            raise ValueError(f"--phone-pose listens on {host}, where other hosts can send it a pose, and the pose has no authentication: "
+                             "give --phone-pose-from with the phone's addresses (e.g. its Tailscale address, or 100.64.0.0/10), "
+                             "or listen on 127.0.0.1 only (--phone-pose 127.0.0.1:PORT)")  # fmt: skip
         self.sock, self.clock, self.wall = sock, clock, wall
         self.allow = allow
         # Datagrams dropped before the parser: from a sender not in allow, larger than MAX_DATAGRAM, over the rate limits.
