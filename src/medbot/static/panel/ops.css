@@ -70,14 +70,13 @@
   --scene-wall-top: #C4C4C4;
   --scene-thing: #131313;
   --scene-thing-side: #1F1F1F;
-  --eye-sky: #121212;  /* the simulated view's sky (scene/index.js): over the floor's tone, under the walls' */
+  --eye-sky: #5A5A5A;  /* the simulated view's sky and fog (scene/index.js): a mid grey that far floor and walls fade into, so near walls stand dark against it and the horizon reads */
 
-  /* Explore the building's growing map (scene/explore.js): greys that step up with what is known, amber at the edge. */
-  --explore-unknown: #6B6B6B;
+  /* Explore the building's growing map (scene/explore.js keeps the alphas): not seen is the plain floor,
+     seen a faint grey, searched a lighter one, the frontier a thin white edge while the search runs. No colour: none of it is an alarm. */
   --explore-seen: #8C8C8C;
   --explore-searched: #FFFFFF;
-  --explore-wall: #F2F2F2;
-  --explore-frontier: #FF8A00;
+  --explore-frontier: #FFFFFF;
 
   /* this look's own */
   --ops-stop: #FF453A;
@@ -235,9 +234,9 @@
 :root[data-theme="ops"] .plan-key__swatch { background: repeating-linear-gradient(-45deg, #141414 0 3px, #3D3D3D 3px 4px); }
 
 /* The explore card's key, in the scene's own tones here. */
-:root[data-theme="ops"] .sim-dot--unknown { background: color-mix(in srgb, var(--explore-unknown) 28%, var(--scene-floor)); }
-:root[data-theme="ops"] .sim-dot--seen { background: color-mix(in srgb, var(--explore-seen) 48%, var(--scene-floor)); }
-:root[data-theme="ops"] .sim-dot--searched { background: color-mix(in srgb, var(--explore-searched) 62%, var(--scene-floor)); }
+:root[data-theme="ops"] .sim-dot--unknown { background: var(--scene-floor); box-shadow: inset 0 0 0 1px var(--ops-line-2); }
+:root[data-theme="ops"] .sim-dot--seen { background: color-mix(in srgb, var(--explore-seen) 24%, var(--scene-floor)); }
+:root[data-theme="ops"] .sim-dot--searched { background: color-mix(in srgb, var(--explore-searched) 38%, var(--scene-floor)); }
 :root[data-theme="ops"] .sim-dot--frontier { background: var(--explore-frontier); }
 
 /* The fire drill's card: its past events in tones that read on a black card. */
@@ -467,4 +466,23 @@
 :root[data-theme="ops"] .lead-person {
   padding: 3px 8px 3px 6px; border-radius: 0; background: var(--stage); border-color: var(--line); color: var(--text);
   font-family: var(--ops-mono); font-size: 10px; font-weight: 500; letter-spacing: .12em; text-transform: uppercase;
+}
+
+/* --- fix/panel-search-visuals: the camera card --------------------------------------------------
+   The head is one quiet row: the mono title, then Record, Focus, Larger, Hide as small mono words
+   (no underlines), the same height and gap. The "Simulated view" mark is a quiet caption on the picture. */
+:root[data-theme="ops"] .call__head { align-items: center; gap: 12px; padding: 12px 14px 11px; }
+:root[data-theme="ops"] .call__head :is(.link, .rec-btn) {
+  display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0; border: 0; background: none;
+  color: var(--text-2); font: 500 10px/1 var(--ops-mono); letter-spacing: .06em; text-transform: uppercase; text-decoration: none;
+}
+:root[data-theme="ops"] .call__head :is(.link, .rec-btn):hover,
+:root[data-theme="ops"] .call__head :is(.link, .rec-btn):focus-visible { color: var(--text); }
+:root[data-theme="ops"] .call__head .rec-btn.is-on { color: var(--bad-strong); }
+:root[data-theme="ops"] .call__view.is-sim { background: var(--eye-sky); }
+/* The simulated view in black and white: no colour left from the scene, a little more contrast. */
+:root[data-theme="ops"] .call__sim { filter: grayscale(1) contrast(1.15); }
+:root[data-theme="ops"] .call__label {
+  left: 8px; top: 8px; padding: 2px 5px; border: 0; background: rgb(0 0 0 / .55);
+  color: var(--text-3); font-size: 9px; letter-spacing: .14em;
 }

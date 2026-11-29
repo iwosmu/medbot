@@ -432,8 +432,17 @@ On the simulated twin (not `isReal()`, and `/api/links`'s camera says
 `"source": "stand-in"` or `"none"`) the picture's place shows the
 **Simulated view** instead: the scene drawn from the twin's pose by the
 scene's own renderer (`scene.setEye`), labelled so on the picture, at most
-12 times a second, 640 x 360 (1280 x 720 when large), without the
-exploration's map cells; the camera is not watched then. The source comes from the
+12 times a second, 640 x 360 (1280 x 720 when large); the camera is not watched then.
+A camera sees the floor, not the map drawn on it, so the simulated view leaves
+out the flat marks: the exploration's cells, the path and its goal, the search's
+rings and fan, the lead's marks, the rooms' outlines and the path's effects. It
+draws with fog the colour of its sky (`--eye-sky`) from 2.5 m to 18 m, so near
+walls stand dark against a grey distance and the horizon reads, and its near
+plane is 0.3 m, so a wall right at the eye is not cut open into a bright wedge.
+The ops look shows it in black and white (`filter: grayscale(1) contrast(1.15)`
+on `.call__sim`). The card's head in the ops look is one row of small mono
+words (Record, Focus, Larger, Hide), no underlines; "Simulated view" is a quiet
+caption on the picture. The source comes from the
 Connections poller the menu runs anyway (`watchLinks`), so the view asks
 for nothing. With the robot's camera (`"source": "robot"`) the card is as
 before.
@@ -562,11 +571,32 @@ may name them itself: `--scene-floor`, `--scene-wall` (the walls' sides),
 `--scene-thing-side`. The ops look sets them, so the walls are a step lighter
 than the dark floor; the light look sets none (`scene/util.js` `rgbOr`).
 The same way a look may name the exploration map's colours
-(`--explore-unknown`, `--explore-seen`, `--explore-searched`,
-`--explore-wall`, `--explore-frontier`; `scene/explore.js` keeps the alphas)
-and the simulated view's sky (`--eye-sky`, `scene/index.js`). It may also say
-how strong the walkable tint over a model's floor is (`--scene-walkable`, 0 to 1,
-`scene/floor.js`): the ops look sets it faint, so its floor reads as one plate.
+(`--explore-seen`, `--explore-searched`, `--explore-frontier`;
+`scene/explore.js` keeps the alphas; the ops look's are grey, grey and white:
+none of it is an alarm) and the simulated view's sky and fog (`--eye-sky`,
+`scene/index.js`). It may also say how strong the walkable tint over a model's
+floor is (`--scene-walkable`, 0 to 1, `scene/floor.js`): the ops look sets it
+faint, so its floor reads as one plate.
+
+### The search on the map (`scene/searchlook.js`, `search.js`, `explore.js`)
+
+One visual language for both searches. `scene/searchlook.js` holds its rules as
+plain functions (`tests/searchlook.test.mjs`):
+
+| What | How it is drawn | When |
+|---|---|---|
+| not seen | nothing: the plain floor | Explore the building |
+| seen by the LiDAR (and walls it found: the model shows the wall) | a faint tint | during and after the run |
+| looked at by the camera (searched) | a stronger tint | during and after the run |
+| frontier | a thin bright edge (amber in the light look, white in ops) | only while the search runs |
+| where Cerber looks now | a pale fan with a crisp edge, cut at walls to a fraction of a cell | while it walks and looks |
+| viewpoints still to visit | small hollow rings; the next one is left out while Cerber walks to it (the path's goal mark is there) | Search this room, while it runs |
+| viewpoints looked from | small faint dots | Search this room, while it runs |
+| the report point | a wide ring round the goal mark | only while Cerber walks back to report |
+| the person found | the one loud mark: a filled ring of its error radius (0.6 m at least), an edge and a halo that grows with the camera's distance, in the casualty colour; its pin carries the label | from the find on |
+
+The cells are filtered smoothly (`LinearFilter`), so their edges have no stair
+steps. After a run ends, only what it found out stays: the tints and the find.
 
 medbot serves `/static` with `Cache-Control: no-cache` (`app.py` `FreshStatic`):
 the browser checks each file on each load, so a page after a pull is never a

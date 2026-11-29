@@ -468,6 +468,9 @@ drive page. On the panel, press **Explore the building** on the Search card: the
 the space as it goes, turns once at each frontier, and when its simulated camera has seen a person three
 times it turns to them, walks to a place with a good simulated signal, and reports an Injured person
 marked "(simulated)"; **Search this room** does the same along the viewpoints of the map it already knows.
+On the map, floor not seen stays plain, seen floor gets a faint tint, searched floor a stronger one, and a
+thin bright edge marks the frontier while the search runs. The find is the one loud mark: a ring in the
+casualty colour round the Injured person's pin.
 Switch on **Hidden people** under Layers to see who it looks for, or click a **Person (simulation)** tag
 and then the map. On the **Link-loss walk-back** card, tick **Walk back in legs** and press **Cut link** during a
 mission: the robot's own watchdog stops it and walks it back, the mission pauses, and after **Stay here**
@@ -545,7 +548,9 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
   shows the **Simulated view**: the 3D space seen from the twin's place, at
   about the camera's height (0.38 m) and width (70°), both guesses until the
   lens and mount are measured. It says "Simulated view" on the picture. It
-  shows the floor, the walls and the paths, not the exploration's map cells.
+  shows the floor and the walls, as a camera would: no map marks (paths,
+  rings, the exploration's cells). Far walls fade into a grey distance; the
+  ops look shows it in black and white.
 - **It is made of the panel's own parts:** the tokens, a section's head, the
   menu's switch, links and lamp, the battery's bar. Talk is as tall as Stop
   and light where Stop is dark; it is green while it is held.
