@@ -31,6 +31,7 @@ from .fleet_drill_reports import mount_drill_reports
 from .fleet_scans import mount_scans
 from .fleet_sites import SimulatedLink
 from .fleet_twins import mount_site_twins
+from .files import read_bytes
 from .mapfile import FLOOR, IN_THE_WAY, MAP_PICTURE_MAX_BYTES, NOT_SEEN, PNG_SIGNATURE, load_map, map_cells, read_png  # noqa: F401  the map file, read with no drive: others import it from here
 from .hub import mount_hub
 from .lite3 import Lite3Link
@@ -350,9 +351,18 @@ def create_app(
         return Response(packed["cells"], media_type="application/octet-stream", headers={**private, "Content-Encoding": "gzip"})
 
     @app.get("/api/map/image")
-    async def map_image(request: Request) -> FileResponse:
-        # Not under /static: these routes have the guard.
-        return FileResponse(the_map(request)["file"], media_type="image/png", headers=private)
+    async def map_image(request: Request) -> Response:
+        # Not under /static: these routes have the guard. No request names the file: it is medbot's own map, checked by
+        # load_map at the start. It is checked again as it is read, so this route sends a map-sized PNG or nothing,
+        # also when the file was swapped since (a link to another file, or other bytes).
+        floor = the_map(request)
+        try:
+            png = read_bytes(floor["file"], (".png",), MAP_PICTURE_MAX_BYTES)
+        except (OSError, ValueError):
+            raise HTTPException(404, "the map's picture is not there") from None
+        if not png.startswith(PNG_SIGNATURE):
+            raise HTTPException(404, "the map's picture is not a PNG")
+        return Response(png, media_type="image/png", headers=private)
 
     add_pose_routes(app, guard, phone, map_file, robot)  # the phone's position on the map: /api/pose; by itself on a map from our app
     add_robot_routes(app, guard, robot, phone)  # the robot's own odometry on the map: "The robot is here", "From the phone"
