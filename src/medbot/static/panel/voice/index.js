@@ -79,11 +79,13 @@ export function createVoice(stage, { eye = null } = {}) {
   let told = "";       // the last thing about it that was said on the panel's line
 
   // --- the head and the picture ---------------------------------------------------------
-  // A title and two quiet links, as the menu's sections have. Nothing is laid over the picture but the
+  // A title and quiet links, as the menu's sections have. Nothing is laid over the picture but the
   // words "Simulated view", when it is the simulation's.
+  let focused = false;
+  const focusBtn = h("button", { class: "link", id: "voice-focus", type: "button", text: "Focus", onclick: () => setFocus(!focused) });
   const larger = h("button", { class: "link", type: "button", text: "Larger", onclick: () => { card.classList.toggle("is-large"); put(larger, card.classList.contains("is-large") ? "Smaller" : "Larger"); showSim(); } });
   const hide = h("button", { class: "link", type: "button", text: "Hide", onclick: () => fold(true) });
-  const head = h("div", { class: "call__head" }, h("h2", { text: "Cerber's camera" }), larger, hide);
+  const head = h("div", { class: "call__head" }, h("h2", { text: "Cerber's camera" }), focusBtn, larger, hide);
   // With no picture the place is a quiet grey with a camera on it, and one line that says why.
   const note = h("p", { class: "call__note", id: "note", text: MOCK ? "No camera in mock mode." : "Starting the camera…" });
   // The simulated view: a canvas the scene draws into, and the words that say what it is, on the picture itself.
@@ -162,7 +164,7 @@ export function createVoice(stage, { eye = null } = {}) {
       }
     }
     // The scene draws only while the view is shown: not for a folded card, not for the robot's camera.
-    const [w, h_] = card.classList.contains("is-large") ? EYE_SIZE_LARGE : EYE_SIZE;
+    const [w, h_] = card.classList.contains("is-large") || focused ? EYE_SIZE_LARGE : EYE_SIZE;
     const key = sim && !card.hidden ? w + "x" + h_ : "";
     if (key === eyeKey) return;
     eyeKey = key;
@@ -331,7 +333,25 @@ export function createVoice(stage, { eye = null } = {}) {
     setLevel(cerber.level, l.robot);
   }
 
+  function setFocus(on_) {
+    focused = !!on_;
+    if (focused) fold(false);
+    card.classList.toggle("is-focus", focused);
+    document.body.classList.toggle("is-interview-focus", focused);
+    larger.hidden = focused;
+    hide.hidden = focused;
+    put(focusBtn, focused ? "Show map" : "Focus");
+    try {
+      const url = new URL(location.href);
+      if (focused) url.searchParams.set("view", "interview");
+      else url.searchParams.delete("view");
+      history.replaceState(null, "", url);
+    } catch {}
+    showSim();
+  }
+
   stage.append(card, pill);
+  if (new URLSearchParams(location.search).get("view") === "interview") setFocus(true);
   if (!MOCK) camera = createCamera(view, note, { allowed: cameraAllowed });
   showSim();
   show();
