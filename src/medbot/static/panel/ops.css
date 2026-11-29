@@ -64,6 +64,14 @@
   --radius-s: 2px;
   --shadow: 0 0 0 1px rgb(17 20 24 / .4), 0 2px 4px rgb(17 20 24 / .4), 0 8px 24px rgb(17 20 24 / .4);
 
+  /* The clean model in the scene (scene/model.js reads these when they are set): walls a step lighter than
+     the floor, their cut tops lighter still, so the plan reads from above as light lines on a dark floor. */
+  --scene-floor: #1C2127;
+  --scene-wall: #353B44;
+  --scene-wall-top: #8F99A8;
+  --scene-thing: #252A31;
+  --scene-thing-side: #2F343C;
+
   /* this look's own */
   --ops-go: #238551;
   --ops-stop: #CD4246;

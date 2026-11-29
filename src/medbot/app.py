@@ -115,6 +115,20 @@ SECURITY_HEADERS = {
 }
 
 
+class FreshStatic(StaticFiles):
+    """The pages' own files, checked on each load.
+
+    The files change with every pull, and one page is many modules. With no Cache-Control the browser
+    keeps some and takes others new, and the page stops at an import that is not there. "no-cache":
+    the browser asks each time and gets a short 304 when the file has not changed.
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 def create_app(
     link: Lite3Link, camera_url: str, port: int, *, deadman_s: float = 0.3, spawn_video: bool = True, map_file: Path | None = None,
     data_dir: Path | None = None,
@@ -241,7 +255,7 @@ def create_app(
         return response
 
     app.add_middleware(BodyLimit)  # outermost: the limit holds before anything reads a body
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", FreshStatic(directory=STATIC), name="static")
 
     if fleet is None:
 

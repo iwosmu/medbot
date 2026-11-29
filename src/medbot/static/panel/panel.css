@@ -413,6 +413,8 @@ button { cursor: pointer; }
 .chip[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
 .tags__hint.is-armed { color: var(--text); font-weight: 600; }
 :root[data-placing-tag] #scene canvas { cursor: crosshair !important; }
+/* A tag chip is armed: the click is the floor's, also over a sign, a room's name, a pin or a route's label. */
+:root[data-placing-tag] :is(.place, .area-label, .pin, .fx-label) { pointer-events: none !important; cursor: crosshair; }
 
 /* The chip in the hand. Over the stage it gives way to the scene's own mark on the floor. */
 .chip--ghost {
