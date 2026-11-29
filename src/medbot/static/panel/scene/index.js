@@ -44,6 +44,7 @@ import { createPathFx } from "./fx/paths.js";
 import { createDrillFx } from "./fx/drill.js";
 import { createRig, FOV } from "./camera.js";
 import { createFloorStack } from "./floors.js";
+import { createDeclutter } from "./declutter.js";
 import { switchFloor } from "../floors.js";
 import { STYLE } from "./style.js";
 import { CLICK_PX, CLICK_MS, bytesAt, clamp, colourOf, turn } from "./util.js";
@@ -122,7 +123,9 @@ export function createScene(container, { viewOnly = false } = {}) {
   const requestRender = () => { eyeDirty = true; askFrame(); };
   const exploreOverlay = createExploreOverlay(requestRender);
   const rig = createRig(canvas, { onChange: askFrame, onRest: askFrame });
-  const placeLabels = () => labels.render(scene, rig.camera);
+  // The labels on their places, and then a look at which of them lie on one another (declutter.js).
+  const declutter = createDeclutter(labels.domElement);
+  const placeLabels = () => { labels.render(scene, rig.camera); declutter.ask(); };
 
   let width = 1, height = 1, ratio = 1;
 
@@ -678,6 +681,39 @@ export function createScene(container, { viewOnly = false } = {}) {
     if (at) emit("floor-click", at);
   };
   const onCancel = () => { press = null; };
+  // A drag that starts on a sign, a room's name or a pin that is not selected is the camera's, as on the floor
+  // beside it: only the selected pin moves with the pointer (pins.js). Once the pointer has gone farther than a
+  // click, the press is given to the canvas, where the camera's controls listen; the release is theirs too.
+  const onLabelDown = (down) => {
+    if (!down.isPrimary || (down.button !== 0 && down.button !== 2)) return;
+    const el = down.target.closest ? down.target.closest(".pin, .place, .area-label") : null;
+    if (!el || (el.classList.contains("pin") && (el.classList.contains("is-selected") || el.classList.contains("pin--ghost")))) return;
+    const done = () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", done, true);
+      window.removeEventListener("pointercancel", done, true);
+    };
+    const move = (e) => {
+      if (e.pointerId !== down.pointerId || Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) <= CLICK_PX) return;
+      done();
+      canvas.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, pointerId: down.pointerId, pointerType: down.pointerType, isPrimary: true,
+        button: down.button, buttons: down.buttons || 1, clientX: down.clientX, clientY: down.clientY,
+        ctrlKey: down.ctrlKey, metaKey: down.metaKey, shiftKey: down.shiftKey, altKey: down.altKey,
+      }));
+      // Not a click on what the drag began on, wherever the browser sends it.
+      const eat = (click) => { click.stopPropagation(); click.preventDefault(); };
+      const up = () => {
+        window.removeEventListener("pointerup", up, true);
+        window.addEventListener("click", eat, true);
+        setTimeout(() => window.removeEventListener("click", eat, true), 0);
+      };
+      window.addEventListener("pointerup", up, true);
+    };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", done, true);
+    window.addEventListener("pointercancel", done, true);
+  };
   // The pointer's look says where a click sends the robot: a hand over its area, an arrow elsewhere.
   const onMove = (e) => {
     if (e.pointerType !== "mouse") return;
@@ -709,6 +745,7 @@ export function createScene(container, { viewOnly = false } = {}) {
   const onVisible = () => { if (document.hidden) clearTimeout(fxTimer); else requestRender(); };
   document.addEventListener("visibilitychange", onVisible);
   labelLayer.addEventListener("wheel", onPinWheel, { passive: false });
+  labelLayer.addEventListener("pointerdown", onLabelDown);
 
   // --- what the scene listens to -------------------------------------------------------------
   // With the real robot the path is the real walk's plan; the twin's is not shown.
@@ -835,12 +872,14 @@ export function createScene(container, { viewOnly = false } = {}) {
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("webglcontextrestored", requestRender);
       labelLayer.removeEventListener("wheel", onPinWheel);
+      labelLayer.removeEventListener("pointerdown", onLabelDown);
       if (robot) scene.remove(robot.object); // the robot's own to dispose of
       pins.dispose();
       places.dispose();
       areas.dispose();
       rig.dispose();
       exploreOverlay.dispose();
+      declutter.dispose();
       cloud.dispose();
       mesh.dispose();
       model.dispose();

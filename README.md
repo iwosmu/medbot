@@ -402,8 +402,13 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
 - **Tags.** Click one in the menu, then click the map, and name it. The chip
   stays pressed until that click; a second click on it, or Esc, cancels, and
   that click on the floor walks nothing. Dragging a chip onto the map works
-  too. A click on its pin opens it in the list: name, type, status, outcome, note. Drag the pin
-  to move it. The Access point tag is where the signal comes from. A tag
+  too. A click on its pin opens it in the list: name, type, status, outcome, note. Drag the
+  selected pin to move it; a drag that starts on any other pin, a sign or a room's name turns
+  the view, as a drag on the floor does. On the map a pin says its name, and the selected one
+  its room too. Where labels would lie on one another the less important one gives way: a
+  room's name to everything, a pin's name to another incident's disc. Of the three paths to
+  the nearest AED, kit and exit only the one clicked in the Places list says its length on the
+  map. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
 - **The simulated search**, one card with two starts. **Search this room**
   walks the viewpoints that see the floor of the map; **Explore the

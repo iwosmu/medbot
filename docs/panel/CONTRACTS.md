@@ -608,6 +608,13 @@ text above differ, this section holds.
     place. Classes the scene sets: `is-selected`, `is-dragging`, and
     `pin--ghost` for the pin shown while a chip is dragged or armed. In class and
     token names the type's `_` becomes `-` (`access_point` → `pin--access-point`, `--access-point`).
+    Only the selected pin moves with the pointer (`pin-move`). A drag that starts on
+    another pin, a place's sign or a room's name is the camera's: past a click's 5 px
+    `scene/index.js` gives the canvas the press. The label is the name; the selected
+    pin's says the room too. `scene/declutter.js` sets `is-crowded` on a pin's label,
+    a route's label or a room's name that lies on a more important thing (discs and
+    signs never give way); `panel.css` hides it with `visibility`, so its box stays.
+    A route's label shows only while its path is the strong one, or warns.
 13. **Spacing tokens.** `--space-1` 4px, `--space-2` 8px, `--space-3` 12px,
     `--space-4` 16px, `--space-5` 24px, `--space-6` 32px. T4 adds them.
 14. **README and `docs/PLAN.md`** are T7's and the coordinator's.
