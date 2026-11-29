@@ -46,7 +46,13 @@ is seen with a person at the pad.
   silent, also when the laptop dies or loses wifi. See `onboard/README.md`.
   Run on Cerber by hand on 2026-11-28 (PR #23's version): it stopped the
   robot after a staged cut and on 9 real link breaks. It does not start at
-  boot yet (issue #2).
+  boot yet (issue #2). Optional, off by default: a shared key on the relay
+  link (`MEDBOT_RELAY_KEY_FILE` here, `--key-file` on the watchdog) and a
+  sender list (`--allow-from`). See "Who may send" in `onboard/README.md`.
+- **A stop that fails stays due.** When a stop, or a write while the robot
+  walks, does not leave the laptop in full, medbot counts the robot as
+  walking. It refuses stand/sit and sends the stop again every 100 ms until
+  one goes out. The watchdog does the same towards the controller.
 - **Walking back after a lost link (the watchdog's `--walk-back`, issue #11).**
   The robot stops after 500 ms of silence. After 4 s more of silence it walks
   back the way it came, from a record of its last 4 s of movement (at most

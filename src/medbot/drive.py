@@ -64,6 +64,10 @@ PING_SILENT_S = 0.05
 
 # The robot is up or down within about 6 s. A second toggle before that undoes the first.
 POSTURE_PAUSE_S = 8.0
+# A stop that did not leave this host in full is sent again this often, until one does.
+STOP_RETRY_S = 0.1
+# On shutdown, a stop that fails is tried this many times.
+CLOSE_STOP_TRIES = 3
 
 
 def _stick(v) -> float:
@@ -96,6 +100,11 @@ class Driver:
         self.tick_s = tick_s
         self.owner: object | None = None  # the socket that drives
         self.applied: tuple[float, float, float] | None = None  # the sticks now in force
+        # A write that moved the robot, or a stop, failed: the robot may walk with sticks we no longer know.
+        # Until a stop leaves this host in full, `moving` stays True, stand/sit and autopilots are refused,
+        # and the watch sends the stop again every STOP_RETRY_S.
+        self.stop_due = False
+        self._stop_retry_at = 0.0
         self.link_ok: bool | None = None  # did the last write leave this host
         self._last_cmd = 0.0
         self._probe_grant = None
@@ -142,8 +151,10 @@ class Driver:
             return False
         refused = self._refused()
         if refused == UNHEARD and self._auto_holds:  # stand, keep the token: the autopilot holds (engage)
+            was = self.moving
             self.link_ok = self.link.send(0.0, 0.0, 0.0)
             self.applied = None  # not moving: the watch pings, so the acks are seen as soon as they come back
+            self._after_write(self.link_ok, was)
             self._last_cmd = time.monotonic()
             self.link.last_error = refused
             return self.link_ok
@@ -151,14 +162,15 @@ class Driver:
             # Ended for good: after a walk back and the person's answer it must not walk on by itself.
             self._cancel_auto(refused)
             if self.moving:
-                self.applied = None
-                self.link_ok = self.link.stop()  # it may still reach the robot
+                self._halt()  # it may still reach the robot
             self.link.last_error = refused
             self._tell_cancelled()
             return False
         sticks = (_stick(vx), _stick(vy), _stick(yaw))
+        was = self.moving
         self.link_ok = self.link.send(*sticks)
         self.applied = sticks if self.link_ok else None
+        self._after_write(self.link_ok, was)
         self._last_cmd = time.monotonic()  # so the dead-man covers the autopilot too
         if self.link_ok:
             _notify(self.on_auto_event, "navigation_commanded", vx=sticks[0], vy=sticks[1], yaw=sticks[2])
@@ -171,8 +183,7 @@ class Driver:
         if self._auto is None or self._auto[0] is not token:
             return False
         self._auto = None
-        self.applied = None
-        self.link_ok = self.link.stop()
+        self._halt()
         _notify(self.on_auto_event, "navigation_released")
         return self.link_ok
 
@@ -196,7 +207,36 @@ class Driver:
 
     @property
     def moving(self) -> bool:
-        return self.applied is not None
+        """Sticks are in force, or a stop has not left this host in full: the robot may walk."""
+        return self.applied is not None or self.stop_due
+
+    def _after_write(self, ok: bool, was_moving: bool) -> None:
+        """After a write that moves the robot. A failed one is a stop that is due when the robot was
+        walking, or when some of its datagrams left this host (UDP cannot tell what arrived)."""
+        if ok:
+            self.stop_due = False
+        elif was_moving or getattr(self.link, "last_sent", 1):
+            self._stop_failed()
+
+    def _stop_failed(self) -> None:
+        if not self.stop_due:
+            log.warning("the stop did not leave this host in full (%s): sending it again every %.0f ms",
+                        self.link.last_error, STOP_RETRY_S * 1000)
+        self.stop_due = True
+        self._stop_retry_at = time.monotonic() + STOP_RETRY_S
+
+    def _halt(self) -> bool:
+        """The stop's datagrams. A failed one keeps `moving` True when the robot may walk."""
+        was = self.moving
+        self.applied = None
+        self.link_ok = self.link.stop()
+        if self.link_ok:
+            if self.stop_due:
+                log.warning("the stop went out at last")
+            self.stop_due = False
+        elif was:
+            self._stop_failed()
+        return self.link_ok
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._watch())
@@ -206,7 +246,10 @@ class Driver:
             self._task.cancel()
         self._cancel_auto("medbot shuts down")
         if self.moving or self._probe_grant or self._robot_walks_by_itself():
-            self.stop()
+            for attempt in range(CLOSE_STOP_TRIES):
+                if self.stop() or not self.stop_due:
+                    break
+                await asyncio.sleep(STOP_RETRY_S)
         self._tell_cancelled()
         self.link.close()
 
@@ -253,8 +296,10 @@ class Driver:
             return False
         if self.teleop_filter is not None:
             sticks = tuple(_stick(v) for v in self.teleop_filter(*sticks, self.link.full_stick))
+        was = self.moving
         self.link_ok = self.link.send(*sticks)
         self.applied = sticks if self.link_ok else None
+        self._after_write(self.link_ok, was)
         self._last_cmd = time.monotonic()
         return self.link_ok
 
@@ -313,13 +358,12 @@ class Driver:
         self.stops += 1
         self._probe_grant = None
         self._cancel_auto("stop")
-        self.applied = None
-        self.link_ok = self.link.stop()
+        self._halt()
         self._tell_cancelled()
         return self.link_ok
 
     def stand_sit(self) -> bool:
-        if self.moving:
+        if self.moving:  # also while a stop is due: the robot may still walk
             raise Moving
         refused = self._refused()  # our own `moving` does not see a robot the watchdog walks
         if refused:
@@ -358,10 +402,14 @@ class Driver:
                         self._probe_grant = None
                     elif not verified():
                         self.stop()
-                if self.moving and now - self._last_cmd > self.deadman_s:
+                if self.applied is not None and now - self._last_cmd > self.deadman_s:
                     self._cancel_auto("the dead-man: no command in time")
                     self.stop()
                     _notify(self.on_deadman)  # after the stop went out; an observer that throws is logged
+                elif self.stop_due and now >= self._stop_retry_at:
+                    # The same stop again, until it leaves this host in full. Not a new stop: `stops` counts
+                    # it once, and the autopilot was cancelled when it first went out.
+                    self._halt()
                 if self.link.relay:
                     self._note_the_link(self.link.heard)  # reads the acks now: an ack counts from when it is read
                     if not self.moving and now >= next_ping:

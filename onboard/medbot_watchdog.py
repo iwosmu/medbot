@@ -13,7 +13,16 @@ link, a crashed laptop or a killed medbot cannot leave the robot walking.
   * Each datagram from medbot gets a short ack back, so medbot can show
     whether the robot side really hears it (UDP alone cannot tell).
   * One client at a time. Another sender is ignored until the first one
-    has been silent for --client-hold-s.
+    has been silent for --client-hold-s. Only a datagram medbot can send
+    (a known frame, a ping, an answer) holds the client's place; junk does not.
+  * With --allow-from, only datagrams from those addresses count at all.
+  * With --key-file, every datagram from medbot must carry an HMAC made with
+    that key and a counter that only goes up; the ack carries one back. Off
+    by default: then the bytes are as before (docs/security.md).
+  * A stop that does not go out (the controller's socket fails) is not
+    forgotten: the watchdog sends the whole stop again every STOP_RETRY_S,
+    drops medbot's velocities and stand/sit, and walks nothing by itself until
+    one stop went out in full.
   * The watchdog never sends stand/sit by itself: it is a toggle, and the
     watchdog cannot see the posture. It only passes on the operator's.
   * With --walk-back, after a lost link it walks the robot back the way it
@@ -37,8 +46,11 @@ The command format is described in medbot's src/medbot/lite3.py.
 
 import argparse
 import collections
+import hashlib
+import hmac
 import ipaddress
 import math
+import os
 import select
 import signal
 import socket
@@ -131,6 +143,57 @@ PHONE_SILENT_S = 10.0  # a hold ends after this long without "interview running"
 INTERVIEW_MAX_S = 600.0  # ASSUMED: the longest hold for one lost link, all holds together
 PHONE_STOP_M = 0.6  # something nearer than this ahead ends a leg that goes forward
 
+# A stop that did not go out in full is sent again this often, until one does.
+STOP_RETRY_S = 0.1
+
+# --key-file (off by default). medbot -> watchdog: AUTH, then the datagram as without a key, then
+# TAG_SIZE bytes of HMAC-SHA256 over both. AUTH: magic, the watchdog's boot nonce as medbot last
+# heard it (NO_BOOT before that), medbot's counter (it only goes up: a replayed datagram is dropped).
+# watchdog -> medbot: the ACK, then AUTH_ACK (the boot nonce, the counter of the datagram it
+# answers), then the tag. The two directions use different prefixes, so a datagram cannot be
+# reflected back as the other one. Keep all of this in step with src/medbot/lite3.py.
+AUTH = struct.Struct("<8s8sQ")
+AUTH_MAGIC = b"MBWDauth"
+AUTH_ACK = struct.Struct("<8sQ")
+NO_BOOT = b"\0" * 8
+TAG_SIZE = 16
+KEY_MIN = 16  # bytes
+TO_DOG, TO_MEDBOT = b"medbot->watchdog", b"watchdog->medbot"
+
+
+def mac(key, prefix, body):
+    return hmac.new(key, prefix + body, hashlib.sha256).digest()[:TAG_SIZE]
+
+
+def read_key(path):
+    """The shared key: the file's bytes, without the white space around them."""
+    with open(path, "rb") as f:
+        key = f.read().strip()
+    if len(key) < KEY_MIN:
+        raise ValueError("the key in %s is shorter than %d bytes" % (path, KEY_MIN))
+    return key
+
+
+def recognised(data):
+    """A datagram medbot can send: a known frame (checked as check() does), a ping or an answer.
+    Only these hold the client's place and count for the link; junk counts for nothing."""
+    if data in (PING, RESUME):
+        return True
+    if len(data) == PROBE_CMD.size:
+        return data[:8] == PROBE_MAGIC
+    if len(data) == VELOCITY.size:
+        code, size, kind, value = VELOCITY.unpack(data)
+        return code in (VX, VY, YAW) and size == 8 and kind == 1 and math.isfinite(value)
+    if len(data) == SIMPLE.size:
+        code, _, kind = SIMPLE.unpack(data)
+        return code in PASS_SIMPLE and kind == 0
+    return False
+
+
+def networks(text):
+    """--allow-from: IPv4 addresses or networks, comma-separated."""
+    return tuple(ipaddress.IPv4Network(part.strip(), strict=False) for part in text.split(",") if part.strip())
+
 
 def stop_frames():
     """The stop medbot also sends: three zero velocities, then manual mode."""
@@ -190,7 +253,7 @@ class Watchdog:
                  sock=None, walk_back=False, record_s=10.0, pause_s=2.0, link_back=(3, 1.0), probe_max_s=10.0, rest_s=5.0,
                  back_mps=BACK_MPS, back_yaw=BACK_YAW, back_gain=BACK_GAIN, ramp_s=RAMP_S, fresh_s=FRESH_S, leg_m=LEG_M,
                  listen_s=LISTEN_S, phone_listen=None, phone_sock=None, phone_from=None, phone_silent_s=PHONE_SILENT_S,
-                 interview_max_s=INTERVIEW_MAX_S, phone_stop_m=PHONE_STOP_M):
+                 interview_max_s=INTERVIEW_MAX_S, phone_stop_m=PHONE_STOP_M, allow_from=None, key=None):
         self.controller = controller
         self.timeout_s = timeout_s
         self.limits = {VX: limits[0], VY: limits[1], YAW: limits[2]}
@@ -242,6 +305,16 @@ class Watchdog:
         self.count = 0
         self.stops = 0  # stops the watchdog sent by itself
         self.dropped = 0
+        self.allow_from = tuple(allow_from) if allow_from else None  # None: any sender
+        self.refused = 0  # datagrams from a sender outside --allow-from
+        self.key = key  # None: no HMAC, the bytes as before
+        self.boot = os.urandom(8)  # this run's nonce: datagrams made for an older run are not obeyed
+        while self.boot == NO_BOOT:
+            self.boot = os.urandom(8)
+        self.auth_seq = 0  # the highest counter accepted from medbot
+        self.auth_bad = 0  # datagrams with a wrong tag, the wrong size or an old counter
+        self.stop_due = None  # why: a stop that has not gone out in full yet
+        self.stop_retry_at = None
         # --phone-link. Off: phone_sock is None, and none of this is ever used.
         if phone_sock is None and phone_listen is not None:
             phone_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -273,19 +346,51 @@ class Watchdog:
             self.phone_sock.close()
 
     def _send(self, frames):
+        """Every frame is tried, also after one fails: of a stop, any zero that arrives helps.
+        True only when all of them went out."""
+        failed = None
         for frame in frames:
             try:
                 self.sock.sendto(frame, self.controller)
             except OSError as e:
-                log("cannot reach the controller:", e)
-                return False
+                failed = failed or e
+        if failed is not None:
+            log("cannot reach the controller:", failed)
+            return False
         return True
 
     def stop(self, why):
         log("STOP:", why)
         self.axes = {VX: 0.0, VY: 0.0, YAW: 0.0}
         self.stops += 1
-        return self._send(stop_frames())
+        return self._stop_frames(why)
+
+    def _stop_frames(self, why):
+        """The stop's frames. When they do not all go out, the stop stays due (stop_due) and tick()
+        sends it again: a cleared self.axes alone would make the robot look stopped."""
+        if self._send(stop_frames()):
+            if self.stop_due is not None:
+                log("the stop went out at last (%s)" % self.stop_due)
+            self.stop_due = None
+            return True
+        if self.stop_due is None:
+            log("the stop did not go out in full: sending it again every %.0f ms" % (STOP_RETRY_S * 1000))
+        self.stop_due = why
+        self.stop_retry_at = self.clock() + STOP_RETRY_S
+        return False
+
+    def _retry_stop(self, now, at_once=False):
+        """True when no stop is due (any more)."""
+        if self.stop_due is None:
+            return True
+        if not at_once and now < self.stop_retry_at:
+            return False
+        return self._stop_frames(self.stop_due)
+
+    @property
+    def unsafe(self):
+        """The robot may walk: a velocity is in force, or a stop has not gone out in full."""
+        return self.moving or self.stop_due is not None
 
     def _drive(self, vx, vy, yaw):
         """A velocity of the watchdog's own."""
@@ -321,7 +426,7 @@ class Watchdog:
             return VELOCITY.pack(code, 8, 1, value)
         if len(data) == SIMPLE.size:
             code, _, kind = SIMPLE.unpack(data)
-            if code == STAND_SIT and self.moving:
+            if code == STAND_SIT and self.unsafe:
                 return None  # medbot refuses it while walking too; a toggle mid-walk could drop the robot
             if code in PASS_SIMPLE and kind == 0:
                 if code == HEARTBEAT:
@@ -329,8 +434,58 @@ class Watchdog:
                 return data
         return None
 
+    def _allowed(self, sender):
+        if self.allow_from is None:
+            return True
+        try:
+            address = ipaddress.IPv4Address(sender[0])
+        except ValueError:
+            return False
+        return any(address in net for net in self.allow_from)
+
+    def _open(self, data):
+        """--key-file: (the datagram inside, the boot nonce it was made for, its counter), or None."""
+        if len(data) < AUTH.size + TAG_SIZE:
+            return None
+        body, tag = data[:-TAG_SIZE], data[-TAG_SIZE:]
+        magic, boot, seq = AUTH.unpack(body[:AUTH.size])
+        if magic != AUTH_MAGIC or not hmac.compare_digest(tag, mac(self.key, TO_DOG, body)):
+            return None
+        if seq <= self.auth_seq:
+            return None  # replayed, or older than what came already
+        self.auth_seq = seq
+        return body[AUTH.size:], boot, seq
+
+    def _ack(self, sender, seq=None):
+        frame = ACK.pack(ACK_MAGIC, 1, int(self.unsafe), self._ack_state(), self.count & 0xFFFFFFFF)
+        if self.key is not None:
+            frame += AUTH_ACK.pack(self.boot, seq)
+            frame += mac(self.key, TO_MEDBOT, frame)
+        try:
+            self.sock.sendto(frame, sender)
+        except OSError:
+            pass  # the client is gone; the timeout handles it
+
     def on_datagram(self, data, sender):
         now = self.clock()
+        if not self._allowed(sender):
+            self.refused += 1
+            return
+        seq = None
+        if self.key is not None:
+            opened = self._open(data)
+            if opened is None:
+                self.auth_bad += 1
+                return
+            data, boot, seq = opened
+            if boot != self.boot:
+                # Made before medbot heard this run (its first pings, or the watchdog restarted):
+                # answered, so medbot learns the nonce, and nothing else.
+                self._ack(sender, seq)
+                return
+        if not recognised(data):
+            self.dropped += 1  # not medbot's: holds no client's place, counts for no link
+            return
         if self.client is not None and sender != self.client:
             if self.heard_at is not None and now - self.heard_at < self.client_hold_s:
                 self.dropped += 1
@@ -366,11 +521,15 @@ class Watchdog:
         elif took_over and len(data) == SIMPLE.size and SIMPLE.unpack(data)[0] == STAND_SIT:
             self.dropped += 1  # it ended the look, but a toggle right after a walk could drop the robot
         elif self.state == DRIVE:
-            frame = self.check(data)
-            if frame is None:
-                self.dropped += 1
+            if self.stop_due is not None and not self._retry_stop(now, at_once=True):
+                self.dropped += 1  # nothing passes while a stop is due: the stop first
             else:
-                self._send([frame])
+                frame = self.check(data)
+                if frame is None:
+                    self.dropped += 1
+                elif not self._send([frame]) and len(frame) == VELOCITY.size:
+                    # The controller may still have the old velocity, and self.axes says the new one.
+                    self.stop("a velocity did not reach the controller")
         elif self.state == WAIT and data == RESUME:
             log("the person stays in teleop")
             self._to(DRIVE)
@@ -381,13 +540,12 @@ class Watchdog:
             pass
         else:
             self.dropped += 1  # nothing drives the robot until the person answers
-        try:
-            self.sock.sendto(ACK.pack(ACK_MAGIC, 1, int(self.moving), self._ack_state(), self.count & 0xFFFFFFFF), sender)
-        except OSError:
-            pass  # the client is gone; the timeout handles it
+        self._ack(sender, seq)
 
     def tick(self):
         now = self.clock()
+        if not self._retry_stop(now):
+            return  # a stop is due: nothing else, and no walk of its own, until it went out
         if self.state == DRIVE:
             if self.moving and self.velocity_at is not None and now - self.velocity_at > self.timeout_s:
                 self.stop("no velocity from %s for %.0f ms while walking" % (self.client, (now - self.velocity_at) * 1000))
@@ -693,6 +851,8 @@ class Watchdog:
 
     def serve(self, should_run=lambda: True):
         log("listening on %s:%d, controller %s:%d, timeout %.0f ms" % (self.address + self.controller + (self.timeout_s * 1000,)))
+        log("senders: %s; HMAC: %s" % (", ".join(str(n) for n in self.allow_from) if self.allow_from else "any",
+                                       "on (--key-file)" if self.key is not None else "off"))
         if self.phone_sock is not None:
             log("the phone link on %s:%d" % self.phone_sock.getsockname())
             socks = [self.sock, self.phone_sock]
@@ -718,7 +878,13 @@ class Watchdog:
 
 def options(argv=None):
     p = argparse.ArgumentParser(description="Stop Cerber when medbot goes silent.")
-    p.add_argument("--listen", default="0.0.0.0:43990", help="where medbot sends its commands")
+    p.add_argument("--listen", default="0.0.0.0:43990", help="where medbot sends its commands; bind it to one address to hear only that network")
+    p.add_argument("--allow-from", metavar="ADDRESSES",
+                   help="only datagrams from these IPv4 addresses or networks count, comma-separated (e.g. the Jetson's inner address "
+                        "for the Tailscale relay, and the laptop's wifi address); default: any sender, as before")
+    p.add_argument("--key-file", metavar="FILE",
+                   help="a shared key (at least %d bytes): every datagram from medbot must carry an HMAC made with it, and the "
+                        "ack carries one back. medbot needs the same key (MEDBOT_RELAY_KEY_FILE). Default: off, the bytes as before" % KEY_MIN)
     p.add_argument("--controller", default="192.168.1.120:43893", help="the motion controller's UDP address")
     p.add_argument("--timeout-ms", type=int, default=500, help="silence while walking before the watchdog stops the robot")
     p.add_argument("--max-vx", type=float, default=0.6, help="m/s, forward and back")
@@ -753,6 +919,20 @@ def options(argv=None):
     for name in ("phone_silent_s", "interview_max_s", "phone_stop_m"):
         if not getattr(a, name) >= 0:
             p.error("--%s cannot be below 0" % name.replace("_", "-"))
+    if a.allow_from is not None:
+        try:
+            a.allow_from = networks(a.allow_from)
+        except ValueError:
+            p.error("--allow-from takes IPv4 addresses or networks, comma-separated: %r" % a.allow_from)
+        if not a.allow_from:
+            p.error("--allow-from is empty: leave it out to allow any sender")
+    if a.key_file is not None:
+        try:
+            a.key = read_key(a.key_file)
+        except (OSError, ValueError) as e:
+            p.error("--key-file: %s" % e)
+    else:
+        a.key = None
     if a.phone_from is not None:
         # The watchdog compares it with the sender's address as text: a host name would drop
         # every phone datagram. So only an address, written the way the socket writes it.
@@ -770,7 +950,8 @@ def build(a, **given):
                     back_mps=a.back_mps, back_yaw=a.back_yaw, back_gain=a.back_gain, leg_m=a.leg_m, listen_s=a.listen_s,
                     ramp_s=a.ramp_ms / 1000.0, fresh_s=a.fresh_ms / 1000.0,
                     phone_listen=host_port(a.phone_link) if a.phone_link else None, phone_from=a.phone_from,
-                    phone_silent_s=a.phone_silent_s, interview_max_s=a.interview_max_s, phone_stop_m=a.phone_stop_m, **given)
+                    phone_silent_s=a.phone_silent_s, interview_max_s=a.interview_max_s, phone_stop_m=a.phone_stop_m,
+                    allow_from=getattr(a, "allow_from", None), key=getattr(a, "key", None), **given)
 
 
 def main(argv=None):
@@ -786,8 +967,11 @@ def main(argv=None):
     try:
         dog.serve(lambda: running[0])
     finally:
-        if dog.moving:
-            dog.stop("the watchdog is shutting down")
+        if dog.unsafe:
+            for attempt in range(3):  # a stop that does not go out is tried again, then the watchdog ends
+                if dog.stop("the watchdog is shutting down"):
+                    break
+                time.sleep(STOP_RETRY_S)
         dog.close()
 
 

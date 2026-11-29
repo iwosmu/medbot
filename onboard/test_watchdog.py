@@ -1193,5 +1193,258 @@ class PhoneOffTest(unittest.TestCase):
             me.close()
 
 
+# --- a stop that does not go out (Aikido 1241658558) -----------------------------------
+
+
+class FlakySock(FakeSock):
+    """The controller's socket fails while down is True, or for the next fail_next sends."""
+
+    def __init__(self):
+        FakeSock.__init__(self)
+        self.down = False
+        self.fail_next = 0
+        self.tried = []  # every frame tried towards the controller
+
+    def sendto(self, frame, address):
+        if address == CONTROLLER:
+            self.tried.append(frame)
+            if self.down or self.fail_next:
+                self.fail_next = max(0, self.fail_next - 1)
+                raise OSError("no route to the controller")
+        FakeSock.sendto(self, frame, address)
+
+
+class StopRetryTest(Rig):
+    options = dict(LEGACY)
+
+    def setUp(self):
+        self.sock, self.clock = FlakySock(), Clock()
+        self.dog = wd.Watchdog(None, CONTROLLER, clock=self.clock, sock=self.sock, **self.options)
+
+    def acks(self):
+        return [wd.ACK.unpack(f) for f, a in self.sock.sent if a == CLIENT]
+
+    def test_a_failed_stop_stays_due_and_goes_out_later(self):
+        self.walk(1.0, vx=0.2)
+        self.out()
+        self.sock.down = True
+        self.silence(1.0)  # the timeout's stop fails, and so does each retry
+        self.assertIsNotNone(self.dog.stop_due)
+        self.assertTrue(self.dog.unsafe)
+        self.assertFalse(self.dog.moving)  # the axes are cleared; unsafe is what counts
+        self.assertGreater(self.sock.tried.count(wd.stop_frames()[-1]), 3, "the stop was tried again")
+        self.sock.down = False
+        self.silence(0.2)
+        self.assertEqual(self.out(), wd.stop_frames(), "one whole stop once the controller is back")
+        self.assertIsNone(self.dog.stop_due)
+        self.silence(1.0)
+        self.assertEqual(self.out(), [], "then no more stops")
+
+    def test_a_partial_stop_sends_the_rest_and_then_all_of_it_again(self):
+        self.walk(1.0, vx=0.2)
+        self.out()
+        self.sock.fail_next = 1  # only the first zero fails
+        self.silence(0.6)
+        self.assertEqual(self.out(), wd.stop_frames()[1:] + wd.stop_frames())
+
+    def test_the_ack_says_moving_while_a_stop_is_due(self):
+        self.walk(1.0, vx=0.2)
+        self.sock.down = True
+        self.silence(1.0)
+        self.sock.sent = []
+        self.step(wd.PING)
+        self.assertEqual(self.acks()[-1][2], 1)
+
+    def test_nothing_passes_while_a_stop_is_due(self):
+        self.walk(1.0, vx=0.2)
+        self.sock.down = True
+        self.silence(1.0)
+        dropped = self.dog.dropped
+        self.dog.on_datagram(vel(wd.VX, 0.3), CLIENT)
+        self.dog.on_datagram(simple(wd.STAND_SIT), CLIENT)
+        self.assertEqual(self.dog.dropped, dropped + 2)
+        self.assertFalse(self.dog.moving)
+        self.assertNotIn(vel(wd.VX, 0.3), self.sock.tried)
+        self.assertNotIn(simple(wd.STAND_SIT), self.sock.tried)
+        self.sock.down = False  # the next frame sends the stop first, then passes
+        self.out()
+        self.dog.on_datagram(vel(wd.VX, 0.3), CLIENT)
+        self.assertEqual(self.out(), wd.stop_frames() + [vel(wd.VX, 0.3)])
+
+    def test_a_velocity_that_does_not_go_out_stops_the_robot(self):
+        self.walk(1.0, vx=0.2)
+        self.out()
+        self.sock.fail_next = 1
+        self.dog.on_datagram(vel(wd.VX, 0.0), CLIENT)  # medbot's stop, lost on the way to the controller
+        self.assertEqual(self.out(), wd.stop_frames())
+        self.assertIsNone(self.dog.stop_due)
+
+    def test_no_walk_of_its_own_while_a_stop_is_due(self):
+        self.sock, self.clock = FlakySock(), Clock()
+        self.dog = wd.Watchdog(None, CONTROLLER, clock=self.clock, sock=self.sock, walk_back=True, pause_s=1.0, **LEGACY)
+        self.walk(1.0, vx=0.2)
+        self.sock.down = True
+        self.silence(4.0)  # past the pause: the walk back would start
+        moving = [f for f in self.sock.tried[-200:] if len(f) == wd.VELOCITY.size and wd.VELOCITY.unpack(f)[3] != 0.0]
+        self.assertEqual(moving, [])
+
+
+# --- only medbot's datagrams count (Aikido 1241658552) ---------------------------------
+
+OTHER = ("10.0.0.3", 5000)
+
+
+class LivenessTest(Rig):
+    options = dict(LEGACY, client_hold_s=2.0)
+
+    def test_junk_does_not_hold_the_clients_place(self):
+        self.pings(1)
+        for _ in range(30):  # 3 s of junk from the client
+            self.step(b"junk")
+        self.out()
+        self.step(vel(wd.VX, 0.1), sender=OTHER)
+        self.assertEqual(self.out(), [vel(wd.VX, 0.1)], "the client was silent: another laptop drives")
+
+    def test_junk_does_not_make_a_client_and_gets_no_ack(self):
+        self.step(b"junk", struct.pack("<iiid", 999, 8, 1, 1.0), vel(wd.VX, float("nan")))
+        self.assertIsNone(self.dog.client)
+        self.assertEqual([f for f, a in self.sock.sent if a == CLIENT], [])
+
+    def test_known_frames_and_pings_are_acked(self):
+        self.step(wd.PING, vel(wd.VX, 0.0))
+        self.assertEqual(len([f for f, a in self.sock.sent if a == CLIENT]), 2)
+
+
+# --- --allow-from (Aikido 1241658527) ---------------------------------------------------
+
+
+class AllowFromTest(Rig):
+    options = dict(LEGACY, allow_from=wd.networks("10.0.0.0/30, 192.0.2.9"))
+
+    def test_others_are_refused_without_an_ack(self):
+        self.step(vel(wd.VX, 0.1), sender=("192.0.2.5", 5000))
+        self.assertEqual(self.sock.sent, [])
+        self.assertIsNone(self.dog.client)
+        self.assertEqual(self.dog.refused, 1)
+
+    def test_allowed_senders_drive(self):
+        self.step(vel(wd.VX, 0.1))
+        self.step(vel(wd.VX, 0.2), sender=("192.0.2.9", 1))  # allowed, but the client holds its place
+        self.assertEqual(self.out(), [vel(wd.VX, 0.1)])
+
+    def test_options(self):
+        self.assertIsNone(wd.options([]).allow_from)
+        a = wd.options(["--allow-from", "192.168.5.100,100.64.0.0/10"])
+        self.assertEqual([str(n) for n in a.allow_from], ["192.168.5.100/32", "100.64.0.0/10"])
+        for bad in ("jetson", "192.0.2.300", ","):
+            with self.subTest(bad=bad):
+                with open(os.devnull, "w") as quiet:
+                    err, sys.stderr = sys.stderr, quiet
+                    try:
+                        with self.assertRaises(SystemExit):
+                            wd.options(["--allow-from", bad])
+                    finally:
+                        sys.stderr = err
+
+
+# --- --key-file (Aikido 1241658527, 1241658544) -----------------------------------------
+
+KEY = b"0123456789abcdef0123456789abcdef"
+
+
+def seal(inner, boot, seq, key=KEY):
+    body = wd.AUTH.pack(wd.AUTH_MAGIC, boot, seq) + inner
+    return body + wd.mac(key, wd.TO_DOG, body)
+
+
+class KeyTest(Rig):
+    options = dict(LEGACY, key=KEY)
+
+    def acks(self):
+        got = [f for f, a in self.sock.sent if a == CLIENT]
+        self.sock.sent = [(f, a) for f, a in self.sock.sent if a != CLIENT]
+        return got
+
+    def learn_boot(self):
+        self.step(seal(wd.PING, wd.NO_BOOT, 1))
+        ack = self.acks()[-1]
+        body, tag = ack[:-wd.TAG_SIZE], ack[-wd.TAG_SIZE:]
+        self.assertEqual(tag, wd.mac(KEY, wd.TO_MEDBOT, body))
+        boot, echo = wd.AUTH_ACK.unpack(body[wd.ACK.size:])
+        self.assertEqual(echo, 1)
+        return boot
+
+    def test_plain_frames_are_dropped_without_an_ack(self):
+        self.step(vel(wd.VX, 0.1), wd.PING)
+        self.assertEqual(self.sock.sent, [])
+        self.assertEqual(self.dog.auth_bad, 2)
+        self.assertIsNone(self.dog.client)
+
+    def test_the_first_datagram_learns_the_nonce_and_drives_nothing(self):
+        self.step(seal(vel(wd.VX, 0.1), wd.NO_BOOT, 1))
+        self.assertEqual(len(self.acks()), 1, "answered, so medbot learns the nonce")
+        self.assertEqual(self.out(), [])
+        self.assertIsNone(self.dog.client)
+
+    def test_sealed_frames_drive(self):
+        boot = self.learn_boot()
+        self.step(seal(vel(wd.VX, 0.1), boot, 2))
+        self.assertEqual(self.out(), [vel(wd.VX, 0.1)])
+        self.assertEqual(self.dog.client, CLIENT)
+
+    def test_a_replay_or_an_old_counter_is_dropped(self):
+        boot = self.learn_boot()
+        frame = seal(vel(wd.VX, 0.1), boot, 5)
+        self.step(frame)
+        self.out()
+        self.step(frame, seal(vel(wd.VX, 0.2), boot, 4))
+        self.assertEqual(self.out(), [])
+        self.assertEqual(self.dog.auth_bad, 2)
+
+    def test_a_wrong_key_a_wrong_nonce_or_a_changed_byte_is_dropped(self):
+        boot = self.learn_boot()
+        self.acks()
+        self.step(seal(vel(wd.VX, 0.1), boot, 2, key=b"another key, 32 bytes long......"))
+        changed = bytearray(seal(vel(wd.VX, 0.1), boot, 3))
+        changed[-wd.TAG_SIZE - 1] ^= 1
+        self.step(bytes(changed))
+        self.assertEqual(self.out(), [])
+        self.assertEqual(self.dog.auth_bad, 2)
+        self.step(seal(vel(wd.VX, 0.1), b"oldboot!", 4))  # made for an earlier run: answered, not obeyed
+        self.assertEqual(len(self.acks()), 1)
+        self.assertEqual(self.out(), [])
+
+    def test_an_ack_cannot_pass_as_medbots_datagram(self):
+        boot = self.learn_boot()
+        self.step(seal(wd.PING, boot, 2))
+        ack = self.acks()[-1]
+        self.step(ack)  # reflected back to the watchdog
+        self.assertEqual(self.acks(), [])
+
+    def test_options(self):
+        import tempfile
+        self.assertIsNone(wd.options([]).key)
+        with tempfile.TemporaryDirectory() as d:
+            good, short = os.path.join(d, "good"), os.path.join(d, "short")
+            with open(good, "wb") as f:
+                f.write(KEY + b"\n")
+            with open(short, "wb") as f:
+                f.write(b"too short\n")
+            self.assertEqual(wd.options(["--key-file", good]).key, KEY)
+            for bad in (short, os.path.join(d, "missing")):
+                with open(os.devnull, "w") as quiet:
+                    err, sys.stderr = sys.stderr, quiet
+                    try:
+                        with self.assertRaises(SystemExit):
+                            wd.options(["--key-file", bad])
+                    finally:
+                        sys.stderr = err
+
+    def test_without_a_key_the_ack_is_as_before(self):
+        dog = wd.Watchdog(None, CONTROLLER, clock=Clock(), sock=FakeSock())
+        dog.on_datagram(wd.PING, CLIENT)
+        self.assertEqual(len(dog.sock.sent[-1][0]), wd.ACK.size)
+
+
 if __name__ == "__main__":
     unittest.main()
