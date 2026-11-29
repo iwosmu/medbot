@@ -513,7 +513,7 @@ def create_app(
 
     # The voice link, issue #6: the call card's routes, and the interview as text. The log is asked for at each
     # event, not now: incidents puts the real one into ctx when the panel is mounted, below.
-    mount_voice(app, guard, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data))
+    mount_voice(app, guard, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data), phone=phone)
     mount_panel(app, ctx)
     mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     if fleet is not None:

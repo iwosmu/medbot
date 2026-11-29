@@ -1,0 +1,18 @@
+{
+  "about": "The interview's fixed questions (issue #6), in order: a firefighter's (2026-11-29), the SAMPLE interview, then whether the person was alone. One list for the laptop (src/medbot/voice/dialogue.py) and for the phone app, which bundles this file (phone/project.yml) and reads it in phone/MedbotPhone/Offline/OfflineInterview.swift. Change the questions here and nowhere else.",
+  "questions": [
+    "Can you hear me?",
+    "What is your name?",
+    "What hurts, or what feels wrong?",
+    "Are you allergic to anything?",
+    "Do you take any medicine?",
+    "Do you have any illness the medic should know about?",
+    "When did you last eat or drink?",
+    "What happened to you?",
+    "Is anyone else here, or do you know where anyone else is?",
+    "Where are they, how many are they, and what state are they in?"
+  ],
+  "others": "Is anyone else here, or do you know where anyone else is?",
+  "others_more": "Where are they, how many are they, and what state are they in?",
+  "others_more_about": "others_more is asked only when the answer to others is not a plain no (dialogue.says_alone, OfflineWords.saysAlone)."
+}

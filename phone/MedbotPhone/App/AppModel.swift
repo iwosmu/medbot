@@ -93,8 +93,39 @@ final class AppModel {
   /// server from the moment it opens, streaming or not.
   private(set) var robotLink = PhoneLinkServer.Status()
   /// The interview's state the robot reads. "none" until the app runs one.
-  let interviewNow = InterviewNow()
+  let interviewNow: InterviewNow
   private var robotServer: PhoneLinkServer?
+  /// The interview without connection (Offline/OfflineRoutine.swift): it runs from the moment the app opens.
+  let offline: OfflineRoutine
+  /// Where the finds are kept: the routine's store.
+  let finds: FindStore
+  /// What the routine is doing, as the screen last saw it (twice a second).
+  private(set) var interviewStatus = OfflineRoutine.Status()
+  /// "Talk to the person when the link is lost": the routine starts the interview by itself when the robot
+  /// says its link is lost, and the app does when the laptop's acks stop for lostS. The call card on the laptop
+  /// can set it too (its ack's talk_when_lost).
+  private(set) var talkWhenLost: Bool
+  /// Why the phone cannot run the interview now, in one line; nil: it can. No on-device speech
+  /// recognition, no permission, or no questions: then no interview starts, by itself or by hand.
+  private(set) var interviewProblem: String?
+  /// The finds on this phone's disk, the newest first.
+  private(set) var savedInterviews: [FindStore.Info] = []
+  /// The last word about the interviews: saved, sent, or why not.
+  private(set) var interviewWords: String?
+  private(set) var sendingInterviews = false
+  /// The running interview began with the link lost: an ack after its start ends it ("The medic is back").
+  private var interviewLostLink = false
+  private var interviewStartedAt: TimeInterval = 0
+  private var linkBackSaid = false
+  /// The newest ack when the last interview started by itself: one interview for each loss.
+  private var lastAckAtLoss: TimeInterval?
+  /// The switch as the laptop's acks last said it: a change there wins, the same value again does not.
+  private var laptopSwitch: Bool?
+  private var nextAutoSend: TimeInterval = 0
+  /// No ack for this long, after acks came: the link is lost. For a phone with no robot on its cable;
+  /// on the robot the routine starts sooner, on the robot's own word. ASSUMED.
+  static let lostS = 10.0
+  static let autoSendRetryS = 30.0
   private var robotPoll: Task<Void, Never>?
   /// Personal Hotspot serves someone on a cable: wrong when that cable is the robot's.
   private(set) var hotspotOn = false
@@ -116,7 +147,7 @@ final class AppModel {
     var id: URL { url }
   }
 
-  let session = ARSession()
+  let session: ARSession
   private let streamer: PoseStreamer
   private var poll: Task<Void, Never>?
   private var history: [(at: TimeInterval, sent: Int)] = []
@@ -143,7 +174,26 @@ final class AppModel {
     sendsVideo = defaults.bool(forKey: Key.sendsVideo)
     let savedVideoPort = defaults.integer(forKey: Key.videoPort)
     videoPort = String(savedVideoPort == 0 ? Int(VideoStreamer.defaultPort) : savedVideoPort)
-    streamer = PoseStreamer(device: Self.deviceModel, app: Self.appVersion)
+    let interviewState = InterviewNow()
+    interviewNow = interviewState
+    let streamer = PoseStreamer(device: Self.deviceModel, app: Self.appVersion, interview: interviewState)
+    self.streamer = streamer
+    talkWhenLost = defaults.bool(forKey: Key.talkWhenLost)
+    let arSession = ARSession()
+    session = arSession
+    let store = FindStore.inDocuments()
+    finds = store
+    let server = Self.robotServer(streamer: streamer, interview: interviewState)
+    robotServer = server
+    offline = OfflineRoutine(
+      tell: { interviewState.set($0, reason: $1) },
+      robot: {
+        let link = server.status
+        guard link.connected, let answer = link.answer, let at = link.answerAt else { return nil }
+        return (answer, ProcessInfo.processInfo.systemUptime - at)
+      },
+      voice: SpokenVoice(), ears: SpeechEars(), eyes: AppEyes(session: arSession, streamer: streamer), store: store,
+      session: { streamer.snapshot.session?.uuidString ?? "" }, rule: .byHand, hearing: "apple, on device")
     session.delegate = streamer
     session.delegateQueue = streamer.delegateQueue
     if !canTrack {
@@ -157,7 +207,10 @@ final class AppModel {
   func opened() {
     log("opened version=\(Self.appVersion) streamsWhenOpened=\(defaults.bool(forKey: Key.streamsWhenOpened)) phone=\(phoneAddress ?? "no-wifi")")
     reloadScans()
+    reloadInterviews()
     startRobotLink()
+    checkInterview()
+    offline.start()
     guard defaults.bool(forKey: Key.streamsWhenOpened), !isStreaming else { return }
     if startByItself() { notice = "Started by itself: the app was streaming when it last closed." }
   }
@@ -731,7 +784,7 @@ final class AppModel {
   /// gives the laptop a new address on the cable. medbot takes a scan only
   /// from an address that sends it poses, so each route not heard yet gets a
   /// pose link too, and the best one a moment to answer.
-  private func scanRoutes(session: UUID) async -> ([Route], [String: NWInterface]) {
+  private func scanRoutes(session: UUID, forScan: Bool = true) async -> ([Route], [String: NWInterface]) {
     let found = await Announced.look(within: 2)
     log("scan send found " + (found.isEmpty ? "nothing" : found.map { "\($0.name)@\($0.interface.name)=\($0.address)" }.joined(separator: " ")))
     let saved = defaults.integer(forKey: Key.scanPort)
@@ -777,7 +830,7 @@ final class AppModel {
     let missing = routes.filter { !heardAddresses.contains($0.address) }
     if !missing.isEmpty, let posePort = NWEndpoint.Port(rawValue: posePort) {
       streamer.addLinks(missing.map { poseEndpoints[$0.address] ?? .hostPort(host: NWEndpoint.Host($0.address), port: posePort) })
-      scanSend?.words = "Opening the way to the laptop over \(missing.map(\.words).joined(separator: ", "))…"
+      if forScan { scanSend?.words = "Opening the way to the laptop over \(missing.map(\.words).joined(separator: ", "))…" }
       let until = ProcessInfo.processInfo.systemUptime + Self.routeWait
       while ProcessInfo.processInfo.systemUptime < until {
         try? await Task.sleep(for: .milliseconds(200))
@@ -963,8 +1016,10 @@ final class AppModel {
         log("camera goes to \(address)")
       }
     }
+    checkLoss(new, now: now)
     guard everySecond else { return }
     rememberHeard(new)
+    watchInterview(new, now: now)
     dropGuesses(new, now: now)
     considerGoingOn()
     let seen = streamer.scan.coverage
@@ -1307,6 +1362,7 @@ final class AppModel {
     static let corridorWidth = "corridorWidthCm"
     static let corridorTop = "corridorTopCm"
     static let phoneHeight = "phoneHeightCm"
+    static let talkWhenLost = "talkWhenLost"
   }
 
   /// E.g. "iPhone17,2".
@@ -1333,18 +1389,6 @@ extension AppModel {
 
   /// The robot link's server and a twice-a-second look at it for the screen. Starts once; again after the background.
   func startRobotLink() {
-    if robotServer == nil {
-      let streamer = streamer, interview = interviewNow
-      robotServer = PhoneLinkServer {
-        let now = ProcessInfo.processInfo.systemUptime
-        let seen = streamer.snapshot
-        let (ahead, age) = PhoneLinkWire.ahead(
-          from: seen.ahead, age: seen.aheadAt.map { now - $0 }, trackingNormal: seen.track == .normal)
-        let said = interview.read(now: now)
-        return PhoneLinkWire.State(
-          seq: 0, clock: now, interview: said.interview, reason: said.reason, since: said.since, ahead: ahead, person: nil, aheadAge: age)
-      }
-    }
     robotServer?.start()
     guard robotPoll == nil else { return }
     robotPoll = Task { [weak self] in
@@ -1356,13 +1400,28 @@ extension AppModel {
         let status = server.status
         if status != self.robotLink { self.robotLink = status }
         tick += 1
+        self.watchOffline()
         if tick % 2 == 0 { self.hotspotOn = !cableAddresses().isEmpty }
+        if tick % 20 == 0, self.talkWhenLost { self.checkInterview() }  // a speech model installed meanwhile counts
         if status.connected != wasConnected {
           wasConnected = status.connected
           UIApplication.shared.isIdleTimerDisabled = self.isStreaming || status.connected
           self.log("robot link \(status.connected ? "connected" : "closed") connections=\(status.connections) bad=\(status.bad) refused=\(status.refused)")
         }
       }
+    }
+  }
+
+  /// The robot link's server: the phone's state, made fresh for every frame. Made once, in init.
+  nonisolated private static func robotServer(streamer: PoseStreamer, interview: InterviewNow) -> PhoneLinkServer {
+    PhoneLinkServer {
+      let now = ProcessInfo.processInfo.systemUptime
+      let seen = streamer.snapshot
+      let (ahead, age) = PhoneLinkWire.ahead(
+        from: seen.ahead, age: seen.aheadAt.map { now - $0 }, trackingNormal: seen.track == .normal)
+      let said = interview.read(now: now)
+      return PhoneLinkWire.State(
+        seq: 0, clock: now, interview: said.interview, reason: said.reason, since: said.since, ahead: ahead, person: nil, aheadAge: age)
     }
   }
 
@@ -1389,6 +1448,161 @@ extension AppModel {
   var robotWarning: String? {
     guard robotLink.connected, hotspotOn else { return nil }
     return "Personal Hotspot is on while the phone is plugged into the robot. Switch it off in Settings: the robot's computer would use the phone's mobile data and lose its own link."
+  }
+}
+
+// MARK: The interview without connection
+
+extension AppModel {
+  /// The switch on the phone.
+  func setTalkWhenLost(_ on: Bool) {
+    setTalkWhenLost(on, from: "on the phone")
+  }
+
+  private func setTalkWhenLost(_ on: Bool, from: String) {
+    talkWhenLost = on
+    defaults.set(on, forKey: Key.talkWhenLost)
+    log("talk when lost \(on) (\(from))")
+    checkInterview()
+    // Ask for the microphone and speech recognition now, while a person is at the phone, not when the link is lost.
+    if on { Task { [weak self] in await self?.askForEars() } }
+  }
+
+  /// Can the phone run the interview? Sets interviewProblem and the routine's rule: with a problem it starts nothing.
+  func checkInterview() {
+    let ears = SpeechEars.ready()
+    interviewProblem =
+      !OfflineWords.ready
+      ? "No interview without connection: the questions are missing from this app."
+      : ears.ok ? nil : "No interview without connection: \(ears.words)."
+    offline.setRule(talkWhenLost && interviewProblem == nil ? .everyLoss : .byHand)
+  }
+
+  private func askForEars() async {
+    _ = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in SpeechEars.ask { done.resume(returning: $0) } }
+    checkInterview()
+  }
+
+  /// The big button: the interview starts now.
+  func talkToMe() {
+    Task { [weak self] in
+      guard let self else { return }
+      await self.askForEars()
+      if let problem = self.interviewProblem {
+        self.interviewWords = problem
+        self.log("interview did not start: \(problem)")
+        return
+      }
+      self.offline.begin()
+    }
+  }
+
+  func stopInterview() {
+    offline.end(.byOperator)
+  }
+
+  func reloadInterviews() {
+    savedInterviews = finds.list()
+  }
+
+  func deleteInterview(_ id: String) {
+    finds.delete(id)
+    offline.recount()
+    log("interview deleted \(id.prefix(8))")
+    reloadInterviews()
+  }
+
+  /// Twice a second, streaming or not: what the routine does, for the screen, and its start and end.
+  /// Counts only in the log, never words.
+  fileprivate func watchOffline() {
+    let now = ProcessInfo.processInfo.systemUptime
+    let new = offline.status
+    let was = interviewStatus
+    if new == was { return }
+    interviewStatus = new
+    if new.running && !was.running {
+      interviewStartedAt = now
+      interviewLostLink = !snapshot.links.contains { $0.isHeard(session: snapshot.session) }
+      linkBackSaid = false
+      interviewWords = nil
+      UIApplication.shared.isIdleTimerDisabled = true
+      log("interview started lostLink=\(interviewLostLink) streaming=\(isStreaming) robot=\(robotLink.connected)")
+    } else if !new.running && was.running {
+      UIApplication.shared.isIdleTimerDisabled = isStreaming || robotLink.connected
+      interviewWords = new.words + (new.unsent > 0 ? " It goes to the laptop when the laptop hears the phone." : "")
+      log("interview ended finds=\(new.finds) unsent=\(new.unsent)")
+      nextAutoSend = 0
+      reloadInterviews()
+    }
+  }
+
+  /// Every second while streaming: the laptop's switch, the link's return, and the sending.
+  private func watchInterview(_ new: StreamSnapshot, now: TimeInterval) {
+    guard let session = new.session else { return }
+    let acked = new.links.filter { $0.ack?.session == session }
+    if let said = acked.filter({ $0.isHeard(session: session, now: now) }).compactMap({ $0.ack?.talkWhenLost }).first, said != laptopSwitch {
+      laptopSwitch = said
+      if said != talkWhenLost { setTalkWhenLost(said, from: "from the laptop") }
+    }
+    let lastAck = acked.compactMap(\.ackAt).max()
+    if interviewStatus.running {
+      if interviewLostLink, !linkBackSaid, let lastAck, lastAck > interviewStartedAt {
+        linkBackSaid = true
+        log("interview: the laptop hears the phone again")
+        offline.linkBack()
+      }
+      return
+    }
+    if let lastAck, now - lastAck <= LinkRules.silence, !sendingInterviews, now >= nextAutoSend, interviewStatus.unsent > 0 {
+      sendInterviews()
+    }
+  }
+
+  /// Four times a second while streaming: no ack for lostS? Then the interview starts, once for each loss.
+  /// On the robot the routine starts sooner by itself, when the robot says it walks back.
+  private func checkLoss(_ new: StreamSnapshot, now: TimeInterval) {
+    guard talkWhenLost, interviewProblem == nil, !interviewStatus.running, let session = new.session,
+      let lastAck = new.links.filter({ $0.ack?.session == session }).compactMap(\.ackAt).max(), lastAckAtLoss != lastAck
+    else { return }
+    let silent = now - lastAck
+    guard silent >= Self.lostS else { return }
+    lastAckAtLoss = lastAck
+    log("interview starts by itself: no ack for \(String(format: "%.1f", silent)) s")
+    offline.begin(why: "no answer from the laptop for \(Int(Self.lostS)) s")
+  }
+
+  /// Sends one find (Send again), or every one the laptop does not have yet, to medbot's find port
+  /// (--phone-find, the pose port + 2). medbot takes a find only from the address that sends it poses.
+  func sendInterviews(_ id: String? = nil) {
+    guard !sendingInterviews else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    guard isStreaming, let session = snapshot.session else {
+      interviewWords = "Press Start first: the laptop takes an interview only from the phone that sends it poses."
+      return
+    }
+    var hosts: [String] = []
+    for link in snapshot.links where link.isHeard(session: session) {
+      let address = link.remote ?? link.address
+      if !hosts.contains(address) { hosts.append(address) }
+    }
+    guard !hosts.isEmpty else {
+      interviewWords = "The laptop does not hear the phone now. The interviews stay on this phone."
+      nextAutoSend = now + Self.autoSendRetryS
+      return
+    }
+    sendingInterviews = true
+    interviewWords = "Sending to the laptop…"
+    let port = FindWire.port(posePort: posePort)
+    Task { [weak self] in
+      guard let self else { return }
+      let lines = await self.offline.upload(hosts: hosts, port: port, only: id)
+      for line in lines { self.log(line) }
+      self.sendingInterviews = false
+      self.nextAutoSend = ProcessInfo.processInfo.systemUptime + Self.autoSendRetryS
+      self.interviewWords = lines.isEmpty ? "Nothing to send." : lines.joined(separator: "\n")
+      self.interviewStatus = self.offline.status
+      self.reloadInterviews()
+    }
   }
 }
 

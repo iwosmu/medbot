@@ -88,6 +88,14 @@ export const STYLE = `
 .call__facts { font-variant-numeric: tabular-nums; }
 .call__live > .switch { margin: -4px 0; }
 .call__live > .switch + .switch { margin-top: -10px; } /* the menu's own switch: the words on the left, the switch on the right */
+/* The phone's own interview (offline.js): under the link, with a line above it. */
+.call__offline { display: grid; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.call__offline > .switch { margin: -4px 0; }
+.call__offline-list { display: grid; gap: var(--space-2); max-height: 220px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.call.is-large .call__offline-list { max-height: 360px; }
+.call__offline-list:empty { display: none; }
+.call__offline-item { display: grid; gap: var(--space-2); padding: var(--space-2) 10px; border-radius: var(--radius-s); background: var(--surface-2); }
+.call__offline-head { font-size: 13px; font-weight: 600; }
 .call__foot { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
 
 .call-pill {

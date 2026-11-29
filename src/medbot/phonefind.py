@@ -1,7 +1,7 @@
 """A find from the phone: what it gathered about a person while there was no connection.
 
 When the link to the laptop is lost and the robot stands, the phone on the
-robot interviews the person by itself (phone/Offline/): it
+robot interviews the person by itself (phone/MedbotPhone/Offline/): it
 takes pictures, notes where it is, asks the questions aloud and writes the
 answers down with its own speech recognition. The robot stays for that
 (docs/phone-robot-link.md), then walks back to where the link worked. There

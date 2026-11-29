@@ -2,7 +2,7 @@
 
 Three parts:
 - the laptop's find listener (medbot.phonefind), on a real TCP socket on 127.0.0.1 with a real PhonePose behind it;
-- the interview's rules in Swift (phone/Offline/), compiled on the laptop. macOS with swiftc only: the code uses
+- the interview's rules in Swift (phone/MedbotPhone/Offline/), compiled on the laptop. macOS with swiftc only: the code uses
   Apple's Foundation and Network;
 - end to end on 127.0.0.1: the real watchdog (--walk-back --phone-link), the real bridge, medbot, and the routine
   as a command-line program (phone/Tests/FindSample: the app's own link server, the rules, the store and the
@@ -35,6 +35,8 @@ from medbot import phonefind as pf
 from medbot import phonepose as pp
 
 ROOT = Path(__file__).resolve().parents[1]
+# The questions: the app bundles src/medbot/voice/questions.json; a program on the laptop is told where it is.
+os.environ.setdefault("MEDBOT_QUESTIONS", str(ROOT / "src" / "medbot" / "voice" / "questions.json"))
 SESSION = "3F2504E0-4F89-41D3-9A0C-0305E82C3301"  # as the app sends it: capitals
 FIND = "0b0b7e0c-6f0a-4c59-8d5e-1c1f0e2a9a11"
 PLACE = "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
@@ -52,7 +54,7 @@ def pose(seq: int = 1, session: str = SESSION) -> bytes:
 
 
 def record(**changes) -> dict:
-    """A find as the app writes it (phone/Offline/FindWire.swift)."""
+    """A find as the app writes it (phone/MedbotPhone/Offline/FindWire.swift)."""
     find = {
         "v": 1, "id": FIND, "session": SESSION.lower(), "started": 1795900000.0, "ended": 1795900042.5, "reason": "done",
         "language": "en", "hearing": "apple, on device",
@@ -367,9 +369,9 @@ SOURCES = [
     # the app's own: the robot link
     "phone/MedbotPhone/Wire/PhoneLinkWire.swift", "phone/MedbotPhone/Wire/AheadSectors.swift", "phone/MedbotPhone/Wire/FrontCorridor.swift",
     "phone/MedbotPhone/Net/PhoneLinkServer.swift",
-    # the interview with no connection: beside the app, not yet in it
-    "phone/Offline/FindWire.swift", "phone/Offline/OfflineInterview.swift", "phone/Offline/FindStore.swift", "phone/Offline/OfflineRoutine.swift",
-    "phone/Offline/FindUpload.swift", "phone/Tests/FindSample/main.swift",
+    # the interview with no connection, as in the app
+    "phone/MedbotPhone/Offline/FindWire.swift", "phone/MedbotPhone/Offline/OfflineInterview.swift", "phone/MedbotPhone/Offline/FindStore.swift", "phone/MedbotPhone/Offline/OfflineRoutine.swift",
+    "phone/MedbotPhone/Offline/FindUpload.swift", "phone/Tests/FindSample/main.swift",
 ]  # fmt: skip
 
 
@@ -385,8 +387,8 @@ def sample(tmp_path_factory) -> Path:
 def test_the_interviews_rules(sample):
     lines = subprocess.run([str(sample), "rules"], check=True, capture_output=True, text=True).stdout.splitlines()
     said = [line.split(" ", 2)[2] for line in lines if " say " in line]
-    opening = "Hello. I am Cerber, a rescue robot. This is an automatic voice. I have no connection to the rescue team right now, so I am writing down what you tell me, and I will take it to them."
-    closing = "Okay. I have that. I am going back to where I have a connection, to pass on what you told me and where I found you."
+    opening = "Hello. I am Cerber, a rescue robot. This is an automatic voice. I have no connection to the rescue team right now, so I am writing down what you tell me, to pass it on to them."
+    closing = "Okay. I have that. I will pass on what you told me and where I found you as soon as I have a connection."
     nudge = "I am still here. Can you hear me? Say something if you can."
     # 1: the firefighter's list, in order: can you hear me, the name, SAMPLE, who else is there. The third question
     # met a silence, a nudge, and was asked again. The person is alone, so nothing is asked about others.
@@ -411,7 +413,7 @@ def test_the_interviews_rules(sample):
     # An answer is over 2 s after the last thing understood, not sooner: nothing was said at 1.9 s.
     assert [line.split(" ")[0] for line in first if "stop-listening" in line][0] == "109.1"
     # 2: nobody answers: asked twice more, 15 s each, then it says it goes, and why.
-    assert said[12:16] == [f"{opening} Can you hear me?", nudge, nudge, "I did not hear an answer. I am going back to where I have a connection, to tell the rescue team that I found you."]
+    assert said[12:16] == [f"{opening} Can you hear me?", nudge, nudge, "I did not hear an answer. I will tell the rescue team that I found you as soon as I have a connection."]
     assert "turns 4 phase ended(main.EndReason.noAnswer)" in lines and sum(line.endswith("finish no_answer") for line in lines) == 1
     # 3: stopped from outside: what was heard so far is kept. A voice that never finishes is an error, after a minute.
     assert "5.0 finish operator" in lines and "turns scene:help me phase ended(main.EndReason.byOperator)" in lines
@@ -439,6 +441,21 @@ def free_port(kind=socket.SOCK_DGRAM):
         return s.getsockname()[1]
 
 
+APP_PLACE = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"  # the saved place FindSample's stand-in eyes report
+
+
+def bench_map(tmp: Path) -> Path:
+    """A 10 m square of free floor made from a scan of our app in its saved place: map x, y = the phone's x, -z.
+    Written here: maps/ is not in git."""
+    from PIL import Image
+
+    Image.new("L", (200, 200), 254).save(tmp / "bench-place.png")
+    key = {"frame": "arkit_world", "saved_place": True, "session": None, "place": APP_PLACE, "matrix": [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]]}
+    meta = {"image": "bench-place.png", "resolution": 0.05, "origin": [-5.0, -5.0, 0.0], "negate": 0, "occupied_thresh": 0.65, "free_thresh": 0.196, "medbot_place": key}
+    (tmp / "bench-place.yaml").write_text(json.dumps(meta))  # JSON is YAML
+    return tmp / "bench-place.yaml"
+
+
 class Bench:
     """A socket as the motion controller; the watchdog, the bridge, medbot and the app's routine, each its own process."""
 
@@ -461,7 +478,7 @@ class Bench:
         threading.Thread(target=self._read, daemon=True).start()
         self._start([sys.executable, str(ROOT / "onboard" / "phone_bridge.py"), "--phone", f"tcp:127.0.0.1:{app_port}", "--watchdog", f"127.0.0.1:{phone_link}", "--retry-s", "0.2"], env)
         self.bot = self._start([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay}", "--port", str(self.page), "--no-video",
-                                "--data-dir", str(tmp_path / "data"), "--map", str(ROOT / "maps" / "bench-place.yaml"),
+                                "--data-dir", str(tmp_path / "data"), "--map", str(bench_map(tmp_path)),
                                 "--phone-pose", f"127.0.0.1:{self.pose_port}", "--phone-find", f"127.0.0.1:{self.find_port}"], env)  # fmt: skip
         threading.Thread(target=self._poses, daemon=True).start()
         self.ws = None
@@ -568,7 +585,7 @@ def bench(tmp_path, sample):
 
 
 @SWIFT
-def test_link_lost_the_phone_interviews_the_robot_stays_then_walks_back_and_the_find_reaches_the_laptop(bench):
+def test_link_lost_the_phone_interviews_the_robot_stays_and_waits_and_the_find_reaches_the_laptop(bench):
     b = bench("yes I can hear you|Anna Kowalski|my left leg hurts|no allergies|nothing|no|this morning|the ceiling fell|no I am alone")
     b.ready()
     b.drive(0.5, 1.0)
@@ -583,11 +600,13 @@ def test_link_lost_the_phone_interviews_the_robot_stays_then_walks_back_and_the_
     ended = b.at("interview over", cut)  # printed just before the robot is told "ended"
     assert b.back_at(cut, ended) is None, "no step back while the interview ran"
     said = [line[4:] for t, line in b.lines if line.startswith("say ")]
-    assert len(said) == 10 and said[0].endswith("Can you hear me?") and said[-1].startswith("Okay. I have that. I am going back")
+    assert len(said) == 10 and said[0].endswith("Can you hear me?") and said[-1].startswith("Okay. I have that. I will pass on")
     assert "What happened to you?" in said[7] and "Is anyone else here" in said[8]  # SAMPLE, then who else is there; alone, so no more
     assert sum(line.startswith("picture ") for _, line in b.lines) >= 2
-    # Then the robot walks back to where the link worked.
-    assert b.until(lambda: b.back_at(ended) is not None, 4), "after the interview it walks back"
+    # Then the robot waits where it is for the person's answer: no walk back after a hold (the watchdog since 2026-11-29).
+    assert b.until(lambda: b.saw("robot wait", ended), 4), "after the interview it waits"
+    time.sleep(2)
+    assert b.back_at(cut) is None, "no step back after the interview either"
     # On the phone: the find, whole, and nothing on the laptop yet.
     (home,) = [p for p in b.store.iterdir() if p.is_dir()]
     on_phone = json.loads((home / "find.json").read_text())
@@ -616,7 +635,7 @@ def test_link_lost_the_phone_interviews_the_robot_stays_then_walks_back_and_the_
 
 
 @SWIFT
-def test_nobody_answers_the_phone_gives_up_and_the_robot_walks_back(bench):
+def test_nobody_answers_the_phone_gives_up_and_the_robot_waits(bench):
     b = bench("-|-|-")
     b.ready()
     b.drive(0.5, 1.0)
@@ -625,7 +644,9 @@ def test_nobody_answers_the_phone_gives_up_and_the_robot_walks_back(bench):
     assert b.until(lambda: b.saw("robot hold", cut), 5)
     assert b.until(lambda: b.saw("Interview ended (no_answer): saved on the phone.", cut), 20)
     ended = b.at("interview over", cut)
-    assert b.back_at(cut, ended) is None and b.until(lambda: b.back_at(ended) is not None, 4)
+    assert b.until(lambda: b.saw("robot wait", ended), 4)
+    time.sleep(2)
+    assert b.back_at(cut) is None  # no step back, during the interview or after it
     (home,) = [p for p in b.store.iterdir() if p.is_dir()]
     on_phone = json.loads((home / "find.json").read_text())
     assert on_phone["reason"] == "no_answer" and all(t["channel"] == "robot" for t in on_phone["turns"]) and len(on_phone["turns"]) == 4
