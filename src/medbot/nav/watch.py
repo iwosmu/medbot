@@ -68,6 +68,7 @@ class PeopleWatch:
 
     def _run(self) -> None:
         if self._detector is None:
+            self.why = "the person detector is loading"  # the trained one: 13 s the first time on a Mac (detect/person.py)
             try:
                 self._detector = self._detector_of()
             except (OSError, ValueError, RuntimeError) as e:  # no model file, or OpenCV cannot load it

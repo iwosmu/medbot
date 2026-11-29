@@ -8,7 +8,7 @@ What exists, on `main` (merged from `iwosmu/search-mission`, e25ecf8):
 
 | Part | Where | State |
 |---|---|---|
-| Person detector | `src/medbot/detect/` | Built. Runs offline on the laptop. Numbers below. |
+| Person detector | `src/medbot/detect/` | Built. Runs offline on the laptop: YOLOX-s, or our trained `yolo26x_spotter` when its file is there. Numbers below. |
 | Where the person is | `src/medbot/search/locate.py` | Built. The camera's numbers are **ASSUMED**. |
 | The sweep (viewpoints) | `src/medbot/search/sweep.py` | Built. |
 | Where to report from | `src/medbot/search/ret.py` | Built. The threshold is **ASSUMED**. |
@@ -82,7 +82,8 @@ so that the mission survives a lost link:
    `nav/planner.py` and the map. The follower's stops (stale pose, depth
    reading missing, something ahead) must run next to the motors.
 3. **The detector**: the same ONNX file. On the Orin it can run on CUDA
-   (OpenCV built with CUDA, or onnxruntime-gpu). Not tried.
+   (OpenCV built with CUDA, or onnxruntime-gpu). Not tried. The trained
+   `yolo26x_spotter` needs the GPU there: section 4.
 4. **The camera**: read on the robot, at `rtsp://192.168.5.1:8554/test`
    (the address the brief gives for the Jetson side), not over wifi.
 5. **The position**: the leg odometry from the ROS 2 topics
@@ -241,21 +242,83 @@ laptop's CPU, a hit is IoU ≥ 0.3:
 
 | Model | Lying (16) | Sitting (10) | No person (7): false boxes | ms a frame | Frames a second |
 |---|---|---|---|---|---|
-| yolox_s, turned look (default) | 14 | 9 | 0 | 78.5 | 12.7 |
+| yolox_s, turned look (default without the trained one) | 14 | 9 | 0 | 78.5 | 12.7 |
 | yolox_s, no turned look | 13 | | | | 25 |
 | yolox_tiny, turned look | 9 | | | | 26.5 |
 | yolox_nano, turned look | 10 | | | | 43 |
+| **yolo26x_spotter**, one look (default when it is there) | 16 | 10 | 0 | 78.5 (CoreML, M4 MacBook) | 12.7 |
+| yolo26x_spotter, turned look | 16 | 10 | 0 | 151 | 6.6 |
 
-Missed: a person face down far away on grass, a person far away on a
-pavement, a huddled person seen from behind (a coat on a trolley was boxed
-instead). On the robot camera's frame `dogcam-now.jpg`: one box at 0.85 on
-the legs of two people standing close; the dark heap at the right is not
-boxed. Only 6 of the 33 pictures are taken from as low as the robot's
-camera. **The detector was not tried on the robot's own camera while it
-walks.**
+Missed by YOLOX-s: a person face down far away on grass, a person far away
+on a pavement, a huddled person seen from behind (a coat on a trolley was
+boxed instead). On the robot camera's frame `dogcam-now.jpg`: one box at
+0.85 on the legs of two people standing close; the dark heap at the right
+is not boxed. Only 6 of the 33 pictures are taken from as low as the
+robot's camera.
 
-An optional Gemini second opinion was allowed by the brief. It is **not
-built**.
+### The trained detector: `yolo26x_spotter` (issue #5, 2026-11-29)
+
+A YOLO26x (Ultralytics) trained further by us on survivors in a coal mine
+(PST900, PST-RGB), fallen people seen by a patrol robot (E-FPDS) and 4,000
+everyday pictures (COCO), with the pictures spoiled as a rescue does (dark,
+noise, blur, a video link's squeeze). How it was trained and chosen among
+about twenty runs is on the branch `feat/5-find-person` (its README;
+`scripts/train-spotter.py`, `scripts/judge-spotter.py`).
+
+- **When it is used.** `PersonDetector()` with no name, which is what the
+  search, the lead and the walk's people watch make, takes it when
+  `.tools/models/yolo26x_spotter.onnx` is there **and** onnxruntime has a
+  fast way to run it (CoreML on a Mac, CUDA). Otherwise YOLOX-s, as before.
+  A name given (`PersonDetector("yolox_s")`) is always kept.
+- **Get it.** `scripts/get-person-model.sh yolo26x_spotter`: 213 MB from
+  this repository's release `spotter-yolo26x-2026-11-29`, with `gh` signed
+  in, SHA-256 checked. onnxruntime (MIT) comes with `uv sync` (the
+  dependency group `detect`).
+- **Why onnxruntime and not OpenCV's DNN.** OpenCV 5.1 loads the file and
+  gives the same boxes, but on the laptop's CPU one look takes 1.8 s (the
+  model is 7 times the work of YOLOX-s). onnxruntime on the CPU: 1.1 s. On
+  CoreML: 80 ms, on an M4 MacBook. The search looks 4 times a second and
+  the watch twice, so on a machine with no fast way the trained detector is
+  not the default.
+- **Loading.** The first load on a Mac takes 13 s: CoreML builds its own
+  form of the model and keeps it in `.tools/models/coreml-cache/` (430 MB);
+  after that a load is 0.6 s. The model is loaded once for all of medbot,
+  and with `--allow-walk` medbot starts the load when it starts, so that
+  the first walk's people watch does not wait for it while the robot walks.
+  Until it is loaded the pages say "the person detector is loading".
+- **Licence.** Its weights come from Ultralytics YOLO26: **AGPL-3.0**, not
+  Apache-2.0 like YOLOX. medbot runs the ONNX file only, with no Ultralytics
+  code. Before medbot is given to anyone outside, this has to be decided;
+  until then YOLOX-s is one deleted file away.
+- **No turned look.** It finds every lying person of the test pictures in
+  one look; the turned look adds none and doubles the time.
+
+On a clip from **Cerber's own camera** (2026-11-28: a person lying on the
+floor of a lit corridor, the robot walking up to them; 300 frames, 10 a
+second, a screen recording of the page; a hit is IoU ≥ 0.3 with the person
+tracked through the clip), through this module:
+
+| Model | Far (95 frames, the person under 0.5 % of the picture) | All 300 frames |
+|---|---|---|
+| yolox_s, turned look | 0 | 158 (53 %) |
+| yolo26x_spotter | 93 (98 %) | 298 (99 %) |
+
+On pictures no training run saw (average precision, 1.0 is perfect; with
+Ultralytics on the same weights, `scripts/judge-spotter.py --part report`
+on `feat/5-find-person`; YOLOX-s was not measured there):
+
+| Set | YOLO26m as it comes | yolo26x_spotter |
+|---|---|---|
+| PST900 `test/`: a coal mine, recordings not trained on | 0.30 | 0.88 |
+| PST-RGB: other robots' recordings | 0.45 | 0.80 |
+| E-FPDS `test/`: fallen people | 0.97 | 0.99 |
+| COCO val2017: everyday pictures | 0.88 | 0.86 |
+
+Not known: anything in the dark on Cerber's camera, the time on Cerber's
+Jetson (published for YOLO26x at 640 with TensorRT FP16 on the Orin Nano
+Super: 33 ms; nothing is installed there), and how the search behaves with
+it on the real robot: only the tests and the pictures above were run.
+**The detector was not tried in a search on the robot.**
 
 ## 5. Where the person is
 
@@ -365,8 +428,9 @@ report, the way back.
 
 ## 7. Not checked
 
-- The detector on the robot's camera while it walks, and in the robot's
-  light. Recall on people seen from 45 cm above the floor (6 test pictures).
+- The detector in a search on the robot, and in the dark. On the robot's
+  camera it was tried on recorded clips only (section 4): one lying person,
+  one sitting, two standing, all in good light.
 - Every ASSUMED value above. The real field of view and pitch would change
   every radius.
 - The phone's depth reading as the person's range: it is the nearest thing

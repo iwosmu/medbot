@@ -175,7 +175,9 @@ is seen with a person at the pad.
   "Person (simulation)" tag in view, turns to it for a depth reading, then walks to a
   place with a good simulated signal and reports an Injured person with an error radius.
   `src/medbot/detect/` is a person detector that runs offline on the laptop (YOLOX-s on
-  OpenCV's DNN; `scripts/get-person-model.sh`). The real robot's search is wired behind
+  OpenCV's DNN; `scripts/get-person-model.sh`). With `scripts/get-person-model.sh yolo26x_spotter`
+  it is our own detector, trained for people lying far away and in a mine (`docs/search.md`,
+  section 4; its weights are AGPL-3.0). The real robot's search is wired behind
   `--allow-search` (needs `--allow-walk`; `--search-leg-m`, `--search-camera`; with
   `--search-approach-m M` it walks to M metres from a found person and stays): legs of
   at most 2 m, each a real walk with all its rules. Off by default. **No real mission was
