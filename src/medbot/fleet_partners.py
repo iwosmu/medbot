@@ -1297,6 +1297,10 @@ class _InvalidCitation(ValueError):
     """A fixed diagnostic, free of model output and mission data."""
 
 
+class _ReviewCorrection(_InvalidCitation):
+    """Feedback contains field names and validator instructions only."""
+
+
 def _bracketed_citations(text: str) -> set[str]:
     # Restrict checks to brackets: a route or room such as S41 or T2 is ordinary prose.
     pattern = r"\[\s*([A-Z][0-9]+(?:\s*,\s*[A-Z][0-9]+)*)\s*\]"
@@ -1315,7 +1319,9 @@ async def _validated_gemini(payload, validate, report_type):
         try:
             data = validate(text)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
-            if attempt or model != GEMINI_MODEL:
+            if attempt or (
+                model != GEMINI_MODEL and not isinstance(exc, _ReviewCorrection)
+            ):
                 reason = "invalid structured evidence"
                 if isinstance(exc, ValidationError):
                     reason = exc.errors(include_input=False, include_url=False)[0][
@@ -1326,7 +1332,29 @@ async def _validated_gemini(payload, validate, report_type):
                 raise PartnerError(
                     502, f"{model} returned invalid {report_type} evidence ({reason})."
                 ) from None
-            model, text = await _gemini_json(payload, selected=GEMINI_FALLBACK)
+            retry_payload = payload
+            if isinstance(exc, _ReviewCorrection):
+                retry_payload = {
+                    **payload,
+                    "contents": [
+                        *payload["contents"],
+                        {"role": "model", "parts": [{"text": text}]},
+                        {
+                            "role": "user",
+                            "parts": [
+                                {
+                                    "text": (
+                                        "Return the complete corrected review under the original instructions. "
+                                        "Revise the flagged fields; update source_ids if necessary. Keep all factual "
+                                        "claims grounded in the original evidence. Omit a finding if unsupported. "
+                                        + str(exc)
+                                    )
+                                }
+                            ],
+                        },
+                    ],
+                }
+            model, text = await _gemini_json(retry_payload, selected=GEMINI_FALLBACK)
         else:
             if model == GEMINI_FALLBACK:
                 _working_model = model
@@ -1559,29 +1587,40 @@ async def mission_review(evidence: dict) -> dict:
             inline.update(citations)
         for item in result["unknowns"]:
             inline.update(_bracketed_citations(item))
-        sections = [
-            result["summary"],
-            outcome["assessment"],
-            *result["unknowns"],
-            *result["strengths"],
-            *result["gaps"],
-            *result["improvements"],
-        ]
-        if any(_REVIEW_TOTAL.search(section) for section in sections):
-            raise _InvalidCitation(
-                "numeric database totals belong in the frozen evidence panel"
-            )
-        if any(
-            _faults_draft_for_later_action(item)
-            for item in result["gaps"] + result["improvements"]
-        ):
-            raise _InvalidCitation(
-                "a draft cannot include its own later approval or read-back"
-            )
         if not inline <= set(result["source_ids"]) <= evidence.keys():
             raise _InvalidCitation(
                 "a review citation did not match the frozen mission evidence"
             )
+        sections = {
+            "summary": result["summary"],
+            "outcome.assessment": outcome["assessment"],
+        }
+        for field in ("unknowns", "strengths", "gaps", "improvements"):
+            sections.update(
+                (f"{field}[{i}]", value) for i, value in enumerate(result[field])
+            )
+        totals = [
+            field for field, copy in sections.items() if _REVIEW_TOTAL.search(copy)
+        ]
+        hindsight = [
+            field
+            for field, copy in sections.items()
+            if field.startswith(("gaps[", "improvements["))
+            and _faults_draft_for_later_action(copy)
+        ]
+        corrections = []
+        if totals:
+            corrections.append(
+                f"Remove numeric database totals from {', '.join(totals)}. "
+                "If the stores matched, say so without quantifying rows, events, records or kinds."
+            )
+        if hindsight:
+            corrections.append(
+                f"Correct {', '.join(hindsight)}. A draft cannot include its own later "
+                "approval or read-back. Explain what the later evidence resolved, if supported."
+            )
+        if corrections:
+            raise _ReviewCorrection(" ".join(corrections))
         result["source_ids"] = list(
             dict.fromkeys(ref for ref in result["source_ids"] if ref in inline)
         )

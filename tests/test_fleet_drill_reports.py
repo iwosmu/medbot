@@ -346,7 +346,9 @@ async def test_review_validates_each_finding_against_the_current_mission(monkeyp
         result[field] = original
 
 
-async def test_review_keeps_snapshot_totals_and_later_receipts_out_of_draft_faults(monkeypatch):
+async def test_review_keeps_snapshot_totals_and_later_receipts_out_of_draft_faults(
+    monkeypatch,
+):
     import json
 
     import pytest
@@ -407,3 +409,33 @@ async def test_review_keeps_snapshot_totals_and_later_receipts_out_of_draft_faul
         result = {**baseline, field: invalid}
         with pytest.raises(partners.PartnerError, match=reason):
             await partners.mission_review(evidence)
+
+    calls = []
+    rejected = {
+        **baseline,
+        "summary": "There were 24 logged events [T1, C1].",
+        "gaps": ["The draft omitted its own later read-back [H1]."],
+    }
+    corrected = {**baseline, "strengths": ["One receipt followed approval [H1]."]}
+
+    async def repair(payload, *, selected=None):
+        calls.append(payload)
+        return partners.GEMINI_FALLBACK, json.dumps(
+            rejected if len(calls) == 1 else corrected
+        )
+
+    monkeypatch.setattr(partners, "_gemini_json", repair)
+    monkeypatch.setattr(partners, "_working_model", partners.GEMINI_FALLBACK)
+    assert (await partners.mission_review(evidence))["strengths"] == corrected[
+        "strengths"
+    ]
+    assert len(calls) == 2
+    assert calls[0]["systemInstruction"] == calls[1]["systemInstruction"]
+    prior, feedback = calls[1]["contents"][1:]
+    assert (
+        prior["role"] == "model" and json.loads(prior["parts"][0]["text"]) == rejected
+    )
+    assert (
+        "summary" in feedback["parts"][0]["text"]
+        and "gaps[0]" in feedback["parts"][0]["text"]
+    )
