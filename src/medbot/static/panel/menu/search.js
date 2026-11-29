@@ -26,10 +26,10 @@ export function createSearch() {
 
   // Explore the building's two choices: how it picks the next frontier, and how much simulated time it has.
   const strategy = h("select", { class: "sim-select", "aria-label": "How the exploration picks where to go" },
-    h("option", { value: "gain", text: "Most new floor a second" }),
+    h("option", { value: "gain", text: "Most new floor a second first" }),
     h("option", { value: "nearest", text: "Nearest first" }));
   const budget = h("select", { class: "sim-select", "aria-label": "When to finish exploring" },
-    h("option", { value: "coverage", text: "Until reachable floor is searched", selected: true }),
+    h("option", { value: "coverage", text: "Reachable floor is searched", selected: true }),
     h("option", { value: "300", text: "5 min" }),
     h("option", { value: "600", text: "10 min" }),
     h("option", { value: "1200", text: "20 min" }));
@@ -40,7 +40,10 @@ export function createSearch() {
       budget_s: budget.value === "coverage" ? "coverage" : Number(budget.value) }) });
   const stop = h("button", { class: "button", type: "button", text: "Stop", hidden: true, onclick: () => api.stop() });
   const download = h("a", { class: "link", href: "/api/twin/search", download: "simulated-search.json", text: "Report JSON", hidden: true });
-  const choices = h("div", { class: "sim-row" }, strategy, budget);
+  // Each choice with its name beside it: two bare lists under a card with two buttons said nothing about whose they are.
+  const choices = h("div", { class: "sim-row", role: "group", "aria-label": "Explore the building" },
+    h("label", { class: "sim-pick" }, h("span", { text: "Explore" }), strategy),
+    h("label", { class: "sim-pick" }, h("span", { text: "Until" }), budget));
   const actions = h("div", { class: "sim-actions" }, room, building, stop, download);
 
   // The exploration's map in the scene (scene/explore.js): what each colour is.

@@ -112,8 +112,10 @@ export function createPlaces() {
   function groupNode(group) {
     if (!groups.has(group)) {
       const list = h("ul", { class: "incidents places" });
-      const title = h("h3", { class: "place-group__name", text: state.placeGroups[group] || group });
-      groups.set(group, { node: h("div", { class: "place-group", "data-group": group }, title, list), list, title });
+      // Closed at the start, as the rooms are: 23 rows between the tags and the layers was most of the menu.
+      // The nearest of each stays in sight above; a group opens for a place selected in it.
+      const title = h("summary", { class: "place-group__name", text: state.placeGroups[group] || group });
+      groups.set(group, { node: h("details", { class: "place-group", "data-group": group }, title, list), list, title });
     }
     return groups.get(group);
   }
@@ -240,7 +242,8 @@ export function createPlaces() {
       const these = (byGroup.get(g) || []).slice().sort((a, b) => kindIndex(a.kind) - kindIndex(b.kind) || a.name.localeCompare(b.name));
       if (!these.length) continue;
       const one = groupNode(g);
-      put(one.title, state.placeGroups[g] || g);
+      put(one.title, (state.placeGroups[g] || g) + " · " + these.length);
+      if (these.some((p) => p.id === state.placeSelected)) one.node.open = true;
       const items = these.map((p) => {
         live.add(p.id);
         let row = rows.get(p.id);
