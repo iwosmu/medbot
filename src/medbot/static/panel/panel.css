@@ -805,6 +805,10 @@ button { cursor: pointer; }
 .pin--ghost { pointer-events: none; opacity: .75; }
 .pin--ghost span { display: none; }
 
+/* What the phone sees ahead (ahead.js), in the menu's Walk row: with no reading the fan says nothing, and in the
+   dark look its unseen wedges are as dark as the menu, so it is an empty box. The line under it says why. */
+#menu .ahead__fan.is-unseen { display: none; }
+
 /* Labels that would lie on a more important one give way (scene/declutter.js). The box stays, so the next look
    measures the same; the pin under the pointer says its name again. */
 .pin span.is-crowded, .fx-label.is-crowded, .area-label.is-crowded, .place.is-crowded { visibility: hidden; }
