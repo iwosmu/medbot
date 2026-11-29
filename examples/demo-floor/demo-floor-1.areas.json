@@ -1,0 +1,1095 @@
+{
+ "schema": "medbot.areas/1",
+ "made_from": "made-up demo floor",
+ "areas": [
+  {
+   "id": "room-1-01",
+   "name": "Room 1.01",
+   "code": "D.101",
+   "kind": "room",
+   "polygon": [
+    [
+     -26.0,
+     38.0
+    ],
+    [
+     -26.0,
+     29.0
+    ],
+    [
+     -20.0,
+     29.0
+    ],
+    [
+     -20.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -23.0,
+    33.5
+   ]
+  },
+  {
+   "id": "room-1-02",
+   "name": "Room 1.02",
+   "code": "D.102",
+   "kind": "room",
+   "polygon": [
+    [
+     -20.0,
+     38.0
+    ],
+    [
+     -20.0,
+     29.0
+    ],
+    [
+     -14.0,
+     29.0
+    ],
+    [
+     -14.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -17.0,
+    33.5
+   ]
+  },
+  {
+   "id": "room-1-03",
+   "name": "Room 1.03",
+   "code": "D.103",
+   "kind": "room",
+   "polygon": [
+    [
+     -14.0,
+     38.0
+    ],
+    [
+     -14.0,
+     29.0
+    ],
+    [
+     -8.0,
+     29.0
+    ],
+    [
+     -8.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -11.0,
+    33.5
+   ]
+  },
+  {
+   "id": "room-1-04",
+   "name": "Room 1.04",
+   "code": "D.104",
+   "kind": "room",
+   "polygon": [
+    [
+     -8.0,
+     38.0
+    ],
+    [
+     -8.0,
+     29.0
+    ],
+    [
+     -2.0,
+     29.0
+    ],
+    [
+     -2.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -5.0,
+    33.5
+   ]
+  },
+  {
+   "id": "elevators-west",
+   "name": "Elevators, west",
+   "code": "",
+   "kind": "elevator",
+   "polygon": [
+    [
+     -2.0,
+     38.0
+    ],
+    [
+     -2.0,
+     29.0
+    ],
+    [
+     5.0,
+     29.0
+    ],
+    [
+     5.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    1.5,
+    33.5
+   ]
+  },
+  {
+   "id": "room-1-05",
+   "name": "Room 1.05",
+   "code": "D.105",
+   "kind": "room",
+   "polygon": [
+    [
+     5.0,
+     38.0
+    ],
+    [
+     5.0,
+     29.0
+    ],
+    [
+     11.0,
+     29.0
+    ],
+    [
+     11.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    8.0,
+    33.5
+   ]
+  },
+  {
+   "id": "room-1-06",
+   "name": "Room 1.06",
+   "code": "D.106",
+   "kind": "room",
+   "polygon": [
+    [
+     11.0,
+     38.0
+    ],
+    [
+     11.0,
+     29.0
+    ],
+    [
+     17.0,
+     29.0
+    ],
+    [
+     17.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    14.0,
+    33.5
+   ]
+  },
+  {
+   "id": "room-1-07",
+   "name": "Room 1.07",
+   "code": "D.107",
+   "kind": "room",
+   "polygon": [
+    [
+     17.0,
+     38.0
+    ],
+    [
+     17.0,
+     29.0
+    ],
+    [
+     23.0,
+     29.0
+    ],
+    [
+     23.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    20.0,
+    33.5
+   ]
+  },
+  {
+   "id": "room-1-08",
+   "name": "Room 1.08",
+   "code": "D.108",
+   "kind": "room",
+   "polygon": [
+    [
+     23.0,
+     38.0
+    ],
+    [
+     23.0,
+     29.0
+    ],
+    [
+     30.0,
+     29.0
+    ],
+    [
+     30.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    26.5,
+    33.5
+   ]
+  },
+  {
+   "id": "room-1-09",
+   "name": "Room 1.09",
+   "code": "D.109",
+   "kind": "meeting_room",
+   "polygon": [
+    [
+     -26.0,
+     9.0
+    ],
+    [
+     -26.0,
+     4.0
+    ],
+    [
+     -20.0,
+     4.0
+    ],
+    [
+     -20.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -23.0,
+    6.5
+   ]
+  },
+  {
+   "id": "room-1-10",
+   "name": "Office 1.10",
+   "code": "D.110",
+   "kind": "office",
+   "polygon": [
+    [
+     -20.0,
+     9.0
+    ],
+    [
+     -20.0,
+     4.0
+    ],
+    [
+     -14.0,
+     4.0
+    ],
+    [
+     -14.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -17.0,
+    6.5
+   ]
+  },
+  {
+   "id": "room-1-11",
+   "name": "Office 1.11",
+   "code": "D.111",
+   "kind": "office",
+   "polygon": [
+    [
+     -14.0,
+     9.0
+    ],
+    [
+     -14.0,
+     4.0
+    ],
+    [
+     -8.0,
+     4.0
+    ],
+    [
+     -8.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -11.0,
+    6.5
+   ]
+  },
+  {
+   "id": "room-1-12",
+   "name": "Room 1.12",
+   "code": "D.112",
+   "kind": "meeting_room",
+   "polygon": [
+    [
+     -8.0,
+     9.0
+    ],
+    [
+     -8.0,
+     4.0
+    ],
+    [
+     -2.0,
+     4.0
+    ],
+    [
+     -2.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -5.0,
+    6.5
+   ]
+  },
+  {
+   "id": "room-1-13",
+   "name": "Office 1.13",
+   "code": "D.113",
+   "kind": "office",
+   "polygon": [
+    [
+     -2.0,
+     9.0
+    ],
+    [
+     -2.0,
+     4.0
+    ],
+    [
+     5.0,
+     4.0
+    ],
+    [
+     5.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    1.5,
+    6.5
+   ]
+  },
+  {
+   "id": "room-1-14",
+   "name": "Office 1.14",
+   "code": "D.114",
+   "kind": "office",
+   "polygon": [
+    [
+     5.0,
+     9.0
+    ],
+    [
+     5.0,
+     4.0
+    ],
+    [
+     11.0,
+     4.0
+    ],
+    [
+     11.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    8.0,
+    6.5
+   ]
+  },
+  {
+   "id": "room-1-15",
+   "name": "Room 1.15",
+   "code": "D.115",
+   "kind": "meeting_room",
+   "polygon": [
+    [
+     11.0,
+     9.0
+    ],
+    [
+     11.0,
+     4.0
+    ],
+    [
+     17.0,
+     4.0
+    ],
+    [
+     17.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    14.0,
+    6.5
+   ]
+  },
+  {
+   "id": "room-1-16",
+   "name": "Office 1.16",
+   "code": "D.116",
+   "kind": "office",
+   "polygon": [
+    [
+     17.0,
+     9.0
+    ],
+    [
+     17.0,
+     4.0
+    ],
+    [
+     23.0,
+     4.0
+    ],
+    [
+     23.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    20.0,
+    6.5
+   ]
+  },
+  {
+   "id": "room-1-17",
+   "name": "Office 1.17",
+   "code": "D.117",
+   "kind": "office",
+   "polygon": [
+    [
+     23.0,
+     9.0
+    ],
+    [
+     23.0,
+     4.0
+    ],
+    [
+     30.0,
+     4.0
+    ],
+    [
+     30.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    26.5,
+    6.5
+   ]
+  },
+  {
+   "id": "corridor-1-west",
+   "name": "Corridor, west",
+   "code": "",
+   "kind": "corridor",
+   "polygon": [
+    [
+     -26.0,
+     29.0
+    ],
+    [
+     -26.0,
+     26.0
+    ],
+    [
+     30.0,
+     26.0
+    ],
+    [
+     30.0,
+     29.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    2.0,
+    27.5
+   ]
+  },
+  {
+   "id": "corridor-1-east",
+   "name": "Corridor, east",
+   "code": "",
+   "kind": "corridor",
+   "polygon": [
+    [
+     -26.0,
+     12.0
+    ],
+    [
+     -26.0,
+     9.0
+    ],
+    [
+     30.0,
+     9.0
+    ],
+    [
+     30.0,
+     12.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    2.0,
+    10.5
+   ]
+  },
+  {
+   "id": "atrium-1",
+   "name": "Atrium, open to Level 0",
+   "code": "",
+   "kind": "atrium",
+   "polygon": [
+    [
+     -12.0,
+     26.0
+    ],
+    [
+     -12.0,
+     12.0
+    ],
+    [
+     16.0,
+     12.0
+    ],
+    [
+     16.0,
+     26.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    2.0,
+    19.0
+   ]
+  },
+  {
+   "id": "gallery-1-north",
+   "name": "Gallery, north",
+   "code": "",
+   "kind": "corridor",
+   "polygon": [
+    [
+     16.0,
+     26.0
+    ],
+    [
+     16.0,
+     12.0
+    ],
+    [
+     19.0,
+     12.0
+    ],
+    [
+     19.0,
+     26.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    17.5,
+    19.0
+   ]
+  },
+  {
+   "id": "gallery-1-south",
+   "name": "Gallery, south",
+   "code": "",
+   "kind": "corridor",
+   "polygon": [
+    [
+     -15.0,
+     26.0
+    ],
+    [
+     -15.0,
+     12.0
+    ],
+    [
+     -12.0,
+     12.0
+    ],
+    [
+     -12.0,
+     26.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -13.5,
+    19.0
+   ]
+  },
+  {
+   "id": "library-1",
+   "name": "Library 1",
+   "code": "",
+   "kind": "library",
+   "polygon": [
+    [
+     19.0,
+     26.0
+    ],
+    [
+     19.0,
+     19.0
+    ],
+    [
+     30.0,
+     19.0
+    ],
+    [
+     30.0,
+     26.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    24.5,
+    22.5
+   ]
+  },
+  {
+   "id": "workshop-1",
+   "name": "Workshop 1",
+   "code": "",
+   "kind": "workshop",
+   "polygon": [
+    [
+     19.0,
+     19.0
+    ],
+    [
+     19.0,
+     12.0
+    ],
+    [
+     30.0,
+     12.0
+    ],
+    [
+     30.0,
+     19.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    24.5,
+    15.5
+   ]
+  },
+  {
+   "id": "kitchen-1",
+   "name": "Kitchen 1",
+   "code": "",
+   "kind": "kitchen",
+   "polygon": [
+    [
+     -26.0,
+     26.0
+    ],
+    [
+     -26.0,
+     19.0
+    ],
+    [
+     -15.0,
+     19.0
+    ],
+    [
+     -15.0,
+     26.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -20.5,
+    22.5
+   ]
+  },
+  {
+   "id": "restrooms-1",
+   "name": "Restrooms 1",
+   "code": "",
+   "kind": "restroom",
+   "polygon": [
+    [
+     -26.0,
+     19.0
+    ],
+    [
+     -26.0,
+     12.0
+    ],
+    [
+     -15.0,
+     12.0
+    ],
+    [
+     -15.0,
+     19.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -20.5,
+    15.5
+   ]
+  },
+  {
+   "id": "lobby-1-north",
+   "name": "Entrance hall, north",
+   "code": "",
+   "kind": "open_space",
+   "polygon": [
+    [
+     30.0,
+     38.0
+    ],
+    [
+     30.0,
+     9.0
+    ],
+    [
+     38.0,
+     9.0
+    ],
+    [
+     38.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    34.0,
+    23.5
+   ]
+  },
+  {
+   "id": "lobby-1-south",
+   "name": "Entrance hall, south",
+   "code": "",
+   "kind": "open_space",
+   "polygon": [
+    [
+     -34.0,
+     38.0
+    ],
+    [
+     -34.0,
+     9.0
+    ],
+    [
+     -26.0,
+     9.0
+    ],
+    [
+     -26.0,
+     38.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -30.0,
+    23.5
+   ]
+  },
+  {
+   "id": "stairs-1-north",
+   "name": "Stairs, north",
+   "code": "",
+   "kind": "stairs",
+   "polygon": [
+    [
+     33.5,
+     19.5
+    ],
+    [
+     33.5,
+     14.5
+    ],
+    [
+     38.0,
+     14.5
+    ],
+    [
+     38.0,
+     19.5
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    35.75,
+    17.0
+   ]
+  },
+  {
+   "id": "stairs-1-south",
+   "name": "Stairs, south",
+   "code": "",
+   "kind": "stairs",
+   "polygon": [
+    [
+     -34.0,
+     19.5
+    ],
+    [
+     -34.0,
+     14.5
+    ],
+    [
+     -31.0,
+     14.5
+    ],
+    [
+     -31.0,
+     19.5
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -32.5,
+    17.0
+   ]
+  },
+  {
+   "id": "terrace-1-north",
+   "name": "Zone, north terrace",
+   "code": "",
+   "kind": "zone",
+   "polygon": [
+    [
+     30.0,
+     9.0
+    ],
+    [
+     30.0,
+     4.0
+    ],
+    [
+     38.0,
+     4.0
+    ],
+    [
+     38.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    34.0,
+    6.5
+   ]
+  },
+  {
+   "id": "terrace-1-south",
+   "name": "Zone, south terrace",
+   "code": "",
+   "kind": "zone",
+   "polygon": [
+    [
+     -34.0,
+     9.0
+    ],
+    [
+     -34.0,
+     4.0
+    ],
+    [
+     -26.0,
+     4.0
+    ],
+    [
+     -26.0,
+     9.0
+    ]
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "level": 1
+   },
+   "label": [
+    -30.0,
+    6.5
+   ]
+  }
+ ]
+}

@@ -15,6 +15,10 @@ What it has, at the scale of a real floor:
 - `demo-floor.areas.json`: 45 rooms and zones with kinds and facts.
 - `demo-floor.places.json`: three exits and three elevators.
 - `demo-floor.space.json`: the space that ties them together.
+- `demo-floor-1.*`: a second floor, Level 1 (map, model, 33 rooms, seven places, space),
+  made by `scripts/make-demo-floor-1.py`. Its map has a frame of its own, turned a quarter.
+- `demo-floor.floors.json`: the two floors and where Level 1 lies (docs/floors.md). With it
+  the panel has a floor switch and the Stack view.
 
 Show it with the stand-in robot:
 
