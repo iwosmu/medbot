@@ -105,5 +105,5 @@ export function walkWords(walk, note) {
     const far2 = far + (typeof x.walked_m === "number" ? " Walked " + num(x.walked_m, 2) + " m." : "") + (x.check ? " " + sentence(checkWords(x.check)) : "");
     return { title: ENDED[x.outcome] || sentence(x.outcome).slice(0, -1), line: refused || sentence(x.reason) + far2, kind: refused || x.outcome !== "arrived" ? "warn" : "done", go: false, progress: null };
   }
-  return { title: "Walk", line: refused || idle, kind: refused ? "warn" : "idle", go: false, progress: null };
+  return { title: "Ready", line: refused || idle, kind: refused ? "warn" : "idle", go: false, progress: null };
 }
