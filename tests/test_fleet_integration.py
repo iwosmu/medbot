@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from test_nav_walk import Phone, room
 
-from medbot import fleet_geography, fleet_partners
+from medbot import fleet_geography, fleet_partners, phonefind
 from medbot.app import create_app
 from medbot.fleet import PRIMARY
 from medbot.fleet_events import FleetRecorder
@@ -109,6 +109,27 @@ def test_station_walk_and_alignment_require_the_station_grant(enrolled_medic, tm
         assert state.is_success and state.json()["walk"]["allowed"] is False
         assert client.post("/api/walk/plan", json={"x": 1, "y": 1}).status_code == 409
         assert not link.commands and not link.stopped.is_set()
+
+
+def test_station_phone_evidence_requires_the_station_grant(enrolled_medic, tmp_path):
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (app, client, _link):
+        # Install the production routes with no device, pictures or listening socket.
+        phonefind.mount(app, app.state.panel, None)
+        routes = ("/api/finds", "/api/finds/11111111-1111-4111-8111-111111111111/p1.jpg")
+
+        def statuses():
+            return tuple(client.get(path).status_code for path in routes)
+
+        assert statuses() == (401, 401)
+        enrolled_medic.login(client)
+        assert statuses() == (403, 403)
+        enrolled_medic.connect(client, SIM)
+        assert statuses() == (403, 403)
+        enrolled_medic.connect(client, PRIMARY)
+        assert statuses() == (200, 404)
+        assert client.get(routes[0]).json()["finds"] == []
+        assert client.post(f"/api/auth/robots/{PRIMARY}/disconnect").is_success
+        assert statuses() == (403, 403)
 
 
 @pytest.mark.parametrize("revoke", ["disconnect", "logout"])
@@ -374,8 +395,9 @@ def test_native_exercise_panel_separates_observation_from_control(enrolled_medic
             assert client.get(path).status_code == 401
         denied_socket(client, "/ws/twin")
         enrolled_medic.login(client)
-        for path in ("/panel", "/api/twin/state", "/api/map", "/api/pose"):
+        for path in ("/api/twin/state", "/api/map", "/api/pose"):
             assert client.get(path).status_code == 200
+        assert client.get("/panel").status_code == 403
         for path in ("/api/incidents", "/api/events", "/api/links", "/api/search", "/api/voice", "/voice/operator/transcript"):
             assert client.get(path).status_code == 403
         assert client.post("/api/incidents", json={"type": "note", "x": 1, "y": 1}).status_code == 403
@@ -385,10 +407,14 @@ def test_native_exercise_panel_separates_observation_from_control(enrolled_medic
             for path in ("/api/twin/goto", "/api/twin/teleport", "/api/twin/stop", "/api/pose/alignment"):
                 assert client.post(path, json={"x": 1, "y": 1}).status_code == 403
             enrolled_medic.connect(client, SIM)
+            assert client.get("/panel").status_code == 403
+            assert "/static/panel/site.js" in client.get("/panel", params={"site": SIM}).text
             observer.send_json({"t": "goto", "id": 5, "x": 1, "y": 1})
             frame = receive_message(observer, {"rejected"})
             assert frame["t"] == "rejected" and frame["reason"] == "verify_robot"
             enrolled_medic.connect(client, PRIMARY)
+            page = client.get("/panel").text
+            assert "/static/panel/main.js" in page and "/static/panel/fleet-simulation.js" in page
             assert client.post("/api/twin/stop").json()["t"] == "stopped"
             observer.send_json({"t": "goto", "id": 6, "x": 1, "y": 1})
             frame = receive_message(observer, {"path", "rejected"})
@@ -432,10 +458,9 @@ def test_location_research_follows_moving_station_fix_and_stores_coarse_provenan
         enrolled_medic.login(client)
         fleet = app.state.fleet
         mission = fleet.missions[PRIMARY]
-        assigned = client.post(endpoint).json()
-        assert assigned["venue"] == SITES[PRIMARY].location
-        assert assigned["location_context"]["origin"] == "assigned_pin"
-        assert assigned["location_context"]["distance_m"] == 0
+        assert client.post(endpoint).status_code == 422 and not searches
+        context = client.get(f"/api/fleet/{PRIMARY}/overview").json()["location_context"]
+        assert context["origin"] == "unknown" and context["latitude"] is None
 
         # Independent protected station messages move the fix between two public sites.
         for robot_id in (SIM, WRONG):

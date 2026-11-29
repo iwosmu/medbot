@@ -28,7 +28,7 @@ def test_gemini_check_requires_a_frame_and_returned_venue_evidence(
 
 
 @pytest.mark.parametrize("matched", [False, True])
-def test_three_pins_use_shared_lookup_validate_summary_and_date(
+def test_registered_pins_use_shared_lookup_validate_summary_and_date(
     monkeypatch, capsys, matched
 ):
     seen = []
@@ -65,13 +65,12 @@ def test_three_pins_use_shared_lookup_validate_summary_and_date(
         }
 
     monkeypatch.setattr(verify.partners, "search_venue", search)
-    for site in verify.SITES.values():
-        lookup, ok = asyncio.run(verify.check_tavily(site.latitude, site.longitude))
-        assert lookup["venue"] == site.location
-        assert ok is (matched or site.location != verify.EXAMPLE_CAMPUS)
+    for place in verify.PUBLIC_PLACES:
+        lookup, ok = asyncio.run(verify.check_tavily(place.latitude, place.longitude))
+        assert lookup["venue"] == place.venue and ok
     assert seen == [
-        (site.location, (round(site.latitude, 3), round(site.longitude, 3)))
-        for site in verify.SITES.values()
+        (place.venue, (round(place.latitude, 3), round(place.longitude, 3)))
+        for place in verify.PUBLIC_PLACES
     ]
     output = capsys.readouterr().out
     assert "S1 → R1" in output

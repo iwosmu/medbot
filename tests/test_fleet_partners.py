@@ -198,17 +198,9 @@ class EventSaturday(datetime):
 async def test_example_campus_refresh_reads_live_event_and_public_visitor_fields(
     monkeypatch,
 ):
-    from medbot.fleet_sites import SITES
-
     monkeypatch.setattr(partners, "datetime", EventSaturday)
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
     monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
-    site = SITES["cerber"]
-    assert (
-        site.location == EXAMPLE_CAMPUS
-        and site.public()["public_address"] == CAMPUS_ADDRESS
-    )
-    assert "campus pin" in site.public()["location_source"]
 
     async def exchange(_, url, headers, body):
         assert headers["Authorization"] == "Bearer test-key"
@@ -253,7 +245,7 @@ async def test_example_campus_refresh_reads_live_event_and_public_visitor_fields
 
     monkeypatch.setattr(partners, "_post_json", exchange)
     result = await partners.search_venue(
-        site.location, public_pin=(site.latitude, site.longitude)
+        EXAMPLE_CAMPUS, public_pin=(52.541, 13.213)
     )
     assert result["unavailable_categories"] == ["notices"]
     assert result["schedule"]["status"] == "matched"
@@ -492,6 +484,34 @@ async def test_gradium_wav_uses_returned_audio_and_hides_provider_error(monkeypa
     with pytest.raises(partners.PartnerError) as error:
         await partners.speak_drill("West gate")
     assert error.value.status_code == 502 and "secret" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "first_reply,code,status", [(True, 1008, 502), (False, 1011, 503)]
+)
+async def test_gradium_status_identifies_failure_without_exposing_speech(
+    monkeypatch, first_reply, code, status
+):
+    monkeypatch.setenv("GRADIUM_API_KEY", "test-key")
+    failure = {"type": "error", "code": code, "message": "private exercise text"}
+    socket = _SpeechSocket([failure] if first_reply else [{"type": "ready"}, failure])
+    monkeypatch.setattr(partners, "connect", lambda *args, **kwargs: socket)
+    with pytest.raises(partners.PartnerError) as caught:
+        await partners.speak_drill("Open the calendar.")
+    assert caught.value.status_code == status
+    assert str(code) in caught.value.detail and "private" not in caught.value.detail
+
+
+async def test_gradium_timeout_is_reported_separately(monkeypatch):
+    monkeypatch.setenv("GRADIUM_API_KEY", "test-key")
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("private details")
+
+    monkeypatch.setattr(partners, "connect", timeout)
+    with pytest.raises(partners.PartnerError) as caught:
+        await partners.speak_drill("Open the calendar.")
+    assert caught.value.status_code == 504 and "private" not in caught.value.detail
 
 
 async def test_unconfigured_provider_fails_without_external_request(monkeypatch):

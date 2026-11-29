@@ -62,7 +62,7 @@ const EYE_ASPECT = 16 / 9;
 const EYE_FOV_DEG = (2 * Math.atan(Math.tan((EYE_HFOV_DEG * Math.PI) / 360) / EYE_ASPECT) * 180) / Math.PI; // up and down, as three counts
 const EYE_MS = 1000 / 12; // the simulated view at most 12 times a second: the main view stays fast
 
-export function createScene(container) {
+export function createScene(container, { viewOnly = false } = {}) {
   const el = (tag, className, props = {}) => Object.assign(document.createElement(tag), { className, ...props });
   const look = el("style", "", { textContent: STYLE });
   const canvas = el("canvas", "scene-canvas");
@@ -187,7 +187,8 @@ export function createScene(container) {
   const areas = createAreaLabels({ placeLabels, requestRender }); // the rooms: outlines on the floor, names
   // What moves on its own (scene/fx/): the routes to the nearest, alive; the fire drill (a simulation). Each update() says when it wants its next
   // picture (0 at once, ms, or -1 at rest), so the scene still rests when nothing moves.
-  const fx = [createPathFx({ placeLabels, requestRender }), createDrillFx({ placeLabels, requestRender, container, model })];
+  const fx = [createPathFx({ placeLabels, requestRender })];
+  if (state.drill) fx.push(createDrillFx({ placeLabels, requestRender, container, model }));
   let fxWait = -1, fxTimer = 0;
   scene.add(floor.object, planFloor.object, exploreOverlay.object, cloud.object, mesh.object, model.object, marks.object, searchMarks.object, leadMarks.object, pins.object, places.object, areas.object, ...fx.map((f) => f.object));
 
@@ -669,10 +670,12 @@ export function createScene(container) {
     e.preventDefault();
     canvas.dispatchEvent(new WheelEvent("wheel", e));
   };
-  canvas.addEventListener("pointerdown", onDown);
-  canvas.addEventListener("pointerup", onUp);
-  canvas.addEventListener("pointercancel", onCancel);
-  canvas.addEventListener("pointermove", onMove);
+  if (!viewOnly) {
+    canvas.addEventListener("pointerdown", onDown);
+    canvas.addEventListener("pointerup", onUp);
+    canvas.addEventListener("pointercancel", onCancel);
+    canvas.addEventListener("pointermove", onMove);
+  }
   canvas.addEventListener("webglcontextrestored", requestRender);
   // A hidden tab draws nothing: the flow's timer stops, and the first picture after it is drawn when the tab shows again.
   const onVisible = () => { if (document.hidden) clearTimeout(fxTimer); else requestRender(); };

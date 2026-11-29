@@ -81,3 +81,26 @@ test("an old lookup cannot unlock an active lookup after cycling between robots"
   jobs[1](); await second;
   assert.equal(f.venue.busy,false);
 });
+
+test("an unlocated planning map needs public coordinates or a current station fix", async t => {
+  const calls = [], f = form(t, async payload => calls.push(payload));
+  f.venue.setSite({robot_id:"cerber", planning_map_name:"demo-floor", latitude:null, longitude:null});
+  assert.match(f.node("venue-location").textContent, /GPS is unavailable/);
+  assert.equal(f.node("venue-consent").disabled, true);
+  f.consent();
+  await f.node("lookup").onclick();
+  assert.deepEqual(calls, []);
+  f.venue.setContext({origin:"station_gps", latitude:52.55, longitude:13.6});
+  assert.equal(f.node("venue-consent").disabled, false);
+  f.consent();
+  assert.equal(f.node("lookup").disabled, false);
+  f.venue.setContext({origin:"unknown"});
+  assert.equal(f.node("lookup").disabled, true);
+  assert.equal(f.node("venue-consent").checked, false);
+  f.edit("venue-mode","manual_pin");
+  f.edit("venue-lat","52.5");
+  f.edit("venue-lon","13.45");
+  f.consent();
+  await f.node("lookup").onclick();
+  assert.deepEqual(calls, [{latitude:52.5, longitude:13.45}]);
+});

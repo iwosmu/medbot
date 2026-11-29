@@ -1,5 +1,6 @@
 // A connection to one robot's map simulation. The server validates its robot grant.
 import { state, on, emit } from "./state.js";
+import { stepGoal } from "./map-step.js";
 
 function update(name, value) {
   state[name] = value;
@@ -82,8 +83,8 @@ export function connectSiteWalk(robotId, notify) {
     get connection() { return ready && socket.readyState === WebSocket.OPEN ? socket : null; },
     step(forward, left) {
       if (!pose || !send({ t: "stop" })) return false;
-      const cos = Math.cos(pose.yaw), sin = Math.sin(pose.yaw);
-      return goto(pose.x + cos * forward - sin * left, pose.y + sin * forward + cos * left);
+      const target = stepGoal(pose, forward, left);
+      return goto(target.x, target.y);
     },
     stop: () => send({ t: "stop" }),
     setScale: (value) => send({ t: "scale", value }),

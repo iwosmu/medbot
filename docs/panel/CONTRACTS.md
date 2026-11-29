@@ -204,7 +204,7 @@ client → server
   {"t":"teleport","x":0,"y":0,"yaw":0}      // put the robot somewhere allowed; snapped like a goal
   {"t":"scale","value":4}
   {"t":"search"}                            // the simulated search (docs/search.md): Search this room, as {"t":"search","area":"room"}
-  {"t":"search","area":"building","strategy":"gain|nearest","budget_s":600}   // Explore the building; budget 10 to 3600 s of twin time
+  {"t":"search","area":"building","strategy":"gain","budget_s":"coverage"}   // gain or nearest. A numeric budget is 10 to 3600 simulated seconds.
   {"t":"ping"}                              // once a second; the server ignores it (it keeps proxies from closing the socket)
 
 server → client
@@ -236,7 +236,7 @@ again. The tabs stay connected over a new map.
 
 - `GET /api/twin/state` → the last `state` message plus `"path"` (the last `path` message or null).
 - `POST /api/twin/goto` `{x, y}` → the `path` or `rejected` message. `POST /api/twin/stop`. `POST /api/twin/teleport` `{x, y, yaw}`.
-- `POST /api/twin/search`, body `{}` or `{"area":"room"}` (Search this room) or `{"area":"building","strategy":"gain","budget_s":600}` (Explore the building) → `{"t":"search", …the search report}` or `rejected`; a start that is not one is 422. One search at a time: a start ends the one under way (`replaced`). Stop, a goto of the operator's and a teleport end it.
+- `POST /api/twin/search` accepts `{}` or `{"area":"room"}` for a room search and `{"area":"building"}` for a building search. Building searches default to `"strategy":"gain"` and `"budget_s":"coverage"`. A numeric `budget_s` sets a time limit. The response is the search report or a rejection. An invalid request returns HTTP 422. Starting a search replaces the current one. Stop, a new operator goal and repositioning the simulator also end it.
 - `GET /api/twin/search` → the last search's report, plus `explore_report` (nav.explore.Mission's own report: the track, the map's size) for Explore the building: the card's "Report JSON". 404 before the first search.
 - `GET /api/twin/search/grid` → gzip, one byte for each cell of Explore the building's growing map, top row first: `0` not seen, `1` seen by the simulated LiDAR, `2` looked at by the simulated camera, `3` a wall it found, `4` a frontier. Its size and place are the report's `explore.grid` (`width`, `height`, `resolution`, `origin`, `rev`); the page asks again when `rev` changes. 404 when the last search was not Explore the building.
 - Gone since the two searches became one (2026-11-28): the exploration's own routes `GET /api/twin/explore`, `POST /api/twin/explore/start`, `/stop`, `/reset`, `GET /api/twin/explore/report`, `/grid`, and its `{"t":"explore"}` message. Start with `search`, end with Stop.
@@ -247,12 +247,17 @@ The search report (`state.search`): `area`, `phase`, `reason` (why it stopped),
 this room's viewpoints; `[]` for a building), `covered`, `goal` (the frontier it
 walks to), `why_back`, `explore` (Explore the building's numbers:
 `strategy`, `budget_s`, `time_s`, `walked_m`, `seen_m2`, `searched_m2`,
-`seen_fraction`, `frontiers`, `not_reached`, `grid`; null for a room), `see_m`,
+`seen_fraction`, `coverage`, `frontiers`, `not_reached`, `grid`; null for a room), `see_m`,
 `hfov_deg`, `looks`, `people` (how many simulated people there are to see),
 `find`, `reported`, `report_to`, `start`, `report_dbm`. The log's kinds:
 `search.started` (with `area`), `search.found`, `search.returning`,
 `search.reported`, `search.returned`, `search.stopped`, `search.paused`,
 `search.resumed`, each with `"source":"sim"`. docs/search.md has the rest.
+
+For an untimed building search, the report's `explore.budget_s` is null.
+`explore.coverage` gives `reachable_m2`, `searched_m2`, `remaining_m2`,
+`fraction` and `complete` for the floor connected to the start. It separately
+counts standable floor on other islands in `disconnected_m2`.
 
 The search looks for one list of simulated people: the space's hidden people
 (`hidden_people`) and the Person (simulation) tags in force. A find becomes an

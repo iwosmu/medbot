@@ -9,6 +9,7 @@ simulation (#30) hides the people in it.
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,12 +17,12 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from medbot.app import load_map
-from medbot.space import SPACE_SCHEMA, Person, Start, find_space, grow, load_space, spread_people, write_closed_map, write_space
+from medbot.space import SPACE_SCHEMA, Person, Start, find_space, grow, load_space, simulation_map, spread_people, write_closed_map, write_space
 from medbot.twin import params
 from medbot.twin.sim import Twin
 
 from test_twin_api import BASE, app
-from test_twin_proof import HOUSE_ORIGIN, a_map, fill, house, write_map
+from test_twin_proof import HOUSE_ORIGIN, a_map, assert_path_clear, fill, house, write_map
 
 RES = 0.05
 
@@ -267,6 +268,64 @@ def test_the_twin_walks_in_the_closed_map_through_a_door_the_scan_missed(tmp_pat
     with TestClient(app(map_file), base_url=BASE) as client:
         answer = client.post("/api/twin/goto", json={"x": 4.5, "y": 2.0}).json()
     assert answer["t"] == "path"
+
+
+def test_simulated_occupancy_requires_floor_and_clears_visible_solids(tmp_path):
+    scanned = house()
+    map_file = write_map(tmp_path, scanned)
+    # A plan that marks the entire image as walkable, including beyond the 3D floor.
+    closed = write_map(tmp_path, a_map(np.ones((120, 160), dtype=np.uint8), RES, HOUSE_ORIGIN), "closed")
+    put(map_file, a_space(closed_map=closed.name))
+    model_file = put_model(map_file, walls=[{"a": [-1.5, 1.0], "b": [-0.1, 2.4], "t": 0.2}])
+    model = json.loads(model_file.read_text())
+    ring = [[3, 2], [4, 2], [4, 3], [3, 3]]
+    hole = [[3.25, 2.25], [3.75, 2.25], [3.75, 2.75], [3.25, 2.75]]
+    model["things"] = [{"outline": ring, "holes": [hole], "h": 0.8}]
+    model["floor"][0]["holes"] = [[[0.2, 3.6], [0.8, 3.6], [0.8, 4.2], [0.2, 4.2]]]
+    model_file.write_text(json.dumps(model))
+
+    space = load_space(map_file)
+    world = space.closed(for_motion=True)
+    assert simulation_map(closed, load_map(closed), space)["cells"] == simulation_map(map_file, scanned, space)["cells"]
+    for x, y in [(5.4, 3.9), (0.5, 3.9), (-0.8, 1.7), (3.13, 2.5), (2.05, 0.2)]:
+        assert world.walls[cell_of(scanned, x, y)], (x, y)  # outside, floor hole, wall, furniture, scan obstacle
+    assert not world.walls[cell_of(scanned, 3.5, 2.5)]  # hole through the furniture
+    assert not world.walls[cell_of(scanned, 2.05, 1.5)]  # real opening between the scanned rooms
+
+
+def test_demo_corridor_route_clears_scan_and_rejects_phantom_floor():
+    path = Path(__file__).resolve().parents[1] / "examples/demo-floor/demo-floor.yaml"
+    space = load_space(path)
+    scanned = load_map(path)
+    physics = simulation_map(path, scanned, space)
+    twin = Twin(physics, start=space.start.as_tuple())
+    assert math.dist((twin.pose.x, twin.pose.y), (space.start.x, space.start.y)) < 0.01
+    closed = load_map(space.closed_map)
+    # These are both white in the shipped closed map: a rendered wall and an exterior point.
+    for point in [(7.52, -13.80), (33.052, -33.074)]:
+        row, col = cell_of(scanned, *point)
+        index = row * scanned["width"] + col
+        assert closed["cells"][index] == 1 and physics["cells"][index] == 2
+    route = twin.goto(43.8, 2.102)
+    assert route["t"] == "path" and route["length_m"] > 25
+    assert not route["snapped"]
+    assert_path_clear(physics, route["points"])
+    # Measured obstacles must independently clear every leg, even where the plan fills scan gaps.
+    raw_obstacles = np.frombuffer(scanned["cells"], dtype=np.uint8) == 2
+    assert_path_clear(scanned | {"cells": np.where(raw_obstacles, 2, 1).astype(np.uint8).tobytes()}, route["points"])
+
+
+def test_new_model_stops_old_route_and_updates_robot_clearance(tmp_path):
+    map_file = write_map(tmp_path, house())
+    station = app(map_file)
+    hub = station.state.twin_hub
+    old = hub.twin
+    assert old.goto(4.5, 2.0)["t"] == "path"
+    put_model(map_file, walls=[{"a": [2.05, 0.85], "b": [2.05, 2.15], "t": 0.15}])
+    station.state.panel.model_changed()
+    assert old.follower is None and hub.twin.path is None
+    assert hub.twin.walkable_rev > old.walkable_rev
+    assert hub.twin.goto(4.5, 2.0)["t"] == "rejected"
 
 
 def test_a_closed_map_of_another_shape_stops_medbot(tmp_path):

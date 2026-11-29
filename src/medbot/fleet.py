@@ -89,9 +89,12 @@ class Fleet:
     def emit(self, robot_id, kind, **attrs):
         self.recorder.record(self.missions[robot_id], robot_id, kind, **attrs)
 
-    def site_details(self, site):
+    def site_details(self, site, station_map=None):
         simulated = isinstance(self.drivers[site.robot_id].link, SimulatedLink)
-        return {**site.public(), "simulated": simulated, "map_control": simulated}
+        details = {**site.public(), "simulated": simulated, "map_control": simulated}
+        if site.robot_id == PRIMARY:
+            details["planning_map_name"] = station_map["name"] if station_map else None
+        return details
 
     def require_app(self, request):
         if not self.trusted(request.headers):
@@ -304,6 +307,8 @@ class Fleet:
                 return JSONResponse(
                     {"detail": "Medic sign-in required"}, status_code=401
                 )
+            if path in {"/static/panel/index.html", "/static/panel/site.html"}:
+                return RedirectResponse(request.url.replace(path="/panel"), status_code=307, headers={"Cache-Control": "no-store"})
             if path == "/static/index.html" and not self.auth.robot_allowed(
                 request, PRIMARY
             ):
@@ -337,9 +342,10 @@ class Fleet:
         @app.get("/api/fleet")
         async def listing(request: Request):
             self.require_app(request)
+            station_map = app.state.panel.floor_map
             return {
                 "sites": [
-                    {**self.site_details(s), "mission_id": self.missions[k]}
+                    {**self.site_details(s, station_map), "mission_id": self.missions[k]}
                     for k, s in SITES.items()
                 ],
                 "telemetry": self.recorder.status(),
@@ -359,7 +365,7 @@ class Fleet:
                     raise
                 approved, handoff_status = None, "storage unavailable"
             return {
-                "site": self.site_details(site),
+                "site": self.site_details(site, app.state.panel.floor_map),
                 "mission_id": self.missions[robot_id],
                 "control": self.auth.robot_allowed(request, robot_id),
                 "pose": self.drivers[robot_id].link.pose() if site.simulated else None,
@@ -458,6 +464,8 @@ class Fleet:
                         "Supply numeric latitude and longitude, or use the assigned location.",
                     ) from None
                 self.require_app(request)
+                if pin["origin"] == "unknown":
+                    raise HTTPException(422, "Enter public coordinates or wait for a fresh station GPS fix.")
                 result = await partners.research_location(pin)
                 self.require_app(request)
                 try:

@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from websockets.asyncio.client import connect
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import InvalidStatus, WebSocketException
 
 from . import fleet_publisher
 from .fleet_calendar import (
@@ -1324,6 +1324,23 @@ async def mission_review(evidence: dict) -> dict:
     return await _validated_gemini(payload, validate, "mission review")
 
 
+async def _gradium_reply(socket):
+    reply = json.loads(await socket.recv())
+    if reply["type"] == "error":
+        # The free-text reason can include request content. Only expose known status codes.
+        if reply.get("code") == 1008:
+            raise PartnerError(
+                502,
+                "Gradium rejected the voice request (1008). Check the account, plan limits and audio settings.",
+            )
+        if reply.get("code") == 1011:
+            raise PartnerError(
+                503, "Gradium reported a service failure (1011). Try again."
+            )
+        raise PartnerError(502, "Gradium returned an error during the voice request.")
+    return reply
+
+
 async def _speech(
     endpoint: str, setup: dict, frames: Iterable[dict], result_kind: str
 ) -> bytes | str:
@@ -1342,7 +1359,7 @@ async def _speech(
             await socket.send(
                 json.dumps({"type": "setup", "model_name": "default", **setup})
             )
-            if json.loads(await socket.recv()).get("type") != "ready":
+            if (await _gradium_reply(socket))["type"] != "ready":
                 raise ValueError()
 
             async def send():
@@ -1354,10 +1371,8 @@ async def _speech(
                 audio, words = bytearray(), []
                 text_length = 0
                 while True:
-                    reply = json.loads(await socket.recv())
+                    reply = await _gradium_reply(socket)
                     kind = reply["type"]
-                    if kind == "error":
-                        raise ValueError()
                     if kind == "end_of_stream":
                         return (
                             bytes(audio)
@@ -1388,9 +1403,16 @@ async def _speech(
                 sender.cancel()
                 receiver.cancel()
                 await asyncio.gather(sender, receiver, return_exceptions=True)
+    except TimeoutError:
+        raise PartnerError(504, "Gradium did not respond in time. Try again.") from None
+    except InvalidStatus as exc:
+        code = exc.response.status_code
+        raise PartnerError(
+            429 if code == 429 else 502,
+            f"Gradium rejected the connection (HTTP {code}).",
+        ) from None
     except (
         OSError,
-        TimeoutError,
         WebSocketException,
         AttributeError,
         KeyError,

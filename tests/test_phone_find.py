@@ -543,14 +543,21 @@ class Bench:
             self.ws.send(json.dumps({"t": "cmd", "vx": vx, "vy": 0, "yaw": 0}))
             time.sleep(0.1)
 
-    def back_at(self, since, until=None):
-        """When the controller first got a step back in that time."""
-        for t, f in list(self.frames):
-            if t >= since and (until is None or t < until) and len(f) == VELOCITY.size:
-                code, _, _, v = VELOCITY.unpack(f)
-                if code == 320 and v < 0:
-                    return t
-        return None
+    def movements_since(self, since):
+        for t, frame in list(self.frames):
+            if t >= since and len(frame) == VELOCITY.size:
+                code, _, _, value = VELOCITY.unpack(frame)
+                if code in (320, 325, 321) and value != 0:  # forward, lateral, turn
+                    yield code, value
+
+    def assert_wait_after_interview(self, cut):
+        hold, ended = self.at("robot hold", cut), self.at("interview over", cut)
+        assert hold is not None and ended is not None and hold <= ended
+        assert all(axis != 320 or value >= 0 for axis, value in self.movements_since(cut)), "a step back during link loss"
+        assert self.until(lambda: self.saw("robot wait leg=0", ended), 4), "the watchdog must wait for a human"
+        # Observe past the bench's one-second walk-back pause, including the whole interview.
+        assert not self.until(lambda: any(self.movements_since(hold)), 2.0), "motion during the hold or after it ended"
+        return hold
 
     def close(self):
         self.running = False
@@ -597,16 +604,11 @@ def test_link_lost_the_phone_interviews_the_robot_stays_and_waits_and_the_find_r
     assert b.until(lambda: b.saw("robot hold", cut), 4), "the robot stays for the interview"
     assert b.at("routine running=true", cut) - b.at("robot back leg=0", cut) < 0.8  # well inside the pause before the walk back
     assert b.until(lambda: b.saw("routine running=false finds=1 unsent=1", cut), 30), "the interview ends and is saved on the phone"
-    ended = b.at("interview over", cut)  # printed just before the robot is told "ended"
-    assert b.back_at(cut, ended) is None, "no step back while the interview ran"
+    hold = b.assert_wait_after_interview(cut)
     said = [line[4:] for t, line in b.lines if line.startswith("say ")]
     assert len(said) == 10 and said[0].endswith("Can you hear me?") and said[-1].startswith("Okay. I have that. I will pass on")
     assert "What happened to you?" in said[7] and "Is anyone else here" in said[8]  # SAMPLE, then who else is there; alone, so no more
     assert sum(line.startswith("picture ") for _, line in b.lines) >= 2
-    # Then the robot waits where it is for the person's answer: no walk back after a hold (the watchdog since 2026-11-29).
-    assert b.until(lambda: b.saw("robot wait", ended), 4), "after the interview it waits"
-    time.sleep(2)
-    assert b.back_at(cut) is None, "no step back after the interview either"
     # On the phone: the find, whole, and nothing on the laptop yet.
     (home,) = [p for p in b.store.iterdir() if p.is_dir()]
     on_phone = json.loads((home / "find.json").read_text())
@@ -621,6 +623,7 @@ def test_link_lost_the_phone_interviews_the_robot_stays_and_waits_and_the_find_r
     line = next(line for _, line in b.lines if line.startswith("upload find"))
     assert "the laptop has it (tag Injured person 1" in line and "19 turns" in line and b.until(lambda: b.saw("after-upload finds=1 unsent=0"), 3)
     assert (home / "sent").exists()
+    assert b.get("/api/status")["recovery"]["state"] == "wait" and not any(b.movements_since(hold))
     kept = b.tmp / "data" / "finds" / on_phone["id"]
     assert sorted(p.name for p in kept.iterdir())[0] == "find.json" and (kept / "p1.jpg").read_bytes()[:2] == b"\xff\xd8"
     (interview,) = [json.loads(p.read_text()) for p in (b.tmp / "data" / "interviews").iterdir()]
@@ -643,10 +646,7 @@ def test_nobody_answers_the_phone_gives_up_and_the_robot_waits(bench):
     b.bot.send_signal(signal.SIGSTOP)
     assert b.until(lambda: b.saw("robot hold", cut), 5)
     assert b.until(lambda: b.saw("Interview ended (no_answer): saved on the phone.", cut), 20)
-    ended = b.at("interview over", cut)
-    assert b.until(lambda: b.saw("robot wait", ended), 4)
-    time.sleep(2)
-    assert b.back_at(cut) is None  # no step back, during the interview or after it
+    b.assert_wait_after_interview(cut)
     (home,) = [p for p in b.store.iterdir() if p.is_dir()]
     on_phone = json.loads((home / "find.json").read_text())
     assert on_phone["reason"] == "no_answer" and all(t["channel"] == "robot" for t in on_phone["turns"]) and len(on_phone["turns"]) == 4

@@ -204,6 +204,9 @@ is seen with a person at the pad.
 - **The medic fleet (`--fleet`, PR #38), off by default.** With `--fleet` a medic signs in with a
   password and a Vonage SMS code, and verifies each robot with a second code before driving it;
   a fleet workspace at `/` adds two simulated robots, Gemini, Gradium, Tavily and an event spool.
+  On a Mac, [Open MedBot Rescue Drill.command](Open%20MedBot%20Rescue%20Drill.command) starts the
+  simulator with Terminal verification codes. The medic hub shows the planning scene. Select
+  **Robot access → Send robot access code → Open planning panel** to control the selected simulator.
   Without `--fleet` nothing of this is on, and the drive page is at `/` as before. All of it
   is tested with stand-ins only: no SMS was sent. **No `--fleet` with the real robot yet:** a
   review found three stop paths that `--fleet` can refuse or drop (issue #3; the fix is in work).
@@ -391,8 +394,8 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   does not change where the twin may walk.
 - **The simulated search**, one card with two starts. **Search this room**
   walks the viewpoints that see the floor of the map; **Explore the
-  building** starts from nothing known and walks to the edge of what its
-  simulated LiDAR has seen. Either looks round at each stop, sees the
+  building** follows passages to camera viewpoints until it has checked the
+  floor reachable from the dock. Either looks round at each stop, sees the
   space's hidden people and any **Person (simulation)** tag with one camera
   model, and reports a find from a place with a good simulated signal as an
   Injured person with a radius ring, named "(simulated)" in the list and
@@ -434,11 +437,12 @@ marked "(simulated)"; **Search this room** does the same along the viewpoints of
 Switch on **Hidden people** under Layers to see who it looks for, or drag a **Person (simulation)** tag
 anywhere. On the **Link-loss walk-back** card, tick **Walk back in legs** and press **Cut link** during a
 mission: the robot's own watchdog stops it and walks it back, the mission pauses, and after **Stay here**
-it goes back to report. Everything on this page is the simulation: the twin's walk, its battery, its signal,
+it goes back to report. **Until reachable floor is searched** is the default for building exploration.
+You can set a time limit for a shorter run. The Search card shows how much reachable floor the camera
+has checked and how much remains. Everything on this page is the simulation: the twin's walk, its battery, its signal,
 its LiDAR, its camera (made-up boxes with noise, an **ASSUMED** 90° field of view and 4 m reach), the
 people, the finds and their incidents. Only the watchdog is the real file that runs on Cerber, and it moves
-nothing but the twin. Checked by reading the code only: not run in a browser or a test since the two
-searches were merged (2026-11-28).
+nothing but the twin.
 
 ### Connections (a card on the panel, a list on the drive page)
 
