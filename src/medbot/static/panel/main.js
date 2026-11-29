@@ -19,6 +19,7 @@ import { createRecordDrive } from "./record-drive.js";
 import { startPlaces, placeTakesClick } from "./places.js";
 import { startPlanFloor } from "./planfloor.js";
 import { startAreas } from "./areas.js";
+import { startFloors } from "./floors.js";
 import { pressClosedPlaceBox } from "./menu/places.js";
 import { drillTakesClick } from "./drill/index.js";
 
@@ -77,7 +78,7 @@ on("path", (path) => {
 window.medbotPanel = { state, api, scene };
 
 // The listeners are in place before anything loads, so none of them misses the first events.
-api.start().then(() => Promise.all([startPlaces(), startPlanFloor(), startAreas()])).catch((e) => {
+api.start().then(() => Promise.all([startPlaces(), startPlanFloor(), startAreas(), startFloors()])).catch((e) => {
   console.error(e);
   emit("say", { text: "The panel could not start: " + e.message, kind: "warn" });
 });

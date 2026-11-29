@@ -89,7 +89,7 @@ export function createRig(dom, { onChange, onRest }) {
     const half = Math.tan((FOV * Math.PI) / 360), tanH = half * camera.aspect * 0.92, tanV = half * 0.88;
     let left = Infinity, rightmost = Infinity, low = Infinity, high = Infinity;
     const p = new Vector3();
-    for (const x of [box.x0, box.x1]) for (const y of [box.y0, box.y1]) for (const z of [0, box.top]) {
+    for (const x of [box.x0, box.x1]) for (const y of [box.y0, box.y1]) for (const z of [box.bottom ?? 0, box.top]) {
       p.set(x, z, -y);
       const across = p.dot(right), above = p.dot(up), deep = p.dot(fwd);
       left = Math.min(left, deep + across / tanH);
@@ -135,6 +135,7 @@ export function createRig(dom, { onChange, onRest }) {
 
     // What Fit shows, in the map's frame. The first one also sets the start: three-quarter, fitted.
     // Until the operator touched the camera, a better box (the cells came) sets it again.
+    // box.bottom (default 0): the lowest height to keep in the picture, below the floor (the Stack view's floors below).
     setBox(next) {
       box = next;
       const size = Math.hypot(box.x1 - box.x0, box.y1 - box.y0);
@@ -145,6 +146,18 @@ export function createRig(dom, { onChange, onRest }) {
       camera.far = 2 * controls.maxDistance + size;
       camera.updateProjectionMatrix();
       if (!touched) { place(startView()); controls.update(); changed(); }
+    },
+
+    // A new box, and the camera to it, fitted from these angles (null: the angles it has): a glide, or a cut when instant.
+    frame(next, angles, instant = false) {
+      this.setBox(next);
+      const now = here(), to = fitted(angles || { azimuth: now.azimuth, polar: now.polar });
+      if (!instant) return glideTo(to);
+      glide = null;
+      touched = true;
+      place(to);
+      controls.update();
+      changed();
     },
 
     resize(width, height) {
