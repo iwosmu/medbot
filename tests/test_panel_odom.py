@@ -145,3 +145,14 @@ def test_with_no_ultrasound_the_walk_says_the_robot_does_not_see_glass():
     walking = planned | {"state": "walking", "progress": {"along_m": 1.12, "length_m": 2.24, "seconds": 4.2}}
     a, b = run([["walkWords", planned, None], ["walkWords", walking, None]])
     assert a["line"].endswith(glass) and b["line"].endswith(glass)
+
+
+def test_walk_pose_odom_says_where_the_position_comes_from_and_the_phones_warning():
+    """--walk-pose odom (nav/walk.py): the odometry's position, less certain after turns; the phone only warns."""
+    planned = WALK | {"state": "planned", "plan": {"id": 1, "goal": {"x": 3.0, "y": 2.0}, "length_m": 2.24},
+                      "pose_source": "odom", "odom_uncertainty_m": 0.2, "odom_turned_deg": 360, "warning": None}  # fmt: skip
+    walking = planned | {"state": "walking", "progress": {"along_m": 1.12, "length_m": 2.24, "seconds": 4.2},
+                         "warning": "the phone's position jumped: the phone and the odometry moved 2.00 m apart in 0.1 s"}  # fmt: skip
+    a, b = run([["walkWords", planned, None], ["walkWords", walking, None]])
+    assert a["line"].endswith("Position from the odometry, up to 0.20 m off after 360° turned.")
+    assert "Warning: The phone's position jumped" in b["line"]

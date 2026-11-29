@@ -26,6 +26,14 @@ from .phone import PhoneMount
 from .pose import Pose2D, PoseSample
 
 
+def _view(sample: PoseSample) -> tuple[float, bool]:
+    """When the report ahead came and whether the phone's tracking was normal for it: the sample's own, unless the
+    report came apart from the pose (the odometry's pose with the phone's report: nav.odom.OdomWithView)."""
+    at = sample.at if getattr(sample, "view_at", None) is None else sample.view_at
+    ok = sample.ok if getattr(sample, "view_ok", None) is None else sample.view_ok
+    return at, ok
+
+
 @dataclass(frozen=True)
 class GuardRules:
     """Every number of the check, in one place. ASSUMED: not measured."""
@@ -131,19 +139,20 @@ class Guard:
         if sample is None:
             return None, "no pose from the phone"
         ahead = getattr(sample, "ahead", None)
+        at, ok = _view(sample)
         if ahead is not None:
-            age = ahead.age + max(0.0, now - sample.at)
+            age = ahead.age + max(0.0, now - at)
             if not ahead.ok:
                 return None, {"tracking": "the phone's tracking is not normal", "no_depth": "the phone has no depth picture",
                               "covered": "the phone's camera is covered", "tilted": "the phone looks at the floor (tilted)"}.get(ahead.why, "the phone says its report cannot be trusted")  # fmt: skip
-            if not sample.ok:
+            if not ok:
                 return None, "the phone's tracking is not normal"
             if age > self.rules.max_age_s:
                 return None, f"the report ahead is {age:.2f} s old"
             if ahead.left_deg - ahead.right_deg < self.rules.min_span_deg:
                 return None, f"the report ahead covers only {ahead.left_deg - ahead.right_deg:.0f}°, not the corridor"
             return ahead, None
-        if sample.front_m is not None and sample.ok and now - sample.at <= self.rules.max_age_s:
+        if sample.front_m is not None and ok and now - at <= self.rules.max_age_s:
             return sample.front_m, None  # an old app: one distance straight ahead
         return None, "no reading ahead from the phone"
 
@@ -288,8 +297,8 @@ class Guard:
             ahead_points, things, fan, seen_spans = self._points(ahead)
             if not isinstance(ahead, float) and not any(lo <= 0.0 <= hi for lo, hi in seen_spans):
                 ahead, why_not = None, "the phone does not see straight ahead"  # whatever else it sees
-            elif not isinstance(ahead, float) and sample.at != self._remembered_at:
-                self._remembered_at = sample.at
+            elif not isinstance(ahead, float) and _view(sample)[0] != self._remembered_at:
+                self._remembered_at = _view(sample)[0]
                 self._remember(ahead_points, things, sample.pose, now)
         if ahead is None:
             if self.require:

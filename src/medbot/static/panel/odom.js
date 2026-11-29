@@ -69,7 +69,14 @@ export function walkWords(walk, note) {
   const refused = note ? "Not possible: " + note + "." : "";
   if (!walk.allowed) return { title: "Real walks are off", line: sentence(String(walk.why_off || "").replace(/^real walks are off:\s*/i, "")), kind: "off", go: false, progress: null };
   const r = walk.rules || {};
-  const glass = walk.glass ? " " + walk.glass : ""; // no fresh ultrasound: nothing sees glass (nav/walk.py)
+  // No fresh ultrasound: nothing sees glass. --walk-pose odom: the position is the odometry's, less certain with each
+  // turn, and the phone's disagreement is a warning, not a stop (nav/walk.py).
+  const odom = walk.pose_source === "odom"
+    ? " Position from the odometry" + (typeof walk.odom_uncertainty_m === "number" && walk.odom_uncertainty_m > 0
+      ? ", up to " + num(walk.odom_uncertainty_m, 2) + " m off after " + Math.round(walk.odom_turned_deg || 0) + "° turned." : ".")
+      + (walk.warning ? " Warning: " + sentence(walk.warning) : "")
+    : "";
+  const glass = (walk.glass ? " " + walk.glass : "") + odom;
   const hold = walk.state === "walking" && walk.progress && walk.progress.holding;
   if (hold) { // a short gap: the robot stands and goes on by itself (nav/follower.py)
     return { title: "Holding: " + hold.why, line: "The robot stands " + num(hold.seconds) + " of " + num(hold.limit_s) + " s. It goes on by itself when the link is back; after that it stops." + glass,
