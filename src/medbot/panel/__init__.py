@@ -173,10 +173,10 @@ def mount_panel(app: FastAPI, ctx: PanelContext, *, simulated_fleet: bool = Fals
 
     ctx.on_map.append(new_map)
 
-    sim_page = None
+    checkin_page = None
     if simulated_fleet:
         page = (STATIC / "panel" / "index.html").read_text(encoding="utf-8")
-        sim_page = page.replace("</body>", '<script type="module" src="/static/panel/fleet-simulation.js"></script>\n</body>', 1)
+        checkin_page = page.replace("</body>", '<script type="module" src="/static/panel/staged-checkin-panel.js"></script>\n</body>', 1)
 
     @app.get("/panel")
     async def panel_page(request: Request, site: str = "cerber") -> Response:
@@ -184,8 +184,8 @@ def mount_panel(app: FastAPI, ctx: PanelContext, *, simulated_fleet: bool = Fals
         fleet = getattr(app.state, "fleet", None)
         if fleet is not None:
             fleet.require_robot(request, site)
-            if site == "cerber" and sim_page is not None:
-                return HTMLResponse(sim_page, headers={"Cache-Control": "no-store"})
+            if site == "cerber" and checkin_page is not None:
+                return HTMLResponse(checkin_page, headers={"Cache-Control": "no-store"})
         elif site != "cerber":
             raise HTTPException(404, "Site planning requires a fleet workspace")
         page = "index.html" if site == "cerber" else "site.html"

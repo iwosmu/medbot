@@ -16,12 +16,13 @@ from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import fleet_partners as partners
 from .drive import Driver, Moving, TooSoon
 from .fleet_auth import FleetAuth
+from .fleet_checkin import mount_checkin
 from .fleet_events import FleetRecorder
 from .fleet_handoffs import mount_handoffs
 from .fleet_media import mount_clips
@@ -29,7 +30,6 @@ from .fleet_native import NativeTelemetry
 from .fleet_notes import mount_notes
 from .fleet_pose import GPS_FRESH_SECONDS, GPS_PATH, POSE_PATH, mount_station_pose
 from .fleet_sites import SITES, SimulatedLink
-from .fleet_voice import mount_voice
 
 STATIC = Path(__file__).parent / "static"
 PRIMARY = "cerber"
@@ -50,10 +50,6 @@ class BriefInput(BaseModel):
     observation: str = Field(default="", max_length=400)
     image_base64: str = Field(default="", max_length=1_400_000)
     drill_consent: bool = False
-
-
-class Speech(BaseModel):
-    text: str = Field(min_length=1, max_length=600)
 
 
 class PublicPin(BaseModel):
@@ -280,8 +276,8 @@ class Fleet:
                 self.drivers[robot_id].link, SimulatedLink
             ),
         )
+        mount_checkin(app, self)
         mount_clips(app, self)
-        mount_voice(app, self)
         mount_notes(app, self)
         self.handoffs = mount_handoffs(app, self)
         self.station_pose = mount_station_pose(app, self)
@@ -583,34 +579,3 @@ class Fleet:
             }
             result["draft_id"] = self.handoffs.draft(request, robot_id, result, sources)
             return result
-
-        @app.post("/api/fleet/{robot_id}/voice/transcribe")
-        async def transcribe(
-            robot_id: str, request: Request, drill_consent: bool = False
-        ):
-            self.require_robot(request, robot_id)
-            if not drill_consent:
-                raise HTTPException(400, "Confirm sharing this voice turn with Gradium")
-            grant = self.auth.robot_grant(request, robot_id)
-            audio = await self.bounded_body(request, 576_000)
-            if self.auth.robot_grant(request, robot_id) != grant:
-                raise HTTPException(403, "Robot verification expired")
-            result = await partners.transcribe_drill(audio)
-            if self.auth.robot_grant(request, robot_id) != grant:
-                raise HTTPException(403, "Robot verification expired")
-            self.emit(robot_id, "voice_input")
-            return {"text": result}
-
-        @app.post("/api/fleet/{robot_id}/voice/speak")
-        async def speak(
-            robot_id: str, request: Request, body: Speech, drill_consent: bool = False
-        ):
-            self.require_robot(request, robot_id)
-            if not drill_consent:
-                raise HTTPException(400, "Confirm sharing this voice turn with Gradium")
-            grant = self.auth.robot_grant(request, robot_id)
-            audio = await partners.speak_drill(body.text)
-            if self.auth.robot_grant(request, robot_id) != grant:
-                raise HTTPException(403, "Robot verification expired")
-            self.emit(robot_id, "voice_output")
-            return Response(audio, media_type="audio/wav")

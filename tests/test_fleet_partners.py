@@ -502,7 +502,7 @@ async def test_gradium_status_identifies_failure_without_exposing_speech(
     socket = _SpeechSocket([failure] if first_reply else [{"type": "ready"}, failure])
     monkeypatch.setattr(partners, "connect", lambda *args, **kwargs: socket)
     with pytest.raises(partners.PartnerError) as caught:
-        await partners.speak_drill("Open the calendar.")
+        await partners.speak_drill("Can you hear me?")
     assert caught.value.status_code == status
     assert str(code) in caught.value.detail and "private" not in caught.value.detail
 
@@ -515,7 +515,7 @@ async def test_gradium_timeout_is_reported_separately(monkeypatch):
 
     monkeypatch.setattr(partners, "connect", timeout)
     with pytest.raises(partners.PartnerError) as caught:
-        await partners.speak_drill("Open the calendar.")
+        await partners.speak_drill("Can you hear me?")
     assert caught.value.status_code == 504 and "private" not in caught.value.detail
 
 

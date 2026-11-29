@@ -143,7 +143,7 @@ class AheadWatch:
         if v.clear_m is not None and v.clear_m < v.slow_m:
             warn = f"obstacle {v.clear_m:.1f} m ahead"
         us = v.us_m
-        if us is not None and us < self.rules.us_stop_m:
+        if us is not None and self.rules.us_stop_m > 0 and us < self.rules.us_stop_m:
             warn = f"obstacle {us:.1f} m ahead (ultrasound)"
         pw = self.people_watch
         return {
@@ -155,6 +155,7 @@ class AheadWatch:
             "clear_m": None if v.clear_m is None else round(v.clear_m, 2),
             "stop_m": v.stop_m,
             "slow_m": v.slow_m,
+            "us_stop_m": self.rules.us_stop_m,
             "person": v.person,
             "people": None if pw is None else {"on": pw.running and pw.why is None, "why": pw.why, "count": len(pw.people)},
             "ultrasound_m": None if us is None else round(us, 2),

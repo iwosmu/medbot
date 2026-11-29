@@ -75,7 +75,6 @@
         </section>
       </div>
       <section class="tools" aria-label="Selected robot workspace">
-        <button type="button" id="quick-voice" class="plain" aria-keyshortcuts="Alt+V" title="Record a command (Option or Alt + V)">Speak a command</button>
         <div role="tablist" aria-label="Robot tools" id="tabs">
           <button
             type="button"
@@ -105,16 +104,6 @@
             tabindex="-1"
           >
             Handoff brief
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="voice"
-            id="tab-voice"
-            tabindex="-1"
-          >
-            Voice commands
           </button>
           <button
             type="button"
@@ -277,37 +266,6 @@
               <ol id="mission-notes" aria-label="Saved mission notes"></ol>
             </div>
           </section>
-        </section>
-        <section id="voice" class="panel" role="tabpanel" aria-labelledby="tab-voice" hidden>
-          <p class="overline">Gradium · Gemini</p>
-          <h2>Talk to the workspace</h2>
-          <p>Try “show mission activity”, “switch to Cerber two” or “open the planning panel”.</p>
-          <button id="voice-access" type="button" class="plain">Verify robot access</button>
-          <fieldset id="voice-inputs" class="form-stack" disabled>
-            <legend class="sr-only">Voice commands</legend>
-            <label class="check"
-              ><input type="checkbox" id="voice-consent" /><span
-                >Share my command audio with Gradium and command text with Gemini for interpretation.</span
-              ></label
-            >
-            <button type="button" id="capture" class="action" disabled>Record command</button>
-            <label for="readback">Spoken or typed request</label
-            ><textarea
-              id="readback"
-              rows="2"
-              maxlength="350"
-              placeholder="Open the handoff brief"
-            ></textarea>
-            <div class="voice-actions">
-              <button type="button" id="speak" disabled>Read command aloud</button
-              ><button type="button" id="preview-intent">Interpret request</button>
-            </div>
-            <div id="candidate" hidden>
-              <p id="candidate-description"></p>
-              <button type="button" id="apply-intent">Confirm action</button>
-            </div>
-          </fieldset>
-          <p class="notice" id="voice-status" role="status"></p>
         </section>
         <section id="events" class="panel" role="tabpanel" aria-labelledby="tab-events" hidden>
           <div class="section-head">
