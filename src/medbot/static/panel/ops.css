@@ -64,7 +64,8 @@
 
   /* The clean model in the scene (scene/model.js reads these when they are set): a floor a step off
      black, dark walls, their cut tops near white, so the plan reads from above as white lines on black. */
-  --scene-floor: #0C0C0C;
+  --scene-floor: #151515;
+  --scene-walkable: 0.03;
   --scene-wall: #262626;
   --scene-wall-top: #C4C4C4;
   --scene-thing: #131313;

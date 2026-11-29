@@ -559,7 +559,9 @@ than the dark floor; the light look sets none (`scene/util.js` `rgbOr`).
 The same way a look may name the exploration map's colours
 (`--explore-unknown`, `--explore-seen`, `--explore-searched`,
 `--explore-wall`, `--explore-frontier`; `scene/explore.js` keeps the alphas)
-and the simulated view's sky (`--eye-sky`, `scene/index.js`).
+and the simulated view's sky (`--eye-sky`, `scene/index.js`). It may also say
+how strong the walkable tint over a model's floor is (`--scene-walkable`, 0 to 1,
+`scene/floor.js`): the ops look sets it faint, so its floor reads as one plate.
 
 medbot serves `/static` with `Cache-Control: no-cache` (`app.py` `FreshStatic`):
 the browser checks each file on each load, so a page after a pull is never a

@@ -65,10 +65,17 @@ const TINT_FRAGMENT = /* glsl */ `
   uniform float uGlass;     // how much of the colour lies over the floor, 0 to 1
   varying vec2 vUv;
   void main() {
-    float share = texture2D(map, vUv).a / uGlass;          // 1 inside the walkable area, 0 outside, between at its edge
+    float share = texture2D(map, vUv).a;                   // 1 inside the walkable area, 0 outside, between at its edge
     float soft = max(fwidth(share), 0.0001);
     gl_FragColor = vec4(uColour, uGlass * smoothstep(0.5 - soft, 0.5 + soft, share));
   }`;
+
+// How strong the tint is: the look's own (--scene-walkable, 0 to 1), else the usual. A dark look with walls all
+// round its rooms wants it faint: there the floor is one plate, and the tint only a hint of where the robot can go.
+function glassOf() {
+  const said = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--scene-walkable"));
+  return Number.isFinite(said) ? Math.min(1, Math.max(0, said)) : GLASS / 255;
+}
 
 export function createFloor(maxAnisotropy = 1) {
   const object = new Group();
@@ -78,7 +85,7 @@ export function createFloor(maxAnisotropy = 1) {
   object.add(plane);
   const tinted = new ShaderMaterial({
     vertexShader: TINT_VERTEX, fragmentShader: TINT_FRAGMENT, transparent: true, depthWrite: false,
-    uniforms: { map: { value: null }, uColour: { value: new Vector3(...rgbOf("--accent", "#1E9E52")) }, uGlass: { value: GLASS / 255 } },
+    uniforms: { map: { value: null }, uColour: { value: new Vector3(...rgbOf("--accent", "#1E9E52")) }, uGlass: { value: glassOf() } },
   });
   let blocks = null;      // an InstancedMesh, made when first shown
   let map = null, cells = null, walkable = null, tint = true, glass = false;
@@ -106,7 +113,7 @@ export function createFloor(maxAnisotropy = 1) {
         data[out + 4 * c] = byte(paint.glass[0]);
         data[out + 4 * c + 1] = byte(paint.glass[1]);
         data[out + 4 * c + 2] = byte(paint.glass[2]);
-        data[out + 4 * c + 3] = soft ? Math.round((GLASS * soft[i]) / 255) : 0;
+        data[out + 4 * c + 3] = soft ? soft[i] : 0; // the share itself: how strong the tint is, the shader says (uGlass)
       }
       for (let c = 0; c < W && !glass; c++) {
         const i = r * W + c;
