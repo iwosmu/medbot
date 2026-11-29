@@ -87,6 +87,24 @@ semgrep cannot parse it as YAML.
 
 Each fix from the manual review has a test that fails before the fix.
 
+### Aikido, second pass: assess and scripts (2026-11-29)
+
+| Finding | Fix |
+|---|---|
+| assess opened `https://` and `rtsps://` sources without checking the certificate (a local self-signed HTTPS server was read) | `tls_verify=1` for both; the certificate must be one the system trusts. `rtsp://` (the demo) is as before |
+| A token in a URL's query or fragment went into `report.json`, the report's folder name and errors | `public_source()` drops user info, query and fragment |
+| A transcript quote could join words from two turns ("Are you bleeding?" + another turn's "Yes") and still count as a source | A quote must be one unbroken run of whole words in one place: the free text, a question, an answer, or a question with its own answer |
+| Model text reached the terminal with its control characters (ESC, CR) | Printed with them made visible (`assess/src/assess/terminal.py`); `report.json` keeps the text |
+| Model weights could be named by a branch (`NAME@main`) | Only a full 40-character commit; the pinned commits were checked against the Hugging Face API |
+| `get-test-media.sh` wrote through a symlink before its checksum check | Refuses a symlinked folder or file; downloads to a `mktemp` file, checks it, then renames it into place |
+| `phone-bench.sh` told the user to accept a self-signed certificate warning | Prints the certificate's SHA-256 fingerprint; `assess/PHONE.md` says to compare it before accepting, on a network you control |
+| `capture-phone-pose.py`: a nested-JSON datagram ended it; a hello's text wrote control sequences to the terminal; a flood filled the disk | `RecursionError` caught and a per-datagram guard; text printed with control characters made visible; `--max-mb` and `--max-rate` |
+| `capture-reports.py`: a flood filled the disk and grew its tables | `--max-mb`, `--max-rate`, at most 64 kinds counted apart |
+| `scan-to-map.py`: a crafted PLY asked for billions of histogram bins; a file name with a new line added a YAML key; any path was opened | At most 100,000 bins (2 km of height); the image name written by `yaml.safe_dump`; a regular file only, at most 8 GB; a header's point count checked against the file size |
+
+The capture scripts still listen on every interface by default: the phone
+and the robot send from the wifi. `--bind` narrows it.
+
 ## False positives
 
 - bandit B104 (bind to all interfaces): each UDP socket marked `# nosec B104` is listen-only and must hear a phone or the robot on the wifi. The reason is on the same line.
@@ -100,7 +118,14 @@ Each fix from the manual review has a test that fails before the fix.
 - **The robot's wifi and SSH credentials, and UDP 43893 open on every interface of the robot.** See the threat model. Owner: #3, and a person at the robot.
 - **Anyone on the wifi can move the phone's marker.** A pose with a new session ID becomes the current session and clears the operator's "The phone is here". No spoofing is needed. Holding the current sender while it is fresh would stop the simple case; it was left out because it changes the phone protocol that another worker owns, and a spoofed source address gets around it. The marker never moves the robot.
 - **No authentication on our UDP protocols** (phone pose, watchdog, report relay). A sender on the wifi can spoof the phone or the laptop. The wifi password is the only gate, and today it is the vendor's. A shared key (an HMAC on each datagram) would close this; it changes the phone app and the watchdog together.
-- **av stays on 18.1.1** until PyAV releases a 19.x with the same fixes.
+- **av stays on 18.1.1, and two FFmpeg bugs are still in it.** Aikido
+  AIKIDO-2026-381574 (`deband` filter) and AIKIDO-2026-409945
+  (`dynaudnorm` filter) cover av 8.0.3 to 19.0.2: heap writes out of
+  bounds when a running filter is sent a new option. FFmpeg 9.1 has the
+  fixes; no av release does (19.0.2 is the newest on PyPI, 2026-11-29).
+  assess only decodes and builds no filter graph, so neither filter runs;
+  `assess/tests/test_av_filters.py` keeps it that way. Take the first av
+  release built on FFmpeg 9.1.
 - **assess's tests are not in the workflow.** Its `uv sync` installs torch, too large for a 5-minute check. Its lockfile is audited. The workflow runs on GitHub's Linux runner; its first runs on `main` failed on the panel's WebSocket URL (fixed, see above).
 - **A map whose `medbot_place` matrix holds a 400-digit integer** stops medbot at start with OverflowError (`place_frame`). The map is the operator's own file; it is a crash, not a way in.
 - **Framing is forbidden for every page.** An operator screen (#12) that embeds medbot's page needs its origin added to `frame-ancestors`.

@@ -7,6 +7,7 @@ The answer is held to the JSON schema while it is generated (llguidance).
 
 from __future__ import annotations
 
+from ..pins import is_commit
 from .base import LabelledImage, ProviderError
 
 # Chosen from scripts/compare-models.py on six cases (see the README). Gemma 4 12B is the other one tried.
@@ -37,6 +38,8 @@ def model_and_revision(model: str) -> tuple[str, str]:
     revision = revision or REVISIONS.get(name, "")
     if not revision:
         raise ProviderError(f"{name} has no pinned revision: give it as {name}@<commit> (see the model's page on Hugging Face)")
+    if not is_commit(revision):
+        raise ProviderError(f"{name}@{revision}: give the full 40-character commit, not a branch or a tag")
     return name, revision
 
 

@@ -31,7 +31,7 @@ it, too, ran only against the stand-in.
 | `src/medbot/nav/explore.py`, `explore_sim.py`, `explore_bench.py` | Explore an unknown space and find a human (issue #30): growing map, frontiers, mission, report (`explore.py`, no network); simulated world (`explore_sim.py`); stand-in robot bench (`explore_bench.py`). |
 | `src/medbot/drive.py` | New: `engage`, `auto_command`, `release`. Teleop kills the token. |
 | `scripts/fake-robot.py` | New options: a pose, reports in the vendor's format, phone poses, drift. Off by default. `--phone-place TURN,X,Y`: relocalized poses in fake-phone.py's saved place. |
-| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. |
+| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. Anyone on the wifi can send to them, so each has limits: the file stops at `--max-mb` (100 MB for poses, 500 MB for reports), at most `--max-rate` datagrams a second are saved (500 and 5000), a bad datagram is noted and skipped, and text from a datagram is printed with control characters made visible (`\x1b`). The report capture counts at most 64 kinds apart. Bind to one address with `--bind` to keep other networks out. |
 | `onboard/medbot_reports.py` | A relay for the robot's computer: copies the reports to the laptop. Not installed. |
 
 ### The pose-source interface

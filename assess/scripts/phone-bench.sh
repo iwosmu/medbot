@@ -43,6 +43,10 @@ sed -e "s|@RTSP_BIND@|$RTSP_BIND|" -e "s|@KEY@|$CERTS/server.key|" -e "s|@CERT@|
     "$HERE/phone/mediamtx.phone.template.yml" > "$CERTS/mediamtx.phone.yml"
 chmod 600 "$CERTS/mediamtx.phone.yml"
 
+# The certificate is self-signed, so the phone cannot tell it from another machine's.
+# Its fingerprint is printed: compare it on the phone before you accept the warning.
+FINGERPRINT="$(openssl x509 -in "$CERTS/server.crt" -noout -fingerprint -sha256 | cut -d= -f2)"
+
 cat <<EOF
 Phone bench is starting. On the phone, on the same network as this machine:
 
@@ -50,7 +54,14 @@ Phone bench is starting. On the phone, on the same network as this machine:
   user      phone
   password  $PASSWORD
 
-The certificate is self-signed: the browser warns once, accept it.
+The certificate is self-signed. The browser warns before the page opens.
+Before you accept, open the certificate's details on the phone and compare
+its SHA-256 fingerprint with this one:
+
+  $FINGERPRINT
+
+If they differ, another machine answered: do not accept, do not type the
+password. Use the bench only on a network you control (assess/PHONE.md).
 On this machine the stream is then at
   rtsp://127.0.0.1:8564/phone          (for: uv run assess find ...)
   https://127.0.0.1:8899/phone         (in a browser, WebRTC)
