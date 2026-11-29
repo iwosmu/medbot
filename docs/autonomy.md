@@ -342,7 +342,16 @@ and `api.js`.
   report ahead, makes the robot stand at once (zero speed; the walk keeps the
   robot). The walk says "Holding: no fresh position" or "Holding: no fresh
   view ahead" (`progress.holding` in `GET /api/walk`, the panel's line, the
-  log's `walk.holding` and `walk.resumed`). It goes on by itself only when
+  log's `walk.holding` and `walk.resumed`). **The robot does not answer**
+  holds the same way: with the relay, no ack from the watchdog for 0.5 s
+  (seen on Cerber: a walk ended 0.8 s after its start with "the watchdog on
+  the robot does not answer"; the acks came back 50 ms later, and relay pings
+  had spikes of 400–490 ms). The walk keeps the robot and sends zeros; it
+  says "Holding: the robot does not answer" and goes on when the acks are
+  back. The robot stands in that case anyway: the watchdog stops it after
+  0.5 s with nothing heard, and its dead-man after 0.3 s without a command.
+  After `--walk-hold-s` the walk ends "cancelled", as before. Without
+  `--walk-hold-s` (0) a silent watchdog ends the walk at once, as before. It goes on by itself only when
   all of these hold: the gap stayed under 2.5 s (`--walk-hold-s`, ASSUMED),
   the pose is of the same session and frame, it moved at most 0.30 m during
   the gap, the report ahead is fresh, and no stop for a thing seen near is

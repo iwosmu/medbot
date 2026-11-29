@@ -55,7 +55,7 @@ from ..drive import Driver
 from .guard import Guard, Verdict
 from .pose import MapAnchor, Pose2D, PoseSource, wrap
 
-POSITION, VIEW = "no fresh position", "no fresh view ahead"  # why a goal holds
+POSITION, VIEW, ROBOT = "no fresh position", "no fresh view ahead", "the robot does not answer"  # why a goal holds
 HOLD = object()  # _check: the pose is stale but the gap is short: stand and wait
 
 
@@ -165,7 +165,7 @@ class Follower:
     def start(self) -> Result | None:
         """Take the token. Returns a Result at once when the Driver refuses."""
         self._t0 = self._progress_at = self._clock()
-        self._token = self.driver.engage(self._on_cancel)
+        self._token = self.driver.engage(self._on_cancel, hold_unheard=True) if self.hold_s > 0 else self.driver.engage(self._on_cancel)
         if self._token is None:
             return self._end(Outcome.CANCELLED, "refused: teleop is moving the robot, or another goal is under way", stop=False)
         return None
@@ -230,13 +230,27 @@ class Follower:
                 why += f"; {self.source.why_not}"  # e.g. the phone is not placed on the map
             if good is not None and self.hold_s > 0 and now - good.at <= self.hold_s:
                 if self.holding != POSITION:  # a short gap: stand and wait for the pose to come back
+                    since, at = good.at, self.anchor.to_map(good.pose)
+                    if self.holding is not None:  # one gap: it began with the hold before
+                        since, at = min(since, self.hold_since), self._hold_pose or at
                     self._hold_end(now, resumed=False)
-                    self.holding, self.hold_since, self._hold_pose = POSITION, good.at, self.anchor.to_map(good.pose)
+                    self.holding, self.hold_since, self._hold_pose = POSITION, since, at
                 return HOLD
             if self.holding == POSITION:
                 why += f"; the robot held for {self.hold_s:.1f} s (--walk-hold-s) and the pose did not come back"
             return self._end(Outcome.LOST_POSE, why, stop=True)
-        if self.holding == POSITION:  # the pose is fresh again, of the same frame (checked above)
+        unheard = getattr(self.driver, "unheard", None)
+        if self.hold_s > 0 and callable(unheard) and unheard():  # the watchdog on the robot does not answer: stand
+            if self.holding != ROBOT:
+                since, at = now, self.anchor.to_map(good.pose)
+                if self.holding is not None:  # one gap: it began with the hold before
+                    since, at = min(since, self.hold_since), self._hold_pose or at
+                    self._hold_end(now, resumed=False)
+                self.holding, self.hold_since, self._hold_pose = ROBOT, since, at
+            if now - self.hold_since > self.hold_s:
+                return self._end(Outcome.CANCELLED, f"the watchdog on the robot does not answer; the robot held for {self.hold_s:.1f} s (--walk-hold-s)", stop=True)
+            return HOLD
+        if self.holding in (POSITION, ROBOT):  # the pose is fresh again, of the same frame (checked above), and the robot answers
             moved = self.anchor.to_map(good.pose).distance(self._hold_pose)
             if moved > self.hold_move_m:
                 return self._end(Outcome.LOST_POSE, f"the pose moved {moved:.2f} m during a gap of {now - self.hold_since:.1f} s (limit {self.hold_move_m:.2f} m)", stop=True)
