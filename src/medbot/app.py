@@ -392,6 +392,23 @@ def create_app(
     walk.lead = lead
     add_lead_routes(app, guard, lead)
 
+    def real_robot() -> str | None:
+        """Why the panel shows or drives the real robot now, or None (ctx.real_robot): what changes the panel's map
+        refuses while it says why. A real walk plans on the map medbot started with; the odometry is placed on it."""
+        if link.relay:
+            return "medbot drives the real robot through the watchdog (--relay)"
+        if robot is not None and not simulation:
+            return "the panel shows the real robot's odometry (--robot-odom)"
+        if (walk_rules or WalkRules()).allowed:
+            return "real walks are allowed (--allow-walk)"
+        if driver.owner is not None or driver.moving:
+            return "a tab drives the real robot"
+        if walk.state in ("planned", "walking") or search.running or lead.running:
+            return "a real walk, search or lead is under way"
+        return None
+
+    ctx.real_robot = real_robot
+
     @app.post("/api/stop")
     async def stop(request: Request) -> JSONResponse:
         guard(request)  # with --fleet too: Host and Origin only, never a sign-in (STOPS)
