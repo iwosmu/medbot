@@ -37,7 +37,9 @@ everyday test video, no robot and no phone:
 ```
 
 1. **Frames.** One frame every 0.5 s of stream time, from a file or a
-   stream (PyAV).
+   stream. The `ffmpeg` command reads it, as its own process: it decodes,
+   keeps one frame per step, and sends the kept ones to assess as RGB
+   pictures. assess links no FFmpeg library.
 2. **Find.** RT-DETRv2 marks people: a box and a confidence for each. Each
    frame with a person is saved as it came from the camera.
 3. **Evidence.** Up to four of those frames are chosen: spread over time,
@@ -80,6 +82,7 @@ tag (`@main`) is refused, because it can move to other weights.
 ## Set up
 
 ```bash
+brew install ffmpeg                    # assess reads video with the ffmpeg command
 cd assess
 uv sync --extra local --extra gemini   # the detector, the local model's runtime (Apple Silicon), Google's SDK
 ./scripts/get-test-media.sh    # test video into media/, 110 MB, not committed; refuses a media/ that is a symlink
@@ -388,10 +391,11 @@ prompt is English; a Polish transcript was not tried).
 Licences were read from each model's Hugging Face card on 2026-11-28.
 Ultralytics YOLO, the usual first choice for detection, is AGPL-3.0; that
 is why it is not used. Other parts: Transformers (Apache-2.0), PyTorch
-(BSD-3), Pydantic (MIT), PyAV (BSD-3). PyAV's wheel carries its own FFmpeg.
-That build reports "LGPL version 3 or later" (`python -m av --version`)
-and is built with libx264 and libx265, which are GPL libraries. Nobody
-checked what that means for giving this to others; check it before you do.
+(BSD-3), Pydantic (MIT). Video is read by the `ffmpeg` command, which is
+not part of this package: assess runs it as a separate program and links
+none of it. Homebrew's build is GPL version 3 or later (`ffmpeg -L`). Until
+2026-11-29 assess used PyAV, whose wheel bundles FFmpeg; it was dropped for
+two memory-safety advisories with no fixed release.
 
 **Which model when.** The team decided on 2026-11-28 that Gemini does the
 assessment (#12) and the local Qwen model is the fallback for when there
