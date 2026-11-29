@@ -20,6 +20,7 @@
 //   drill drillFrame drillRoute    drill/index.js: the fire drill, a SIMULATION (docs/drill.md); it writes state.drill, .drillFrame, .drillRoute
 //   planFloor   planfloor.js: the floor from the building plan, not scanned, or null
 //   areas areaKinds areasMadeFrom areaSelected    areas.js: the rooms and zones, and the one open
+//   evac        evac/index.js: "Ways out", the arrows toward the nearest exit on the current floor; it writes state.evac and layers.evac
 
 export const state = {
   map: null,          // /api/map's "map" or null

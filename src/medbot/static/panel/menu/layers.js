@@ -6,7 +6,7 @@ import { h } from "./dom.js";
 import { scannedWords } from "../planfloor.js";
 
 // In this order, with these words. A layer `state` has and this list does not is shown under its own name.
-const NAMES = { cloud: "Point cloud", ceiling: "Ceiling", walkable: "Walkable area", planFloor: "Plan, not scanned", areas: "Rooms", explore: "Exploration map", hiddenPeople: "Hidden people", path: "Path", labels: "Labels", color: "Colour", places: "Places" };
+const NAMES = { cloud: "Point cloud", ceiling: "Ceiling", walkable: "Walkable area", planFloor: "Plan, not scanned", areas: "Rooms", explore: "Exploration map", hiddenPeople: "Hidden people", path: "Path", labels: "Labels", color: "Colour", places: "Places", evac: "Ways out" };
 
 export function createLayers() {
   const grid = h("div", { class: "switches" });

@@ -101,6 +101,51 @@ margin. The 5 places nearest in a straight line are tried.
 
 The drive page's small map shows the signs too, read only, with "Hide places".
 
+### Ways out
+
+The **Ways out** layer shows the way out on the floor, as a building's
+evacuation plan does, and alive: chevrons of light stream along the ways out
+toward the nearest exit by walking, from everywhere on the floor. The switch
+is there while the map has at least one place of kind `exit`, and is on at
+the start; off, nothing of it is drawn and nothing moves. A way in for
+rescuers, stairs and elevators do not count. A picture only: it plans no
+walk and moves nothing.
+
+- Worked out in the page, in a worker (`static/panel/evac/`): the map's cells
+  on a grid of 0.4 m, plus the floor from the plan when there is one. A grid
+  cell with any wall in it is not floor; with a plan floor, any cell that is
+  not floor is a wall. Doors of 0.8 m or more pass. This is floor for people,
+  not the robot's area with its radius.
+- One Dijkstra from all exits at once (8 ways, never across a corner). An
+  exit sits on a wall: it starts from the floor cell nearest to it, 2 m at
+  most. A start about every 3 m (where the plan's arrows stand): corridors'
+  middle lines first, a regular pattern in large rooms, about 1 m from the
+  walls where the floor is wide enough. None within 1 m of an exit, none on
+  floor no exit can be reached from.
+- From each start a flow line runs down its way out (steepest descent on the
+  distances, the chain of cells Dijkstra came by) to its exit's door. The
+  farthest first; a line that meets one already drawn joins it there, so the
+  lines make a tree: branches from the rooms, trunks along the corridors,
+  into each exit. Smoothed, never onto a cell that is not floor: no line runs
+  through a wall.
+- Drawn in one draw call; the lines are made once for each answer of the
+  worker, and only a time changes from picture to picture (a shader moves
+  the pattern along the metres to the exit). Each pulse is a chevron whose
+  tip points at the exit, a bright front and a fading tail. Near an exit the
+  pulses run faster and spread apart; where many lines join and near the
+  exit, the line is wider and stronger.
+- About 30 pictures a second while the layer shows, through the scene's one
+  render loop (as the routes' chevrons, `scene/fx/paths.js`); none when it is
+  off or the tab is hidden. Reduced motion: the chevrons stand still, still
+  pointing at the exits.
+- Worked out again when an exit is added, moved or removed, and for each
+  floor. With more than one floor only the current floor has it; the Stack
+  view's other plates have none.
+- Green (#00A651) in the light look, a grey in the ops look (`--evac-arrow`).
+- On the made-up demo floor (about 2,700 m² of floor on its grid, three
+  exits): about 280 starts, worked out in about 25 ms in the worker. On
+  `hall-demo` (two exits): 100 starts, 75 lines, under 10 ms in all.
+
 ## The floor from the plan, not scanned
 
 A scan seldom covers a whole building. A space (`spaces/<name>/`, see

@@ -58,6 +58,7 @@
   --place-route-aed: #FFFFFF;
   --place-route-bleed: #BDBDBD;  /* not red: a red line on the floor is a danger here */
   --place-route-exit: #808080;
+  --evac-arrow: #A0A0A0;  /* the Ways out flow on the floor (scene/fx/evac.js): grey, not the signs' green: it is a plan, not an alarm */
 
   --radius: 0px;
   --radius-s: 0px;
