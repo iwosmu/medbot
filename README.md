@@ -267,7 +267,7 @@ MIT, see [LICENSE](LICENSE). The YOLOX and RT-DETRv2 weights are Apache-2.0. Eac
 
 ## Team
 
-Iwo Smura, greg, Pewciu6, Tymon Drop, Kimoworwa, Iwo Wojtakajtis, Paweł Litwin and Bukareszt.
+Iwo Smura, greg (Bukareszt), Paweł Litwin (Pewciu6), Tymon Drop (Kimoworwa) and Iwo Wojtakajtis.
 
 ## More docs
 
