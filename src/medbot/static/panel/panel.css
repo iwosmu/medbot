@@ -785,9 +785,9 @@ button { cursor: pointer; }
 .sim-wait { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .sim-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); margin-top: 2px; }
 .sim-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
-.sim-dot--unknown { background: rgb(142 142 147 / .5); }
-.sim-dot--seen { background: rgb(10 132 255 / .65); }
-.sim-dot--searched { background: rgb(30 158 82 / .75); }
+.sim-dot--unknown { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); } /* not seen: the plain floor, nothing drawn */
+.sim-dot--seen { background: rgb(10 132 255 / .35); }
+.sim-dot--searched { background: rgb(30 158 82 / .5); }
 .sim-dot--frontier { background: rgb(255 159 10 / .95); }
 
 /* --- less motion for those who asked for it -------------------------------------------------- */

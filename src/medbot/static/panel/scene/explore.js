@@ -1,8 +1,12 @@
 // The simulated mission's map layers, flat on the floor (search.js draws the rest of the search:
 // viewpoints, the camera's view, the find's ring, the report point; nothing is drawn by both):
-//   - Explore the building's growing map (twin/explore.py): not seen, seen by the simulated LiDAR,
-//     looked at by the simulated camera, walls it found, frontiers. GET /api/twin/search/grid, asked
-//     again when the search report's explore.grid.rev changes. The layer "Exploration map".
+//   - Explore the building's growing map (twin/explore.py), in one scale that steps up with what is
+//     known: not seen is the plain floor (nothing drawn), seen by the simulated LiDAR is a faint tint,
+//     looked at by the simulated camera a stronger one, and the frontier (where seen meets not seen) a
+//     thin bright edge, only while the search runs: after it ends the frontiers mean nothing and go.
+//     Walls it found are drawn as seen floor: the model's own walls already show them. The cells are
+//     filtered smoothly (no stair steps). GET /api/twin/search/grid, asked again when the search
+//     report's explore.grid.rev changes. The layer "Exploration map".
 //   - The space's hidden people (state.spacePeople, from the twin's hello), only with the layer
 //     "Hidden people" on: purple, green once the search's find is on one of them. The Person
 //     (simulation) tags are pins already and are not drawn here.
@@ -12,10 +16,11 @@
 
 import {
   BufferAttribute, BufferGeometry, CircleGeometry, DataTexture, DoubleSide, Group,
-  Line, LineBasicMaterial, Mesh, MeshBasicMaterial, NearestFilter, PlaneGeometry,
+  Line, LineBasicMaterial, LinearFilter, Mesh, MeshBasicMaterial, PlaneGeometry,
   RGBAFormat, RingGeometry, SRGBColorSpace, UnsignedByteType,
 } from "three";
 import { colourOf, rgbOr } from "./util.js";
+import { cellTone, isRunning } from "./searchlook.js";
 
 const GRID_LIFT_M = 0.012;
 const TRAIL_LIFT_M = 0.036;
@@ -24,11 +29,11 @@ const MARK_LIFT_M = 0.022;
 // RGBA per cell value (0..4) of GET /api/twin/search/grid. A look may name the colours itself
 // (ops.css sets --explore-*, the light look sets none and keeps these); the alphas stay.
 const TONES = [
-  ["--explore-unknown", [142, 142, 147, 72]],   // 0: unknown (soft fog so unseen areas stand out)
-  ["--explore-seen", [10, 132, 255, 86]],       // 1: floor the LiDAR has seen, the camera not looked at yet
-  ["--explore-searched", [30, 158, 82, 92]],    // 2: floor the camera has looked at
-  ["--explore-wall", [29, 29, 31, 185]],        // 3: discovered wall
-  ["--explore-frontier", [255, 159, 10, 225]],  // 4: active frontier
+  ["--explore-seen", [10, 132, 255, 0]],        // 0: not seen: nothing drawn. The seen colour, so the smooth edge does not darken
+  ["--explore-seen", [10, 132, 255, 60]],       // 1: floor the LiDAR has seen, the camera not looked at yet
+  ["--explore-searched", [30, 158, 82, 84]],    // 2: floor the camera has looked at
+  ["--explore-seen", [10, 132, 255, 60]],       // 3: a wall it found: drawn as seen floor, the model shows the wall
+  ["--explore-frontier", [255, 159, 10, 230]],  // 4: a frontier, while the search runs (cellTone)
 ];
 const palette = () => TONES.map(([name, [r, g, b, a]]) => [...rgbOr(name, [r / 255, g / 255, b / 255]).map((v) => Math.round(v * 255)), a]);
 
@@ -70,6 +75,8 @@ export function createExploreOverlay(onUpdate) {
   let trailKey = "";
   let showExplore = true;
   let showPeople = false;
+  let running = false;   // the search is under way: frontiers are drawn
+  let lastGrid = null;   // [meta, bytes] of the last grid, painted again when running changes
 
   function clearGroup(g) {
     while (g.children.length) g.remove(g.children[0]);
@@ -81,18 +88,20 @@ export function createExploreOverlay(onUpdate) {
     plane.visible = false;
     planeMat.map?.dispose();
     planeMat.map = null;
+    lastGrid = null;
   }
 
   function applyBytes(meta, bytes) {
     const { width: W, height: H, resolution: res, origin: [ox, oy] } = meta;
     if (!W || !H || bytes.length !== W * H) return;
+    lastGrid = [meta, bytes];
     let tex = planeMat.map;
     if (!tex || tex.image.width !== W || tex.image.height !== H) {
       tex?.dispose();
       tex = new DataTexture(new Uint8Array(4 * W * H), W, H, RGBAFormat, UnsignedByteType);
       tex.colorSpace = SRGBColorSpace;
-      tex.magFilter = NearestFilter;
-      tex.minFilter = NearestFilter;
+      tex.magFilter = LinearFilter; // a smooth edge between cells, for nothing: the GPU filters it
+      tex.minFilter = LinearFilter;
       planeMat.map = tex;
       planeMat.needsUpdate = true;
     }
@@ -101,7 +110,7 @@ export function createExploreOverlay(onUpdate) {
       const out = 4 * (H - 1 - r) * W;
       const row = r * W;
       for (let c = 0; c < W; c++) {
-        const rgba = PALETTE[bytes[row + c]] || PALETTE[0];
+        const rgba = PALETTE[cellTone(bytes[row + c], running)];
         data[out + 4 * c] = rgba[0];
         data[out + 4 * c + 1] = rgba[1];
         data[out + 4 * c + 2] = rgba[2];
@@ -180,6 +189,11 @@ export function createExploreOverlay(onUpdate) {
         found: !!f && Math.hypot(f.x - p.x, f.y - p.y) <= Math.max(1, f.radius || 0),
       }));
       updatePeople(list);
+      const nowRunning = isRunning(search);
+      if (nowRunning !== running) {
+        running = nowRunning;
+        if (lastGrid) applyBytes(...lastGrid); // the frontiers come or go without a new grid
+      }
       const grid = search && search.explore && search.explore.grid;
       if (real || !grid) {
         if (hasGrid) {

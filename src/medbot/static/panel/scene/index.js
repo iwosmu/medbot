@@ -25,7 +25,7 @@
 // moves. pickFloor is plane math: a line from the eye against z = 0, never
 // a test against the points. The pixel ratio is 2 at most.
 
-import { Color, DirectionalLight, Group, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
+import { Color, DirectionalLight, Fog, Group, HemisphereLight, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
 import { CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { state, on, emit, isReal } from "../state.js";
 import { createCloud } from "./cloud.js";
@@ -134,8 +134,10 @@ export function createScene(container, { viewOnly = false } = {}) {
   // canvas's own picture just before the main view is drawn over it, and copied from there into the
   // card's canvas: no second renderer, nothing uploaded twice, the same colours as the main view.
   // The robot's own model is hidden for it (the camera is inside it); the pins are HTML, so not drawn.
-  const eyeCamera = new PerspectiveCamera(EYE_FOV_DEG, EYE_ASPECT, 0.05, 120);
+  // Near plane 0.3 m: a wall closer than that is not cut open into a bright wedge (its light top) at the picture's edge.
+  const eyeCamera = new PerspectiveCamera(EYE_FOV_DEG, EYE_ASPECT, 0.3, 120);
   let eyeTo = null, eyeAt = 0, eyeLate = 0; // eyeTo: { canvas, context, drawn } while the card shows the view
+  const eyeFog = new Fog(eyeSky || stageColour, 2.5, 18);
 
   // Called in each picture, before the main view. Draws when the eye view is due; else asks for a later picture.
   function drawEye() {
@@ -163,15 +165,20 @@ export function createScene(container, { viewOnly = false } = {}) {
     eyeCamera.lookAt(pose.x + Math.cos(pose.yaw), EYE_HEIGHT_M, -pose.y - Math.sin(pose.yaw));
     const hidden = robot && robot.object.visible;
     if (hidden) robot.object.visible = false;
-    // A camera sees the floor, not the map drawn on it: the exploration's cells, a metre wide from 0.4 m up, are left out.
-    const grid = exploreOverlay.object.visible;
-    exploreOverlay.object.visible = false;
+    // A camera sees the floor, not the map drawn on it: the exploration's cells, the path and its goal, the
+    // search's rings and fan, the lead's marks, the rooms' outlines and the path's effects are left out.
+    const flatMarks = [exploreOverlay.object, marks.object, searchMarks.object, leadMarks.object, areas.object, ...fx.map((f) => f.object)];
+    const wasShown = flatMarks.map((o) => o.visible);
+    for (const o of flatMarks) o.visible = false;
+    // Fog the colour of the sky: far walls fade into it, so the floor, the near walls and the horizon read apart.
+    scene.fog = eyeFog;
     if (eyeSky) renderer.setClearColor(eyeSky);
     cloud.resize(h, EYE_FOV_DEG, ratio);
     renderer.setViewport(0, 0, w / ratio, h / ratio);
     renderer.render(scene, eyeCamera);
     if (eyeSky) renderer.setClearColor(stageColour);
-    exploreOverlay.object.visible = grid;
+    scene.fog = null;
+    flatMarks.forEach((o, i) => { o.visible = wasShown[i]; });
     // Read in the same task as the drawing: the buffer is still whole (no preserveDrawingBuffer needed).
     eyeTo.context.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, out.width, out.height);
     renderer.setViewport(0, 0, width, height);
@@ -615,6 +622,7 @@ export function createScene(container, { viewOnly = false } = {}) {
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
     leadMarks.update(rig.camera, height * ratio, ratio);
+    searchMarks.update(rig.camera); // the find's halo keeps its size on the screen (search.js)
     places.update(rig.camera, height * ratio, ratio);
     areas.update(rig.camera, width, height);
     fxWait = -1;
