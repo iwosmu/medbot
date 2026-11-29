@@ -392,7 +392,8 @@ def test_native_exercise_panel_separates_observation_from_control(enrolled_medic
             frame = receive_message(observer, {"rejected"})
             assert frame["t"] == "rejected" and frame["reason"] == "verify_robot"
             enrolled_medic.connect(client, PRIMARY)
-            assert "/static/panel/main.js" in client.get("/panel").text
+            page = client.get("/panel").text
+            assert "/static/panel/main.js" in page and "/static/panel/fleet-simulation.js" in page
             assert client.post("/api/twin/stop").json()["t"] == "stopped"
             observer.send_json({"t": "goto", "id": 6, "x": 1, "y": 1})
             frame = receive_message(observer, {"path", "rejected"})

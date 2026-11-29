@@ -7,13 +7,12 @@
         space-v1.cloud.json, .points.bin, .model.json, .mesh.json, .mesh.glb    the 3D panel's pieces
         space-v1.space.json                  this module: the rest
 
-The closed map: what the scan saw as floor is floor; what it saw in the way
-is wall. What it did not see is floor when it lies inside the floor outline
-of the clean model (scripts/scan-to-model.py) and under none of its walls,
-and wall everywhere else. So a simulated robot cannot walk out through an
-open corridor end, and a strip the scan missed between two rooms does not
-cut one room off. The guessed cells are kept apart in their own file: a
-simulation may treat them as it likes, and the panel may draw them apart.
+The closed map marks candidate simulation floor. The simulation intersects it
+with the clean model's floor outline and excludes scanned obstacles and the
+footprints of the rendered walls and furniture. Without a floor outline,
+only scanned floor is traversable. An opening missed by the scan can connect
+rooms when both the closed map and the model support it. The panel can draw
+guessed plan floor separately, including areas the robot cannot reach.
 
 '<name>.space.json':
 
@@ -31,7 +30,7 @@ simulation may treat them as it likes, and the panel may draw them apart.
     }
 
 For simulations: `load_space(folder)` (or a map's YAML, or the JSON) gives a
-`Space`; `space.closed()` gives the true world as arrays. For the server:
+`Space`; `space.closed(for_motion=True)` gives its collision world as arrays. For the server:
 `find_space(map_file)` gives the space beside `--map`, or None. The twin
 then walks in the closed map, starts at "start", and takes "access_point"
 for its signal model until an Access point tag on the panel says another.
@@ -112,10 +111,9 @@ class Space:
     made_from: dict
     checked_against_building: bool = False
 
-    def closed(self) -> Closed:
-        """The closed map as arrays. With no closed map: every cell the scan did not see as floor is wall."""
-        source = self.closed_map or self.scanned_map
-        m = load_map(source)
+    def closed(self, *, for_motion: bool = False) -> Closed:
+        """Read the published plan; for simulated motion, also enforce scan and model geometry."""
+        m = simulation_map(self.scanned_map, load_map(self.scanned_map), self) if for_motion else load_map(self.closed_map or self.scanned_map)
         cells = np.frombuffer(m["cells"], dtype=np.uint8).reshape(m["height"], m["width"])
         guessed = np.zeros(cells.shape, dtype=bool)
         if self.closed_map is not None and self.guessed_map is not None:
@@ -254,28 +252,78 @@ def _png(grey: np.ndarray) -> bytes:
     return out.getvalue()
 
 
-def _inside_model(model_file: Path, shape: tuple[int, int], resolution: float, origin: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
-    """The cells inside the clean model's floor outlines, and the cells under its walls."""
+def _model_masks(model: dict, shape: tuple[int, int], resolution: float, origin) -> tuple[np.ndarray, np.ndarray]:
+    """Model floor and solid footprints in the scan's top-down image frame."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
     h, w = shape
 
-    def px(p) -> tuple[float, float]:
+    def px(p):
         return ((p[0] - origin[0]) / resolution, h - (p[1] - origin[1]) / resolution)
 
-    model = json.loads(model_file.read_text(encoding="utf-8"))
-    from PIL import Image, ImageDraw
+    def polygons(parts):
+        result = Image.new("1", (w, h))
+        for part in parts:
+            holes = part.get("holes", [])
+            # A hole removes only its own polygon. Another overlapping solid may fill it.
+            layer = Image.new("1", (w, h)) if holes else result
+            pen = ImageDraw.Draw(layer)
+            pen.polygon([px(p) for p in part["outline"]], fill=1)
+            for hole in holes:
+                pen.polygon([px(p) for p in hole], fill=0)
+            if holes:
+                result = ImageChops.logical_or(result, layer)
+        return result
 
-    floor, walls = Image.new("1", (w, h), 0), Image.new("1", (w, h), 0)
-    df, dw = ImageDraw.Draw(floor), ImageDraw.Draw(walls)
-    for shape_ in model.get("floor", []):
-        if len(shape_.get("outline", [])) >= 3:
-            df.polygon([px(p) for p in shape_["outline"]], fill=1)
-            for hole in shape_.get("holes", []):
-                if len(hole) >= 3:
-                    df.polygon([px(p) for p in hole], fill=0)
-    for wall in model.get("walls", []):
-        thick = max(1, round(float(wall.get("t", resolution)) / resolution))
-        dw.line([px(wall["a"]), px(wall["b"])], fill=1, width=thick)
-    return np.asarray(floor, dtype=bool), np.asarray(walls, dtype=bool)
+    inside = polygons(model["floor"])
+    solids = polygons(model["things"])
+    pen = ImageDraw.Draw(solids)
+    for wall in model["walls"]:
+        (ax, ay), (bx, by) = wall["a"], wall["b"]
+        length = math.hypot(bx - ax, by - ay)
+        if length == 0:
+            continue
+        sx, sy = -(by - ay) * wall["t"] / (2 * length), (bx - ax) * wall["t"] / (2 * length)
+        ring = [(ax - sx, ay - sy), (bx - sx, by - sy), (bx + sx, by + sy), (ax + sx, ay + sy)]
+        pen.polygon([px(p) for p in ring], fill=1)
+    # Rasterization rounds vertices to pixels. Exclude the one-cell boundary band so a
+    # cell touching either side of a solid or the edge of the floor is never traversable.
+    return np.asarray(inside.filter(ImageFilter.MinFilter(3)), dtype=bool), np.asarray(solids.filter(ImageFilter.MaxFilter(3)), dtype=bool)
+
+
+def _floor_from_model(cells, model, resolution, origin):
+    if model is None:
+        return cells == FLOOR
+    inside, solids = _model_masks(model, cells.shape, resolution, origin)
+    # A closed layer can extend far outside the 3D building. Inferred openings
+    # require a bounded floor polygon, and never take priority over a scanned obstacle.
+    floor = inside & (cells != IN_THE_WAY) if model["floor"] else cells == FLOOR
+    return floor & ~solids
+
+
+def simulation_map(map_file: Path, scanned: dict, space: Space | None) -> dict:
+    """The simulator can move inside the modeled floor, clear of both scanned and modeled obstacles."""
+    from .panel.model import load_model
+
+    closed = scanned
+    if space and space.closed_map:
+        if map_file.resolve() == space.closed_map:
+            # The CLI also accepts the closed YAML. Still use the source scan and its
+            # model as evidence, not the closed picture twice under different names.
+            map_file = space.scanned_map
+            scanned = load_map(map_file)
+        else:
+            closed = load_map(space.closed_map)
+    if any(closed[k] != scanned[k] for k in ("width", "height", "resolution")) or closed["origin"][:2] != scanned["origin"][:2]:
+        raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")
+    model = load_model(map_file)
+    if model is None and closed is scanned:
+        return scanned
+    shape = (scanned["height"], scanned["width"])
+    seen = np.frombuffer(scanned["cells"], dtype=np.uint8).reshape(shape)
+    free = _floor_from_model(seen, model, scanned["resolution"], scanned["origin"])
+    free &= np.frombuffer(closed["cells"], dtype=np.uint8).reshape(shape) == FLOOR
+    return scanned | {"cells": np.where(free, FLOOR, IN_THE_WAY).astype(np.uint8).tobytes()}
 
 
 def write_closed_map(map_file: Path, model_file: Path | None = None) -> tuple[Path, Path, dict]:
@@ -290,11 +338,9 @@ def write_closed_map(map_file: Path, model_file: Path | None = None) -> tuple[Pa
     origin = (float(m["origin"][0]), float(m["origin"][1]))
     cells = np.frombuffer(m["cells"], dtype=np.uint8).reshape(h, w)
     model_file = model_file or map_file.with_name(map_file.stem + ".model.json")
-    guessed = np.zeros((h, w), dtype=bool)
-    if model_file.exists():
-        inside, under_walls = _inside_model(model_file, (h, w), res, origin)
-        guessed = (cells == NOT_SEEN) & inside & ~under_walls
-    floor = (cells == FLOOR) | guessed
+    model = json.loads(model_file.read_text(encoding="utf-8")) if model_file.exists() else None
+    floor = _floor_from_model(cells, model, res, origin)
+    guessed = floor & (cells == NOT_SEEN)
 
     base = map_file.stem
     png, yaml_file, guessed_file = (map_file.with_name(f"{base}{tail}") for tail in (".closed.png", ".closed.yaml", ".guessed.png"))
@@ -308,7 +354,7 @@ def write_closed_map(map_file: Path, model_file: Path | None = None) -> tuple[Pa
     )
     load_map(yaml_file)  # what was written reads back
     cell = res * res
-    stats = {"seen_floor_m2": float((cells == FLOOR).sum() * cell), "guessed_floor_m2": float(guessed.sum() * cell), "model": model_file.exists()}
+    stats = {"seen_floor_m2": float((floor & (cells == FLOOR)).sum() * cell), "guessed_floor_m2": float(guessed.sum() * cell), "model": model_file.exists()}
     return yaml_file, guessed_file, stats
 
 

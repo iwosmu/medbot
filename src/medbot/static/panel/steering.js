@@ -1,7 +1,7 @@
 import { startRecording, ambiguousCommand } from "../fleet-voice.js";
 import { h } from "./menu/dom.js";
 import { state, on } from "./state.js";
-import { stepGoal } from "./site-walk.js";
+import { stepGoal } from "./map-step.js";
 
 const steps = { forward: [0.25, 0], back: [-0.25, 0], left: [0, 0.25], right: [0, -0.25] };
 const directions = [...Object.keys(steps), "stop"];

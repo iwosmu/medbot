@@ -12,7 +12,7 @@ What exists, on `main` (merged from `iwosmu/search-mission`, e25ecf8):
 | Where the person is | `src/medbot/search/locate.py` | Built. The camera's numbers are **ASSUMED**. |
 | The sweep (viewpoints) | `src/medbot/search/sweep.py` | Built. |
 | Where to report from | `src/medbot/search/ret.py` | Built. The threshold is **ASSUMED**. |
-| The mission with the simulated Cerber | `src/medbot/twin/search.py`, panel | Built and seen in the browser (Search this room). Explore the building and the pause for the walk back were added on 2026-11-28 and checked by reading only. |
+| The mission with the simulated Cerber | `src/medbot/twin/search.py`, panel | The simulator tests exercise both searches, collision clearance, partial coverage and link-loss pauses. |
 | Exploring the unknown (issue #30) | `src/medbot/twin/explore.py` with `nav/explore.py` | The second start of the same simulated mission. |
 | The mission with the real robot | `src/medbot/search/real.py` | Wired behind `--allow-search`. **Off by default. No real mission was run.** Seen on the bench only. |
 | The mission on the Jetson | | Not built. What must move there is below. |
@@ -134,17 +134,20 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/your-map.yaml   # or any ma
    other.
 
 **One mission, two starts.** They differ only in where the robot goes to
-look from. Search this room walks the viewpoints of a sweep of the map it
-has (below). Explore the building knows nothing at the start: it walks to
-frontiers, the edge of what it has seen (`twin/explore.py`, using
-`nav/explore.py`'s growing map and `Mission`, issue #30), with a choice of
-"most new floor a second" or "nearest first" and a time budget. Its
+look from. Search this room visits viewpoints on the map it has (below).
+Explore the building starts with an empty observation map. In the default
+mode, the simulator uses the floor model to route to camera viewpoints
+until it has searched the floor it can reach from its start. “Most new
+floor a second” prioritizes larger unchecked patches. “Nearest first”
+prioritizes the next nearby patch. With a 5, 10 or 20 minute limit, it
+starts at the edge of the area its LiDAR has observed. Its
 simulated LiDAR (360°, 4 m) maps where it can walk; only the simulated
 camera's look (its field of view, 4 m) makes floor "searched", so it also
 goes to look at floor it has mapped but not looked at. The card's legend
-says the colours of that map. When nothing is left worth a walk, or only
-the time for the way back is left, it goes back to report, as the sweep
-does after its last viewpoint. Everything below is the same for both.
+says the colours of that map. The progress bar measures camera coverage.
+The card and downloadable report give the reachable area, how much the
+camera searched, and how much remains when a time limit, a find, or a stop
+cuts the search short. Disconnected rooms are outside that coverage figure.
 
 **One list of people.** The search sees the space's hidden people
 (`<map>.space.json`, "people") and the Person (simulation) tags in force,

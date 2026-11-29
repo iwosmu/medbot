@@ -28,14 +28,16 @@ export function createSearch() {
   const strategy = h("select", { class: "sim-select", "aria-label": "How the exploration picks where to go" },
     h("option", { value: "gain", text: "Most new floor a second" }),
     h("option", { value: "nearest", text: "Nearest first" }));
-  const budget = h("select", { class: "sim-select", "aria-label": "The exploration's time" },
+  const budget = h("select", { class: "sim-select", "aria-label": "When to finish exploring" },
+    h("option", { value: "coverage", text: "Until reachable floor is searched", selected: true }),
     h("option", { value: "300", text: "5 min" }),
-    h("option", { value: "600", text: "10 min", selected: true }),
+    h("option", { value: "600", text: "10 min" }),
     h("option", { value: "1200", text: "20 min" }));
 
   const room = h("button", { class: "button button--go", type: "button", text: "Search this room", onclick: () => api.search({ area: "room" }) });
   const building = h("button", { class: "button button--go", type: "button", text: "Explore the building",
-    onclick: () => api.search({ area: "building", strategy: strategy.value, budget_s: Number(budget.value) }) });
+    onclick: () => api.search({ area: "building", strategy: strategy.value,
+      budget_s: budget.value === "coverage" ? "coverage" : Number(budget.value) }) });
   const stop = h("button", { class: "button", type: "button", text: "Stop", hidden: true, onclick: () => api.stop() });
   const download = h("a", { class: "link", href: "/api/twin/search", download: "simulated-search.json", text: "Report JSON", hidden: true });
   const choices = h("div", { class: "sim-row" }, strategy, budget);
@@ -70,6 +72,7 @@ export function createSearch() {
     put(report, w.report || " ");
     bar.hidden = w.progress === null;
     if (w.progress !== null) {
+      bar.setAttribute("aria-label", s.area === "building" ? "Reachable floor searched by camera" : "Search viewpoints visited");
       fill.style.width = Math.round(100 * w.progress) + "%";
       bar.setAttribute("aria-valuenow", String(Math.round(100 * w.progress)));
     }

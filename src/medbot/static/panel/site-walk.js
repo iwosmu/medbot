@@ -1,14 +1,10 @@
 // A connection to one robot's map simulation. The server validates its robot grant.
 import { state, on, emit } from "./state.js";
+import { stepGoal } from "./map-step.js";
 
 function update(name, value) {
   state[name] = value;
   emit(name, value);
-}
-
-export function stepGoal(pose, forward, left) {
-  const cos = Math.cos(pose.yaw), sin = Math.sin(pose.yaw);
-  return { x: pose.x + cos * forward - sin * left, y: pose.y + sin * forward + cos * left };
 }
 
 export function connectSiteWalk(robotId, notify) {

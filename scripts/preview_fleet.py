@@ -186,7 +186,8 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False, sta
         hash_password(password),
         "12025550143",
         TerminalInbox(),
-        cookie_name="medbot_preview_session",
+        # Browsers share localhost cookies across ports. Give concurrent drills separate sessions.
+        cookie_name=f"medbot_preview_{port}_session",
     )
     # Place edits are written beside the selected map. Keep the bundled example
     # pristine and leave a user-selected map's normal station behavior intact.

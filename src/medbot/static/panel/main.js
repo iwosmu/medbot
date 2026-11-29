@@ -20,19 +20,10 @@ import { startPlanFloor } from "./planfloor.js";
 import { startAreas } from "./areas.js";
 import { pressClosedPlaceBox } from "./menu/places.js";
 import { drillTakesClick } from "./drill/index.js";
-import { watchLinks } from "./menu/links.js";
-import { mountSteering } from "./steering.js";
 
 const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
 
 createMenu(document.getElementById("menu"));
-let voiceSteering;
-watchLinks((links, old) => {
-  if (voiceSteering || old || !links?.planner_voice) return;
-  const menu = document.querySelector("#menu .menu__scroll");
-  voiceSteering = mountSteering(menu, "cerber", api);
-  menu.querySelector(".controls").after(voiceSteering);
-});
 const scene = createScene(document.getElementById("scene"));
 // Still when it stands: a model that breathes would have the scene draw the whole space for ever.
 scene.setRobot(createRobot({ breathe: false }));

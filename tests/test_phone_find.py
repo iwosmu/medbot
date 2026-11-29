@@ -442,7 +442,7 @@ def free_port(kind=socket.SOCK_DGRAM):
 class Bench:
     """A socket as the motion controller; the watchdog, the bridge, medbot and the app's routine, each its own process."""
 
-    def __init__(self, tmp_path: Path, sample: Path, answers: str):
+    def __init__(self, tmp_path: Path, sample: Path, floor: Path, answers: str):
         self.tmp, self.store = tmp_path, tmp_path / "phone"
         self.controller = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.controller.bind(("127.0.0.1", 0))
@@ -461,7 +461,7 @@ class Bench:
         threading.Thread(target=self._read, daemon=True).start()
         self._start([sys.executable, str(ROOT / "onboard" / "phone_bridge.py"), "--phone", f"tcp:127.0.0.1:{app_port}", "--watchdog", f"127.0.0.1:{phone_link}", "--retry-s", "0.2"], env)
         self.bot = self._start([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay}", "--port", str(self.page), "--no-video",
-                                "--data-dir", str(tmp_path / "data"), "--map", str(ROOT / "maps" / "bench-place.yaml"),
+                                "--data-dir", str(tmp_path / "data"), "--map", str(floor),
                                 "--phone-pose", f"127.0.0.1:{self.pose_port}", "--phone-find", f"127.0.0.1:{self.find_port}"], env)  # fmt: skip
         threading.Thread(target=self._poses, daemon=True).start()
         self.ws = None
@@ -474,7 +474,8 @@ class Bench:
     def _record(self):
         while self.running:
             try:
-                self.frames.append((time.monotonic(), self.controller.recv(64)))
+                frame = self.controller.recv(64)
+                self.frames.append((time.monotonic(), frame))
             except (TimeoutError, OSError):
                 continue
 
@@ -526,14 +527,21 @@ class Bench:
             self.ws.send(json.dumps({"t": "cmd", "vx": vx, "vy": 0, "yaw": 0}))
             time.sleep(0.1)
 
-    def back_at(self, since, until=None):
-        """When the controller first got a step back in that time."""
-        for t, f in list(self.frames):
-            if t >= since and (until is None or t < until) and len(f) == VELOCITY.size:
-                code, _, _, v = VELOCITY.unpack(f)
-                if code == 320 and v < 0:
-                    return t
-        return None
+    def movements_since(self, since):
+        for t, frame in list(self.frames):
+            if t >= since and len(frame) == VELOCITY.size:
+                code, _, _, value = VELOCITY.unpack(frame)
+                if code in (320, 325, 321) and value != 0:  # forward, lateral, turn
+                    yield code, value
+
+    def assert_wait_after_interview(self, cut):
+        hold, ended = self.at("robot hold", cut), self.at("interview over", cut)
+        assert hold is not None and ended is not None and hold <= ended
+        assert all(axis != 320 or value >= 0 for axis, value in self.movements_since(cut)), "a step back during link loss"
+        assert self.until(lambda: self.saw("robot wait leg=0", ended), 4), "the watchdog must wait for a human"
+        # Observe past the bench's one-second walk-back pause, including the whole interview.
+        assert not self.until(lambda: any(self.movements_since(hold)), 1.5), "motion during the hold or after it ended"
+        return hold
 
     def close(self):
         self.running = False
@@ -554,12 +562,22 @@ class Bench:
         self.controller.close()
 
 
+@pytest.fixture(scope="module")
+def bench_floor(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("interview-floor")
+    scan = folder / "bench-place.ply"
+    subprocess.run([sys.executable, str(ROOT / "scripts/fake-phone.py"), "--write-scan", str(scan)], check=True, cwd=folder)
+    subprocess.run([sys.executable, str(ROOT / "scripts/scan-to-map.py"), str(scan), "--out", str(scan.with_suffix(""))],
+                   check=True, cwd=folder)
+    return scan.with_suffix(".yaml")
+
+
 @pytest.fixture
-def bench(tmp_path, sample):
+def bench(tmp_path, sample, bench_floor):
     made = []
 
     def make(answers: str) -> Bench:
-        made.append(Bench(tmp_path, sample, answers))
+        made.append(Bench(tmp_path, sample, bench_floor, answers))
         return made[-1]
 
     yield make
@@ -568,7 +586,7 @@ def bench(tmp_path, sample):
 
 
 @SWIFT
-def test_link_lost_the_phone_interviews_the_robot_stays_then_walks_back_and_the_find_reaches_the_laptop(bench):
+def test_link_lost_the_phone_interviews_the_robot_waits_and_the_find_reaches_the_laptop(bench):
     b = bench("yes I can hear you|Anna Kowalski|my left leg hurts|no allergies|nothing|no|this morning|the ceiling fell|no I am alone")
     b.ready()
     b.drive(0.5, 1.0)
@@ -580,14 +598,11 @@ def test_link_lost_the_phone_interviews_the_robot_stays_then_walks_back_and_the_
     assert b.until(lambda: b.saw("robot hold", cut), 4), "the robot stays for the interview"
     assert b.at("routine running=true", cut) - b.at("robot back leg=0", cut) < 0.8  # well inside the pause before the walk back
     assert b.until(lambda: b.saw("routine running=false finds=1 unsent=1", cut), 30), "the interview ends and is saved on the phone"
-    ended = b.at("interview over", cut)  # printed just before the robot is told "ended"
-    assert b.back_at(cut, ended) is None, "no step back while the interview ran"
+    hold = b.assert_wait_after_interview(cut)
     said = [line[4:] for t, line in b.lines if line.startswith("say ")]
     assert len(said) == 10 and said[0].endswith("Can you hear me?") and said[-1].startswith("Okay. I have that. I am going back")
     assert "What happened to you?" in said[7] and "Is anyone else here" in said[8]  # SAMPLE, then who else is there; alone, so no more
     assert sum(line.startswith("picture ") for _, line in b.lines) >= 2
-    # Then the robot walks back to where the link worked.
-    assert b.until(lambda: b.back_at(ended) is not None, 4), "after the interview it walks back"
     # On the phone: the find, whole, and nothing on the laptop yet.
     (home,) = [p for p in b.store.iterdir() if p.is_dir()]
     on_phone = json.loads((home / "find.json").read_text())
@@ -602,6 +617,7 @@ def test_link_lost_the_phone_interviews_the_robot_stays_then_walks_back_and_the_
     line = next(line for _, line in b.lines if line.startswith("upload find"))
     assert "the laptop has it (tag Injured person 1" in line and "19 turns" in line and b.until(lambda: b.saw("after-upload finds=1 unsent=0"), 3)
     assert (home / "sent").exists()
+    assert b.get("/api/status")["recovery"]["state"] == "wait" and not any(b.movements_since(hold))
     kept = b.tmp / "data" / "finds" / on_phone["id"]
     assert sorted(p.name for p in kept.iterdir())[0] == "find.json" and (kept / "p1.jpg").read_bytes()[:2] == b"\xff\xd8"
     (interview,) = [json.loads(p.read_text()) for p in (b.tmp / "data" / "interviews").iterdir()]
@@ -616,7 +632,7 @@ def test_link_lost_the_phone_interviews_the_robot_stays_then_walks_back_and_the_
 
 
 @SWIFT
-def test_nobody_answers_the_phone_gives_up_and_the_robot_walks_back(bench):
+def test_nobody_answers_the_phone_gives_up_and_the_robot_waits(bench):
     b = bench("-|-|-")
     b.ready()
     b.drive(0.5, 1.0)
@@ -624,8 +640,7 @@ def test_nobody_answers_the_phone_gives_up_and_the_robot_walks_back(bench):
     b.bot.send_signal(signal.SIGSTOP)
     assert b.until(lambda: b.saw("robot hold", cut), 5)
     assert b.until(lambda: b.saw("Interview ended (no_answer): saved on the phone.", cut), 20)
-    ended = b.at("interview over", cut)
-    assert b.back_at(cut, ended) is None and b.until(lambda: b.back_at(ended) is not None, 4)
+    b.assert_wait_after_interview(cut)
     (home,) = [p for p in b.store.iterdir() if p.is_dir()]
     on_phone = json.loads((home / "find.json").read_text())
     assert on_phone["reason"] == "no_answer" and all(t["channel"] == "robot" for t in on_phone["turns"]) and len(on_phone["turns"]) == 4

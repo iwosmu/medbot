@@ -158,7 +158,10 @@ export function createTeller(labelOf = plain) {
       case "search.refused": return search + " refused" + (d.reason ? ": " + d.reason : "");
       case "search.skipped": return search + ": a viewpoint left out" + (d.reason ? ": " + d.reason : "");
       case "search.started":
-        if (d.area === "building") return search + " of the building started (" + (d.strategy === "nearest" ? "nearest first" : "most new floor a second") + ", " + num(d.budget_s, 0) + " s)";
+        if (d.area === "building") {
+          const limit = typeof d.budget_s === "number" ? num(d.budget_s, 0) + " s" : "until reachable floor is searched";
+          return search + " of the building started (" + (d.strategy === "nearest" ? "nearest first" : "most new floor a second") + ", " + limit + ")";
+        }
         return search + " started: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
       case "search.paused": return search + " paused: the simulated link is gone, the watchdog has Cerber";
       case "search.resumed": return search + (d.walked_back ? ": Cerber was walked back, it goes back to report" : " goes on");
@@ -233,7 +236,7 @@ export function searchRefusedWords(reason) {
 // {kind, title, line, find, report, progress, start}: kind is the mode's dot (idle, live, warn, done);
 // start: the two start buttons are shown (no mission under way).
 export function searchWords(s) {
-  const ready = { kind: "idle", title: "Ready", line: "Search this room walks to the places that see the whole floor of the map. Explore the building starts from nothing known and walks to the edge of what it has seen. Either looks round, finds, and comes back to where the signal is good to report.", find: null, report: null, progress: null, start: true };
+  const ready = { kind: "idle", title: "Ready", line: "Search this room visits viewpoints on the map. Explore the building follows open passages and checks reachable floor with the camera. A person found along the way is reported from a place with a good signal.", find: null, report: null, progress: null, start: true };
   if (!isObject(s)) return ready;
   const building = s.area === "building", e = building && isObject(s.explore) ? s.explore : null;
   const what = building ? "Exploration" : "Search";
@@ -246,13 +249,18 @@ export function searchWords(s) {
   const here = to && typeof to.metres === "number" && to.metres < HERE_M;
   const back = here ? "where it stands: the simulated signal is " + num(to.dbm, 0) + " dBm" : to ? place(to.x, to.y) + (to.why === "signal" ? ", the nearest place with " + num(to.dbm, 0) + " dBm" : ", its start: the signal is good everywhere or nowhere") : "";
   const time = num(s.seconds, 0) + " s";
-  // The exploration's numbers: floor its LiDAR has mapped, floor its camera has looked at, time against its budget.
-  const explored = e ? "Mapped " + num(e.seen_m2, 0) + " m² · looked at " + num(e.searched_m2, 0) + " m² · " + num(e.time_s, 0) + " of " + num(e.budget_s, 0) + " s" : "";
+  const coverage = e && isObject(e.coverage) ? e.coverage : null;
+  const searched = coverage
+    ? "Camera searched " + num(coverage.searched_m2, 2) + " of " + num(coverage.reachable_m2, 2) + " m² of reachable floor · " + num(coverage.remaining_m2, 2) + " m² left"
+    : e ? "Camera searched " + num(e.searched_m2) + " m²" : "";
+  const limit = e && typeof e.budget_s === "number" ? " · " + num(e.budget_s, 0) + " s limit" : "";
+  const disconnected = coverage && coverage.disconnected_m2 > 0 ? " · " + num(coverage.disconnected_m2) + " m² disconnected from start" : "";
+  const explored = e ? searched + disconnected + " · LiDAR mapped " + num(e.seen_m2) + " m²" + limit : "";
   const why = typeof s.why_back === "string" && s.why_back ? s.why_back : "";
   switch (s.phase) {
     case "starting": case "walking": case "looking":
-      if (building) return { kind: "live", title: s.phase === "looking" ? "Looking round" : "Exploring", find, report, line: explored,
-        progress: e && e.budget_s > 0 ? Math.min(1, e.time_s / e.budget_s) : null, start: false };
+      if (building) return { kind: "live", title: s.phase === "looking" ? "Looking round" : "Exploring", find, report, line: explored + " · " + time,
+        progress: coverage ? coverage.fraction : null, start: false };
       return { kind: "live", title: s.phase === "looking" ? "Looking round" : "Searching", find, report,
         line: "Viewpoint " + Math.min(n, (s.next ?? 0) + 1) + " of " + n + " · " + percent(s.covered) + " of the floor in view · " + time,
         progress: n ? Math.min(1, (s.next ?? 0) / n) : null, start: false };
@@ -262,10 +270,10 @@ export function searchWords(s) {
       return { kind: "warn", title: "Paused: the watchdog has Cerber", find, report,
         line: "The simulated link is gone. The mission waits for the walk back and the answer on the link-loss card: it goes on, or goes back to report after a walk back. Stop ends it · " + time, progress: null, start: false };
     case "returning":
-      return { kind: f ? "warn" : "live", title: f ? (here ? "Person found: reporting" : "Person found: going back to report") : "Nobody found: going back", find, report,
-        line: (here ? "From " : "To ") + back + (why && !f ? " · " + why : "") + " · " + time, progress: null, start: false };
+      return { kind: f ? "warn" : "live", title: f ? (here ? "Person found: reporting" : "Person found: going back to report") : building ? "Returning to report" : "Nobody found: going back", find, report,
+        line: (here ? "From " : "To ") + back + (why && !f ? " · " + why : "") + " · " + time + (explored ? " · " + explored : ""), progress: null, start: false };
     case "done":
-      return { kind: f ? "warn" : "done", title: f ? "Person found and reported" : "Nobody found", find, report,
+      return { kind: f ? "warn" : "done", title: f ? "Person found and reported" : coverage ? (coverage.complete ? "Reachable floor searched" : "Exploration ended with floor still to search") : "Nobody found", find, report,
         line: "Done in " + time + (building && !f && why ? ": " + why : "") + (to ? (here ? " · reported from " : " · back at ") + back : "") + (explored ? " · " + explored : ""), progress: null, start: true };
     case "stopped":
       return { kind: "idle", title: what + " stopped", find, report, line: capital(SEARCH_STOPPED[s.reason] || "stopped") + " · after " + time + (explored ? " · " + explored : ""), progress: null, start: true };

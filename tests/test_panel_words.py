@@ -215,6 +215,21 @@ def test_explore_and_recovery_lines_and_refusals():
     assert "watchdog" in refused["srec"] and "link is down" in refused["slink"]
 
 
+def test_building_search_progress_tracks_camera_coverage_and_reports_unsearched_floor():
+    running, timed, done = words("""
+      const coverage = { reachable_m2: 50, searched_m2: 20, remaining_m2: 30, fraction: .4, complete: false };
+      const explore = { seen_m2: 46, coverage, budget_s: null };
+      const s = { area: 'building', phase: 'walking', seconds: 120, explore };
+      return [w.searchWords(s), w.searchWords({ ...s, phase: 'done', explore: { ...explore, budget_s: 300 } }),
+        w.searchWords({ ...s, phase: 'done', explore: { ...explore, coverage:
+          { reachable_m2: 50, searched_m2: 50, remaining_m2: 0, fraction: 1, complete: true } } })];
+    """)
+    assert running["progress"] == 0.4 and "Camera searched 20.00 of 50.00 m²" in running["line"]
+    assert "30.00 m² left" in timed["line"] and "300 s limit" in timed["line"]
+    assert "still to search" in timed["title"] and "limit" not in running["line"]
+    assert done["title"] == "Reachable floor searched"
+
+
 def test_the_log_says_what_happened_to_a_place():
     """The places beside the map (docs/places.md): added, renamed, moved, checked, noted, removed, all by the operator."""
     aed = {"id": "p1", "kind": "aed", "label": "AED", "name": "AED by the lab", "x": 1.0, "y": 2.0, "by": "operator"}

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from .. import incidents, twin
 
@@ -155,12 +155,12 @@ def load_cloud(map_file: Path) -> dict | None:
     return meta | {"file": points}
 
 
-def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
+def mount_panel(app: FastAPI, ctx: PanelContext, *, simulated_fleet: bool = False) -> None:
     """Add the panel to the app: its two packages, the page and the cloud. Raises ValueError on a bad cloud."""
     app.state.panel = ctx
     incidents.mount(app, ctx)  # sets ctx.emit and ctx.access_point
     twin.mount(app, ctx)
-    from .. import places; places.mount(app, ctx)  # noqa: E702  exits, ways in, AEDs and the rest beside the map (medbot/places.py)
+    from .. import places; places.mount(app, ctx, simulated_routes=simulated_fleet)  # noqa: E702
     from . import planfloor; planfloor.mount(app, ctx)  # noqa: E702  the floor from the building plan, not scanned: a layer, information only
     from .. import areas; areas.mount(app, ctx)  # noqa: E702  the rooms and zones of the floor, as data: names where a point is
     from . import mesh; mesh.mount(app, ctx)  # noqa: E702  the solid model beside the map (panel/mesh.py)
@@ -173,12 +173,19 @@ def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
 
     ctx.on_map.append(new_map)
 
+    sim_page = None
+    if simulated_fleet:
+        page = (STATIC / "panel" / "index.html").read_text(encoding="utf-8")
+        sim_page = page.replace("</body>", '<script type="module" src="/static/panel/fleet-simulation.js"></script>\n</body>', 1)
+
     @app.get("/panel")
-    async def panel_page(request: Request, site: str = "cerber") -> FileResponse:
+    async def panel_page(request: Request, site: str = "cerber") -> Response:
         ctx.guard(request)
         fleet = getattr(app.state, "fleet", None)
         if fleet is not None:
             fleet.require_robot(request, site)
+            if site == "cerber" and sim_page is not None:
+                return HTMLResponse(sim_page, headers={"Cache-Control": "no-store"})
         elif site != "cerber":
             raise HTTPException(404, "Site planning requires a fleet workspace")
         page = "index.html" if site == "cerber" else "site.html"

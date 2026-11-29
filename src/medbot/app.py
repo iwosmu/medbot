@@ -300,8 +300,8 @@ def create_app(
         guard(request)
         result = await links.snapshot()
         guard(request)  # --fleet: a verification that ended while the links were read refuses the answer
-        if fleet is not None:
-            result["planner_voice" if simulation else "drive_console"] = True
+        if fleet is not None and not simulation:
+            result["drive_console"] = True
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     # --- the floor map ----------------------------------------------------------
@@ -527,7 +527,7 @@ def create_app(
     # The voice link, issue #6: the call card's routes, and the interview as text. The log is asked for at each
     # event, not now: incidents puts the real one into ctx when the panel is mounted, below.
     mount_voice(app, guard, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data), media_enabled=station_media)
-    mount_panel(app, ctx)
+    mount_panel(app, ctx, simulated_fleet=fleet is not None and simulation)
     mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     if fleet is not None:
         fleet.bind_native(phone=phone, odom=robot, store=app.state.incidents)

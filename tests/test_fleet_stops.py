@@ -66,6 +66,16 @@ def a_stop_arrived(cerber) -> bool:
     return any(got[i:i + 3] == STOP for i in range(len(got)))
 
 
+def test_verified_station_planner_loads_only_the_native_entrypoint(cerber, tmp_path):
+    app, medic, _ = fleet(cerber, tmp_path)
+    with TestClient(app, base_url=BASE) as client:
+        medic.login(client)
+        medic.connect(client, "cerber")
+        page = client.get("/panel")
+        assert page.is_success and "/static/panel/main.js" in page.text
+        assert "/static/panel/fleet-simulation.js" not in page.text
+
+
 @pytest.mark.parametrize("route", STOP_ROUTES)
 def test_a_stop_route_sends_the_stop_with_no_session(cerber, tmp_path, route):
     app, _, _ = fleet(cerber, tmp_path)

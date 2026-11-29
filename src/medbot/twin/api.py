@@ -11,6 +11,7 @@ import asyncio
 import gzip
 import json
 import logging
+import math
 import time
 from typing import TYPE_CHECKING, Callable
 
@@ -18,8 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import Response
 
 from ..lead.exits import ways_out
-from ..mapfile import load_map
-from ..space import find_space
+from ..space import find_space, simulation_map
 from . import params
 from .recovery import NotNow
 from .sim import Twin
@@ -207,7 +207,7 @@ class Hub:
             elif kind == "stop":
                 self.twin.stop()
             elif kind == "search" and self.search_enabled:  # Search this room, or Explore the building (search.py); a no goes to the tab that asked
-                answer = self.command(tab.ws, self.twin.search_start, msg.get("area", "room"), msg.get("strategy", "gain"), msg.get("budget_s", 600.0))
+                answer = self.command(tab.ws, self.twin.search_start, msg.get("area", "room"), msg.get("strategy", "gain"), msg.get("budget_s", "coverage"))
                 if answer["t"] == "rejected":
                     self._send(tab, answer)
             elif kind == "teleport":
@@ -336,18 +336,15 @@ class GrantedHub(Hub):
 
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
-    # The space beside the map (medbot.space): the twin walks in its closed map (the true world: no open corridor
-    # ends, no strip the scan missed between rooms), starts at its start, and takes its access point. The page still
-    # draws the map as scanned. A bad space file stops medbot here, as a bad map does.
-    def load_world():
+    # The twin shares one collision world across path planning, the follower and the
+    # simulated sensors. The page can draw additional plan-only floor for context.
+    def load_world(prior_pose=None):
         space = find_space(ctx.map_file) if ctx.map_file and ctx.floor_map else None
         start = None if space is None else space.start.as_tuple()
+        if prior_pose is not None:
+            start = (prior_pose.x, prior_pose.y, math.degrees(prior_pose.yaw))
         ap = None if space is None else space.access_point
-        world = ctx.floor_map
-        if space is not None and space.closed_map is not None:
-            world = load_map(space.closed_map)
-            if (world["width"], world["height"], world["resolution"], world["origin"][:2]) != (ctx.floor_map["width"], ctx.floor_map["height"], ctx.floor_map["resolution"], ctx.floor_map["origin"][:2]):
-                raise ValueError(f"{space.closed_map}: the closed map must have the scanned map's cells, size and origin")
+        world = simulation_map(ctx.map_file, ctx.floor_map, space) if ctx.map_file and ctx.floor_map else ctx.floor_map
         # The space's hidden people: with the Person (simulation) tags, the one list the simulated search looks for, from
         # either start. A find becomes an Injured person incident marked as simulated (ctx.report_find, "source": "sim").
         people = [] if space is None else [(p.x, p.y, p.name) for p in space.people]
@@ -374,19 +371,29 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     ctx.startup.append(hub.start)
     ctx.shutdown.append(hub.close)
 
-    def new_map() -> None:
+    def new_map(*, model_only: bool = False) -> None:
         """A scan from the phone made a new map (medbot.phonescan): a new twin on it, with no restart."""
         nonlocal space
         try:
-            space, new = load_world()
+            space, new = load_world(hub.twin.pose if model_only else None)
+            if model_only:
+                new.walkable_rev = hub.twin.walkable_rev + 1
         except (OSError, ValueError):
             space = None
             hub.replace(Twin(None, exits=lambda: ways_out(ctx.map_file), lead_rules=ctx.lead_rules), ctx.map_version, ctx.model_rev)
             raise
         hub.replace(new, ctx.map_version, ctx.model_rev)
 
+    def new_model() -> None:
+        # A phone scan can publish the geometry after the occupancy map. Cancel routes
+        # against the old solids and rebuild placement/clearance before accepting a new one.
+        try:
+            new_map(model_only=True)
+        finally:
+            hub.model_changed(ctx.model_rev)
+
     ctx.on_map.append(new_map)
-    ctx.on_model.append(lambda: hub.model_changed(ctx.model_rev))
+    ctx.on_model.append(new_model)
 
     async def numbers(request: Request) -> dict:
         try:
@@ -446,7 +453,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         data = await optional_json(request)
         ctx.guard(request)  # verification may have changed while the body was arriving
         try:
-            answer = hub.command(request, hub.twin.search_start, data.get("area", "room"), data.get("strategy", "gain"), data.get("budget_s", 600.0))
+            answer = hub.command(request, hub.twin.search_start, data.get("area", "room"), data.get("strategy", "gain"), data.get("budget_s", "coverage"))
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
@@ -478,7 +485,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         search = hub.twin.search
         if search is None:
             raise HTTPException(404, "no simulated search yet")
-        report = search.report() | ({} if search.frontiers is None else {"explore_report": search.frontiers.full_report()}) | {"source": "sim"}
+        report = search.report() | ({} if search.frontiers is None else {"explore_report": search.frontiers.full_report(search.phase, search.why_back or search.reason)}) | {"source": "sim"}
         return Response(json.dumps(report), media_type="application/json", headers=PRIVATE)
 
     @app.get("/api/twin/search/grid")

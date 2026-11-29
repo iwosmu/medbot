@@ -91,6 +91,8 @@ The launcher opens the fleet in your browser, usually at **http://127.0.0.1:8766
 
 With `--services`, local events persist in `~/.local/state/medbot/preview.sqlite3` (under `$XDG_STATE_HOME` if set). The launcher loads configured partners from your environment or private `.env`. Double-clicking [Open MedBot Preview.command](../Open%20MedBot%20Preview.command) or running it without flags starts an offline rehearsal with a temporary database. Keep Terminal open while using the demo. Press Control-C there to stop it.
 
+In Cerber 01’s planning panel, open **Search → Explore the building**. The default searches the connected indoor floor. **Camera searched** shows how much of that floor the camera has seen. **Disconnected from start** gives the area of the other floor regions that the robot cannot enter from its dock. Select a time limit for a shorter exercise, or select **Stop** to end it. **Report JSON** includes the coverage and the reason the search ended.
+
 ### Run a medic handoff
 
 1. Sign in and select Cerber 01. You can inspect its station map immediately. For venue research, supply public coordinates or use a fresh station GPS fix. The training map has no geographic address. Cerber 02 and Cerber 03 have assigned public venue pins for rehearsals.

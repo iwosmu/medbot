@@ -57,7 +57,7 @@ LOOKS = ("walking", "looking", "facing")  # the phases that take pictures
 SETTLE_S = 3 * params.SIGNAL_SMOOTH_S  # at the report point it waits this long at most for its own (smoothed) reading to come up
 AREAS = ("room", "building")  # Search this room, Explore the building
 LOOK_ROUND_S = 2 * math.pi / params.W_MAX_RADPS  # one turn on the spot
-GOAL_TRIES = 8  # frontiers in a row the twin cannot walk to before the exploration gives up
+GOAL_TRIES = 8  # failed goals in each pass before trying the known connected floor, then reporting partial coverage
 MOVED_ON_M = 0.5  # a frontier chosen again this near the one walked to is the same: the walk goes on
 HELD = ("recovery", "link")  # a goto refused for these waits for the watchdog and the link: the mission pauses
 
@@ -76,7 +76,7 @@ def _grow(mask: np.ndarray, cells: int) -> np.ndarray:
 
 class TwinSearch:
     def __init__(self, twin: Twin, people: Callable[[], list], report: Callable[[dict], dict | None] | None, seed: int = 7,
-                 area: str = "room", strategy: str = "gain", budget_s: float = 600.0):  # fmt: skip
+                 area: str = "room", strategy: str = "gain", budget_s: float | str = "coverage"):  # fmt: skip
         """`area` "room": the sweep. "building": the exploration, with its `strategy` and its `budget_s` of twin time.
         Raises ValueError for anything else."""
         if area not in AREAS:
@@ -165,7 +165,9 @@ class TwinSearch:
     def _explore_on(self) -> None:
         """The building: walk to the next frontier, or go back to report when none is left worth a walk."""
         fr, tw = self.frontiers, self.twin
-        for _ in range(GOAL_TRIES):
+        for attempt in range(2 * GOAL_TRIES):
+            if attempt == GOAL_TRIES and not fr.try_remaining_floor():
+                break
             p = tw.pose
             goal = fr.next_goal(p.x, p.y, p.yaw, self._t())
             if goal is None:
@@ -178,7 +180,7 @@ class TwinSearch:
             if self._held(answer):
                 return
             fr.cannot_reach(goal)  # the twin's planner found no way there now: the next best
-        self._go_report("no frontier Cerber can walk to")
+        self._go_report("no route to another unchecked viewpoint")
 
     def _replan(self) -> None:
         """The building, while walking: the map grew, so the frontier is chosen again now and then."""
@@ -220,6 +222,7 @@ class TwinSearch:
         """The turn on the spot is done."""
         if self.phase == "looking":
             if self.frontiers is not None:
+                self.frontiers.looked_round()
                 self._explore_on()
             else:
                 self._walk_to(self.i + 1)

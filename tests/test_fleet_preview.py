@@ -62,7 +62,7 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             ).is_success
             assert client.post("/api/auth/login/verify", json=next_code()).is_success
             assert client.cookies.get(
-                "medbot_preview_session"
+                "medbot_preview_18057_session"
             ) and not client.cookies.get(COOKIE)
             sites = client.get("/api/fleet").json()["sites"]
             assert len(sites) == 3
@@ -93,8 +93,13 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             nearest = client.get(
                 "/api/places/nearest", params={"kinds": "exit", "x": 11.144, "y": -6.335}
             ).json()
-            assert nearest["by"] == "path" and len(nearest["path"]) > 1
-            assert nearest["place"]["name"] == "Exit, centre"
+            # The old plan drew a route to its central exit through unmodeled floor.
+            assert nearest["place"] is None and nearest["path"] == []
+            assert client.post("/api/places", json={"kind": "aed", "name": "Practice AED", "x": 43.8, "y": 2.102}).is_success
+            dock = app.state.twin_hub.twin.pose
+            nearby = client.get("/api/places/nearest", params={"kinds": "aed", "x": dock.x, "y": dock.y}).json()
+            assert nearby["by"] == "path" and nearby["planned_on"] == "simulation"
+            assert nearby["place"]["name"] == "Practice AED" and len(nearby["path"]) > 1
             assert (tmp_path / "station-floor" / "demo-floor.yaml").is_file()
             assert client.post("/api/fleet/cerber/research").status_code == 422
             assert client.post("/api/fleet/cerber-02/research").status_code == 503
@@ -102,7 +107,7 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             assert client.get("/api/auth/status").json()["robot_ids"] == []
             assert client.get("/api/fleet").status_code == 401
             assert client.post("/api/auth/logout").is_success
-            assert not client.cookies.get("medbot_preview_session")
+            assert not client.cookies.get("medbot_preview_18057_session")
 
 
 def test_busy_preview_port_gets_a_fresh_loopback_listener(monkeypatch):
