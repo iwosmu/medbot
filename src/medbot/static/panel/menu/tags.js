@@ -17,7 +17,7 @@ import { icon, slug } from "./icons.js";
 import { nextName } from "./words.js";
 
 const DRAG_PX = 4; // a press that moves less is a click, not a drag
-const IDLE_HINT = "Click a tag, then the map";
+const IDLE_HINT = ""; // the chips say what they are; the hint comes when one is armed
 const ARMED_HINT = "Click the map to place it · Esc cancels";
 
 // The armed chip's type, or null. One at a time, and never with "Add place" at the same time.
