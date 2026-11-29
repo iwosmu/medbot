@@ -435,7 +435,9 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   mono numbers, a faint grid over the stage). White is Cerber and "fine";
   colour is kept for what needs the operator: red for a fire and a fault,
   amber for a casualty and a warning, yellow for a hazard. The menu is wider
-  there (400 px), with battery and signal side by side. This browser keeps it until
+  there (400 px), with battery and signal side by side, and laid on one grid:
+  one figure size, the same space round every section, quiet "simulated" words,
+  and selects and checkboxes drawn by the page. This browser keeps it until
   `/panel?theme=light`; the "Dark" / "Light" link beside "Hub" switches too
   (it loads the page again). The light look stays the default. The colours are
   in `static/panel/ops.css`; the scene reads them once, when it is built, so

@@ -73,7 +73,8 @@ export function createReadings() {
   const pct = h("span", { class: "battery__pct", text: "–" });
   const fill = h("i");
   const bar = h("div", { class: "bar", role: "img", "aria-label": "Battery" }, fill);
-  const used = h("p", { class: "reading__more", text: " " });
+  // Two short lines, never one long one that leaves a word alone: what is left first, then what was used.
+  const used = h("p", { class: "reading__more battery__more", text: " " });
   const batteryMark = mark(), signalMark = mark(), wifiMark = mark(), doingMark = mark();
   const battery = h("div", { class: "reading battery" },
     h("p", { class: "reading__name" }, "Battery", batteryMark),
@@ -83,13 +84,15 @@ export function createReadings() {
   // Signal: four bars, the dBm, the walls between Cerber and the access point.
   const bars = h("span", { class: "bars", role: "img" }, h("i"), h("i"), h("i"), h("i"));
   const dbm = h("span", { class: "signal__dbm", text: "–" });
+  const dbmUnit = h("span", { class: "signal__unit", text: "dBm" });
   const walls = h("p", { class: "reading__more", text: " " });
   const wifi = h("p", { class: "reading__more wifi", hidden: true });
   const wifiText = h("span");
+  wifi.title = "This laptop's own wifi, read from macOS";
   wifi.append(wifiText, wifiMark);
   const signal = h("div", { class: "reading signal" },
     h("p", { class: "reading__name" }, "Signal", signalMark),
-    h("p", { class: "signal__value" }, bars, dbm),
+    h("p", { class: "signal__value" }, bars, h("span", {}, dbm, dbmUnit)),
     walls, wifi);
 
   // Movement: what the twin does, in a word; where it is; how far it has walked. All of it is the
@@ -149,11 +152,11 @@ export function createReadings() {
     fill.style.width = Math.max(0, Math.min(100, b.pct)) + "%";
     // Green is "fine". The log says "Battery under 20 %" once; the bar says it for as long as it is true.
     bar.dataset.level = b.pct < 10 ? "bad" : b.pct < 20 ? "warn" : "fine";
-    put(used, "used " + num(b.used_wh) + " Wh" + (Number.isFinite(b.eta_min) ? " · about " + Math.round(b.eta_min) + " min left" : ""));
+    put(used, (Number.isFinite(b.eta_min) ? "about " + Math.round(b.eta_min) + " min left\n" : "") + "used " + num(b.used_wh) + " Wh");
 
     bars.dataset.bars = String(s.bars);
     bars.setAttribute("aria-label", s.bars + " of 4 bars");
-    put(dbm, num(s.rssi, 0) + " dBm");
+    put(dbm, num(s.rssi, 0));
     // The map knows what is in the way, not what is a wall: more than the model counts are said as what they are.
     const counted = s.walls_counted ?? s.walls;
     put(walls, s.walls === 0 ? "no walls crossed"
@@ -172,7 +175,7 @@ export function createReadings() {
     const w = state.wifi;
     wifi.hidden = !w;
     if (!w) return;
-    put(wifiText, "Laptop wifi " + num(w.rssi, 0) + " dBm");
+    put(wifiText, "Laptop " + num(w.rssi, 0) + " dBm");
     wifiMark.say(w.source);
   }
 

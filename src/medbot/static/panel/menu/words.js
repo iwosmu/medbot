@@ -243,7 +243,7 @@ export function searchRefusedWords(reason) {
 // {kind, title, line, find, report, progress, start}: kind is the mode's dot (idle, live, warn, done);
 // start: the two start buttons are shown (no mission under way).
 export function searchWords(s) {
-  const ready = { kind: "idle", title: "Ready", line: "Search this room visits viewpoints on the map. Explore the building follows open passages and checks reachable floor with the camera. A person found along the way is reported from a place with a good signal.", find: null, report: null, progress: null, start: true };
+  const ready = { kind: "idle", title: "Ready", line: "A room search visits the map's viewpoints. Exploring follows open passages and checks the floor by camera. A find is reported where the signal is good.", find: null, report: null, progress: null, start: true };
   if (!isObject(s)) return ready;
   const building = s.area === "building", e = building && isObject(s.explore) ? s.explore : null;
   const what = building ? "Exploration" : "Search";
@@ -301,7 +301,7 @@ export function leadWords(r, real) {
       const why = r.why_off && !/^no exit/.test(r.why_off) ? capital(r.why_off) + "." : "Exits and entries come from the map's places.";
       return { ...off(why), buttons: [["plan", "Add an exit on the map first", true, true]] };
     }
-    return { kind: "idle", title: "Ready", line: "Cerber walks a person who can walk to the nearest exit, slowly, and checks that they follow.",
+    return { kind: "idle", title: "Ready", line: "Cerber walks a person slowly to the nearest exit and checks that they follow.",
       person: null, says: null, progress: null, buttons: [["plan", "Lead to safety", true]] };
   }
   const exit = r.exit ? r.exit.name : "the exit";
