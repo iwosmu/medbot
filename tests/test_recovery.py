@@ -375,3 +375,88 @@ async def test_pings_come_fast_in_a_listen(relay):
     rate = (relay.count - n0) / (time.monotonic() - t0)
     await d.close()
     assert rate >= 9, rate
+
+
+# --- 2026-11-29: a real walk holds while the watchdog does not answer (--walk-hold-s) -----------------------
+# On Cerber a walk ended 0.8 s after its start with "the watchdog on the robot does not answer": the relay's
+# pings had spikes of 400-490 ms, and the acks came back 50 ms later. The robot stands either way.
+
+
+def test_an_autopilot_that_holds_keeps_its_token_and_sends_zeros_while_unheard(relay):
+    d, _ = driver(relay)
+    token = d.engage(lambda why: None, hold_unheard=True)
+    assert d.auto_command(token, 1, 0, 0) is True and d.moving
+    relay.answer(DRIVE)
+    assert relay.link.heard_within(0.5)  # reads the acks now; none come after this
+    time.sleep(0.55)  # no ack for over 0.5 s
+    assert d.unheard()
+    assert d.auto_command(token, 1, 0, 0) is True  # not cancelled ...
+    assert d.auto and not d.moving and relay.link.last_error == "the watchdog on the robot does not answer"
+    got = relay.answer(DRIVE)
+    assert command(0.0, 0.0, 0.0)[0] in got and command(0.3, 0.0, 0.0)[0] not in got  # ... and only zeros went out
+    assert not d.unheard()  # the acks are back
+    assert d.auto_command(token, 1, 0, 0) is True and d.moving
+
+
+def test_an_autopilot_that_does_not_hold_is_cancelled_when_unheard_as_before(relay):
+    d, _ = driver(relay)
+    why = []
+    token = d.engage(why.append)
+    assert d.auto_command(token, 1, 0, 0) is True
+    relay.answer(DRIVE)
+    assert relay.link.heard_within(0.5)  # reads the acks now; none come after this
+    time.sleep(0.55)
+    assert d.auto_command(token, 1, 0, 0) is False and not d.auto and why == ["the watchdog on the robot does not answer"]
+
+
+class StillPhone:
+    """A fresh pose that stays where it is."""
+
+    name = "still"
+
+    def __init__(self, pose):
+        self.pose = pose
+
+    def latest(self):
+        from medbot.nav.pose import PoseSample
+
+        return PoseSample(self.pose, time.monotonic(), ok=True, frame="map")
+
+
+def follower(d, hold_s):
+    from medbot.nav.follower import Follower
+    from medbot.nav.pose import MapAnchor, Pose2D
+
+    return Follower(d, StillPhone(Pose2D(0.0, 0.0, 0.0)), MapAnchor(Pose2D(0, 0, 0), Pose2D(0, 0, 0), "map"), [(0.0, 0.0), (2.0, 0.0)], hold_s=hold_s)
+
+
+def test_a_walk_holds_while_the_robot_does_not_answer_and_goes_on_when_it_does(relay):
+    from medbot.nav.follower import ROBOT
+
+    d, _ = driver(relay)
+    f = follower(d, hold_s=2.5)
+    assert f.start() is None and f.step() is None and d.moving
+    relay.answer(DRIVE)
+    assert relay.link.heard_within(0.5)  # reads the acks now; none come after this
+    time.sleep(0.55)
+    assert f.step() is None and f.holding == ROBOT == "the robot does not answer" and d.auto and not d.moving
+    relay.answer(DRIVE)  # the acks come back
+    assert f.step() is None and f.holding is None and d.moving
+    assert f.holds[-1]["why"] == ROBOT and f.holds[-1]["resumed"]
+
+
+def test_a_walk_ends_when_the_robot_does_not_answer_for_longer_than_hold_s(relay):
+    from medbot.nav.follower import Outcome
+
+    d, _ = driver(relay)
+    f = follower(d, hold_s=0.8)
+    assert f.start() is None and f.step() is None
+    relay.answer(DRIVE)
+    assert relay.link.heard_within(0.5)
+    end = time.monotonic() + 2.0
+    result = None
+    while result is None and time.monotonic() < end:
+        result = f.step()
+        time.sleep(0.05)
+    assert result.outcome is Outcome.CANCELLED and "does not answer; the robot held for 0.8 s (--walk-hold-s)" in result.reason
+    assert not d.auto and not d.moving

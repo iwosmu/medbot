@@ -147,8 +147,13 @@ is seen with a person at the pad.
   bench). No real walk has been made with it. With the phone, the walk uses one position: the
   phone's pose on the map as `--phone-pose` places it and the page shows it (by itself from
   the saved place, or by the operator). medbot has one listener and one parser for the
-  phone. The walk refuses to start, or stops, when the phone is not placed, the pose is
-  older than 0.5 s, the tracking is not normal, or the place ids differ. Every walk passes a
+  phone. The walk refuses to start, or stops, when the phone is not placed, the tracking is
+  not normal, or the place ids differ. A pose or a report ahead older than 0.5 s makes the
+  robot stand and hold; it goes on by itself when both come back within 2.5 s
+  (`--walk-hold-s`), and the walk ends after that. A start is refused when the measured
+  round trip to the robot's watchdog is too slow for the stop distance (`--walk-speed`
+  lowers the top speed). Without `--robot-odom` there is no ultrasound, and nothing sees
+  glass (`--walk-need-ultrasound` refuses such a walk). Every walk passes a
   corridor check (`nav/guard.py`): the phone's 9 sectors ahead, the body swept along the
   command, slow under 1.0 m and stop under 0.5 m, doubled for a person the camera sees,
   the front ultrasound as a second stop; the Drive page warns in red and draws the fan

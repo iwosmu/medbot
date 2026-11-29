@@ -347,8 +347,21 @@ def test_a_page_that_says_nothing_for_3_s_ends_the_walk():
     assert w.check() == ("the page that started the walk said nothing for 3 s", Outcome.CANCELLED)
 
 
-def test_a_missing_depth_reading_for_a_second_stops_the_walk():
+def test_a_missing_depth_reading_holds_the_walk_then_stops_it_after_hold_s():
+    """Changed 2026-11-29: a gap of up to --walk-hold-s (2.5 s) holds the walk (the follower stands); a longer one ends it."""
     w, clock, _ = a_walk()
+    walking(w, clock, None)
+    w.owner_heard = 1e9
+    w.source.front = None
+    clock.now += 2.4
+    assert w.check() is None
+    clock.now += 0.2
+    why, outcome = w.check()
+    assert "no reading ahead from the phone, for 2.5 s" in why and outcome == Outcome.BLOCKED
+
+
+def test_with_no_hold_a_missing_depth_reading_for_a_second_stops_the_walk():
+    w, clock, _ = a_walk(wk.WalkRules(allowed=True, hold_s=0.0))
     walking(w, clock, None)
     w.owner_heard = 1e9
     w.source.front = None
@@ -356,7 +369,7 @@ def test_a_missing_depth_reading_for_a_second_stops_the_walk():
     assert w.check() is None
     clock.now += 0.2
     why, outcome = w.check()
-    assert "no reading ahead from the phone, for 1 s" in why and outcome == Outcome.BLOCKED
+    assert "no reading ahead from the phone, for 1.0 s" in why and outcome == Outcome.BLOCKED
 
 
 def test_the_odometry_stopping_mid_walk_stops_the_walk():
@@ -536,7 +549,7 @@ def test_the_bench_walks_the_stand_in_through_the_routes(tmp_path):
     """python -m medbot.nav.bench_walk: the robot arrives; the odometry reading long stops it; off by default."""
     from medbot.nav import bench_walk
 
-    results = {r["case"]: r for r in asyncio.run(bench_walk.run(["arrive", "diverge", "short", "jump", "off"], tmp_path))}
+    results = {r["case"]: r for r in asyncio.run(bench_walk.run(["arrive", "diverge", "short", "jump", "gap", "off"], tmp_path))}
     a = results["arrive"]
     assert a["outcome"] == "arrived" and a["true_to_goal_m"] < 0.2 and a["moved_after_the_end_m"] < 0.02
     assert a["true_top_speed"][0] <= 0.31 and a["true_top_speed"][1] == 0.0 and a["stand_sit_frames"] == 0
@@ -546,7 +559,10 @@ def test_the_bench_walks_the_stand_in_through_the_routes(tmp_path):
     assert d["outcome"] == "lost pose" and d["reason"].startswith("since the walk's start the phone and the odometry drifted") and d["moved_after_the_end_m"] < 0.02
     assert [k for k, _ in d["mission_log"]][-1] == "walk.odom_kept"  # the check stopped it: the odometry is not placed again
     s = results["short"]  # the odometry 30 % short, as on Cerber: no longer a reason to stop; the scale is said
-    assert s["outcome"] == "arrived" and dict(s["mission_log"])["walk.odom_scale"]["percent"] in (69, 70, 71)
+    assert s["outcome"] == "arrived" and dict(s["mission_log"])["walk.odom_scale"]["percent"] in range(67, 72)  # the stand-in's lines come in real time: 68 seen once
+    g = results["gap"]  # the phone silent for 1 s (a link gap, 2026-11-29): the walk holds, then goes on
+    assert g["outcome"] == "arrived" and g["moved_after_the_end_m"] < 0.02
+    assert [k for k, _ in g["mission_log"]][:5] == ["walk.planned", "walk.started", "walk.holding", "walk.resumed", "walk.ended"]
     j = results["jump"]
     assert j["outcome"] == "lost pose" and j["reason"].startswith("the phone's position jumped") and j["moved_after_the_end_m"] < 0.02
     assert results["off"]["outcome"] == "refused" and "--allow-walk" in results["off"]["reason"]
@@ -644,3 +660,181 @@ def test_medbot_gives_the_walk_its_map_and_the_maps_saved_place(tmp_path):
     app = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=yml, data_dir=tmp_path / "m", walk_rules=wk.WalkRules(allowed=True))
     w = app.state.walk
     assert w.map_file == yml and w.map_place == place and w.map_now is None
+
+
+# --- 2026-11-29: a short link gap, the odometry's pauses, the link's delay, glass ------------------------
+
+
+def test_an_odometry_pause_that_catches_up_is_no_jump():
+    """Seen on Cerber: the odometry paused 0.7 s and then caught up. Its jump against the time between checks
+    (0.1 s) read as a jump of the phone; against the time since the odometry's last line it is explained."""
+    def run(with_odom_at):
+        c = wk.CrossCheck(wk.WalkRules())
+        t, odom_x, odom_at = 0.0, 0.0, 0.0
+        for i in range(1, 31):
+            t = i * 0.1
+            phone_x = 0.3 * t  # the phone walks on at 0.3 m/s
+            if not 1.0 < t < 1.8:  # the odometry has no new line from 1.0 s to 1.8 s, then catches up
+                odom_x, odom_at = 0.3 * t, t
+            why = c.add((phone_x, 0.0), (odom_x, 0.0), t, odom_at if with_odom_at else None)
+            if why:
+                return why
+        return None
+
+    assert run(with_odom_at=True) is None
+    assert "the phone's position jumped" in run(with_odom_at=False)  # as before: 0.24 m against 0.21 m
+
+
+def test_a_jump_of_the_phone_is_still_seen_with_the_odometry_on_time():
+    c = wk.CrossCheck(wk.WalkRules())
+    for i in range(1, 6):
+        assert c.add((i * 0.03, 0.0), (i * 0.03, 0.0), i * 0.1, i * 0.1) is None
+    assert "the phone's position jumped" in c.add((0.18 + 0.25, 0.0), (0.18, 0.0), 0.6, 0.6)
+
+
+class Link:
+    def __init__(self, rtt):
+        self.rtt = rtt
+
+    def round_trip(self):
+        return self.rtt
+
+
+def test_the_stop_distance_with_no_measured_link_is_the_guards_own():
+    w, _, _ = a_walk()
+    link = w.link_now()
+    assert link["measured"] is False and link["round_trip_s"] is None
+    assert link["reaction_s"] == pytest.approx(w.watch.rules.reaction_s) and link["stop_needed_m"] == pytest.approx(0.43)
+
+
+def test_a_slow_link_refuses_the_start_and_names_a_speed_that_fits():
+    """A round trip of 0.8 s: 0.4 s each way, so 0.3 m/s needs 0.655 m to stand, more than the 0.5 m kept."""
+    w, _, log = a_walk()
+    plan(w, 3.0, 2.0)
+    w.driver = Driver()
+    w.driver.link = Link(0.8)
+    w.source.at = None
+    link = w.link_now()
+    assert link["measured"] and link["phone_s"] == 0.4 and link["command_s"] == 0.4 and link["stop_needed_m"] == pytest.approx(0.655)
+    with pytest.raises(wk.Refused, match=r"the link to the robot is slow \(round trip 0.80 s\): at 0.30 m/s the robot needs 0.66 m.*--walk-speed 0.21 or less"):
+        w.start(1, object())
+    assert w.state == "planned" and log[-1][0] == "walk.refused"
+
+
+def test_a_slow_link_is_fine_at_a_lower_walk_speed():
+    from medbot.nav.follower import Limits
+
+    w, _, _ = a_walk(wk.WalkRules(allowed=True, limits=Limits(vx=0.21, vy=0.0, yaw=0.3)))
+    w.driver = Driver()
+    w.driver.link = Link(0.8)
+    w._stop_distance(w.rules.limits.vx)  # no Refused
+    assert w.link_now()["stop_needed_m"] <= w.watch.rules.stop_m
+
+
+def test_a_fast_link_does_not_refuse():
+    w, _, _ = a_walk()
+    w.driver = Driver()
+    w.driver.link = Link(0.04)  # the relay's usual 40 ms
+    w._stop_distance(0.3)
+    assert w.link_now()["stop_needed_m"] == pytest.approx(0.3 * (0.4 + 0.1 + 0.5 + 0.05 + 0.02 + 0.05) + 0.1)
+
+
+class UsOdom:
+    def __init__(self, clock, us, age=0.0):
+        self.newest = type("Line", (), {"us": us})()
+        self.at = clock() - age
+
+
+def test_with_no_ultrasound_the_snapshot_says_the_robot_does_not_see_glass():
+    w, clock, _ = a_walk()
+    s = w.snapshot()
+    assert s["ultrasound_m"] is None and s["glass"] == "No ultrasound: the robot does not see glass."
+    w.watch.odom = UsOdom(clock, 1.2)
+    s = w.snapshot()
+    assert s["ultrasound_m"] == 1.2 and s["glass"] is None
+    w.watch.odom = UsOdom(clock, 1.2, age=0.6)  # older than us_max_age_s: no reading
+    assert w.snapshot()["glass"]
+
+
+def test_need_ultrasound_refuses_a_start_without_a_fresh_reading():
+    w, _, _ = a_walk(wk.WalkRules(allowed=True, need_ultrasound=True))
+    plan(w, 3.0, 2.0)
+    w.driver = Driver()
+    w.source.at = None
+    with pytest.raises(wk.Refused, match=r"no fresh reading from the robot's ultrasound \(--walk-need-ultrasound\)"):
+        w.start(1, object())
+    assert w.state == "planned"
+
+
+def test_the_ultrasound_stop_is_the_same_as_the_phones():
+    """0.30 m was too short: at 0.3 m/s the robot moves about 0.39 m before it stands (nav/guard.py)."""
+    from medbot.nav.guard import GuardRules
+
+    r = GuardRules()
+    assert r.us_stop_m == r.stop_m == 0.5
+    assert r.top_speed * (r.robot_stop_s + r.us_max_age_s + r.tick_s + r.link_s) + r.noise_m < r.us_stop_m
+
+
+def test_the_snapshot_shows_the_hold_and_the_link():
+    from medbot.nav.follower import POSITION
+
+    w, clock, _ = a_walk()
+    plan(w, 3.0, 2.0)
+    w.driver = Driver()
+    w.source.at = None
+    f = type("F", (), {})()
+    f._s, f._progress, f.pose, f.verdict, f.sent, f._t0 = [0.0, 2.2], 0.5, Pose2D(1.5, 1.0, 0.0), None, (0.0, 0.0, 0.0), clock.now - 3
+    f.holding, f.hold_since = POSITION, clock.now - 1.2
+    w.follower, w.state = f, "walking"
+    s = w.snapshot()
+    assert s["progress"]["holding"] == {"why": "no fresh position", "seconds": 1.2, "limit_s": 2.5}
+    assert s["rules"]["hold_s"] == 2.5 and s["link"]["stop_m"] == 0.5
+
+
+def _cli(monkeypatch, tmp_path, *args):
+    import sys
+
+    from medbot import __main__ as cli
+
+    served = []
+    monkeypatch.setattr(sys, "argv", ["medbot", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path), *args])
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: served.append(app))
+    cli.main()
+    return served[0]
+
+
+def test_allow_walk_with_the_mount_at_0_0_0_warns_at_start(monkeypatch, tmp_path, capsys):
+    _cli(monkeypatch, tmp_path, "--allow-walk")
+    err = capsys.readouterr().err
+    assert "WARNING: --phone-mount is 0,0,0" in err and "no --robot-odom: no ultrasound, so the robot does not see glass" in err
+    _cli(monkeypatch, tmp_path / "b", "--allow-walk", "--phone-mount", "0.3,0,0")
+    assert "--phone-mount is 0,0,0" not in capsys.readouterr().err
+
+
+def test_walk_speed_hold_and_ultrasound_flags(monkeypatch, tmp_path, capsys):
+    app = _cli(monkeypatch, tmp_path, "--allow-walk", "--walk-speed", "0.2", "--walk-hold-s", "1.5")
+    r = app.state.walk.rules
+    assert (r.limits.vx, r.limits.yaw, r.hold_s, r.need_ultrasound) == (0.2, 0.3, 1.5, False)
+    assert "0.2 m/s" in capsys.readouterr().out
+    for bad in (["--walk-speed", "0.4"], ["--walk-hold-s", "-1"], ["--walk-need-ultrasound"]):
+        with pytest.raises(SystemExit):
+            _cli(monkeypatch, tmp_path / "x", "--allow-walk", *bad)
+
+
+def test_a_phone_gap_that_catches_up_is_no_jump():
+    """The phone's pose stops for 1 s while the odometry walks on (a link gap), then catches up. The stale samples
+    are left out of the check, so the catch-up is measured over the whole gap: no "jumped"."""
+    w, clock, _ = a_walk(odom=None)
+    w.odom = Odom(clock)
+    walking(w, clock, None)
+    w.cross = wk.CrossCheck(w.rules)
+    for i in range(1, 41):
+        clock.now += 0.1
+        w.owner_heard = clock.now
+        x = 1.0 + 0.03 * i  # 0.3 m/s
+        w.odom.xy = (x, 1.0)
+        if not 10 <= i < 20:
+            w.source.pose, w.source.at = Pose2D(x, 1.0, 0.0), None
+        else:
+            w.source.at = 100.0 + 0.9  # the newest pose is from i = 9
+        assert w.check() is None, i
