@@ -234,6 +234,147 @@ def test_a_person_seen_stops_the_leg_is_reported_at_once_while_the_link_is_fresh
     assert math.dist((walk.pose.x, walk.pose.y), (1.0, 1.0)) <= 0.3
 
 
+class SlowWalk(Walk):
+    """A walk that takes a leg in steps of 5 cm, so that a stop can come on the way."""
+
+    async def _walk(self, goal):
+        x0, y0 = self.pose.x, self.pose.y
+        d = math.dist((x0, y0), goal)
+        yaw = math.atan2(goal[1] - y0, goal[0] - x0)
+        for i in range(1, max(1, round(d / 0.05)) + 1):
+            await asyncio.sleep(0.004)
+            k = min(1.0, i * 0.05 / d) if d else 1.0
+            self.pose = Pose2D(x0 + (goal[0] - x0) * k, y0 + (goal[1] - y0) * k, yaw)
+        if self.state == "walking":
+            self.result = {"outcome": "arrived", "reason": "arrived"} if self.end_with is None else self.end_with
+            self.state = "ended"
+
+
+class PersonAt:
+    """A detector that sees one person who lies at a fixed place: the box's foot row is where the floor is at that range."""
+
+    last_ms = 78.0
+
+    def __init__(self, walk, x, y, seen_from=lambda pose: True):
+        self.walk, self.xy, self.seen_from = walk, (x, y), seen_from
+
+    def detect(self, frame):
+        cam, p = locate.Camera(), self.walk.pose
+        if not self.seen_from(p):
+            return []
+        cx, cy = p.x + cam.forward_m * math.cos(p.yaw), p.y + cam.forward_m * math.sin(p.yaw)
+        r = math.dist((cx, cy), self.xy)
+        b = math.atan2(self.xy[1] - cy, self.xy[0] - cx) - p.yaw
+        b = math.atan2(math.sin(b), math.cos(b))
+        if abs(b) > math.radians(40):
+            return []
+        mid = W / 2 - cam.focal(W) * math.tan(b)
+        foot = H / 2 + cam.focal(W) * cam.height_m / max(r, 0.05)
+        return [Box(mid - 60, 200, mid + 60, min(foot, H - 1))]
+
+
+def run_with_approach(keep=1.0, walk=None, link=None, during=None, person=None):
+    async def go():
+        w = walk or SlowWalk()
+        rules = SearchRules(allowed=True, look_every_s=0.002, approach_m=keep)
+        s, _, _, log, reports = a_search(rules=rules, sees=lambda pose: pose.x > 4.5, walk=w, link=link)
+        if person is not None:
+            s._detector_of = lambda: PersonAt(w, *person, seen_from=lambda pose: pose.x > 4.5)
+        plan = await s.make_plan()
+        s.start(plan["id"], "page")
+        if during is not None:
+            await during(s, w)
+        await finish(s)
+        return s, w, log, reports
+
+    return asyncio.run(go())
+
+
+def front_to(walk, xy):
+    cam = locate.Camera()
+    return math.dist((walk.pose.x + cam.forward_m * math.cos(walk.pose.yaw), walk.pose.y + cam.forward_m * math.sin(walk.pose.yaw)), xy)
+
+
+def test_with_an_approach_it_walks_to_the_person_stops_short_and_stays():
+    person = (6.5, 2.5)
+    s, walk, log, reports = run_with_approach(keep=1.0, person=person)
+    assert s.state == "done" and len(reports) == 1 and s.return_to is None
+    assert kinds(log) == ["search.planned", "search.started", "search.found", "search.reported", "search.approaching", "search.approached", "search.returned"]
+    assert 0.85 <= front_to(walk, person) <= 1.35  # its front is about 1 m from the person: never onto the person
+    assert s.approach["outcome"] == "arrived" and s.snapshot()["approach"]["keep_m"] == 1.0
+    assert math.dist((walk.pose.x, walk.pose.y), (1.0, 1.0)) > 2.0  # it did not go back to its start
+    assert dict(log)["search.returned"]["at_person"] is True
+
+
+def test_a_find_placed_too_far_by_the_depth_reading_does_not_walk_the_robot_onto_the_person():
+    """The stand-in's depth reading says 5 m: the find's place on the map is far behind the person who lies 2 to 3 m ahead."""
+    person = (6.5, 2.5)
+    s, walk, log, _ = run_with_approach(keep=1.0, person=person)
+    assert s.found.how == "depth" and math.dist((s.found.x, s.found.y), person) > 1.5  # the map place is wrong
+    assert front_to(walk, person) >= 0.85 and s.approach["by"] == "the picture now"
+
+
+def test_a_person_who_comes_nearer_in_an_approach_stops_the_leg_at_the_camera_distance():
+    walk, person = SlowWalk(), [6.5, 2.5]
+
+    async def during(s, w):
+        while s.state != "approaching" or w.state != "walking":
+            await asyncio.sleep(0.001)
+        cam = locate.Camera()  # the person is now 1.2 m ahead of the camera, on the robot's way
+        person[0] = w.pose.x + (cam.forward_m + 1.2) * math.cos(w.pose.yaw)
+        person[1] = w.pose.y + (cam.forward_m + 1.2) * math.sin(w.pose.yaw)
+
+    async def go():
+        rules = SearchRules(allowed=True, look_every_s=0.002, approach_m=1.0)
+        s, _, _, log, reports = a_search(rules=rules, sees=lambda pose: pose.x > 4.5, walk=walk)
+        det = PersonAt(walk, 0, 0, seen_from=lambda pose: pose.x > 4.5)
+        det.xy = person
+        s._detector_of = lambda: det
+        plan = await s.make_plan()
+        s.start(plan["id"], "page")
+        await during(s, walk)
+        await finish(s)
+        return s, log
+
+    s, log = asyncio.run(go())
+    assert s.state == "done" and s.approach["outcome"] == "arrived" and "the camera sees the person" in s.approach["reason"]
+    assert front_to(walk, tuple(person)) >= 0.8
+
+
+def test_an_approach_from_near_enough_does_not_move():
+    s, walk, log, _ = run_with_approach(keep=4.0, walk=Walk())  # the stand-in detector sees the person 2 m ahead
+    assert s.state == "done" and s.approach["outcome"] == "near" and "search.approaching" not in kinds(log)
+
+
+def test_the_guard_that_ends_an_approach_leg_ends_the_approach_and_not_the_search():
+    async def during(s, w):
+        while s.state != "approaching" or w.state != "walking":
+            await asyncio.sleep(0.001)
+        w._task.cancel()  # the walk's own guard ends the leg
+        w.result, w.state = {"outcome": "blocked", "reason": "a person was 0.90 m ahead"}, "ended"
+
+    s, walk, log, reports = run_with_approach(keep=0.8, person=(6.5, 2.5), during=during)
+    assert s.state == "done" and s.halted is None and len(reports) == 1
+    assert s.approach["outcome"] == "short" and "0.90 m ahead" in s.approach["reason"]
+
+
+def test_a_stop_in_an_approach_ends_the_search_as_stopped():
+    async def during(s, w):
+        while s.state != "approaching" or w.state != "walking":
+            await asyncio.sleep(0.001)
+        s.stop("the operator")
+
+    s, walk, log, reports = run_with_approach(keep=0.8, person=(6.5, 2.5), during=during)
+    assert s.state == "stopped" and s.snapshot()["reason"] == "the operator"
+    assert s.approach["outcome"] is None and len(reports) == 1
+
+
+def test_with_no_fresh_link_at_the_find_it_goes_back_to_report_and_does_not_approach():
+    walk = Walk()
+    s, walk, log, reports = run_with_approach(walk=walk, link=lambda: walk.pose.x < 4.0)
+    assert s.approach is None and s.return_to["why"] == "the last place with a fresh link" and len(reports) == 1
+
+
 def test_where_the_link_is_gone_it_holds_the_find_and_walks_back_to_the_last_place_with_a_fresh_link():
     walk = Walk()
     link = lambda: walk.pose.x < 4.0  # noqa: E731  the link is gone in the right room

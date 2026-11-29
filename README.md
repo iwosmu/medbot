@@ -168,7 +168,8 @@ is seen with a person at the pad.
   place with a good simulated signal and reports an Injured person with an error radius.
   `src/medbot/detect/` is a person detector that runs offline on the laptop (YOLOX-s on
   OpenCV's DNN; `scripts/get-person-model.sh`). The real robot's search is wired behind
-  `--allow-search` (needs `--allow-walk`; `--search-leg-m`, `--search-camera`): legs of
+  `--allow-search` (needs `--allow-walk`; `--search-leg-m`, `--search-camera`; with
+  `--search-approach-m M` it walks to M metres from a found person and stays): legs of
   at most 2 m, each a real walk with all its rules. Off by default. **No real mission was
   run**; the bench (`uv run python -m medbot.nav.bench_walk --case search search-empty`)
   is its proof. See [docs/search.md](docs/search.md).
