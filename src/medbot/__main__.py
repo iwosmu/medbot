@@ -235,6 +235,11 @@ def main() -> None:
         elif a.us_stop_m < 0.5:
             note = "OFF" if a.us_stop_m == 0 else f"lowered to {a.us_stop_m:.2f} m (default 0.50 m)"
             print(f"medbot: WARNING: --us-stop-m is {note}: less stopping room before glass (the phone's depth sees through it)", file=sys.stderr, flush=True)
+    if a.allow_walk:  # a walk's people watch, the search and the lead use the person detector
+        from .detect.person import TRAINED, warm_up
+
+        which = warm_up()
+        print(f"medbot: person detector: {which}" + (" (ours, trained for the search; loading now)" if which == TRAINED else ""), flush=True)
     announcer = None
     if a.announce:
         announcer = Announcer(int(phone.address.rpartition(":")[2]), int(scan.address.rpartition(":")[2]) if scan else None)

@@ -15,7 +15,7 @@ import json
 import statistics
 from pathlib import Path
 
-from .person import DEFAULT_MODEL, MODELS, ROOT, Box, PersonDetector, iou
+from .person import MODELS, ROOT, Box, PersonDetector, default_model, iou
 
 FIXTURES = ROOT / "tests" / "fixtures" / "people"
 HIT_IOU = 0.3
@@ -56,11 +56,12 @@ def evaluate(detector: PersonDetector, folder: Path = FIXTURES, out: Path | None
 
 def main() -> None:
     p = argparse.ArgumentParser(description="The person detector on the labelled test pictures.")
-    p.add_argument("--model", default=DEFAULT_MODEL, choices=list(MODELS))
+    p.add_argument("--model", default=default_model(), choices=list(MODELS))
     p.add_argument("--no-turn", action="store_true", help="do not look again at the picture turned a quarter round")
+    p.add_argument("--turn", action="store_true", help="look again at the turned picture also with the trained detector, which does not by itself")
     p.add_argument("--out", type=Path, help="write the pictures with their boxes here")
     a = p.parse_args()
-    r = evaluate(PersonDetector(a.model, turn=not a.no_turn), out=a.out)
+    r = evaluate(PersonDetector(a.model, turn=False if a.no_turn else True if a.turn else None), out=a.out)
     for row in r["pictures"]:
         print(f"{row['file']:18s} {row['view']:5s} found {row['found']}/{row['people']}  other boxes {row['other_boxes']}  best {row['best']}")
     print(json.dumps({k: v for k, v in r.items() if k != "pictures"}))

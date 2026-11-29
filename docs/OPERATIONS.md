@@ -320,7 +320,10 @@ All off by default. The search and the lead each need `--allow-walk` too.
 - **Search a room for a person (`--allow-search`, issue #5).** Legs of at
   most 2 m to viewpoints that together see the floor, a look round at each,
   an offline person detector on the camera (`src/medbot/detect/`, YOLOX-s on
-  OpenCV's DNN; `scripts/get-person-model.sh`), then a report from a place
+  OpenCV's DNN; `scripts/get-person-model.sh`; with
+  `scripts/get-person-model.sh yolo26x_spotter` it is our own detector,
+  trained for people lying far away and in a mine, [search.md](search.md)
+  section 4, its weights are AGPL-3.0), then a report from a place
   with a good signal. With `--search-approach-m M` the robot walks to
   M metres from the person and stays ([search.md](search.md)).
 - **Lead to safety (`--allow-lead`, issue #45).** The nearest exit by path,
