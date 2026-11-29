@@ -785,7 +785,7 @@ building's wifi (phone and laptop both clients), 2026-11-28. Not on the robot.
 | `hello` | `iPhone17,2`, app 0.1.0, 30 a second, `landscape_right` |
 | `front` | a value in every pose, 0.08 to 0.78 m with a desk and a laptop ahead; not compared with a tape measure |
 | Camera picture | live in MediaMTX from the phone: H.264 Baseline 960 x 720, 77 pictures in 5 s (15.4 a second), upright; 8 ms in the encoder; none left out; the pose stayed at 30 a second next to it |
-| medbot | `medbot --phone-pose 47800` (from `main`) reads the same stream: state ok, 29 a second |
+| medbot | `medbot --phone-pose 47800 --phone-pose-from <the phone's address>` (from `main`) reads the same stream: state ok, 29 a second |
 | First seconds | the first 58 poses were not sent ("Network is down", 2 s): the Local Network question was on the screen |
 
 Seen later the same day:
@@ -1181,7 +1181,8 @@ not reach its paths. `mediamtx.yml` now listens on every interface on TCP
 8554 and lets a private network (the wifi, the phone's Personal Hotspot
 cable, link-local, the tailnet) do these things only: send on `phone-mic`,
 listen to `phone-speaker`, `phone-robot` and `phone-robot-ahead`. Not the camera, not the
-other paths, not the API; this laptop keeps every right on loopback. On the
+other paths, not the API. On loopback too, `cam`, `phone-mic` and `phone-robot`
+need medbot's password (since 2026-11-29); medbot's own readers and senders sign in. On the
 laptop that runs medbot, after the merge:
 
 1. Pull `main`.

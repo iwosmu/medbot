@@ -5,7 +5,7 @@ It is what the app will be: a TCP server (the app's port 47810) that sends the
 phone's state, "medbot phone link v1", 10 times a second, and reads the
 robot's answers. Connect onboard/phone_bridge.py to it with --phone tcp:HOST:PORT.
 
-    python3 onboard/medbot_watchdog.py --listen 127.0.0.1:43996 --controller 127.0.0.1:43998 \
+    python3 onboard/medbot_watchdog.py --insecure-no-key --listen 127.0.0.1:43996 --controller 127.0.0.1:43998 \
         --walk-back --phone-link 127.0.0.1:43997                                  # the watchdog
     python3 onboard/phone_bridge.py --phone tcp:127.0.0.1:8310 --watchdog 127.0.0.1:43997
     uv run scripts/fake-phone-link.py --listen 127.0.0.1:8310                     # this

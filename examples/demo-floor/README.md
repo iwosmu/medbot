@@ -23,7 +23,7 @@ What it has, at the scale of a real floor:
 Show it with the stand-in robot:
 
 ```sh
-uv run medbot --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml
 ```
 
 Then open http://127.0.0.1:8130/panel. Add `--data-dir <a folder>` to keep

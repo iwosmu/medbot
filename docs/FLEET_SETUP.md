@@ -2,9 +2,9 @@
 
 ## Off by default: `--fleet`
 
-The medic fleet and its sign-in are **opt-in**. Plain `uv run medbot ...` works as it did before PR #38: the
+The medic fleet and its sign-in are **opt-in**. Plain `uv run medbot ...` (with `--relay` and its key, or `--direct-insecure` on a bench) works as it did before PR #38: the
 drive page is at `/`, there is no sign-in, and every route that can move the robot checks Host and Origin
-(the README). Only `uv run --env-file .env medbot --fleet ...` (or the preview launcher below, which passes
+(the README). Only `uv run --env-file .env medbot --direct-insecure --fleet ...` (or the preview launcher below, which passes
 its own medic) turns on the fleet workspace at `/`, the sign-in, the robot verification, the partner services
 and the event spool. `--fleet` refuses to start until `MEDBOT_MEDIC_USERNAME`, `MEDBOT_MEDIC_PASSWORD_HASH`,
 `MEDBOT_MEDIC_PHONE`, `VONAGE_API_KEY` and `VONAGE_API_SECRET` are set (section 1).
@@ -155,7 +155,7 @@ Enable Vonage Verify v2 on the team’s account and set `VONAGE_API_KEY` and `VO
 ## 2. Start and exercise the access boundary
 
 ```sh
-uv run --env-file .env medbot --fleet --no-video
+uv run --env-file .env medbot --direct-insecure --fleet --no-video
 ```
 
 Open **http://127.0.0.1:8000**. For the first rehearsal choose **Cerber 02** or **Cerber 03**.

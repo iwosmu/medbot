@@ -4,7 +4,12 @@
 when medbot goes silent while the robot walks (issue #2). Standard library
 only, Python 3.6 or newer.
 
-Status: **runs on Cerber when started by hand; not installed (it does not start at boot).**
+Status (2026-11-29): **runs on Cerber with the relay key**, as the user systemd unit
+`medbot-watchdog.service` on the motion computer (the watchdog from `main`, f452dab). Its
+ExecStart is `python3 -u medbot_watchdog.py --controller 127.0.0.1:43893 --key-file relay.key --allow-from 192.168.5.100`;
+its log says "HMAC: on". The laptop's medbot runs with `MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key`.
+The firewall rules on the motion computer and the Jetson are in place but not saved (below,
+"Close port 43893"). Start at boot is not checked: a user unit needs `loginctl enable-linger`.
 Seen on the real robot (2026-11-28, on the motion computer, a person at the pad): after a staged
 cut the robot stood still about 0.4 s later; in a range walk it stopped the robot within 0.5 s on
 each of 9 real link breaks (issue #2, PR #23). The rest of this file is tests or simulation only
@@ -37,8 +42,10 @@ laptop: medbot ──UDP 43990──► robot computer: watchdog ──UDP 43893
 
 ## Who may send (`--listen`, `--allow-from`, `--key-file`)
 
-All three are off by default, so the setup of today works as before. Use
-them together for the best result.
+`--key-file` is required: without it the watchdog refuses to start. Only
+`--insecure-no-key` starts it with no key, for a bench on loopback; it then
+logs "HMAC: OFF". `--listen` and `--allow-from` are optional. On the robot,
+use all three together.
 
 - `--listen ADDRESS:43990` binds the watchdog to one address, not to
   `0.0.0.0`.
@@ -48,8 +55,11 @@ them together for the best result.
   watchdog sees the Jetson's inner address (`192.168.5.100` on Cerber). Add
   the laptop's wifi address if medbot also sends over the robot's wifi. A
   source address can be spoofed on the wifi, so this is not authentication.
-- `--key-file FILE` turns on an HMAC on every datagram. medbot needs the
-  same key: start it with `MEDBOT_RELAY_KEY_FILE=FILE`. Each datagram from
+- `--key-file FILE` puts an HMAC on every datagram. medbot needs the
+  same key: start it with `MEDBOT_RELAY_KEY_FILE=FILE` or
+  `--relay-key-file FILE`. medbot with `--relay` and no key refuses to
+  start, unless `--relay-insecure` (a bench). With a key, medbot takes no
+  ack without a valid HMAC. Each datagram from
   medbot carries a counter that only goes up and the watchdog's nonce for
   this run, so a copied datagram is dropped. Each ack carries an HMAC and the
   counter it answers, so medbot drops a copied ack. A watchdog with a key
@@ -188,10 +198,10 @@ Try it on the laptop (own ports):
 
 ```bash
 uv run scripts/fake-robot.py --port 43998 --no-camera                                   # the controller
-python3 onboard/medbot_watchdog.py --listen 127.0.0.1:43996 --controller 127.0.0.1:43998 --walk-back --phone-link 127.0.0.1:43997
+python3 onboard/medbot_watchdog.py --insecure-no-key --listen 127.0.0.1:43996 --controller 127.0.0.1:43998 --walk-back --phone-link 127.0.0.1:43997
 uv run scripts/fake-phone-link.py --listen 127.0.0.1:8310                               # type: running, ended, ahead 0.4, silent ...
 python3 onboard/phone_bridge.py --phone tcp:127.0.0.1:8310 --watchdog 127.0.0.1:43997
-uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43996 --port 8320 --no-video
+uv run medbot --relay-insecure --host 127.0.0.1 --relay 127.0.0.1:43996 --port 8320 --no-video
 ```
 
 Tests: `python3 -m unittest onboard/test_watchdog.py` (`HoldTest`, `BlockTest`,
@@ -202,8 +212,8 @@ tests/test_phone_link.py` (the last one runs all five programs as processes).
 
 ```bash
 uv run scripts/fake-robot.py                                              # the controller
-python3 onboard/medbot_watchdog.py --listen 127.0.0.1:43990 --controller 127.0.0.1:43893
-uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake
+python3 onboard/medbot_watchdog.py --insecure-no-key --listen 127.0.0.1:43990 --controller 127.0.0.1:43893
+uv run medbot --relay-insecure --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake
 ```
 
 Tests: `python3 -m unittest onboard/test_watchdog.py` (also on the robot), and
@@ -226,9 +236,12 @@ What is on the robot (2026-11-28, read only; details in issue #10):
    repo can do it.
 4. The controller runs the gait on this machine. Keep the watchdog light,
    and check on the stand that the robot walks the same with it running.
-5. The watchdog that runs there now was started by hand
-   (`scripts/watchdog-on-robot.sh start`): `~/medbot/medbot_watchdog.py`,
-   its log in `~/medbot/watchdog.log`. Nothing starts it at boot.
+5. The watchdog runs there now as the user systemd unit
+   `medbot-watchdog.service` (since 2026-11-29), with the ExecStart in
+   "Status" above: `systemctl --user status medbot-watchdog.service` shows
+   it. `relay.key` (mode 600) is in its working folder. Before the unit,
+   it was started by hand (`scripts/watchdog-on-robot.sh start`), with its
+   log in `~/medbot/watchdog.log`.
 
 ### Deploy: one list, in this order
 
@@ -236,6 +249,11 @@ A person at the vendor's pad for all of it. `<robot>` is the vendor's login
 on the motion computer, as `ssh` takes it; `<robot address>` is its address.
 Steps 3 to 13 are on the motion computer. One change per restart: the new
 file runs **stop-only** first, and `--walk-back` comes later, in step 14.
+With the systemd user unit (Cerber today), step 7 is
+`systemctl --user stop medbot-watchdog.service` and step 10 is
+`systemctl --user start medbot-watchdog.service`: its ExecStart already
+has the key. Since this version the watchdog refuses to start without
+`--key-file`, so keep `relay.key` next to it.
 
 1. On the laptop, in the checkout you deploy:
    `python3 -m unittest onboard/test_watchdog.py`. It must end in "OK".
@@ -264,10 +282,10 @@ file runs **stop-only** first, and `--walk-back` comes later, in step 14.
    out what it is first.
 9. Put the new files in place: `cp ~/medbot/new/medbot_watchdog.py ~/medbot/new/test_watchdog.py ~/medbot/`.
 10. Start it **stop-only** (no `--walk-back`):
-    `cd ~/medbot && nohup python3 medbot_watchdog.py --controller 127.0.0.1:43893 >> watchdog.log 2>&1 < /dev/null &`.
+    `cd ~/medbot && nohup python3 medbot_watchdog.py --controller 127.0.0.1:43893 --key-file relay.key --allow-from 192.168.5.100 >> watchdog.log 2>&1 < /dev/null &`.
     Then `pgrep -af medbot_watchdog.py` shows one process, and
     `tail -n 5 ~/medbot/watchdog.log` shows no error.
-11. On the laptop: `uv run medbot --relay <robot address>:43990`. The page
+11. On the laptop: `MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key uv run medbot --relay <robot address>:43990`. The page
     must show "watchdog hears us".
 12. The silence test, the robot on a stand with its legs free:
     `uv run scripts/silence-test.py --relay <robot address>:43990`. The legs
@@ -296,7 +314,16 @@ shorter than that heals by itself: the robot stops, and driving goes on.
 `--probe-max-s` is capped at `--record-s`, so "look for connection" lasts
 4 s at most with the defaults.
 
-### Close port 43893 (robot side, not done yet)
+### Close port 43893 (robot side)
+
+Status (2026-11-29, done by a person at the robot): on the motion computer,
+UDP 43893, TCP 8554 and UDP 43990 take datagrams and connections only from
+`lo` and `192.168.5.100` (the Jetson); everything else is dropped. **The
+rules are not saved: a reboot removes them.** On the Jetson,
+`medbot-remote-fw.sh` forwards no 43893, and forwards 8554 and 43990 only
+from the laptop's Tailscale address. The copy of that script in this repo
+(`onboard/remote/`) still forwards all three from the whole tailnet. The
+steps below are how to add the rules again.
 
 The controller (`jy_exe`) takes commands on UDP 43893 from every interface,
 with no authentication. These rules keep only loopback (the watchdog) and
@@ -320,11 +347,14 @@ the Jetson. A person at the pad for all of it; the robot on the stand.
    wifi does nothing.
 4. Remove: the same three lines with `-D` in place of `-I <n>`.
 
-medbot without `--relay` over the Tailscale path still reaches the
-controller (the Jetson masquerades it). To force the watchdog for remote
-driving, also remove the 43893 line from `onboard/remote/medbot-remote-fw.sh`.
+With the repo's `onboard/remote/medbot-remote-fw.sh`, medbot without
+`--relay` over the Tailscale path still reaches the controller (the Jetson
+masquerades it). To force the watchdog for remote driving, remove its 43893
+line, as on Cerber since 2026-11-29.
 
-### Close the camera port 8554 (robot side, not done yet)
+### Close the camera port 8554 (robot side)
+
+In place on Cerber since 2026-11-29, not saved (see "Close port 43893").
 
 The robot's RTSP server gives the camera to anyone on the robot's wifi, with
 no password (Aikido 1241658518). These rules keep only loopback (the camera
@@ -400,8 +430,9 @@ ports do not meet.
 3. A real dead spot: plan B8.
 4. Start at boot: plan B9, only after the steps above.
 
-Only then start it at boot (a systemd unit). Leave the vendor's services
-alone.
+Only then start it at boot. The user unit `medbot-watchdog.service` exists
+since 2026-11-29; start at boot needs `loginctl enable-linger` and is not
+checked. Leave the vendor's services alone.
 
 # On the robot's Jetson: the odometry reader
 
@@ -434,8 +465,8 @@ If the motion computer does not allow `-J`, SSH to it and run the second
 are what worked on 2026-11-28 (issue #10). The outer `timeout` is the limit
 that was proven on the robot; `--seconds` stops it from inside.
 
-Then `sh nav-local/odom.sh | uv run medbot --robot-odom -`, or
-`uv run medbot --robot-odom "cmd:sh nav-local/odom.sh"` (medbot stops it when
+Then `sh nav-local/odom.sh | uv run medbot --direct-insecure --robot-odom -`, or
+`uv run medbot --direct-insecure --robot-odom "cmd:sh nav-local/odom.sh"` (medbot stops it when
 it stops).
 
 Status: the same code ran on 2026-11-28 with the time limit outside it

@@ -7,7 +7,7 @@ It does two things:
     on it when ffmpeg has drawtext) to medbot's MediaMTX at
     rtsp://127.0.0.1:8554/fake.
 
-    uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
+    uv run medbot --direct-insecure --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
     uv run scripts/fake-robot.py                                         # terminal 2
 
 The test picture goes into medbot's MediaMTX, so it appears once medbot runs.
@@ -18,7 +18,7 @@ ends --edge metres ahead. Walk out of the coverage from the medbot page and
 watch what the robot does, on http://127.0.0.1:8001.
 
     uv run scripts/fake-robot.py --floor                                                          # terminal 1
-    uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
+    uv run medbot --relay-insecure --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
 
 With --space the floor is the space every simulation shares (issue #32,
 docs/mapping.md section 8): the robot starts at its start, stops at the

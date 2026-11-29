@@ -34,7 +34,7 @@ The page can reach the real robot in three ways only, and
 A whole session of twin commands sends the robot no datagram.
 
 ```bash
-uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://127.0.0.1:8000/panel
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://127.0.0.1:8000/panel
 ```
 
 `maps/` is not in git: a real map shows a real place. From a clean clone, use
