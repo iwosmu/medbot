@@ -486,3 +486,91 @@
   left: 8px; top: 8px; padding: 2px 5px; border: 0; background: rgb(0 0 0 / .55);
   color: var(--text-3); font-size: 9px; letter-spacing: .14em;
 }
+
+/* --- feat/panel-menu-redesign: the menu as one designed column ------------------------------------
+   One scale for space (4 / 8 / 12 / 16 / 24), one left edge, one small-label style (mono, uppercase), one
+   body size (12 px), hairlines only between the top-level parts, no boxes inside boxes. Stop is the only
+   filled control. These rules come last and win over the older menu rules above where both apply. */
+
+/* The header: CERBER and the badge on one row, the map and the links in one quiet line under it. */
+:root[data-theme="ops"] .head { padding: 20px var(--pad) 16px; }
+:root[data-theme="ops"] .head h1 { line-height: 24px; }
+:root[data-theme="ops"] .badge { padding: 3px 8px; border-color: var(--ops-line-2); border-radius: 0; color: var(--text); font-family: var(--ops-mono); font-size: 10px; font-weight: 500; letter-spacing: .14em; line-height: 14px; text-transform: uppercase; }
+:root[data-theme="ops"] .badge[data-mode="real"] { border-color: var(--text); }
+:root[data-theme="ops"] .badge[data-mode="off"] { border-style: dashed; color: var(--text-3); }
+:root[data-theme="ops"] .head__line { margin-top: 8px; font-size: 12px; }
+:root[data-theme="ops"] .links__bar { width: auto; margin: 0; padding: 0; border: 0; background: none; color: inherit; }
+:root[data-theme="ops"] .links__bar:hover { background: none; }
+:root[data-theme="ops"] .links__bar .links__mark { border-radius: 0; }
+
+/* Stop and the time scale: the line under the header is theirs. */
+:root[data-theme="ops"] .controls { padding: 12px var(--pad); border-top: 1px solid var(--line); }
+
+/* The status: three readings side by side, a label over a value. */
+:root[data-theme="ops"] .status { padding: 16px var(--pad); }
+:root[data-theme="ops"] .status__grid { gap: 16px; }
+:root[data-theme="ops"] :is(.stat__label, .sec__label, .fold__name) {
+  font-family: var(--ops-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: .12em;
+  line-height: 16px;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+:root[data-theme="ops"] .stat__value { font-family: var(--ops-mono); font-size: 20px; font-weight: 400; letter-spacing: -0.03em; }
+:root[data-theme="ops"] .stat__value.mode { font-family: var(--font); font-size: 15px; font-weight: 600; letter-spacing: 0; line-height: 22px; }
+:root[data-theme="ops"] :is(.battery__pct, .signal__dbm) { font-size: 20px; font-weight: 400; letter-spacing: -0.03em; }
+:root[data-theme="ops"] :is(.battery__unit, .signal__unit) { margin-left: 3px; color: var(--text-3); font-family: var(--ops-mono); font-size: 11px; letter-spacing: 0; }
+:root[data-theme="ops"] .stat .bar { margin-top: 4px; }
+:root[data-theme="ops"] .stat .bar + .stat__more { margin-top: 8px; }
+:root[data-theme="ops"] .stat__more { margin-top: 14px; font-size: 11px; line-height: 16px; }
+:root[data-theme="ops"] .bars { gap: 2px; margin-bottom: 0; }
+:root[data-theme="ops"] .bars i { width: 4px; }
+:root[data-theme="ops"] .status__line { font-size: 12px; line-height: 16px; }
+:root[data-theme="ops"] .mode[data-mode="blocked"] { color: var(--bad-strong); }
+:root[data-theme="ops"] .mode[data-mode^="odom-"]::before { width: 6px; height: 6px; border-radius: 0; }
+
+/* Mission: rows, not cards. The section's name in the small-label style, then one row per action. */
+:root[data-theme="ops"] .sec.mission { padding: 16px var(--pad) 20px; }
+:root[data-theme="ops"] .sec__label { margin-bottom: 8px; color: var(--text); }
+:root[data-theme="ops"] .task { padding: 4px 0; }
+:root[data-theme="ops"] .task__row { min-height: 40px; }
+:root[data-theme="ops"] #menu .button.task__go { width: 184px; height: 36px; padding: 0 14px; border: 1px solid var(--ops-line-2); background: transparent; color: var(--text); font-size: 13px; font-weight: 600; text-align: left; }
+:root[data-theme="ops"] #menu .button.task__go:not(:disabled):hover { border-color: var(--text); background: var(--text); color: var(--ops-ink); }
+:root[data-theme="ops"] #menu .button.task__go:disabled { border-color: var(--line); color: var(--text-3); }
+:root[data-theme="ops"] .task__name { width: 184px; font-family: var(--ops-mono); font-size: 10px; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; }
+:root[data-theme="ops"] .task__state { font-family: var(--ops-mono); font-size: 11px; letter-spacing: .02em; color: var(--text-2); }
+:root[data-theme="ops"] .task__state[data-kind="live"], :root[data-theme="ops"] .task__state[data-kind="ask"], :root[data-theme="ops"] .task__state[data-kind="done"] { color: var(--text); font-weight: 500; }
+:root[data-theme="ops"] .task__state[data-kind="warn"] { color: var(--warn); font-weight: 500; }
+:root[data-theme="ops"] .task__more { gap: 4px; margin: 8px 0 8px; }
+:root[data-theme="ops"] .task__line { font-size: 12px; line-height: 1.5; }
+:root[data-theme="ops"] .task__buttons { gap: 8px; margin-top: 8px; }
+:root[data-theme="ops"] .lead__warn { padding: 6px 8px; border-radius: 0; }
+:root[data-theme="ops"] .lead__says { padding: 6px 8px; border: 1px solid var(--line); border-radius: 0; background: transparent; }
+:root[data-theme="ops"] .task__opts > summary { font-family: var(--ops-mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+:root[data-theme="ops"] .task__optsbody { padding: 8px 0 4px; }
+:root[data-theme="ops"] .task__optsbody .sim-row { margin-top: 0; }
+:root[data-theme="ops"] .sim-pick { grid-template-columns: 112px minmax(0, 1fr) !important; }
+
+/* The sections that open and close: one header, the name at the left, the count or the state at the right. */
+:root[data-theme="ops"] .sec.fold { padding: 0 var(--pad); }
+:root[data-theme="ops"] .fold__toggle { min-height: 48px; }
+:root[data-theme="ops"] .fold__name { color: var(--text); }
+:root[data-theme="ops"] .fold__aside { color: var(--text-2); font-family: var(--ops-mono); font-size: 11px; }
+:root[data-theme="ops"] .fold__aside :is(.sec__count, .sec__aside, .rooms__count) { order: 0; margin: 0; font-size: 11px; }
+:root[data-theme="ops"] .fold__chev { border-width: 0 1px 1px 0; }
+:root[data-theme="ops"] .fold__toggle:hover .fold__name { text-decoration: none; color: var(--text); }
+:root[data-theme="ops"] .fold__toggle:hover { color: var(--text); }
+:root[data-theme="ops"] .fold__toggle:hover .fold__chev { border-color: var(--text); }
+:root[data-theme="ops"] .fold__body { padding-bottom: 20px; }
+
+/* Tags keep their chip grid; the section reads as the others. */
+:root[data-theme="ops"] .sec.tags { padding: 16px var(--pad) 20px; }
+:root[data-theme="ops"] .sec.tags .sec__head { margin-bottom: 12px; }
+
+/* The page links, last. */
+:root[data-theme="ops"] .menu__foot { padding: 16px var(--pad) 24px; font-family: var(--ops-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+:root[data-theme="ops"] .menu__foot :is(.link, a) { color: var(--text-2); font-size: 10px; font-weight: 500; text-decoration: none; }
+:root[data-theme="ops"] .menu__foot :is(.link, a):hover { color: var(--text); }
+:root[data-theme="ops"] .mission :is(.search, .lead, .walk) { padding: 0; border-top: 0; }
