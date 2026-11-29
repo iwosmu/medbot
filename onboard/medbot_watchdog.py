@@ -298,6 +298,7 @@ class Watchdog:
         self.odom = None  # the last good reading: (x, y, yaw, z) in the odom frame
         self.odom_at = None  # when it arrived, on this clock
         self.odom_seq = None
+        self.odom_stamp = None
         self.odom_count = 0
         self.odom_bad = 0
         self.odom_jumps = 0
@@ -509,11 +510,12 @@ class Watchdog:
             self.odom_bad += 1
             return
         now = self.clock()
+        restarted_at_1 = seq == 1 and self.odom_seq is not None and (self.odom_seq != 1 or stamp != self.odom_stamp)
         if self.odom_at is None or now - self.odom_at > 1.0:
             log("the odometry is heard, from %s" % (sender[0],))
             if self.odom_at is not None:
                 self._void_path("the odometry was silent for %.1f s" % (now - self.odom_at))
-        elif self.odom_seq is not None and (self.odom_seq - seq) & 0xFFFFFFFF < 16:
+        elif not restarted_at_1 and self.odom_seq is not None and (self.odom_seq - seq) & 0xFFFFFFFF < 16:
             self.odom_bad += 1  # the same one again, or an old one late: dropped
             return
         if self.odom is not None and self.odom_at is not None:
@@ -521,7 +523,7 @@ class Watchdog:
             px, py, pyaw, _ = self.odom
             moved = math.hypot(x - px, y - py)
             turned = abs(wrap(yaw - pyaw))
-            restarted = seq == self.odom_seq or (seq - self.odom_seq) & 0xFFFFFFFF > 0x7FFFFFFF
+            restarted = restarted_at_1 or seq == self.odom_seq or (seq - self.odom_seq) & 0xFFFFFFFF > 0x7FFFFFFF
             if restarted or moved > ODOM_JUMP_M + 1.0 * gap or turned > ODOM_JUMP_RAD + 2.0 * gap:
                 self.odom_jumps += 1
                 why = ("the odometry restarted (seq %d after %d)" % (seq, self.odom_seq) if restarted else
@@ -530,6 +532,7 @@ class Watchdog:
         self.odom = (x, y, yaw, z)
         self.odom_at = now
         self.odom_seq = seq
+        self.odom_stamp = stamp
         self.odom_count += 1
         if (self.state == DRIVE and self.path and self.odom_lie_m > 0 and math.isfinite(z)
                 and math.isfinite(self.path[0][3]) and z < self.path[0][3] - self.odom_lie_m):
@@ -905,6 +908,7 @@ class Watchdog:
                           % (math.hypot(p0[0] - x, p0[1] - y), self._gain_words()))
                 self.record.clear()
                 self.recorded_at.clear()
+                self.path.clear()
                 self._to(WAIT)
                 return
             if now - self.odom_best_at > ODOM_STUCK_S:
@@ -1011,6 +1015,9 @@ class Watchdog:
             if self.record and now - self.stood_at >= self.rest_s and self.heard_at is not None and now - self.heard_at <= HEARD_S:
                 self.record.clear()
                 self.recorded_at.clear()
+                self.path.clear()
+                self.path_ok = True
+                self.path_why = None
             if max(abs(v) for v in self.speed) < STILL:
                 self.sampled_at = None
                 self.since_sample = [0.0, 0.0, 0.0, 0.0]
