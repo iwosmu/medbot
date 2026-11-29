@@ -104,3 +104,70 @@ export function pathWords(label, metres, { guessed = false, smoky = false, close
 // Ease out: fast at first, slow at the end, as a line drawn by hand.
 export const easeOut = (t) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
 export const easeInOut = (t) => { t = Math.max(0, Math.min(1, t)); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
+
+// --- one route at a time (docs/panel/CONTRACTS.md, "One route on the map") ---------------------------------
+
+// Where a point lies along a path: metres from the path's start to the nearest point on it, and how far off the path it is.
+export function project(points, p) {
+  let best = { along: 0, off: Infinity }, d = 0;
+  if (!Array.isArray(points) || !points.length || !p) return best;
+  if (points.length === 1) return { along: 0, off: Math.hypot(p[0] - points[0][0], p[1] - points[0][1]) };
+  for (let i = 0; i + 1 < points.length; i++) {
+    const [ax, ay] = points[i], [bx, by] = points[i + 1];
+    const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy, len = Math.sqrt(len2);
+    const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / len2)) : 0;
+    const off = Math.hypot(p[0] - (ax + dx * t), p[1] - (ay + dy * t));
+    if (off < best.off - 1e-9) best = { along: d + t * len, off };
+    d += len;
+  }
+  return best;
+}
+
+// The lead's line: its path, and on to the exit itself when the path stops short of it (Cerber stops 1.5 m before).
+export function leadLine(path, exit) {
+  if (!Array.isArray(path) || path.length < 2) return null;
+  const out = path.map((p) => [p[0], p[1]]);
+  if (exit && Number.isFinite(exit.x) && Number.isFinite(exit.y)) {
+    const [lx, ly] = out[out.length - 1];
+    if (Math.hypot(exit.x - lx, exit.y - ly) > 0.05) out.push([exit.x, exit.y]);
+  }
+  return out;
+}
+
+// The led person's label: "Person · 1.6 m behind" along the path when both stand on it, else the straight distance.
+const OFF_PATH_M = 1.5;
+export function personWords(line, cerber, person) {
+  if (!person) return "";
+  if (!cerber) return "Person";
+  const straight = Math.hypot(person[0] - cerber[0], person[1] - cerber[1]);
+  if (straight < 0.3) return "Person";
+  const c = project(line, cerber), p = project(line, person);
+  const gap = c.along - p.along;
+  if (line && c.off < OFF_PATH_M && p.off < OFF_PATH_M && Math.abs(gap) >= 0.3) {
+    return "Person · " + Math.abs(gap).toFixed(1) + " m " + (gap > 0 ? "behind" : "ahead");
+  }
+  return "Person · " + straight.toFixed(1) + " m away";
+}
+
+// Is Cerber busy (a lead, a search, a walk to a plan)? Then the nearest routes do not draw: the map shows Cerber's own route only.
+// lead: the lead report's state; search: the search's phase; walking: a walk to a goal is under way.
+export function cerberBusy({ lead = null, search = null, walking = false } = {}) {
+  if (lead && lead !== "idle") return true;
+  if (search && !["done", "stopped"].includes(search)) return true;
+  return !!walking;
+}
+
+// Which nearest routes draw: "none" while Cerber is busy; "all" (the picked one strong) when asked from a selected
+// person tag, the casualty's AED, kit and way out at a glance; else "picked": only the one the operator picked.
+export function routeMode({ busy = false, fromPerson = false } = {}) {
+  if (busy) return "none";
+  return fromPerson ? "all" : "picked";
+}
+
+// The same from the panel's state (state.js): the lead and the walk of the robot the panel shows, the twin's search.
+export function busyFrom(s, real) {
+  const lead = real ? s.walk && s.walk.lead : s.twin && s.twin.lead;
+  const search = !real && s.twin && s.twin.search ? s.twin.search.phase : null;
+  const walking = real ? !!(s.walk && (s.walk.state === "planned" || s.walk.state === "walking")) : !!(s.twin && s.twin.goal);
+  return cerberBusy({ lead: lead ? lead.state : null, search, walking });
+}

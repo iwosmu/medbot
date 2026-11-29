@@ -814,3 +814,11 @@ button { cursor: pointer; }
 
 /* The site-scoped scan simulator supports map targets only. */
 .fleet-scan-only .readings.search { display: none; }
+
+/* Lead to safety: the led person's label on the map (scene/lead.js). A small square mark, not a ring: Cerber is the ring. */
+.lead-person {
+  display: flex; align-items: center; gap: 6px; padding: 2px 8px 2px 6px; white-space: nowrap; pointer-events: none;
+  font: 500 11px/16px var(--font, system-ui); color: var(--text); font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--surface, #FFFFFF) 92%, transparent); border: 1px solid var(--line, #E3E3E8); border-radius: 999px;
+}
+.lead-person__mark { width: 7px; height: 7px; flex: none; background: var(--sim-person); }

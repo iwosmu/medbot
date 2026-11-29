@@ -1,7 +1,7 @@
 // The animated paths' pure helpers (src/medbot/static/panel/scene/fx/geom.js): node --test tests/*.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WALK_MPS, between, lengthOf, pathWords, pointAt, resample, simplify, walkWords } from "../src/medbot/static/panel/scene/fx/geom.js";
+import { WALK_MPS, between, busyFrom, cerberBusy, leadLine, lengthOf, pathWords, personWords, pointAt, project, resample, routeMode, simplify, walkWords } from "../src/medbot/static/panel/scene/fx/geom.js";
 
 const L = [[0, 0], [10, 0], [10, 5]];
 
@@ -50,4 +50,59 @@ test("the label: kind, metres, time, and what is not to be trusted", () => {
   assert.equal(pathWords("Exit", 40, { guessed: true }), "Exit · 40 m · about 35 s · not scanned");
   assert.equal(pathWords("Exit", 40, { smoky: true }), "Exit · 40 m · about 35 s · the usual way is in smoke");
   assert.equal(pathWords("Exit", 0, { closed: true }), "Exit · no clear way");
+});
+
+// --- one route on the map --------------------------------------------------------------------------------
+
+test("a point projects onto the path: metres along it and how far off", () => {
+  assert.deepEqual(project(L, [5, 1]), { along: 5, off: 1 });
+  const p = project(L, [11, 3]);
+  assert.equal(p.along, 13);
+  assert.equal(p.off, 1);
+  assert.equal(project(L, [-2, 0]).along, 0);
+  assert.equal(project([], [1, 1]).off, Infinity);
+});
+
+test("the lead's line goes on to the exit itself, and not twice to the same point", () => {
+  assert.deepEqual(leadLine([[0, 0], [10, 0]], { x: 11.5, y: 0 }), [[0, 0], [10, 0], [11.5, 0]]);
+  assert.deepEqual(leadLine([[0, 0], [10, 0]], { x: 10, y: 0.01 }), [[0, 0], [10, 0]]);
+  assert.deepEqual(leadLine([[0, 0], [10, 0]], null), [[0, 0], [10, 0]]);
+  assert.equal(leadLine([[0, 0]], { x: 1, y: 1 }), null);
+});
+
+test("the led person's label says how far behind Cerber they are along the path", () => {
+  const line = [[0, 0], [10, 0], [10, 10]];
+  assert.equal(personWords(line, [10, 2], [8.5, 0]), "Person · 3.5 m behind");
+  assert.equal(personWords(line, [4, 0], [6, 0.2]), "Person · 2.0 m ahead");
+  assert.equal(personWords(line, [4, 0], [4, 5]), "Person · 5.0 m away"); // off the path: the straight distance
+  assert.equal(personWords(line, [4, 0], [4.1, 0]), "Person");             // beside Cerber: no number
+  assert.equal(personWords(line, null, [4, 0]), "Person");
+  assert.equal(personWords(line, [4, 0], null), "");
+});
+
+test("Cerber is busy while it leads, searches or walks a plan; a lead that is idle is not", () => {
+  assert.equal(cerberBusy({}), false);
+  assert.equal(cerberBusy({ lead: "idle" }), false);
+  for (const s of ["planned", "walking", "looking", "at_exit", "ended"]) assert.equal(cerberBusy({ lead: s }), true, s);
+  assert.equal(cerberBusy({ search: "walking" }), true);
+  assert.equal(cerberBusy({ search: "done" }), false);
+  assert.equal(cerberBusy({ search: "stopped" }), false);
+  assert.equal(cerberBusy({ walking: true }), true);
+});
+
+test("busy from the panel's state: the twin's lead, search and goal, or the real robot's walk", () => {
+  assert.equal(busyFrom({ twin: { goal: null, lead: { state: "idle" }, search: null } }, false), false);
+  assert.equal(busyFrom({ twin: { goal: { x: 1, y: 2 } } }, false), true);
+  assert.equal(busyFrom({ twin: { goal: null, lead: { state: "walking" } } }, false), true);
+  assert.equal(busyFrom({ twin: { goal: null, search: { phase: "looking" } } }, false), true);
+  assert.equal(busyFrom({ twin: { goal: { x: 1, y: 2 } }, walk: { state: "idle" } }, true), false); // the twin's walk is not the real robot's
+  assert.equal(busyFrom({ walk: { state: "walking" } }, true), true);
+  assert.equal(busyFrom({ walk: { state: "idle", lead: { state: "turning" } } }, true), true);
+  assert.equal(busyFrom({}, false), false);
+});
+
+test("the nearest routes: none while busy, the picked one when idle, all three from a person tag", () => {
+  assert.equal(routeMode({ busy: true, fromPerson: true }), "none");
+  assert.equal(routeMode({ busy: false }), "picked");
+  assert.equal(routeMode({ busy: false, fromPerson: true }), "all");
 });

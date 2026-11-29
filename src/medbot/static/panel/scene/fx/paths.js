@@ -1,8 +1,10 @@
 // The ways to the nearest AED, Stop the bleed kit and exit, alive (docs/drill.md, part 1).
 //
-// Each answer of /api/places/nearest (state.nearest) is a path on the floor in its sign's colour. All three
-// show at once: the one the operator clicked (state.nearestShown) strong, a pale lane with chevrons that flow
-// toward the place at walking pace and a soft ring that pulses at its sign; the others thin. A new path draws
+// Each answer of /api/places/nearest (state.nearest) is a path on the floor in its sign's colour. One route on the map
+// (docs/panel/CONTRACTS.md): while Cerber walks a plan, leads or searches, none of them draws (Cerber's own route is
+// the one line). Idle, only the one the operator clicked (state.nearestShown) draws: strong, a pale lane with chevrons
+// that flow toward the place at walking pace and a soft ring that pulses at its sign. Asked from a selected person
+// tag, all three draw: the clicked one strong, the others thin. A new path draws
 // itself from the person or the robot to the place; when the start moves, the path slides to its new shape.
 // A label rides each path's middle: "AED · 23 m · about 20 s". A path over floor from the plan, not scanned
 // ("guessed": true in the answer) is dashed and says so.
@@ -16,10 +18,10 @@
 
 import { BufferAttribute, BufferGeometry, DoubleSide, GreaterDepth, Group, Mesh, ShaderMaterial } from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
-import { state, on } from "../../state.js";
+import { state, on, isReal } from "../../state.js";
 import { NEAREST, labelOf } from "../../places.js";
 import { LIFT, rgbOf, mix } from "../util.js";
-import { WALK_MPS, between, easeInOut, easeOut, lengthOf, pathWords, pointAt, simplify } from "./geom.js";
+import { WALK_MPS, between, busyFrom, easeInOut, easeOut, lengthOf, pathWords, pointAt, routeMode, simplify } from "./geom.js";
 import { FX_STYLE } from "./style.js";
 
 const DRAW_MS = 600;        // a new path draws itself in this long
@@ -183,11 +185,17 @@ export function createPathFx({ placeLabels, requestRender }) {
     one.shown = points;
   }
 
-  // The answers changed, or the selection, or the layer: each line gets its target, and starts to draw or slide.
+  // Which lines draw now: "none", "picked" or "all" (geom.js routeMode).
+  let mode = "picked";
+  const modeNow = () => routeMode({ busy: busyFrom(state, isReal()), fromPerson: !!(state.nearest && state.nearest.from && state.nearest.from.person) });
+  const drawn = (key) => (key === "exit" && !!state.drillRoute) || mode === "all" || (mode === "picked" && state.nearestShown === key);
+
+  // The answers changed, or the selection, or the layer, or Cerber started or stopped: each line gets its target, and starts to draw or slide.
   function refresh() {
     const now = performance.now(), layerOn = state.layers.places !== false;
+    mode = modeNow();
     for (const one of ones) {
-      const a = layerOn ? answerOf(one.key) : null;
+      const a = layerOn && drawn(one.key) ? answerOf(one.key) : null;
       const points = a && a.path && a.path.length > 1 ? simplify(a.path) : null;
       const strong = !!points && (state.nearestShown === one.key || (one.key === "exit" && !!state.drillRoute));
       if (!points) {
@@ -309,6 +317,9 @@ export function createPathFx({ placeLabels, requestRender }) {
     on("layers", refresh),
     on("placeKinds", refresh),
     on("drillRoute", refresh),
+    // The state comes 10 times a second: the lines change only when Cerber starts or stops.
+    on("twin", () => { if (modeNow() !== mode) refresh(); }),
+    on("walk", () => { if (modeNow() !== mode) refresh(); }),
   ];
   refresh();
 
@@ -316,7 +327,7 @@ export function createPathFx({ placeLabels, requestRender }) {
     object,
     update,
     // For browser checks: what each line shows.
-    probe: () => ones.map((o) => ({ key: o.key, shown: !!o.target, strong: o.strong, words: o.words, drawing: o.drawAt >= 0, morphing: o.morphAt >= 0, flowing: o.lastNow > 0 })),
+    probe: () => ones.map((o) => ({ mode, key: o.key, shown: !!o.target, strong: o.strong, words: o.words, drawing: o.drawAt >= 0, morphing: o.morphAt >= 0, flowing: o.lastNow > 0 })),
     dispose() {
       off.forEach((stop) => stop());
       motion.removeEventListener("change", onMotion);
