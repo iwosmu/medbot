@@ -19,8 +19,11 @@ person. It stops 1.5 m before the exit point, says so, and logs each step.
 1. **Lead to safety** (the card under Search). With no exit on the map the
    button is off and says **Add an exit on the map first**.
 2. **The plan card**: the exit's name, the metres by path, the number of
-   legs, the path drawn on the map (a blue band, a dot at the end of each
-   leg, a green ring at the exit). When the exit comes from the building
+   legs, the path drawn on the map (one line from Cerber to the exit, as a
+   walk's path is drawn, and a ring at the exit). While the lead is under way the
+   line starts where Cerber stands, and the simulated person is a small square
+   labelled "Person · 1.6 m behind". The routes to the nearest AED, kit and
+   exit are not drawn during a lead. When the exit comes from the building
    plan, the card says **This exit comes from the building plan and was
    not checked on the floor**. Nothing moves yet.
 3. **Confirm** or **Cancel**. For the simulated Cerber, pick the simulated

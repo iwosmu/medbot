@@ -562,6 +562,7 @@ export function createScene(container, { viewOnly = false } = {}) {
     if (robot) robot.object.visible = there;
     if (!there) {
       marks.setRobot(null);
+      leadMarks.setRobot(null);
       return false;
     }
     let gliding = false;
@@ -579,6 +580,7 @@ export function createScene(container, { viewOnly = false } = {}) {
     setLook(ghost ? "ghost" : odom && odomNow(odom, performance.now()).look !== "live" ? "stale" : "live");
     marks.setRobot(pose, state.robot ? state.robot.radius : 0.4);
     searchMarks.setRobot(realNow || ghost ? null : pose);
+    leadMarks.setRobot(ghost ? null : pose); // the lead's line starts where Cerber stands
     let alive = false;
     if (robot) {
       robot.setPose(pose.x, pose.y, pose.yaw);
@@ -612,6 +614,7 @@ export function createScene(container, { viewOnly = false } = {}) {
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
     marks.update(rig.camera, height * ratio, ratio);
+    leadMarks.update(rig.camera, height * ratio, ratio);
     places.update(rig.camera, height * ratio, ratio);
     areas.update(rig.camera, width, height);
     fxWait = -1;
@@ -768,9 +771,14 @@ export function createScene(container, { viewOnly = false } = {}) {
     if (key === leadShown) return;
     leadShown = key;
     leadMarks.setLead(r);
-    requestRender();
+    showPath();
   }
-  const showPath = () => { marks.setPath(isReal() ? realPath : state.path, state.layers.path); requestRender(); };
+  // During a lead its own line is the route: the walk's path to each leg's end would lie beside it (lead.js).
+  const showPath = () => {
+    const r = isReal() ? (state.walk ? state.walk.lead : null) : (state.twin ? state.twin.lead : null);
+    marks.setPath(leadMarks.leadLive(r) ? null : isReal() ? realPath : state.path, state.layers.path);
+    requestRender();
+  };
   const searchLayers = () => exploreOverlay.setSearch(state.twin ? state.twin.search : null, state.spacePeople,
     { visible: state.layers.explore !== false, showHiddenPeople: !!state.layers.hiddenPeople, real: isReal() });
   const showSimOverlays = () => {

@@ -407,8 +407,8 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   the view, as a drag on the floor does. On the map a pin says its name, and the selected one
   its room too. Where labels would lie on one another the less important one gives way: a
   room's name to everything, a pin's name to another incident's disc. Of the three paths to
-  the nearest AED, kit and exit only the one clicked in the Places list says its length on the
-  map. The Access point tag is where the signal comes from. A tag
+  the nearest AED, kit and exit only the one clicked in the Places list is drawn (all three when
+  a person tag is selected), and none while Cerber walks, leads or searches. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
 - **The simulated search**, one card with two starts. **Search this room**
   walks the viewpoints that see the floor of the map; **Explore the
@@ -421,7 +421,9 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
 - **Lead to safety.** Needs an exit in `<map>.places.json`. Press **Lead to safety**,
   check the exit and the path, pick the simulated person, then **Confirm**. The card
   shows the state, the legs, the person seen or not, and one big button. Stop and
-  Space end it ([docs/lead.md](docs/lead.md)).
+  Space end it ([docs/lead.md](docs/lead.md)). The map then shows one line, from
+  Cerber to the exit, and the person as a small square with "Person · 1.6 m behind";
+  the routes to the nearest places are not drawn while Cerber leads, searches or walks.
 - **What is kept.** Incidents and the mission log are files under
   `--data-dir` (default `~/medbot-data/missions`): they are there after a
   reload and after a restart of medbot. The twin starts again with medbot:

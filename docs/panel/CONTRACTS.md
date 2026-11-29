@@ -774,3 +774,33 @@ medbot refused it. `scene/floors.js` draws the switch, the Stack button and the 
 plates, and moves the scene's `here` group (the current floor, all of it) along its plate
 during a glide; at rest `here` is the scene's frame, so `pickFloor` and every layer are as
 before.
+
+## 12. One route on the map
+
+At any moment the map shows one prominent route, and each actor once. Who draws what:
+
+| What | Module | When |
+|---|---|---|
+| A walk's path (a click on the floor, a new plan after a Blocked path tag) | `scene/marks.js` `setPath` | while the twin (or the real robot) walks a plan, **except during a lead** |
+| The lead's line, the exit's ring, the led person | `scene/lead.js` | from the plan (`planned`) until the card's **Done** |
+| The nearest AED, kit and exit | `scene/fx/paths.js` | only while Cerber is idle (below) |
+| Cerber | `scene/marks.js` footprint ring (and the robot's model) | always |
+
+- **During a lead** (`scene/lead.js`, `leadLive(report)`: `walking`, `turning`, `looking`, `waiting`,
+  `not_following`, `going_back`, `paused`) the twin's own path to each leg's end is not drawn
+  (`scene/index.js` `showPath`): it lay a little beside the lead's line. The lead's line is one line from
+  Cerber to the exit point itself (`fx/geom.js` `leadLine`: the report's `path`, and on to `exit`, as Cerber
+  stops 1.5 m short). What Cerber has walked is not drawn: the line starts where Cerber stands
+  (`setRobot(pose)` each frame, `fx/geom.js` `project`). Same colour and look as a walk's path (`--accent`,
+  5 px). No dots for the legs. At `at_exit` and `ended` the line goes and the exit's ring stays.
+- **The led person** (twin only) is a small square in `--sim-person` on a halo of `--stage`, never a ring:
+  Cerber is the ring. Its label, `.lead-person`, says "Person · 1.6 m behind" (`fx/geom.js` `personWords`:
+  metres along the path when both stand within 1.5 m of it, else "m away" in a straight line; no number
+  under 0.3 m). The label sits on the side of the square away from Cerber on the screen.
+- **The nearest routes** (`fx/geom.js` `busyFrom`, `cerberBusy`, `routeMode`). Busy: a lead in any state but
+  idle, the twin's search in any phase but `done` or `stopped`, the twin's `goal` set, or the real robot's
+  walk `planned` or `walking`. Busy: none draws. Idle: only the one the operator picked in the Places list
+  (`state.nearestShown`) draws, strong; with none picked, none draws. Asked from a selected person tag
+  (`state.nearest.from.person`): all three draw, the picked one strong, the others thin, for the casualty's
+  AED, kit and way out at a glance. A fire drill's way out (`state.drillRoute`) draws as before.
+  `scene/fx/paths.js` reads the mode again on `twin` and `walk` and redraws only when it changes.
