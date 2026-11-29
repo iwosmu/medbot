@@ -7,12 +7,16 @@ The picture's name comes from the YAML file. Before this check a map could name
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 from pathlib import Path
 
 import pytest
 
 from medbot.mapfile import load_map
+from medbot.panel import CLOUD_SCHEMA, load_cloud
+from medbot.panel.mesh import MESH_SCHEMA, load_mesh
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / "examples" / "demo-floor"
@@ -100,3 +104,44 @@ def test_a_folder_named_like_a_picture_is_refused(tmp_path):
 @pytest.mark.parametrize("yaml_file", sorted(DEMO.glob("*.yaml")), ids=lambda p: p.name)
 def test_every_map_in_the_repo_still_loads(yaml_file):
     assert load_map(yaml_file)["width"] > 0
+
+
+# The point cloud and the solid model follow the map's rule: their files are served (/api/map/points,
+# /api/map/mesh.glb and the fleet's scan routes), so their names must not reach outside the map's folder.
+
+
+def cloud_json(map_file: Path, points: str) -> None:
+    facts = {"schema": CLOUD_SCHEMA, "count": 0, "min": [0, 0, 0], "max": [1, 1, 1], "points": points}
+    map_file.with_name(map_file.stem + ".cloud.json").write_text(json.dumps(facts))
+
+
+def mesh_json(map_file: Path, mesh: str) -> None:
+    facts = {"schema": MESH_SCHEMA, "min": [0, 0, 0], "max": [1, 1, 1], "triangles": 0, "mesh": mesh}
+    map_file.with_name(map_file.stem + ".mesh.json").write_text(json.dumps(facts))
+
+
+@pytest.mark.parametrize(("write", "load", "what"), [(cloud_json, load_cloud, "the points file"), (mesh_json, load_mesh, "the GLB file")])
+def test_a_cloud_or_model_file_outside_the_maps_folder_is_refused(tmp_path, write, load, what):
+    secret = tmp_path / "elsewhere" / "secret.bin"
+    secret.parent.mkdir()
+    secret.write_bytes(b"")
+    map_file = map_yaml(tmp_path / "maps", "room.png")
+    for name in ("../elsewhere/secret.bin", str(secret)):
+        write(map_file, name)
+        with pytest.raises(ValueError, match=f"{what} .* is outside the map's folder"):
+            load(map_file)
+    (tmp_path / "maps" / "linked.bin").symlink_to(secret)
+    write(map_file, "linked.bin")
+    with pytest.raises(ValueError, match="outside the map's folder"):
+        load(map_file)
+    os.mkfifo(tmp_path / "maps" / "pipe.bin")  # a FIFO would hang the open: refused before it
+    write(map_file, "pipe.bin")
+    with pytest.raises(ValueError, match="not a regular file"):
+        load(map_file)
+
+
+def test_an_empty_cloud_beside_the_map_still_loads(tmp_path):
+    map_file = map_yaml(tmp_path / "maps", "room.png")
+    (tmp_path / "maps" / "room.points.bin").write_bytes(b"")
+    cloud_json(map_file, "room.points.bin")
+    assert load_cloud(map_file)["file"] == (tmp_path / "maps" / "room.points.bin").resolve()

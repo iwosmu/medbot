@@ -21,6 +21,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 
 from .. import incidents, twin
+from ..mapfile import beside
 
 log = logging.getLogger("medbot.panel")
 
@@ -148,7 +149,7 @@ def load_cloud(map_file: Path) -> dict | None:
             raise ValueError(f"{path}: 'ranges' must be coarse <= medium <= below_ceiling <= count")
     if not isinstance(meta.get("points"), str):
         raise ValueError(f"{path}: 'points' must name the points file")
-    points = (path.parent / meta["points"]).resolve()  # the map's rule: relative to the file that names it
+    points = beside(path, meta["points"], "the points file")  # served by /api/map/points and the fleet's points
     try:
         size = points.stat().st_size
     except OSError as e:

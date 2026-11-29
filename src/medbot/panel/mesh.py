@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
+from ..mapfile import beside
+
 if TYPE_CHECKING:  # not at run time: medbot.panel imports this module
     from . import PanelContext
 
@@ -77,7 +79,7 @@ def load_mesh(map_file: Path) -> dict | None:
             raise ValueError(f"{path}: 'ranges.below_ceiling' must be a number of indices: 3 for each triangle, 3 * triangles at most")
     if not isinstance(meta.get("mesh"), str):
         raise ValueError(f"{path}: 'mesh' must name the GLB file")
-    glb = (path.parent / meta["mesh"]).resolve()  # the map's rule: relative to the file that names it
+    glb = beside(path, meta["mesh"], "the GLB file")  # served by /api/map/mesh.glb and the fleet's mesh.glb
     try:
         size = glb.stat().st_size
         with open(glb, "rb") as f:

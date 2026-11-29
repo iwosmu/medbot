@@ -24,6 +24,23 @@ MAP_PICTURE_MAX_BYTES = 64 * MB
 MAPS_DIR = Path("maps")
 
 
+def beside(path: Path, name: str, what: str) -> Path:
+    """The file `name` that the map file `path` (or its .cloud.json / .mesh.json) names, resolved against it.
+
+    The name comes from a file, not from a request, but the file is served by a route: so it must not reach
+    outside the map's folder (an absolute path, "..", or a link out), and it must be a regular file when it is
+    there (a FIFO would hang the open). A map in maps/ may name a file anywhere in maps/. Raises ValueError.
+    """
+    target = (path.parent / name).resolve()  # map_server's rule: relative to the file that names it
+    folder, maps = path.parent.resolve(), MAPS_DIR.resolve()
+    allowed = [folder, maps] if folder.is_relative_to(maps) else [folder]
+    if not any(target.is_relative_to(a) for a in allowed):
+        raise ValueError(f"{path}: {what} {name!r} is outside the map's folder; put it beside the YAML file")
+    if target.exists() and not target.is_file():
+        raise ValueError(f"{path}: {what} {name!r} is not a regular file")
+    return target
+
+
 def read_png(data: bytes) -> tuple[int, int, int, bytes | None, bytes | None, list[bytes]]:
     """Decode an 8-bit PNG: width, height, colour type, palette, palette alpha, rows.
 
@@ -159,13 +176,7 @@ def load_map(path: Path) -> dict:
     if not isinstance(meta.get("image"), str):
         raise ValueError(f"{path}: 'image' must name the picture")
     negate, occupied, free = int(number("negate", 0)), number("occupied_thresh", 0.65), number("free_thresh", 0.196)
-    image = (path.parent / meta["image"]).resolve()  # map_server's rule: relative to the YAML file
-    # The name comes from the YAML file: it must not reach outside the map's folder (an absolute path, "..",
-    # or a link out), because the picture is read at start and served by /api/map/image.
-    folder, maps = path.parent.resolve(), MAPS_DIR.resolve()
-    allowed = [folder, maps] if folder.is_relative_to(maps) else [folder]
-    if not any(image.is_relative_to(a) for a in allowed):
-        raise ValueError(f"{path}: the picture {meta['image']!r} is outside the map's folder; put it beside the YAML file")
+    image = beside(path, meta["image"], "the picture")  # read at start and served by /api/map/image
     if image.suffix.lower() != ".png":
         raise ValueError(f"{path}: {image.name} is not a PNG; the page shows PNG maps only")
     try:
