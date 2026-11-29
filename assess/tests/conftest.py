@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from fractions import Fraction
+import subprocess
 from pathlib import Path
 
-import av
 import numpy as np
 import pytest
 from PIL import Image
 
 from assess.assess import Evidence
 from assess.find import Box
+from assess.frames import find_ffmpeg
 
 DATA = Path(__file__).parent / "data"
 
@@ -45,25 +45,24 @@ def evidence(person_image) -> list[Evidence]:
 
 
 def make_video(path: Path, seconds: float = 4.0, fps: int = 10, size=(320, 240), person: Image.Image | None = None) -> Path:
-    """A real, small H.264 file made here: moving grey bars, and optionally a picture pasted in from second 1."""
-    container = av.open(str(path), mode="w")
-    stream = container.add_stream("libx264", rate=fps)
-    stream.width, stream.height = size
-    stream.pix_fmt = "yuv420p"
-    stream.time_base = Fraction(1, fps)
+    """A real, small H.264 file made here with the ffmpeg command: moving grey bars, and optionally a picture pasted in from second 1."""
+    ffmpeg = find_ffmpeg()
+    if ffmpeg is None:
+        pytest.skip("ffmpeg is not installed")
+    argv = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{size[0]}x{size[1]}",
+            "-r", str(fps), "-i", "pipe:0", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)]  # fmt: skip
+    pasted = person.convert("RGB").resize(size) if person is not None else None
+    frames = []
     for i in range(int(seconds * fps)):
         array = np.zeros((size[1], size[0], 3), dtype=np.uint8)
         array[:, (i * 8) % size[0] : (i * 8) % size[0] + 20] = 200
         image = Image.fromarray(array)
-        if person is not None and i >= fps:
-            image = person.resize(size)
-        frame = av.VideoFrame.from_image(image)
-        frame.pts = i
-        for packet in stream.encode(frame):
-            container.mux(packet)
-    for packet in stream.encode():
-        container.mux(packet)
-    container.close()
+        if pasted is not None and i >= fps:
+            image = pasted
+        frames.append(image.tobytes())
+    done = subprocess.run(argv, input=b"".join(frames), capture_output=True, timeout=60, check=False)
+    if done.returncode != 0:
+        pytest.skip(f"ffmpeg cannot write H.264 here: {done.stderr.decode(errors='replace').strip()[-200:]}")
     return path
 
 

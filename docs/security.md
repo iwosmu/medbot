@@ -139,7 +139,7 @@ None of these were tried on the robot. The tests: `python3 -m unittest onboard/t
 | Aikido finding | Result | Fix |
 |---|---|---|
 | filelock 4.2.12 in `assess/uv.lock` (5 advisories) | Fixed | `uv lock --upgrade-package filelock`: 4.3.0 |
-| av 18.1.1 (AIKIDO-2026-381574, -409945) | Open | No fixed release on PyPI (19.0.2 is the newest). See "What is still open" |
+| av 18.1.1 (AIKIDO-2026-381574, -409945) | Fixed (2026-11-29) | av is gone from assess. `assess/src/assess/frames.py` runs the `ffmpeg` command with an argument list (no shell) and reads RGB pictures from its pipe. No FFmpeg code runs inside assess's process now. `assess/tests/test_ffmpeg_reader.py` keeps av out of the code, `pyproject.toml` and `uv.lock` |
 | Command injection via a shell (`nav/odom.py`, bandit B605) | Fixed | `--robot-odom "cmd:..."` runs with no shell: `shlex.split` and `create_subprocess_exec`. `cmd:sh odom.sh` works as before. A bare `\|`, `;`, `&&` or redirect is refused at the start with a sentence; say the shell yourself (`cmd:sh -c '...'`) |
 | `assert` as a check: `fleet_auth.py` (2), `links.py`, `recorder.py` (2) | Fixed | Real checks that also hold under `python -O`: a missing Verify provider is a 503 before the session changes; an unknown link state is a `ValueError`; no ffmpeg or no recording folder is a `RuntimeError`. The other two asserts of the same kind in `fleet_auth.py` and `recorder.py` went too |
 | SSRF via `fetch(address)`: `panel/drill/index.js`, `panel/scene/perf.js` | Fixed (a browser page: hardening) | Only a same-origin URL is fetched (`new URL(address, location.origin).origin === location.origin`); another host is refused |
@@ -151,7 +151,7 @@ chooses. They are listed under "False positives".
 ## False positives
 
 - bandit B104 (bind to all interfaces): each UDP socket marked `# nosec B104` is listen-only and must hear a phone or the robot on the wifi. The reason is on the same line.
-- bandit B404, B603 (subprocess): `video.py`, `nav/bench.py`, `localize/bench.py`, `scripts/fake-robot.py` start fixed programs with argument lists, never a shell.
+- bandit B404, B603 (subprocess): `video.py`, `nav/bench.py`, `localize/bench.py`, `scripts/fake-robot.py`, `assess/src/assess/frames.py` start fixed programs with argument lists, never a shell. In `frames.py` the source is one argument after `-i`.
 - bandit B607 (partial path): `localize/bench.py` runs `ffmpeg` from `PATH`, a bench tool on the developer's own machine.
 - bandit B311 (`random`): `scripts/fake-robot.py` and `scripts/fake-phone.py` simulate noise and lost datagrams; nothing secret.
 - Aikido `AIK_py_LFI` (file read or write), 12 places, 2026-11-29. None of the paths comes from a request:
@@ -173,15 +173,13 @@ chooses. They are listed under "False positives".
 - **Anyone on the wifi can move the phone's marker.** A pose with a new session ID becomes the current session and clears the operator's "The phone is here". No spoofing is needed. Holding the current sender while it is fresh would stop the simple case; it was left out because it changes the phone protocol that another worker owns, and a spoofed source address gets around it. The marker never moves the robot.
 - **No authentication on our UDP protocols by default** (phone pose, watchdog, report relay). A sender on the wifi can spoof the phone or the laptop. The wifi password is the only gate, and today it is the vendor's. The watchdog link has an HMAC since 2026-11-29 (`--key-file` and `MEDBOT_RELAY_KEY_FILE`), but it is off until a person puts the key on the robot and the laptop. The phone pose and the report relay have no key; the report relay has `--subscribe-from`.
 - **Direct mode** (medbot without `--relay`) sends the vendor's frames straight to port 43893. They cannot carry a key. Only the firewall rule on the robot closes that path.
-- **av stays on 18.1.1, and two FFmpeg bugs are still in it.** Aikido
-  AIKIDO-2026-381574 (`deband` filter) and AIKIDO-2026-409945
-  (`dynaudnorm` filter) cover av 8.0.3 to 19.0.2: heap writes out of
-  bounds when a running filter is sent a new option. FFmpeg 9.1 has the
-  fixes; no av release does (19.0.2 is the newest on PyPI, checked again
-  2026-11-29 for the third Aikido pass).
-  assess only decodes and builds no filter graph, so neither filter runs;
-  `assess/tests/test_av_filters.py` keeps it that way. Take the first av
-  release built on FFmpeg 9.1.
+- **The ffmpeg command on the Mac has the same two FFmpeg bugs until 9.1.**
+  AIKIDO-2026-381574 (`deband`) and AIKIDO-2026-409945 (`dynaudnorm`) are
+  heap writes when a running filter is sent a new option. assess dropped
+  av, so no lockfile carries them. Its ffmpeg command uses only the
+  `showinfo` and `select` filters and sends no filter commands, and it runs
+  as its own process. Upgrade Homebrew's ffmpeg to 9.1 when it is out
+  (`brew upgrade ffmpeg`).
 - **assess's tests are not in the workflow.** Its `uv sync` installs torch, too large for a 5-minute check. Its lockfile is audited. The workflow runs on GitHub's Linux runner; its first runs on `main` failed on the panel's WebSocket URL (fixed, see above).
 - **A map whose `medbot_place` matrix holds a 400-digit integer** stops medbot at start with OverflowError (`place_frame`). The map is the operator's own file; it is a crash, not a way in.
 - **Framing is forbidden for every page.** An operator screen (#12) that embeds medbot's page needs its origin added to `frame-ancestors`.
