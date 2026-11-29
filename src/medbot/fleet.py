@@ -91,7 +91,6 @@ class Fleet:
             }
         )
         self.missions = {key: uuid4().hex for key in SITES}
-        self.research = {}
         self.media = {}
         self._monitor = None
         self._service_calls = set()
@@ -138,7 +137,7 @@ class Fleet:
             data.extend(chunk)
         return bytes(data)
 
-    async def lookup_venue(self, request, robot_id, mission, location, *, save=False):
+    async def lookup_venue(self, request, robot_id, mission, location, *, archive_for_review=False):
         if robot_id in self._service_calls:
             raise HTTPException(
                 409, "Venue lookup already running. Try again when it finishes."
@@ -181,16 +180,14 @@ class Fleet:
                 correlation_id=correlation,
                 duration_ms=(time.monotonic() - started) * 1000,
             )
-            if save:
+            if archive_for_review:
                 try:
                     await self.recorder.save_venue_research(
                         mission, robot_id, partners.venue_review_evidence(result)
                     )
                 except (OSError, sqlite3.Error):
-                    raise HTTPException(
-                        503, "Could not save the venue lookup. Try again."
-                    ) from None
-                self.research[robot_id] = result
+                    # The live response remains usable if historical review storage is down.
+                    result["archive_status"] = "unavailable"
             return result
         finally:
             self._service_calls.discard(robot_id)
@@ -459,7 +456,8 @@ class Fleet:
                 "station_pose": self.station_pose.current()
                 if robot_id == PRIMARY
                 else None,
-                "research": self.research.get(robot_id),
+                # Older clients accept null. Only a new POST to /research serves venue results.
+                "research": None,
                 "approved_handoff": approved,
                 "handoff_status": handoff_status,
                 "events": await self.recorder.timeline(self.missions[robot_id], 80),
@@ -549,7 +547,7 @@ class Fleet:
             request.state.research_mission = mission = self.missions[robot_id]
             request.state.research_id = uuid4().hex
             return await self.lookup_venue(
-                request, robot_id, mission, location, save=True
+                request, robot_id, mission, location, archive_for_review=True
             )
 
         @app.post("/api/fleet/{robot_id}/brief")

@@ -106,10 +106,12 @@ In Cerber 01’s planning panel, open **Search → Explore the building**. The d
 
 1. Sign in to the [Tavily dashboard](https://app.tavily.com/home) and copy your API key.
 2. From the checkout, run `open -e .env` on a Mac. Add or replace `TAVILY_API_KEY=your-key-here` and save the file. The private configuration is ignored by Git.
-3. Open **Venue research** and select **Station fix or deployment pin**. If the station has no fix and your device is on site, choose **Use this device at the scene → Get this device’s location** and allow browser location access on localhost or HTTPS. If you are remote, select **Enter public coordinates** instead. Confirm sharing and choose **Research this location**. The gateway rounds coordinates to three decimals before external lookup. The result includes the location source, retrieval time, links and cited summary.
+3. Open **Venue research** and select **Station fix or deployment pin**. If the station has no fix and your device is on site, choose **Use this device at the scene → Get this device’s location** and allow browser location access on localhost or HTTPS. If you are remote, select **Enter public coordinates** instead. Confirm sharing and choose **Search live on Tavily**. The gateway rounds coordinates to three decimals before external lookup. Each search queries Tavily again and shows the location source, retrieval time, links and cited summary. Opening Venue research starts a new view. The historical after-action report can cite the public sources recorded during the mission.
 4. Check the organizer, event date and source links in the returned research. When an organizer page is available, the gateway can check it directly if the search excerpts have no matching date. A day with no verified listing is reported as unconfirmed.
 5. To compare known public pins, select Futurium on Cerber 02 or Tempelhofer Feld on Cerber 03. Their venue pins are research inputs. The 3D scans carry their own names and coordinate frames. [Futurium calendar](https://futurium.de/en/events) · [Park calendar](https://www.tempelhoferfeld.de/entdecken-erleben/veranstaltungskalender/)
 6. Choose **Enter public coordinates** to try another place. Outside the local catalog, the gateway looks up nearby public landmarks and reports uncertainty when multiple places are plausible.
+
+The optional agent Hub tool, `research.venue`, can also query Tavily. Install the repository’s plugin in the preview environment with `uv pip install --python .venv/bin/python -e plugins/medbot-research`. Starting the simulator with `--services` and a configured Tavily key then enables the tool in that preview. Each tool call requires the `research:query` scope. [Hub plugin setup](../plugins/medbot-research/README.md)
 
 ### Try live SMS with simulated robots
 
@@ -193,7 +195,7 @@ A station computer physically beside Cerber 01 can provide a fresh fix using its
 .venv/bin/python scripts/share_station_gps.py --gateway-port 8000 YOUR_MISSION_ID
 ```
 
-Open the station terminal’s one-use link and select **Share this station’s current location once**. The helper passes the sample to the gateway on loopback. The browser never receives the station credential. In the medic hub, select **Station fix or deployment pin**, confirm sharing, and choose **Research this location**. The result labels this source **Station GPS fix**. Renew it with another explicit capture when it expires. Use **Use this device at the scene** for a single medic-device lookup instead. The standard hardware-free preview keeps the station input disabled.
+Open the station terminal’s one-use link and select **Share this station’s current location once**. The helper passes the sample to the gateway on loopback. The browser never receives the station credential. In the medic hub, select **Station fix or deployment pin**, confirm sharing, and choose **Search live on Tavily**. The result labels this source **Station GPS fix**. Renew it with another explicit capture when it expires. Use **Use this device at the scene** for a single medic-device lookup instead. The standard hardware-free preview keeps the station input disabled.
 
 ## 4. Verify the build and submission
 

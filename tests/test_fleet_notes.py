@@ -108,12 +108,64 @@ def test_notes_need_robot_consent_and_strict_source(tmp_path, monkeypatch):
         assert not c.get(SECOND).json()["notes"]
 
 
-def test_note_uses_saved_research_place_when_it_differs_from_assignment(
-    tmp_path, monkeypatch
-):
+def test_manual_and_periodic_notes_use_only_mission_evidence(tmp_path, monkeypatch):
+    calls = []
+
     async def brief(venue, observations, sources, *, image_jpeg):
-        assert venue == "Futurium"
+        assert venue == notes.SITES["cerber"].location
+        assert not sources and "old-only" not in json.dumps(observations)
+        calls.append(observations)
         return report(observations, sources, image_jpeg)
+
+    async def unexpected_lookup(*args, **kwargs):
+        pytest.fail("Notebook consent covers mission evidence shared with Gemini")
+
+    monkeypatch.setattr(partners, "logistics_brief", brief)
+    monkeypatch.setattr(partners, "research_location", unexpected_lookup)
+    app = gateway(tmp_path, TestLink())
+    with TestClient(app, base_url=BASE) as client:
+        authorize(client)
+        fleet = app.state.fleet
+        old_lookup = {
+            "R0": {"venue": "old-only venue"},
+            "R1": {
+                "url": "https://example.org/old-only",
+                "title": "old-only map",
+                "quoted_excerpt": "old-only access",
+            },
+        }
+        with sqlite3.connect(fleet.recorder.db) as db:
+            db.execute(
+                "INSERT INTO mission_venue_research VALUES(?,?,?)",
+                (fleet.missions["cerber"], "cerber", json.dumps(old_lookup)),
+            )
+        for fields in (
+            {"objective": "Confirm the public meeting point"},
+            {"periodic": True},
+        ):
+            result = client.post(PATH, json={**CONSENT, **fields})
+            assert result.json()["status"] == "saved"
+            assert "old-only" not in result.text
+            assert all(ref.startswith("O") for ref in result.json()["note"]["evidence"])
+        assert len(calls) == 2
+        with sqlite3.connect(fleet.recorder.db) as db:
+            frozen = [row[0] for row in db.execute("SELECT inputs FROM mission_notes")]
+            assert all(
+                "old-only" not in item and json.loads(item)["sources"] == []
+                for item in frozen
+            )
+
+
+def test_retry_of_legacy_note_excludes_frozen_web_research(tmp_path, monkeypatch):
+    calls = []
+    objective = "Check the meeting point"
+    observation = f"Operator-stated mission objective: {objective}"
+
+    async def brief(venue, observations, sources, *, image_jpeg):
+        assert venue == notes.SITES["cerber"].location and observations == [observation]
+        assert sources == [] and image_jpeg is None
+        calls.append(venue)
+        return report(observations)
 
     monkeypatch.setattr(partners, "logistics_brief", brief)
     app = gateway(tmp_path, TestLink())
@@ -121,18 +173,48 @@ def test_note_uses_saved_research_place_when_it_differs_from_assignment(
         authorize(client)
         fleet = app.state.fleet
         with sqlite3.connect(fleet.recorder.db) as db:
-            db.execute(
-                "INSERT INTO mission_venue_research VALUES(?,?,?)",
-                (
-                    fleet.missions["cerber"],
-                    "cerber",
-                    json.dumps({"R0": {"venue": "Futurium"}}),
-                ),
-            )
-        result = client.post(
-            PATH, json={**CONSENT, "objective": "Confirm the public meeting point"}
+            db.execute(notes.TABLE)
+            for note_id, observations in [(1, [observation]), (2, [])]:
+                old_source = {
+                    "id": "S1",
+                    "title": "Old published map",
+                    "snippet": "Entrance B was closed.",
+                }
+                inputs = {
+                    "venue": "Historical venue",
+                    "sources": [old_source],
+                    "objective": objective if observations else None,
+                    "conversation_outcome": None,
+                    "frame_hash": None,
+                    "frame_source": None,
+                    "observations": observations,
+                    "evidence": {
+                        "S1": old_source["title"],
+                        **({"O1": observation} if observations else {}),
+                    },
+                }
+                db.execute(
+                    "INSERT INTO mission_notes VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        note_id,
+                        fleet.missions["cerber"],
+                        "cerber",
+                        "2026-11-28T10:00:00Z",
+                        0,
+                        str(note_id),
+                        json.dumps(inputs),
+                        None,
+                    ),
+                )
+        result = client.post(PATH, json={**CONSENT, "retry_note_id": 1}).json()
+        assert result["status"] == "saved" and result["note"]["source_ids"] == ["O1"]
+        assert result["note"]["evidence"]["S1"] == "Old published map"
+        web_only = client.post(PATH, json={**CONSENT, "retry_note_id": 2}).json()
+        assert (
+            web_only["status"] == "skipped"
+            and "historical venue research" in web_only["reason"]
         )
-        assert result.json()["status"] == "saved"
+        assert len(calls) == 1
 
 
 def test_operator_and_periodic_notes_scope_deduplicate_and_freeze(

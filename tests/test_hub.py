@@ -113,12 +113,14 @@ def make(hub, role="agent", scopes=(), allow_write=False, robots=None):
     return token, hub.tokens.verify(token)
 
 
-def test_a_research_only_token_cannot_read_position(tmp_path):
+def test_a_research_only_token_cannot_read_position(tmp_path, monkeypatch):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     hub = hub_with(tmp_path, EntryPoint("research", "medbot_research:plugin", GROUP), enable=["research"])
     _, p = make(hub, scopes={"research:query"})
     with pytest.raises(Refused, match="needs scope position:read"):
         hub.call("position.get", p)
-    assert hub.call("research.venue", p, {"venue": "Fixture Hall", "locality": "Testtown", "date": "2026-11-28"}).source == "fixture"
+    with pytest.raises(Unavailable, match="TAVILY_API_KEY"):
+        hub.call("research.venue", p, {"venue": "City Hall", "locality": "Testtown", "date": "2026-11-28"})
 
 
 def test_a_robot_tool_needs_a_grant_for_this_robot(tmp_path):

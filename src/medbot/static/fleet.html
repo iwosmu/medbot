@@ -181,12 +181,11 @@
             <button id="venue-reset" type="button" hidden>Clear coordinates and use station location</button>
             <p id="venue-location" class="coordinate-readout" aria-live="polite"></p>
             <label class="check"><input id="venue-consent" type="checkbox" /><span>Share this public location with the external lookup services and Tavily to research it for this mission.</span></label>
-            <button id="lookup" type="button" class="action" disabled>Research this location</button>
+            <button id="lookup" type="button" class="action" disabled>Search live on Tavily</button>
           </div>
-          <a id="venue-visitor" target="_blank" rel="noopener noreferrer" hidden>Assigned venue visitor guide</a>
           <p class="notice" id="research-status" role="status"></p>
-          <section class="shared-handoff" aria-labelledby="research-heading">
-            <h3 id="research-heading">Saved mission research</h3>
+          <section id="research-result" class="shared-handoff" aria-labelledby="research-heading" hidden>
+            <h3 id="research-heading">Live search results</h3>
             <p id="research-context"></p>
             <div id="research-summary"></div>
             <small id="research-time"></small>
@@ -259,7 +258,7 @@
                 <label class="check"><input type="checkbox" id="note-consent" /><span>Share the selected non-identifying evidence with Gemini for mission notes.</span></label>
                 <button type="button" class="action" id="note-save" disabled>Save a mission note</button>
                 <label class="check"><input type="checkbox" id="note-periodic" disabled /><span>Generate a note about every two minutes while I’m viewing this robot’s workspace.</span></label>
-                <small>Automatic notes use saved conversation outcomes, venue research and telemetry. Save your written changes to include them.</small>
+                <small>Automatic notes use recorded objectives, conversation outcomes and mission events. Save your written changes to include them.</small>
               </fieldset>
               <p id="note-status" class="notice" role="status"></p>
               <small id="note-count"></small>

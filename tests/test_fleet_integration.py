@@ -287,6 +287,7 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
                 endpoint, json={"observation": observation, "drill_consent": True}
             )
             assert r.status_code == 200 and r.json()["source_ids"] == ["S1"]
+            assert r.headers["cache-control"] == "no-store"
             assert (
                 client.get(f"/api/fleet/{SIM}/overview").json()["approved_handoff"]
                 is None
@@ -305,7 +306,7 @@ def test_research_then_brief_uses_live_events_and_keeps_typed_history(
             assert failed.status_code == 503 and "draft_id" not in failed.json()
         overview = client.get(f"/api/fleet/{SIM}/overview").json()
         mission_id = overview["mission_id"]
-        assert overview["research"]["sources"] == [lookups[0]]
+        assert overview["research"] is None
         assert overview["approved_handoff"]["sources"][0]["url"] == source["url"]
 
     # Reopen the spool after application shutdown. Commands remain numeric, scoped and free of text.
@@ -535,10 +536,8 @@ def test_location_research_follows_moving_station_fix_and_stores_coarse_provenan
             assert (location["latitude"], location["longitude"]) == safe_pin
             assert location["source_url"] == site.public()["coordinate_source"]
             assert payload["summary"]["source_ids"] == ["S1"]
-            assert (
-                client.get(f"/api/fleet/{PRIMARY}/overview").json()["research"]
-                == payload
-            )
+            assert research.headers["cache-control"] == "no-store"
+            assert client.get(f"/api/fleet/{PRIMARY}/overview").json()["research"] is None
             with sqlite3.connect(db) as conn:
                 evidence = FleetRecorder.venue_research_at_finish(
                     conn, mission, PRIMARY
@@ -612,7 +611,7 @@ def test_manual_research_uses_only_coordinates_and_keeps_previous_evidence_on_fa
         monkeypatch.setattr(fleet_geography, "_nearby", offline)
         assert client.post(endpoint, json=fix).status_code == 503
         assert len(calls) == 1 and not link.commands
-        assert client.get(f"/api/fleet/{SIM}/overview").json()["research"] == payload
+        assert client.get(f"/api/fleet/{SIM}/overview").json()["research"] is None
         with sqlite3.connect(db) as conn:
             stored = FleetRecorder.venue_research_at_finish(
                 conn, app.state.fleet.missions[SIM], SIM
@@ -623,6 +622,33 @@ def test_manual_research_uses_only_coordinates_and_keeps_previous_evidence_on_fa
             stored["summary"] == payload["summary"]
             and stored["summary"]["source_ids"] == []
         )
+
+
+def test_live_venue_lookup_does_not_depend_on_retrospective_storage(enrolled_medic, tmp_path, monkeypatch):
+    searches = []
+
+    async def lookup(pin):
+        searches.append(pin["origin"])
+        return {
+            "venue": "Example venue",
+            "retrieved_at": f"2026-11-29T12:00:0{len(searches)}Z",
+            "sources": [{"id": "S1", "url": "https://example.org/venue", "title": f"Live {len(searches)}"}],
+        }
+
+    async def unavailable(*args):
+        raise sqlite3.OperationalError("unavailable")
+
+    monkeypatch.setattr(fleet_partners, "research_location", lookup)
+    with assembled(enrolled_medic, tmp_path / "mission.sqlite") as (app, client, _):
+        monkeypatch.setattr(app.state.fleet.recorder, "save_venue_research", unavailable)
+        enrolled_medic.login(client)
+        for index in (1, 2):
+            reply = client.post(f"/api/fleet/{SIM}/research")
+            assert reply.is_success
+            assert reply.json()["sources"][0]["title"] == f"Live {index}"
+            assert reply.json()["archive_status"] == "unavailable"
+            assert client.get(f"/api/fleet/{SIM}/overview").json()["research"] is None
+        assert len(searches) == 2
 
 
 def test_operator_device_location_is_fresh_scoped_and_distinct_from_a_station_fix(enrolled_medic, tmp_path, monkeypatch):

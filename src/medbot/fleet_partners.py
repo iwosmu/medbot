@@ -13,7 +13,7 @@ import os
 import re
 import wave
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
@@ -349,10 +349,11 @@ async def _futurium_schedule(schedule, raw, day, headers, domains):
 
 
 async def search_venue(
-    venue: str, city: str = "Berlin", *, public_pin: tuple[float, float] | None = None
+    venue: str, city: str = "Berlin", *, public_pin: tuple[float, float] | None = None,
+    on_date: date | None = None, topics: Iterable[str] | None = None, api_key: str | None = None,
 ) -> dict:
     venue = _field(venue, "Public venue name", 140)
-    city = _field(city, "City", 90) if city else ""
+    city = _field(city, "City", 120) if city else ""
     location = ", ".join(part for part in (venue, city) if part)
     if public_pin is not None:
         latitude, longitude = public_pin
@@ -363,7 +364,8 @@ async def search_venue(
         if s.strip()
     ]
     domains = configured or VENUE_DOMAINS.get(venue, [])
-    today = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    current_date = datetime.now(ZoneInfo("Europe/Berlin")).date()
+    today = on_date or current_date
     public_place = next(
         (p for p in PUBLIC_PLACES if p.venue == venue and city.casefold() == "berlin"),
         None,
@@ -403,7 +405,24 @@ async def search_venue(
             f"{location}: official public notices about venue access or nearby public transit disruptions at {stops}; "
             "BVG Berlin Aufzug Störung Haltestelle Umleitung accessibility update"
         )
-    headers = {"Authorization": "Bearer " + _key("TAVILY_API_KEY")}
+    if topics is not None:
+        selected = set(topics)
+        categories = {"calendar": {"program"}, "maps": {"access", "layout"}, "notices": {"notices"}}
+        queries = {kind: query for kind, query in queries.items() if selected & categories[kind]}
+        if not queries:
+            raise PartnerError(422, "Select a public venue research topic.")
+        if "maps" in queries:
+            terms = []
+            if "layout" in selected:
+                terms.append("public visitor map floor plan")
+            if "access" in selected:
+                terms.append("public entrances step-free access accessibility")
+            queries["maps"] = f"{location}: official {' and '.join(terms)}"
+        if on_date is not None:
+            for kind in ("maps", "notices"):
+                if kind in queries:
+                    queries[kind] += f" for {on_date.isoformat()}"
+    headers = {"Authorization": "Bearer " + (_key("TAVILY_API_KEY") if api_key is None else api_key)}
     base = {
         "topic": "general",
         "search_depth": "basic",
@@ -421,7 +440,7 @@ async def search_venue(
             {
                 **base,
                 "query": query,
-                **({"time_range": "week"} if kind == "notices" else {}),
+                **({"time_range": "week"} if kind == "notices" and today == current_date else {}),
             },
         )
         for kind, query in queries.items()
@@ -435,8 +454,8 @@ async def search_venue(
         return not domains or any(host == d or host.endswith("." + d) for d in domains)
 
     # The same deployment domain restriction applies to search results and registered Extract URLs.
-    seed = seed if seed and domain_allowed(seed[1]) else None
-    visitor_source = DELTA_FACTS if campus and domain_allowed(DELTA_FACTS) else None
+    seed = seed if "calendar" in queries and seed and domain_allowed(seed[1]) else None
+    visitor_source = DELTA_FACTS if "maps" in queries and campus and domain_allowed(DELTA_FACTS) else None
     urls = ([seed[1]] if seed else []) + ([visitor_source] if visitor_source else [])
     campus_calendar = CALENDARS[DELTA_CAMPUS][1]
     if hack_weekend and seed and domain_allowed(campus_calendar):
@@ -472,6 +491,10 @@ async def search_venue(
                     content[source] = raw
         elif not isinstance(extracted, PartnerError):
             raise extracted
+    if api_key is not None and not content and not any(
+        isinstance(result, dict) and isinstance(result.get("results"), list) for result in results
+    ):
+        raise PartnerError(502, "Tavily venue research is unavailable.")
     schedule = None
     if seed:
         scope, source_url = seed

@@ -13,7 +13,6 @@ let site,
   authBusy = false;
 let granted = false,
   pending = false,
-  research = null,
   controller = new AbortController();
 let refreshing = false, refreshTimer;
 let draftId = null,
@@ -68,10 +67,17 @@ const notebook = mountMissionNotebook({
     return upload && { blob: upload, source: "upload", label: "Uploaded scene photo" };
   },
 });
-const venue = mountVenueLocation(loadVenue);
+const venue = mountVenueLocation(
+  (coordinates, signal, robot) => post(endpoint(robot, "research"), coordinates, signal),
+  (result, message, error) => {
+    renderSources(result);
+    notice("research-status", message, error);
+  },
+);
 const review = mountMissionReview({ read, post, notebook });
 
 function selectTab(id) {
+  venue.setVisible(id === "venue" && !document.hidden && !switching);
   review.setVisible(id === "events");
   for (const b of $("tabs").querySelectorAll("button")) {
     const selected = b.getAttribute("aria-controls") === id;
@@ -156,11 +162,11 @@ function renderSites() {
   setBusyNav();
 }
 function renderSources(data) {
-  research = data || null;
+  $("research-result").hidden = !data;
   $("sources").replaceChildren();
   const context = data?.location_context;
   const scope = $("research-context");
-  scope.textContent = data ? context ? describeLocation(context) : "This saved lookup has no recorded coordinate source." : "No lookup saved for this mission yet.";
+  scope.textContent = context ? describeLocation(context) : data ? "Coordinate source unavailable." : "";
   const match = describeMatch(context);
   if (match) {
     scope.append(element("span", " · " + match + " "));
@@ -364,6 +370,7 @@ function revokeUI() {
 async function selectSite(next, initialAuth) {
   if (!next || switching || authBusy || site === next) return;
   switching = true;
+  venue.setVisible(false);
   ++epoch;
   ++authVersion;
   clearTimeout(refreshTimer);
@@ -385,13 +392,6 @@ async function selectSite(next, initialAuth) {
     $("site-title").textContent = siteLabel(site);
     $("mission-id").textContent = site.mission_id || "";
     $("scene-type").textContent = site.name + " · Planning scene preview";
-    const visitor = $("venue-visitor");
-    visitor.hidden = !site.visitor_url?.startsWith("https://");
-    if (visitor.hidden) visitor.removeAttribute("href");
-    else {
-      visitor.href = site.visitor_url;
-      visitor.textContent = "Assigned venue visitor guide · " + site.location;
-    }
     $("sim-position").textContent = "";
     $("robot-name").textContent = site.name;
     $("robot-kind").textContent = site.simulated ? "Simulation" : "Physical robot";
@@ -412,8 +412,6 @@ async function selectSite(next, initialAuth) {
     $("event-list").replaceChildren();
     $("build-brief").disabled = false;
     venue.setSite(site);
-    renderSources(null);
-    notice("research-status");
     notice("brief-status");
     granted = (auth.robot_ids || []).includes(site.robot_id);
     pending = auth.pending_robot_id === site.robot_id;
@@ -424,6 +422,7 @@ async function selectSite(next, initialAuth) {
     notice("global-status", "Could not release the previous robot. " + e.message, true);
   } finally {
     switching = false;
+    venue.setVisible(!$("venue").hidden && !document.hidden);
     refreshing = false;
     paintAccess();
     if (site) void refresh();
@@ -461,12 +460,6 @@ async function refresh() {
     showTracking(site.simulated ? null : data.native_tracking);
     $("mission-id").textContent = data.mission_id || site.mission_id || "";
     venue.setContext(data.location_context);
-    if (
-      data.research &&
-      research?.retrieved_at !== data.research.retrieved_at &&
-      !venue.busy
-    )
-      renderSources(data.research);
     if (approvalAtRequest === approvalVersion && !approvalBusy)
       showApproved(data.approved_handoff || null);
     renderEvents(data);
@@ -545,22 +538,15 @@ $("logout").onclick = async () => {
     $("logout").disabled = false;
   }
 };
-window.addEventListener("pagehide", () => controller.abort());
-async function loadVenue(coordinates) {
-  if (!site || switching) return;
-  const token = epoch;
-  notice("research-status", "Looking up the selected public location and its published references…");
-  try {
-    const result = await post(endpoint(site.robot_id, "research"), coordinates, controller.signal);
-    if (!valid(token)) return;
-    renderSources(result);
-    const count = result.sources?.length || 0;
-    notice("research-status", count
-      ? count + " public references saved for this mission." : "Lookup saved. No matching public references were found.");
-  } catch (error) {
-    if (valid(token)) notice("research-status", error.message, true);
-  }
+window.addEventListener("pagehide", () => {
+  venue.setVisible(false);
+  controller.abort();
+});
+function syncVenueVisibility() {
+  venue.setVisible(!document.hidden && !$("venue").hidden && !switching);
 }
+window.addEventListener("pageshow", syncVenueVisibility);
+document.addEventListener("visibilitychange", syncVenueVisibility);
 const base64File = (file) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();

@@ -38,9 +38,9 @@ export function mountMissionReview({ read, post, notebook }) {
     const lookup = evidence?.R0;
     if (!lookup) return;
     const details = el("details", "");
-    details.append(el("summary", "Venue sources at mission finish"));
+    details.append(el("summary", "Historical venue sources from the mission"));
     if (lookup.status === "no_saved_lookup") {
-      details.append(el("p", "No venue search was saved for this mission."));
+      details.append(el("p", "No venue sources were recorded during this mission."));
     } else {
       details.append(el("p", [lookup.venue, lookup.berlin_calendar_date && "Berlin calendar date " + lookup.berlin_calendar_date,
         lookup.retrieved_at && "Retrieved " + lookup.retrieved_at].filter(Boolean).join(" · ")));
