@@ -3,7 +3,8 @@
 Two ways to decide, behind one small interface (`next(history, silent=...)`
 gives a Line):
 
-- Script: the fixed list of questions of issue #6, in order. No network.
+- Script: the fixed list of questions, in order. No network. The list is a
+  firefighter's: the SAMPLE interview, then who else is there.
 - Gemini: Google's model reads the conversation so far and words the next
   line, with the same list as what it has to find out. When it does not
   answer in time, or answers something that cannot be used, the script's
@@ -35,7 +36,6 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from pathlib import Path
 
 import httpx
 
@@ -44,10 +44,36 @@ from .stt import find_key
 log = logging.getLogger("medbot.voice")
 
 OPENING = "Hello. I am Cerber, a rescue robot, and I am here with you. This is an automatic voice. What you say goes to the medic."
-# Issue #6, plan item 3: a fixed list first. The rescuers' own list (#4) takes its place when there is one.
-# One source: the phone app bundles the same file and asks the same questions when its link is lost.
-QUESTIONS_FILE = Path(__file__).with_name("questions.json")
-QUESTIONS: tuple[str, ...] = tuple(json.loads(QUESTIONS_FILE.read_text(encoding="utf-8"))["questions"])
+# Issue #6, plan item 3: a fixed list, from the rescuers (#4).
+# What to ask, from a firefighter (2026-11-29): the SAMPLE interview, then whether the person was alone, and if
+# not, where the others are, how many, and in what state. Before it, the two that tell whether the person answers
+# at all and who they are. One question at a time; the phone's own list is the same (phone/Offline/OfflineInterview.swift).
+OTHERS = "Is anyone else here, or do you know where anyone else is?"
+OTHERS_MORE = "Where are they, how many are they, and what state are they in?"  # only when there are others
+QUESTIONS = (
+    "Can you hear me?",
+    "What is your name?",
+    "What hurts, or what feels wrong?",  # S: signs and symptoms
+    "Are you allergic to anything?",  # A: allergies
+    "Do you take any medicine?",  # M: medications
+    "Do you have any illness the medic should know about?",  # P: past medical history
+    "When did you last eat or drink?",  # L: last oral intake
+    "What happened to you?",  # E: events leading up to it
+    OTHERS,
+    OTHERS_MORE,
+)
+AGENDA = """- Can you hear me?
+- What is your name?
+- The SAMPLE interview, in this order:
+  S, signs and symptoms: What hurts, or what feels wrong?
+  A, allergies: Are you allergic to anything?
+  M, medicines: Do you take any medicine?
+  P, past illnesses: Do you have any illness the medic should know about?
+  L, last meal or drink: When did you last eat or drink?
+  E, events: What happened to you?
+- Is anyone else here, or do you know where anyone else is?
+- Only when there are others: Where are they, how many are they, and what state are they in? Ask these one at a time when the person is slow or unclear."""
+ALONE = ("no", "nobody", "no one", "noone", "alone", "just me", "only me", "by myself")
 NUDGE = "I am still here. Can you hear me? Say something if you can."
 CLOSING = "Okay. The medic has what you told me. I am here. Keep talking to me if you need to."
 AFTER = "Got it. The medic gets that too. I am here."
@@ -81,6 +107,14 @@ def _plain(text: str) -> str:
     return "".join(c for c in text.lower() if c.isalnum())
 
 
+def says_alone(answer: str) -> bool:
+    """Did the person say that nobody else is there? Only a plain no counts: when in doubt, the next question is asked."""
+    words = " ".join("".join(c if c.isalnum() else " " for c in answer.lower()).split()).replace("on my own", "alone")
+    if any(word in f" {words} " for word in (" yes ", " yeah ", " but ", " there is ", " there are ", " there s ", " my ", " with me ")):
+        return False
+    return any(f" {word} " in f" {words} " for word in ALONE)
+
+
 class Script:
     """The fixed questions, one after the other. Where it is in the list is read from the conversation itself:
     a question the robot has said in whole is done, and one that was cut off is asked again."""
@@ -95,7 +129,23 @@ class Script:
         left = [question for question in QUESTIONS if _plain(question) not in said]
         if silent and len(left) < len(QUESTIONS):
             return Line(NUDGE)
+        if left and left[0] == OTHERS_MORE and says_alone(self._answer_to(OTHERS, history)):
+            left = left[1:]  # nobody else is there: nothing to ask about them
         return Line(left[0]) if left else Line(CLOSING, done=True)
+
+    @staticmethod
+    def _answer_to(question: str, history: list[dict]) -> str:
+        """What the person said after the robot's line with this question, until anybody else spoke."""
+        answer: list[str] = []
+        asked = False
+        for turn in history:
+            if turn["channel"] == "robot" and _plain(question) in _plain(turn["text"]):
+                asked, answer = True, []
+            elif asked and turn["channel"] == "scene":
+                answer.append(turn["text"])
+            elif asked:
+                asked = False
+        return " ".join(answer)
 
 
 SYSTEM = """You are the voice of Cerber, a rescue robot that has found a person whose life may be in danger: hurt, trapped or threatened. This is a staged rescue drill. A human medic reads everything that is said and can speak at any moment; until then you are the one on the line with the person. Your lines are spoken aloud through a small loudspeaker, and the person cannot speak while you speak.
@@ -114,9 +164,9 @@ The tone, in examples. They show the manner; do not copy their words:
 - "what did the medic say" -> "Nothing has come back to me yet. Everything you say reaches them."
 - "can you stay and talk to me" -> "I'm staying on the line. Tell me what happened."
 
-What the medic needs, one question at a time, the most urgent first:
+What the medic needs, as a firefighter asks it, one question at a time and in this order:
 {agenda}
-Leave out what the conversation has already answered, also when the medic asked it. When they tell you of a danger or an injury, stay on that before you go on with the list. When an answer is unclear, ask once more in other words, then go on.
+Ask them in your own short words. Leave out what the conversation has already answered, also when the medic asked it. When they tell you of a danger or an injury, stay on that before you go on with the list. Asking about allergies, medicines and illnesses is asking, not advice: say nothing about what their answers mean. When an answer is unclear, ask once more in other words, then go on.
 
 How you speak:
 - Speak {language}. One to three short sentences a line, 30 words at most. Plain words, as spoken.
@@ -225,7 +275,7 @@ class Gemini:
 
     async def _ask_once(self, history: list[dict], silent: bool, not_again: list[str] = ()) -> Line:
         body = {
-            "systemInstruction": {"parts": [{"text": SYSTEM.format(agenda="\n".join(f"- {q}" for q in QUESTIONS), language=self._language)}]},
+            "systemInstruction": {"parts": [{"text": SYSTEM.format(agenda=AGENDA, language=self._language)}]},
             "contents": [{"role": "user", "parts": [{"text": as_prompt(history, silent, not_again)}]}],
             # No temperature: Gemini 3.6 and newer ignore it.
             "generationConfig": {

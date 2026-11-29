@@ -329,3 +329,19 @@ def test_the_log_says_the_odometry_scale_and_the_placement_after_a_walk():
     assert lines[1]["text"] == "Real Cerber: the odometry reads 69 % of the phone over a straight 2.09 m (now --robot-odom-scale 1; 1.45 would match the phone; not applied)"
     assert lines[2]["text"] == "Real Cerber: the odometry placed from the phone again after the walk (they were 0.66 m apart)"
     assert lines[3]["text"].startswith("Real Cerber: the odometry not placed again: the check against the odometry stopped the walk")
+
+
+def test_a_find_from_the_phone_is_said_with_counts_and_whether_it_is_on_the_map():
+    """What the phone gathered with no connection (src/medbot/phonefind.py). A find with no tag has only this line to show it."""
+    lines = tell([
+        {"kind": "find.received", "data": {"find_id": "f1", "turns": 11, "scene_turns": 5, "pictures": 3, "reason": "done", "placed": True, "no_place": None}},
+        {"kind": "find.received", "data": {"find_id": "f2", "turns": 4, "scene_turns": 0, "pictures": 1, "reason": "no_answer", "placed": False,
+                                           "no_place": "the phone had not found its saved place"}},
+        {"kind": "find.received", "data": {"find_id": "f3", "scene_turns": 1, "placed": False}},
+    ])  # fmt: skip
+    assert [line["text"] for line in lines] == [
+        "Person found with no connection: 5 answers, 3 pictures, tagged on the map",
+        "Person found with no connection: 0 answers, 1 picture. Not on the map: the phone had not found its saved place",
+        "Person found with no connection: 1 answer, 0 pictures. Not on the map: its place is not known",
+    ]
+    assert all(line["warn"] and not line["sim"] for line in lines)  # a person: the operator must not miss it, and it is not the simulation's

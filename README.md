@@ -447,6 +447,10 @@ header names the first problem, and a click on it goes to the card.
 | Odometry (`--robot-odom`) | a line came in the last 1 s | lines per second, age |
 | Phone pose (`--phone-pose`) | a pose came in the last 0.5 s and tracking is normal | poses per second, age |
 | Phone scan (`--phone-scan`) | the port listens | the last scan, or the bytes of the one that arrives |
+
+`--phone-find` (what the phone gathered about a person with no connection)
+is not in this list yet: `GET /api/finds` says whether it listens and what
+came.
 | Internet | the laptop has a route and 1.1.1.1:443 answers | the interface |
 
 The states are `up` ("connected"), `stale` ("late", up to 10 s), `down`
@@ -686,7 +690,7 @@ provider, not the plugin).
 The case where the medic has to stop talking and there is still a
 connection. The card has a second switch, **Let Cerber talk**. With it on,
 whenever the medic has been silent for 8 s, medbot goes on with the
-interview in an automatic voice: it asks the questions of issue #6, listens
+interview in an automatic voice: it asks a firefighter's questions, listens
 to the answers and answers back. The medic reads it all in the card as it
 is said, hears it, and takes the conversation back by holding Talk.
 
@@ -723,8 +727,12 @@ is said, hears it, and takes the conversation back by holding Talk.
     now?"). No counselling talk and no form talk: this is a person whose
     life may be in danger. To "I'm scared" it answers with presence and
     something to do ("I am right here, you're not on your own. Keep talking
-    to me."). The fixed list (can you hear me, your name, where it hurts,
-    can you move, is anyone with you) is what it finds out for the medic,
+    to me."). The list is what it finds out for the medic. **It is a
+    firefighter's** (asked on 2026-11-29): the SAMPLE interview (signs
+    and symptoms, allergies, medicines, past illnesses, last meal or
+    drink, the events), then whether the person was alone, and if not,
+    where the others are, how many, and in what state. Before it: can you
+    hear me, and your name. It is asked
     after any danger or injury the person brings up. It is told to say only
     what it knows: not when help comes, not what the medic is doing, no
     diagnosis and no advice; and to ask the medic back when the person asks
@@ -825,35 +833,58 @@ tests alone hold. Not built: Cerber's side when there is no connection
 (that needs speech to text and a model on the robot); the person speaking
 over Cerber.
 
-### The interview without connection
+### With no connection: the phone interviews by itself
 
-When the phone on the robot loses its link to this laptop, it can talk to the
-person by itself: its own voice asks the questions of
-`src/medbot/voice/questions.json` (the same list Cerber uses above), the
-phone's own speech recogniser writes the answers down, and the sound is
-recorded. No network is used. The phone sends the interview here when the
-link is back (phone/README.md, "Interview without connection").
+The case where the link to the laptop is lost. Gradium and Gemini are cloud
+services, so neither can be used: the phone on the robot does it alone, and
+the robot stays for it (`docs/phone-robot-link.md`).
 
-- **The switch** "Talk to the person when the link is lost" is in the call
-  card, under the voice link (`POST /voice/offline`). medbot sends it to the
-  phone in the ack; the phone acts on it the next time it hears the laptop.
-  Without `--phone-pose` the card does not show it.
-- **What arrives** is filed in the mission folder by `voice/offline.py`:
-  `interviews/iv_<time>.json` (the format `assess/` reads, with
-  `made_without_connection`) and its sound `.m4a`, readable by this user
-  only. It comes on the scan port (`--phone-scan`) behind the scan's checks:
-  only from a live pose sender of the session medbot follows. The same
-  interview sent twice is filed once.
-- **The card** shows "Interview made without connection: N answers" with each
-  question and answer, and what the phone does now (its pose's `interview`).
-- **The mission log gets no words**: `voice.offline_armed` and
-  `voice.offline_interview` (answers, questions, turns, characters, seconds,
-  how it ended, the sound's size).
-- **The robot stays** with the person while the phone's interview runs, then
-  walks back (decided 2026-11-28; the cable link, docs/phone-robot-link.md).
-- Tested on the laptop only (`tests/test_phone_interview.py`), with the
-  app's own code for the logic, the file and the upload. Not run on the phone
-  with a person. Staged role-play only.
+```
+ link lost ─► the robot stands ─► the phone: "an interview runs" ─► the robot stays
+                                   pictures, its place, the questions aloud,
+                                   the answers as text, all kept on the phone
+ the robot walks back ◄── the phone: "ended" ◄── the last answer, or nobody answers
+ link back ─► the phone sends the find ─► medbot: a tag on the map, the interview file, the pictures
+```
+
+- **For the phone** (`phone/Offline/`, Swift), on top of the app's own
+  end of the phone-robot link (`Net/PhoneLinkServer.swift`): the
+  interview's rules (the same firefighter's list as the laptop's side, asked
+  as a fixed list: SAMPLE, then who else is there, and where, how many and
+  in what state only when the person does not say they are alone; in the manner of the laptop's
+  side; an answer is over 2 s after the last thing understood; two "can you
+  hear me?" after 15 s of silence each, then it gives up), and the find
+  kept on the phone's disk until the laptop has it. It says what is true
+  for it: that it has no connection, writes the answers down, and goes back
+  to where it had one.
+- **On the laptop** (`src/medbot/phonefind.py`, `--phone-pose 47800
+  --phone-find 47802`): the find becomes an Injured person tag where the
+  robot stood (only when the phone knew where it was on this map: a
+  guessed tag is worse than none), the interview as a file in the format
+  `assess/` reads, and the pictures in `<data dir>/finds/<id>/`. It takes a
+  find only from the phone it follows, checks every field, and keeps a find
+  sent twice once. `GET /api/finds` lists them, with no words.
+
+**What is and is not built.** Everything above is written and runs on a
+laptop: the Swift is compiled there with the app's own link server and
+tested against the real watchdog, the real bridge and medbot
+(`tests/test_phone_find.py`), with a stand-in for the voice, the ears and
+the camera. **It is not in the app
+yet**: the files are beside the app's sources, not among them, because
+they have not been built with Xcode. The ears and the voice are written
+with Apple's on-device speech APIs and have never run; the picture from
+the camera and the screen are not written; and no phone, cable or robot
+was used. `scripts/talk-offline.sh talk` is the interview to talk to on a
+Mac (not run yet). See `phone/README.md`.
+
+Seen on 2026-11-29 on the bench, all on 127.0.0.1: the link cut by freezing
+medbot; the routine saw "link lost, the robot stands" and said "an
+interview runs" 0.1 to 0.2 s later (three runs); the robot held, with no
+step back for the whole interview (nine scripted answers, 12 s); it walked
+back 0.11 to 0.13 s after the interview ended; when medbot came back the find arrived and made one tag,
+one interview file with nine question and answer pairs, and the pictures.
+With no answers the routine gave up after three prompts and the robot
+walked back.
 
 ## Not known yet
 

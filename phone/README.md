@@ -1030,6 +1030,97 @@ robot.
 | `mac-bridge/` | The laptop's end of the Bonjour link: a Swift command-line tool. |
 | `receiver.py` | The laptop side: check, count, print, save. |
 
+## With no connection: the phone interviews a person by itself (issue #6)
+
+**Status: the logic is written and tested on a laptop. It is not in the app
+yet**: nothing below is started by the app, and the parts that need an
+iPhone are not written. This section is what exists and what is missing.
+
+When the link to the laptop is lost and the robot stands, the phone runs
+the interview alone, with nothing from the network, and the robot stays for
+it (`docs/phone-robot-link.md`). When the link is back, the phone sends
+what it gathered (a "find") to the laptop.
+
+The Swift is in `phone/Offline/`, **beside the app's sources and not among
+them**: it was compiled with the laptop's `swiftc` (Swift 6.1, Swift 6
+language mode), never with Xcode under the app's settings (the main actor
+by default), and a file that does not build there would break the app's
+build. The types are marked `nonisolated` the way `Net/UDPLink.swift` and
+`Net/ScanUpload.swift` are. To bring it in: move the files under
+`MedbotPhone/`, build, and fix what Xcode says.
+
+| File in `phone/Offline/` | What |
+|---|---|
+| `OfflineInterview.swift` | the interview's rules: what to say next (a firefighter's list: SAMPLE, then who else is there), when an answer is over, when to give up, when to start |
+| `OfflineRoutine.swift` | ties the rules, the store and three small interfaces (`FindVoice`, `FindEars`, `FindEyes`) to the robot link, through two hooks: `tell` and `robot` |
+| `FindStore.swift` | the finds on the phone's disk |
+| `FindWire.swift`, `FindUpload.swift` | the find's record and its way to the laptop |
+| `SpeechEars.swift` | `FindEars` with `SFSpeechRecognizer`, on the device only (`requiresOnDeviceRecognition`). Type-checks on a Mac; never run |
+| `SpokenVoice.swift` | `FindVoice` with `AVSpeechSynthesizer`. Type-checks on a Mac; never run |
+
+The robot link is the app's own (`Net/PhoneLinkServer.swift`); the routine
+only sets what it says about the interview and reads the robot's answer.
+
+`phone/Tests/FindSample/main.swift` is the routine as a command-line
+program, with the app's `PhoneLinkServer` and stand-ins for the three
+interfaces: `tests/test_phone_find.py` compiles it and runs it against the
+real watchdog, bridge and medbot. `scripts/talk-offline.sh talk` is the
+interview to talk to on a Mac, with `SpeechEars` and `SpokenVoice` on the
+Mac's microphone and loudspeaker (`check` says what the Mac can do; on the
+one it was written on, on-device recognition was there for US English and
+not for Polish). `talk` has not been run.
+
+**Missing, and it needs Xcode and a phone:**
+
+- `SpeechEars` and `SpokenVoice` built for iOS and tried with a voice. The
+  language's model must be on the phone before the link is lost. Not
+  checked: whether Polish is offered on the device, and that the phone
+  does not hear its own voice (it does not listen while it speaks).
+- `FindEyes`: a JPEG of the AR session's current frame, the pose as the
+  pose stream has it (with `map` and `place`), and, later, whether a person
+  is ahead (Vision's person detector on the same frame).
+- The app making an `OfflineRoutine` (`tell`: `interviewNow.set`; `robot`:
+  `robotServer.status`'s answer and its age) and starting it, a line on the
+  screen for it, a button to start and to end an interview by hand, and
+  the upload when the laptop answers again (`routine.upload(hosts:port:)`
+  with the addresses the scan upload uses).
+- In `project.yml`: `NSMicrophoneUsageDescription` and
+  `NSSpeechRecognitionUsageDescription`. Ask for both while a person is at
+  the phone and it is online, not when the link is already lost.
+
+**This changes what is kept on the phone.** Until now nothing about a
+person was. A find is: where the phone was, up to 6 pictures, and the
+interview as text (what the phone said, what it understood the person to
+say), in `Documents/Finds/<id>/`. **No sound is kept.** A find stays on the
+phone after the laptop has it (a file named `sent` marks it); nothing
+deletes it yet.
+
+### The find's wire: "medbot phone find v1"
+
+TCP to medbot's `--phone-find` port, the pose port + 2 (47802). JSON lines,
+then the bytes. The laptop's half and its checks: `src/medbot/phonefind.py`.
+
+```
+phone  -> {"v":1,"t":"find","session":"<uuid>","id":"<uuid>","bytes":<n>,"pictures":[<n1>,<n2>,...]}\n
+laptop -> {"v":1,"t":"go"}\n  or  {"v":1,"t":"have","id":"<uuid>"}\n  or  {"v":1,"t":"refused","why":"..."}\n
+phone  -> <n> bytes: the record, then each picture's bytes (JPEG), in order
+laptop -> {"v":1,"t":"received","id":"<uuid>","tag":"<name>" or null,"pictures":<k>,"turns":<m>}\n
+```
+
+The record is one JSON object: `v`, `id`, `session`, `started` and `ended`
+(the phone's clock, seconds since 1970), `reason` (`done`, `no_answer`,
+`person_left`, `operator`, `error`), `language`, `hearing` (what turned the
+speech into text), `place` (`p`, `q`, `map`, `place`, `track` as in a pose,
+or `null`), `turns` (`channel` "robot" or "scene", `text`, `started`,
+`ended`) and `pictures` (`name`, `wall`, `bytes`). At most 8 pictures of
+2 MB, and a record of 256 kB.
+
+The laptop takes a find only from the address whose poses it follows, so
+the pose stream must be on. `have` means the laptop has this find already:
+mark it sent. `tag` is `null` when the phone did not know where it was on
+the laptop's map (`map` was not `relocalized`, or the map is of another
+place): the find is kept all the same.
+
 ## Design, not built: audio both ways for the voice interview (issue #6)
 
 The interview runs on the laptop (speech to text, the model, text to
@@ -1084,5 +1175,7 @@ live.
   not, audio is the first stream to move to RTP over UDP.
 - **Screen locked.** Audio could go on in the background (the `audio`
   background mode); the pose cannot. Keep one rule: the app is in front.
-- **Privacy.** A casualty's voice is health data. Nothing is recorded on the
-  phone. What the laptop stores is the interview app's decision, and #12's.
+- **Privacy.** A casualty's voice is health data. No sound is recorded on the
+  phone. (With no connection the phone does keep the interview as text and
+  pictures: see the section above.) What the laptop stores is the interview
+  app's decision, and #12's.

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>medbot.phone.talk-sample</string>
+  <key>CFBundleName</key>
+  <string>medbot talk sample</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>The offline interview listens to your answers. The sound goes to speech recognition on this computer and nowhere else, and is not kept.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>The offline interview turns your answers into text on this computer, with no network.</string>
+</dict>
+</plist>
