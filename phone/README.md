@@ -905,6 +905,7 @@ robot.
 | `MedbotPhone/Video/H264Encoder.swift` | The hardware encoder (VideoToolbox). |
 | `MedbotPhone/Video/RTSPPublisher.swift` | ANNOUNCE, SETUP, RECORD to MediaMTX; reconnects. |
 | `MedbotPhone/Video/VideoStreamer.swift` | Pictures in, RTSP out. Knows nothing of ARKit. |
+| `MedbotPhone/Audio/` | The voice link: Opus in RTP, the RTSP sender and listener, the rules of when it runs (Foundation only); Apple's Opus coder and the sound engine (see "Voice link"). |
 | `MedbotPhone/Net/LaptopFinder.swift` | Looks for medbot's own announcement (`medbot --announce`) on each interface; reads its TXT; resolves it afresh for a send. |
 | `MedbotPhone/Net/WifiAddress.swift` | The phone's interfaces: the wifi address, the cable's interface, a Tailscale address; the hotspot's client addresses. |
 | `MedbotPhone/Offline/` | The interview without connection: its rules, voice, ears, store and upload (see "With no connection"). |
@@ -919,6 +920,7 @@ robot.
 | `Tests/FindSample/` | The interview's routine as a program, run on the Mac against the watchdog, the bridge and medbot (`tests/test_phone_find.py`). |
 | `Tests/TalkSample/` | The interview to talk to on a Mac (`scripts/talk-offline.sh`). |
 | `Tests/VideoSample/` | Runs the video path on the Mac against a MediaMTX. |
+| `Tests/VoiceSample/` | The voice link's path on the Mac against a MediaMTX, with a tone (`tests/test_phone_voice.py`). |
 | `mediamtx-phone.yml` | A MediaMTX config that takes the phone's picture. |
 | `mac-bridge/` | The laptop's end of the Bonjour link: a Swift command-line tool. |
 | `receiver.py` | The laptop side: check, count, print, save. |
@@ -1081,61 +1083,123 @@ mark it sent. `tag` is `null` when the phone did not know where it was on
 the laptop's map (`map` was not `relocalized`, or the map is of another
 place): the find is kept all the same.
 
-## Design, not built: audio both ways for the voice interview (issue #6)
+## Voice link: the live call's sound (issue #6)
 
-The interview runs on the laptop (speech to text, the model, text to
-speech). The phone is the robot's ear and mouth: its microphone goes to the
-laptop, and the laptop's voice comes out of its speaker.
+The live call with the rescue team, in the app: the phone's microphone goes
+to the laptop, and the operator's voice and the robot's own voice come out
+of the phone's loudspeaker. One switch, **Voice link**, in the side panel.
 
-**Transport: two more paths on the same MediaMTX, RTSP as for the camera.**
-
-| Direction | Path | Who publishes | Who reads |
+| Direction | Path on medbot's MediaMTX | Who sends | Who listens |
 |---|---|---|---|
-| casualty to laptop | `phone-mic` | the app (ANNOUNCE, RECORD) | the interview app, from MediaMTX (RTSP or WebRTC) |
-| laptop to casualty | `phone-speaker` | the interview app (for example with ffmpeg) | the app (DESCRIBE, SETUP, PLAY) |
+| the person to the laptop | `phone-mic` | the app (ANNOUNCE, SETUP, RECORD) | the operator's card; medbot's interview as text |
+| the operator to the person | `phone-speaker` | the operator's card (WebRTC) | the app (DESCRIBE, SETUP, PLAY) |
+| the robot's voice to the person | `phone-robot` | medbot ("Cerber talks by itself") | the app |
 
-- The reasons are the camera's: no third-party code, no internet, one server
-  the laptop runs already. `RTSPPublisher` gains an audio media line; a
-  small `RTSPReader` (the same connection code, the PLAY side) is new.
-- Codec: **Opus**, 16 kHz mono, 20 ms packets, about 24 kbit/s
-  (RTP per RFC 7587). iOS codes and decodes Opus itself (`AVAudioConverter`
-  with `kAudioFormatOpus`), and MediaMTX passes Opus on to WebRTC with no
-  recoding. If a tool on the laptop cannot read Opus, G.711 (PCMA) is the
-  fallback: every tool reads it, at 64 kbit/s and telephone quality.
-- Its own module, `MedbotPhone/Audio/`. It does not touch the AR session:
-  ARKit has `providesAudioData`, but then the audio would stop and restart
-  with every origin reset.
+- **Transport.** RTSP over TCP to medbot's own MediaMTX, port 8554, with the
+  RTP inside the same connection: the camera's reasons (no third-party code,
+  no internet, a server the laptop runs already). `Audio/RTSPSound.swift`
+  is one connection, as a sender or as a listener. It tries again every 2 s
+  until the switch is off. A listener on a path nobody speaks on yet waits
+  ("not connected"), so it can come in up to 2 s after the sender.
+- **Codec.** Opus, 48 kHz, one channel, 20 ms packets, 24 kbit/s (RTP per
+  RFC 7587, `Audio/OpusRTP.swift`). Apple codes and decodes it
+  (`AVAudioConverter` with `kAudioFormatOpus`, `Audio/OpusCoder.swift`).
+  The app takes any Opus that MediaMTX names in its answer (`opus/48000/2`,
+  the payload type it says); a stereo packet comes out as one channel. No
+  PCMA or PCMU.
+- **On the phone** (`Audio/VoiceLink.swift`). One `AVAudioEngine`.
+  `AVAudioSession` category `.playAndRecord`, mode `.voiceChat`, option
+  `.defaultToSpeaker`. Voice processing on the microphone
+  (`setVoiceProcessingEnabled(true)`): Apple's echo canceller takes what
+  the loudspeaker plays out of what the microphone hears. The operator and
+  the robot each have an `AVAudioPlayerNode`; both go to the loudspeaker.
+  After a gap the player waits for 60 ms of sound, and drops sound that is
+  more than 200 ms late (`Playout`).
+- **Speak in turns** (a switch, off at first): the microphone sends silence
+  while the operator's or the robot's voice plays, and 0.3 s after it. For
+  when the laptop hears its own voice back over the full-duplex link.
+- **Where to.** The laptop address that hears the phone's poses now, as for
+  the camera picture; it moves when that address stops answering. It needs
+  Connect, a typed or found address (not "Find the laptop by itself"), and
+  the microphone permission (asked when the switch is turned on).
+- **On the screen.** A red band across the top while the microphone's
+  sound goes out: "Microphone live: the rescue team hears this phone", with
+  its level. A grey band "Microphone held" while it waits its turn. In the
+  side panel: the switch, one line on the state, and a level for each of
+  the three paths ("not connected" for a path that is not open).
+- **The interview without connection wins.** While it runs, the voice link
+  is off: the two never hold the microphone and the loudspeaker together.
+  "Talk to me", a lost link, or the robot's word stops the voice link first;
+  it starts again by itself when the interview ends and the laptop hears
+  the phone.
+- **No sound is kept on the phone.** The microphone's frames go to the coder
+  and the network; what comes is played and dropped.
 
-**On the phone.** One `AVAudioEngine`. `AVAudioSession` category
-`.playAndRecord`, mode `.voiceChat`, options `.defaultToSpeaker`. Voice
-processing on the input node (`setVoiceProcessingEnabled(true)`): the
-phone's own echo canceller, so the laptop does not hear its own voice back
-and interview itself. A tap on the input gives 20 ms buffers to the Opus
-coder and the publisher; the reader's packets go through a jitter buffer of
-about 60 ms to an `AVAudioPlayerNode`.
+### Deploy: let the phone into MediaMTX
 
-**New in the app:** the microphone permission (`NSMicrophoneUsageDescription`),
-one switch "Voice link", a level meter for each direction, and "the laptop is
-speaking" on the screen. The screen must show plainly when the microphone is
-live.
+Until now medbot's MediaMTX took RTSP on loopback only, so the phone could
+not reach its paths. `mediamtx.yml` now listens on every interface on TCP
+8554 and lets a private network (the wifi, the phone's Personal Hotspot
+cable, link-local, the tailnet) do three things only: send on `phone-mic`,
+listen to `phone-speaker` and `phone-robot`. Not the camera, not the
+other paths, not the API; this laptop keeps every right on loopback. On the
+laptop that runs medbot, after the merge:
+
+1. Pull `main`.
+2. Restart medbot. It starts MediaMTX with the new file; a MediaMTX that
+   runs already keeps the old one.
+3. If macOS asks whether `mediamtx` may accept incoming connections:
+   Allow. If it is blocked, the app's voice line stays at "Connecting to
+   the laptop's sound".
+4. Check from another device on the wifi: `ffprobe rtsp://<laptop>:8554/cam`
+   must fail with 401 Unauthorized. In the app, switch Voice link on and
+   Connect: the line says "The laptop hears this phone".
+
+To undo: set `rtspAddress` back to `127.0.0.1:8554` and restart medbot.
+**The risk** (docs/security.md): there is no password. Anyone on these
+networks can send on `phone-mic` (and push the phone off it), and hear the
+operator and the robot.
+
+### Tested, and not
+
+On this Mac, `tests/test_phone_voice.py` with `phone/Tests/VoiceSample`
+(the app's `Audio/` code, a made-up tone in place of the microphone and
+the loudspeaker), against a real MediaMTX run with medbot's
+`mediamtx.yml` on a port of its own, on loopback:
+
+- the phone's tone on `phone-mic` reaches medbot's own reader (the
+  interview's, `voice/rtsp.py`) with no packet lost, and decodes at its
+  pitch;
+- a stereo Opus sender with its own payload type (ffmpeg, as a browser may
+  send) and medbot's own sender (the robot's voice) reach the app's listener
+  at their pitch; the listener waits while nobody speaks and comes in once
+  someone does;
+- with 127.0.0.1 given the network's rights, the phone may send on
+  `phone-mic` and listen to `phone-speaker` and `phone-robot`; it may not
+  send on those two or on `fake`, nor listen to `phone-mic` or `fake`
+  (401);
+- the RTP bytes, the SDP, the RTSP reader, the playout and the rules of
+  when the link runs (never beside the interview without connection).
+
+The app builds for the phone. **Not run on the phone**: the engine, the
+echo canceller, the loudspeaker, the levels and the bands are not seen.
+Not run with a person, nor on the robot, nor with the operator's card on a
+real network.
 
 **Open points, to settle on the real robot:**
 
-- **Half or full duplex.** The echo canceller is made for a phone at the
-  ear. With the speaker loud enough for a casualty a few metres off, next to
-  a walking robot, it may fail. The fallback is half duplex: the microphone
-  path is muted while the laptop speaks, and the interview app waits its turn.
-- **Loudness.** The phone's speaker may be too quiet over the robot's motors
-  and a fire alarm. A Bluetooth or wired speaker changes the audio route and
-  the echo path. Measure before choosing.
-- **The robot's own noise** in the microphone while it walks. The interview
-  may need the robot to stand still when it listens.
-- **Delay.** Target: under 300 ms each way on the wifi, so that turn-taking
-  feels normal. TCP holds it only on a good link (see the camera). If it does
-  not, audio is the first stream to move to RTP over UDP.
-- **Screen locked.** Audio could go on in the background (the `audio`
-  background mode); the pose cannot. Keep one rule: the app is in front.
-- **Privacy.** A casualty's voice is health data. No sound is recorded on the
-  phone. (With no connection the phone does keep the interview as text and
-  pictures: see the section above.) What the laptop stores is the interview
-  app's decision, and #12's.
+- **Full duplex or in turns.** The echo canceller is made for a phone at the
+  ear. With the loudspeaker loud enough for a person a few metres off, next
+  to a walking robot, it may fail. Then switch Speak in turns on.
+- **Loudness.** The phone's loudspeaker may be too quiet over the robot's
+  motors and a fire alarm. A Bluetooth or wired speaker changes the route
+  and the echo path; the engine starts again on a new route.
+- **The robot's own noise** in the microphone while it walks.
+- **Delay.** Target: under 300 ms each way. TCP holds it only on a good
+  link: a slow link drops the microphone's sound after about 1 s waiting,
+  and the player drops sound more than 200 ms late.
+- **Screen locked or the app in the background:** the voice link stops with
+  the pose stream (the app must be in front).
+- **Privacy.** A person's voice is health data. No sound is recorded on the
+  phone. What the laptop stores is medbot's decision (the interview as
+  text).

@@ -1,4 +1,5 @@
 import ARKit
+import AVFAudio
 import Network
 import Observation
 import SwiftUI
@@ -127,6 +128,16 @@ final class AppModel {
   static let lostS = 10.0
   static let autoSendRetryS = 30.0
   private var robotPoll: Task<Void, Never>?
+  /// The live call's sound (Audio/VoiceLink.swift): the "Voice link" switch, and "Speak in turns".
+  private(set) var voiceLinkOn: Bool
+  private(set) var speaksInTurns: Bool
+  let voice = VoiceLink()
+  private(set) var voiceStatus = VoiceLink.Status()
+  /// Why the voice link is off, or where it goes, in one line.
+  private(set) var voiceWords = "Off."
+  /// When the sound last failed to start: it is tried again voiceRetryS later, not four times a second.
+  private var voiceFailedAt: TimeInterval?
+  static let voiceRetryS = 5.0
   /// Personal Hotspot serves someone on a cable: wrong when that cable is the robot's.
   private(set) var hotspotOn = false
   /// Since when the saved place is being looked for (systemUptime).
@@ -179,14 +190,20 @@ final class AppModel {
     let streamer = PoseStreamer(device: Self.deviceModel, app: Self.appVersion, interview: interviewState)
     self.streamer = streamer
     talkWhenLost = defaults.bool(forKey: Key.talkWhenLost)
+    voiceLinkOn = defaults.bool(forKey: Key.voiceLink)
+    speaksInTurns = defaults.bool(forKey: Key.speaksInTurns)
     let arSession = ARSession()
     session = arSession
     let store = FindStore.inDocuments()
     finds = store
     let server = Self.robotServer(streamer: streamer, interview: interviewState)
     robotServer = server
+    let voice = self.voice
     offline = OfflineRoutine(
-      tell: { interviewState.set($0, reason: $1) },
+      tell: {
+        interviewState.set($0, reason: $1)
+        if $0 == .running { voice.stop(handBack: false) }
+      },
       robot: {
         let link = server.status
         guard link.connected, let answer = link.answer, let at = link.answerAt else { return nil }
@@ -210,6 +227,7 @@ final class AppModel {
     reloadInterviews()
     startRobotLink()
     checkInterview()
+    steerVoice()
     offline.start()
     guard defaults.bool(forKey: Key.streamsWhenOpened), !isStreaming else { return }
     if startByItself() { notice = "Started by itself: the app was streaming when it last closed." }
@@ -358,6 +376,7 @@ final class AppModel {
     isStreaming = false
     UIApplication.shared.isIdleTimerDisabled = robotLink.connected  // on the robot's cable the screen must not lock
     snapshot = streamer.snapshot
+    steerVoice()
     streamer.scan.setOn(false)
     scan = streamer.scan.status
     writeScan()
@@ -1017,6 +1036,7 @@ final class AppModel {
       }
     }
     checkLoss(new, now: now)
+    steerVoice(now: now)
     guard everySecond else { return }
     rememberHeard(new)
     watchInterview(new, now: now)
@@ -1363,6 +1383,8 @@ final class AppModel {
     static let corridorTop = "corridorTopCm"
     static let phoneHeight = "phoneHeightCm"
     static let talkWhenLost = "talkWhenLost"
+    static let voiceLink = "voiceLink"
+    static let speaksInTurns = "speaksInTurns"
   }
 
   /// E.g. "iPhone17,2".
@@ -1493,6 +1515,7 @@ extension AppModel {
         self.log("interview did not start: \(problem)")
         return
       }
+      self.voice.stop(handBack: false)  // the interview without connection takes the microphone and the loudspeaker
       self.offline.begin()
     }
   }
@@ -1526,10 +1549,12 @@ extension AppModel {
       linkBackSaid = false
       interviewWords = nil
       UIApplication.shared.isIdleTimerDisabled = true
+      steerVoice()  // off while the interview runs: it may have been started by the robot
       log("interview started lostLink=\(interviewLostLink) streaming=\(isStreaming) robot=\(robotLink.connected)")
     } else if !new.running && was.running {
       UIApplication.shared.isIdleTimerDisabled = isStreaming || robotLink.connected
       interviewWords = new.words + (new.unsent > 0 ? " It goes to the laptop when the laptop hears the phone." : "")
+      steerVoice(now: now)
       log("interview ended finds=\(new.finds) unsent=\(new.unsent)")
       nextAutoSend = 0
       reloadInterviews()
@@ -1568,6 +1593,7 @@ extension AppModel {
     guard silent >= Self.lostS else { return }
     lastAckAtLoss = lastAck
     log("interview starts by itself: no ack for \(String(format: "%.1f", silent)) s")
+    voice.stop(handBack: false)
     offline.begin(why: "no answer from the laptop for \(Int(Self.lostS)) s")
   }
 
@@ -1621,5 +1647,77 @@ nonisolated final class InterviewNow: Sendable {
   /// The state, its reason, and seconds since it last changed.
   func read(now: TimeInterval) -> (interview: PhoneLinkWire.Interview, reason: String?, since: Double) {
     value.withLock { ($0.interview, $0.reason, max(0, now - $0.at)) }
+  }
+}
+
+// MARK: The voice link
+
+extension AppModel {
+  /// The "Voice link" switch. On: asks for the microphone first, while a person is at the phone.
+  func setVoiceLink(_ on: Bool) {
+    voiceLinkOn = on
+    defaults.set(on, forKey: Key.voiceLink)
+    log("voice link \(on)")
+    guard on, AVAudioApplication.shared.recordPermission == .undetermined else {
+      steerVoice()
+      return
+    }
+    Task { [weak self] in
+      _ = await AVAudioApplication.requestRecordPermission()
+      self?.steerVoice()
+    }
+  }
+
+  func setSpeaksInTurns(_ on: Bool) {
+    speaksInTurns = on
+    defaults.set(on, forKey: Key.speaksInTurns)
+    voice.setInTurns(on)
+    log("voice in turns \(on)")
+  }
+
+  /// Four times a second while streaming, and at each change: on or off, and to which laptop address.
+  func steerVoice(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    var facts = VoiceRules.Facts()
+    facts.switchOn = voiceLinkOn
+    facts.streaming = isStreaming
+    facts.interviewRuns = offline.status.running || interviewNow.read(now: now).interview == .running
+    facts.peerToPeer = usesPeerToPeer
+    facts.micAllowed = AVAudioApplication.shared.recordPermission != .denied
+    facts.links = snapshot.links.map { (address: $0.remote ?? $0.address, ackAt: $0.isHeard(session: snapshot.session, now: now) ? $0.ackAt : nil) }
+    facts.current = voice.host
+    facts.now = now
+    switch VoiceRules.decide(facts) {
+    case .off(let words):
+      voiceFailedAt = nil
+      if voice.host != nil || voiceStatus.problem != nil {
+        voice.stop(handBack: !facts.interviewRuns)
+        log("voice link off: \(words)")
+      }
+      voiceStatus = voice.status
+      voiceWords = words
+    case .on(let host):
+      if voice.host != host, voiceFailedAt.map({ now - $0 >= Self.voiceRetryS }) ?? true {
+        if voice.start(host: host, inTurns: speaksInTurns) {
+          voiceFailedAt = nil
+          log("voice link to \(host)")
+        } else {
+          voiceFailedAt = now
+          log("voice link failed: \(voice.status.problem ?? "")")
+        }
+      }
+      voiceStatus = voice.status
+      voiceWords = voiceStatus.problem ?? Self.voiceWords(voiceStatus)
+    }
+  }
+
+  /// The voice link's state in one line, for the side panel.
+  static func voiceWords(_ status: VoiceLink.Status) -> String {
+    guard status.isOn else { return "Off." }
+    guard status.mic.isLive else {
+      return "Connecting to the laptop's sound: \(status.mic.lastError ?? status.mic.state)"
+    }
+    let operatorLine = status.operatorLine.isLive ? "the operator's line is open" : "no operator on the line"
+    let robot = status.robot.isLive ? "the robot's voice is on" : "the robot's voice is off"
+    return "The laptop hears this phone; \(operatorLine); \(robot)."
   }
 }

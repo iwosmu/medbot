@@ -19,6 +19,7 @@ struct ContentView: View {
       VStack(spacing: 0) {
         FullBanner(fill: model.scanFill)
         InterviewBanner(model: model)
+        MicrophoneBand(status: model.voiceStatus)
         HStack(alignment: .top, spacing: 0) {
           GuidePanel(model: model)
           Spacer(minLength: 8)
@@ -448,6 +449,7 @@ private struct SidePanel: View {
           Row("Robot", robot)
         }
         InterviewControls(model: model)
+        VoiceControls(model: model)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(12)
@@ -645,6 +647,104 @@ private struct InterviewBanner: View {
       .padding(.vertical, 10)
       .background(Color.yellow)
       .accessibilityElement(children: .combine)
+    }
+  }
+}
+
+/// Across the whole screen while the voice link runs: the person near the
+/// phone must know that the laptop hears them. Red while the microphone's
+/// sound goes out; grey while it is held for the laptop's turn.
+private struct MicrophoneBand: View {
+  let status: VoiceLink.Status
+
+  var body: some View {
+    if status.isOn, status.mic.isLive {
+      let held = status.micHeldForTurn
+      HStack(spacing: 12) {
+        Image(systemName: held ? "mic.slash.fill" : "mic.fill")
+          .font(.title2)
+          .accessibilityHidden(true)
+        Text(held ? "Microphone held: the rescue team speaks" : "Microphone live: the rescue team hears this phone")
+          .font(.title3.bold())
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 8)
+        if !held {
+          LevelBar(level: status.micLevel, tint: .white)
+            .frame(width: 120)
+            .accessibilityHidden(true)
+        }
+      }
+      .foregroundStyle(.white)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+      .background(held ? Color.gray : .red)
+      .accessibilityElement(children: .combine)
+    }
+  }
+}
+
+/// How loud, as a bar: 0 to 1 root mean square, shown on a scale that makes a voice fill about half.
+private struct LevelBar: View {
+  let level: Float
+  var tint: Color = .green
+
+  var body: some View {
+    // A voice near the phone is about 0.05 to 0.2: the square root spreads it out.
+    let fill = CGFloat(min(1, (level * 4).squareRoot()))
+    GeometryReader { size in
+      ZStack(alignment: .leading) {
+        Capsule().fill(Color.primary.opacity(0.2))
+        Capsule().fill(tint).frame(width: size.size.width * fill)
+      }
+    }
+    .frame(height: 8)
+  }
+}
+
+/// The live call's sound: the switch, speaking in turns, and how loud each way is.
+private struct VoiceControls: View {
+  let model: AppModel
+
+  var body: some View {
+    let status = model.voiceStatus
+    VStack(alignment: .leading, spacing: 8) {
+      Divider()
+      Toggle("Voice link", isOn: Binding(get: { model.voiceLinkOn }, set: { model.setVoiceLink($0) }))
+        .font(.subheadline.bold())
+        .accessibilityHint("Sends this phone's microphone to the laptop and plays the operator and the robot on the loudspeaker. No sound is kept.")
+      Text(model.voiceWords)
+        .font(.caption)
+        .foregroundStyle(status.problem == nil ? Color.secondary : .orange)
+        .fixedSize(horizontal: false, vertical: true)
+      if status.isOn {
+        LevelRow(name: "This phone", level: status.micLevel, live: status.mic.isLive)
+        LevelRow(name: "Operator", level: status.operatorLevel, live: status.operatorLine.isLive)
+        LevelRow(name: "Robot", level: status.robotLevel, live: status.robot.isLive)
+      }
+      Toggle("Speak in turns", isOn: Binding(get: { model.speaksInTurns }, set: { model.setSpeaksInTurns($0) }))
+        .font(.subheadline)
+        .accessibilityHint("The microphone sends silence while the laptop's voice plays. For when the laptop hears its own voice back.")
+    }
+    .padding(.top, 4)
+  }
+
+  private struct LevelRow: View {
+    let name: String
+    let level: Float
+    let live: Bool
+
+    var body: some View {
+      HStack(spacing: 8) {
+        Text(name).font(.caption).frame(width: 74, alignment: .leading)
+        if live {
+          LevelBar(level: level)
+        } else {
+          Text("not connected").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityValue(live ? "\(Int(level * 100)) percent" : "not connected")
     }
   }
 }
