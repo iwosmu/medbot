@@ -74,6 +74,9 @@ class Foreign(WireError):
 
 AHEAD_VERSION = 1  # the "ahead" object's own "v"
 AHEAD_WHY = frozenset({"tracking", "no_depth", "covered", "tilted"})
+# Where the height the sectors used came from (FloorLevel.Source): a floor plane ARKit holds, the app's
+# phone-height setting (no floor plane yet), or the setting because the floor plane gave a height that cannot be right.
+AHEAD_FLOOR = frozenset({"plane", "setting", "floor_unknown"})
 MAX_SECTORS = 64
 
 
@@ -93,6 +96,8 @@ class Ahead:
     c: tuple[float, ...]  # the share of each sector's pixels the LiDAR trusts, 0 to 1
     ok: bool  # False: the phone says the report cannot be trusted; why says why
     why: str | None = None
+    height: float | None = None  # metres: the phone's height above the floor the sectors used; None: not sent
+    floor: str | None = None  # where that height came from (AHEAD_FLOOR); None: not sent
 
     def bearings(self) -> list[float]:
         """Each sector's middle, in radians left of where the camera looks."""
@@ -131,8 +136,13 @@ def _ahead(raw) -> Ahead | None:
         why = raw.get("why")
         why = why if why in AHEAD_WHY else None
         ok = raw.get("ok") is True and why is None
+        try:
+            height = num(raw.get("h"), 0, 10)
+        except ValueError:
+            height = None  # missing (an app from before) or broken: the report stays
+        floor = raw.get("floor") if raw.get("floor") in AHEAD_FLOOR else None
         return Ahead(num(raw.get("age"), 0, 3600), left, right, tuple(None if x is None else num(x, 0, 100) for x in d),
-                     tuple(num(x, 0, 100) for x in seen), tuple(num(x, 0, 1) for x in c), ok, why)  # fmt: skip
+                     tuple(num(x, 0, 100) for x in seen), tuple(num(x, 0, 1) for x in c), ok, why, height, floor)  # fmt: skip
     except (KeyError, ValueError, TypeError):
         return None
 
@@ -550,6 +560,10 @@ class Tracker:
             "front": pose.front if pose else None,
             # The nearest thing in the "ahead" sectors (nav/guard.py checks them all), when the report is good.
             "ahead_m": min((d for d in pose.ahead.d if d is not None), default=None) if pose and pose.ahead and pose.ahead.ok else None,
+            # The phone's height above the floor its sectors used, and where it came from ("floor_unknown": the app's
+            # floor plane gave a height that cannot be right, so it used its setting). Check it against the mount's height.
+            "ahead_height": pose.ahead.height if pose and pose.ahead else None,
+            "ahead_floor": pose.ahead.floor if pose and pose.ahead else None,
             "session": self.session,
             "seq": pose.seq if pose else None,
             "rate": self.rate(now),

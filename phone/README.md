@@ -515,7 +515,7 @@ broken or unknown `ahead` is "no reading", never a reason to drop the pose.
           "d":[1.35,1.41,null,null,null,null,null,null,null],
           "seen":[1.42,5.39,5.26,5.09,5.01,5.09,5.26,5.52,5.92],
           "c":[0.79,0.66,0.58,0.58,0.58,0.58,0.58,0.58,0.62],
-          "ok":true, "why":null}
+          "ok":true, "why":null, "h":0.41, "floor":"plane"}
 ```
 
 | Key | Meaning |
@@ -528,11 +528,19 @@ broken or unknown `ahead` is "no reading", never a reason to drop the pose.
 | `c` | the share of each sector's pixels the LiDAR trusts, 0 to 1 |
 | `ok` | `false`: do not trust this report; `why` says why |
 | `why` | `null`, `"tracking"` (tracking not normal), `"no_depth"` (no depth picture), `"covered"` (half the picture nearer than 12 cm, or almost none of it trusted), `"tilted"` (even the top of the view meets the floor nearer than 1.5 m, ASSUMED) |
+| `h` | metres: the phone's height above the floor the sectors used. Not sent in an untrusted report, nor by an app from before 2026-11-29. Check it against the mount's height (`--phone-mount`) |
+| `floor` | where `h` came from: `"plane"` (a floor plane ARKit holds now), `"setting"` (no floor plane yet: the app's phone-height setting), `"floor_unknown"` (a floor plane gives a height outside 0.05 to 2.5 m, which cannot be right: the setting is used). Not a `why`: the sectors stay usable. medbot shows both in `/api/pose` (`phone.ahead_height`, `phone.ahead_floor`) |
 
 - Only points from the floor + 5 cm to 0.80 m above it count (the robot's
   height and a margin): a 4 cm step, the floor and a table top above the
-  robot are not obstacles. The floor is ARKit's floor plane, or the phone's
-  height setting until it finds one, as for `front`.
+  robot are not obstacles. The floor is the lowest floor plane ARKit holds
+  now (at least 0.5 m²), or the phone's height setting until it finds one, as
+  for `front` (`Wire/FloorLevel.swift`). When the saved place is found the
+  world frame jumps: the floor is then taken again from the planes the
+  session holds, in the new frame. Before 2026-11-29 the app kept the lowest
+  floor ever seen in a run; after a relocalization on the robot that left the
+  phone "0.26 m below the floor", and every sector read an obstacle at about
+  2.4 m.
 - A sector's distance needs 2 % of its trusted pixels, and at least 6, at
   that distance or nearer (to 2 cm): one noisy pixel is not a thing. A sector
   with fewer than 20 trusted pixels is not seen.
