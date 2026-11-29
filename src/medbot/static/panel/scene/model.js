@@ -20,7 +20,7 @@
 // their full height.
 
 import { BufferAttribute, BufferGeometry, DataTexture, DoubleSide, LinearFilter, LinearMipmapLinearFilter, Mesh, RGBAFormat, ShaderMaterial, ShapeUtils, UnsignedByteType, Vector2, Vector3, Vector4 } from "three";
-import { rgbOf, mix } from "./util.js";
+import { rgbOf, rgbOr, mix } from "./util.js";
 
 export const CUT_M = 1.1;    // where the walls are cut: over the things (1 m at most), under the eye
 const SHADE_PX = 24;         // the shadow picture's pixels for one metre
@@ -110,11 +110,11 @@ function footprint(wall) {
 export function createModel() {
   const paper = rgbOf("--surface", "#FFFFFF"), line = rgbOf("--line", "#E3E3E8"), ink = rgbOf("--text", "#1D1D1F");
   const paint = {
-    floor: paper,
-    wall: mix(paper, line, 0.12),      // the walls' sides: white, a breath cooler than the floor
-    cut: mix(line, ink, 0.34),         // where the walls are cut: the plan's line, seen from above
-    thing: mix(paper, line, 0.8),      // things: a tone under the floor, far paler than the walls' tops: they draw no plan of their own
-    thingSide: mix(line, ink, 0.04),
+    floor: rgbOr("--scene-floor", paper),
+    wall: rgbOr("--scene-wall", mix(paper, line, 0.12)),          // the walls' sides: white, a breath cooler than the floor
+    cut: rgbOr("--scene-wall-top", mix(line, ink, 0.34)),         // where the walls are cut: the plan's line, seen from above
+    thing: rgbOr("--scene-thing", mix(paper, line, 0.8)),         // things: a tone under the floor, far paler than the walls' tops: they draw no plan of their own
+    thingSide: rgbOr("--scene-thing-side", mix(line, ink, 0.04)),
     ground: rgbOf("--stage", "#FAFAFA"),
   };
   const uniforms = { uShade: { value: null }, uShadeBox: { value: new Vector4(0, 0, 1, 1) }, uSun: { value: SUN }, uFire: { value: new Vector4(0, 0, 0, 0) }, uFireColour: { value: new Vector3(1, 0.55, 0.22) } };

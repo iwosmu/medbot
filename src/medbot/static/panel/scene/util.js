@@ -31,6 +31,10 @@ export function rgbOf(name, fallback = "#888888") {
   return seen.get(value);
 }
 
+// A colour the scene works out from the tokens (derived), unless the look names it itself: the dark ops look
+// sets --scene-* (ops.css), the light look sets none and keeps the worked-out tones.
+export const rgbOr = (name, derived) => (getComputedStyle(document.documentElement).getPropertyValue(name).trim() ? rgbOf(name) : derived);
+
 // The same as a three colour, for three's own materials.
 export const colourOf = (name, fallback) => new Color().setRGB(...rgbOf(name, fallback), SRGBColorSpace);
 
