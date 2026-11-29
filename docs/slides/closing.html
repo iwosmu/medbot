@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Florian: closing slides</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230A0A0A'/%3E%3Cpath d='M6 2h4v4h4v4h-4v4H6v-4H2V6h4z' fill='%23F2F2F2'/%3E%3C/svg%3E">
+<style>
+/* Two closing slides, 1920 x 1080, in the world of the landing page and the medic sign-in:
+   black page, white type, greys with no tint, hairlines, square corners. No colour.
+   Text roles: the headline, the name, the line. Weights 400 and 600. Mono for figures only.
+   Figures (computed 2026-11-29): see the pull request for each command. */
+:root {
+  --page: #0A0A0A; --text: #F2F2F2; --text-2: #A6A6A6; --text-3: #808080; --line: #262626;
+  --font: -apple-system, "SF Pro Display", "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --x: 112px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: var(--page); overflow: hidden; }
+body { color: var(--text); font-family: var(--font); -webkit-font-smoothing: antialiased; }
+::selection { background: var(--text); color: var(--page); }
+.deck { position: fixed; inset: 0; display: grid; place-items: center; cursor: pointer; }
+.slide {
+  position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px;
+  transform: translate(-50%, -50%) scale(var(--k, 1));
+  display: flex; flex-direction: column;
+  padding: 64px var(--x) 80px; background: var(--page);
+}
+.slide[hidden] { display: none; }
+.brand { display: flex; align-items: center; gap: 14px; font-size: 32px; font-weight: 600; letter-spacing: -0.02em; line-height: 1; }
+.cross { width: 34px; height: 34px; }
+h1 { margin: 72px 0 64px; font-size: 128px; font-weight: 600; line-height: 1; letter-spacing: -0.045em; }
+.name { font-size: 48px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.1; }
+.line { font-size: 40px; font-weight: 400; color: var(--text-2); letter-spacing: -0.01em; line-height: 1.2; }
+
+/* Slide 1: one row for each partner, on hairlines. */
+.rows { list-style: none; border-top: 1px solid var(--line); flex: 1; display: grid; grid-template-rows: repeat(6, 1fr); }
+.rows li { display: grid; grid-template-columns: 520px 1fr; align-items: center; border-bottom: 1px solid var(--line); }
+
+/* Slide 2: eight parts in a 4 x 2 grid, then the figures. */
+.parts { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); }
+.parts li { padding: 28px 40px 36px 0; border-bottom: 1px solid var(--line); }
+.parts li:not(:nth-child(4n+1)) { padding-left: 32px; border-left: 1px solid var(--line); }
+.parts .name { font-size: 40px; }
+.parts .line { margin-top: 14px; font-size: 30px; line-height: 1.25; }
+.figures { list-style: none; margin-top: auto; display: grid; grid-template-columns: repeat(6, 1fr); }
+.figures li { padding-right: 24px; }
+.figures b { display: block; font-family: var(--mono); font-size: 64px; font-weight: 600; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; }
+.figures span { display: block; margin-top: 14px; font-size: 28px; color: var(--text-2); line-height: 1.2; }
+</style>
+</head>
+<body>
+<main class="deck" id="deck">
+<section class="slide" id="s1" aria-label="Slide 1 of 2">
+  <header class="brand"><svg class="cross" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4v4h4v4h-4v4H6v-4H2V6h4z" fill="#F2F2F2"/></svg><span>Florian</span></header>
+  <h1>Built with six partners</h1>
+  <ul class="rows">
+    <li><span class="name">Vonage</span><span class="line">Medic sign-in by SMS code, and a code for each robot</span></li>
+    <li><span class="name">Google DeepMind</span><span class="line">Gemini: questions, camera assessment, notes, handoff, review</span></li>
+    <li><span class="name">Gradium</span><span class="line">Cerber’s voice: speech to text and back</span></li>
+    <li><span class="name">Tavily</span><span class="line">Venue research from the station’s GPS, with sources</span></li>
+    <li><span class="name">ClickHouse</span><span class="line">Every mission event archived, with a timeline</span></li>
+    <li><span class="name">Aikido</span><span class="line">A security scan on every push</span></li>
+  </ul>
+</section>
+<section class="slide" id="s2" aria-label="Slide 2 of 2" hidden>
+  <header class="brand"><svg class="cross" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4v4h4v4h-4v4H6v-4H2V6h4z" fill="#F2F2F2"/></svg><span>Florian</span></header>
+  <h1>Everything we built</h1>
+  <ul class="parts">
+    <li><p class="name">Drive and stop</p><p class="line">Browser drive, dead-man, watchdog, Stop</p></li>
+    <li><p class="name">Operator panel</p><p class="line">3D scan map. Search, explore and lead to safety, in simulation</p></li>
+    <li><p class="name">Phone on Cerber</p><p class="line">LiDAR scan to floor map, pose 30 times a second</p></li>
+    <li><p class="name">Person detector</p><p class="line">YOLO26x, fine-tuned by us on rescue pictures</p></li>
+    <li><p class="name">Voice interview</p><p class="line">A firefighter’s questions. Offline on the phone too</p></li>
+    <li><p class="name">Medic workspace</p><p class="line">SMS sign-in, a code per robot, a handoff brief</p></li>
+    <li><p class="name">Landing page</p><p class="line">The story, the demo and the evidence</p></li>
+    <li><p class="name">Security</p><p class="line">A threat model, Aikido and five scanners in CI</p></li>
+  </ul>
+  <ul class="figures">
+    <li><b>701</b><span>commits</span></li>
+    <li><b>104</b><span>merged pull requests</span></li>
+    <li><b>5</b><span>people</span></li>
+    <li><b>23</b><span>hours</span></li>
+    <li><b>1,796</b><span>tests</span></li>
+    <li><b>119,111</b><span>lines of Python, JS and Swift</span></li>
+  </ul>
+</section>
+</main>
+<script>
+(function () {
+  var slides = document.querySelectorAll(".slide");
+  var i = Math.max(0, Math.min(slides.length - 1, (parseInt(location.hash.slice(1), 10) || 1) - 1));
+  function fit() {
+    var k = Math.min(innerWidth / 1920, innerHeight / 1080);
+    document.documentElement.style.setProperty("--k", k);
+  }
+  function show(n) {
+    i = (n + slides.length) % slides.length;
+    slides.forEach(function (s, j) { s.hidden = j !== i; });
+    history.replaceState(null, "", "#" + (i + 1));
+  }
+  addEventListener("resize", fit);
+  addEventListener("keydown", function (e) {
+    if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") show(i + 1);
+    if (e.key === "ArrowLeft" || e.key === "PageUp") show(i - 1);
+  });
+  document.getElementById("deck").addEventListener("click", function () { show(i + 1); });
+  fit(); show(i);
+})();
+</script>
+</body>
+</html>
