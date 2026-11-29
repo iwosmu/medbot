@@ -416,3 +416,8 @@ def test_camera_source_over_http_api_links():
         app.state.links.video.camera_url = "rtsp://192.168.2.1:8554/test"
         by = {i["id"]: i for i in client.get("/api/links", headers=HOST).json()["links"]}
         assert by["camera"]["source"] == "robot"
+
+
+def test_an_unknown_state_is_refused_also_under_python_O():
+    with pytest.raises(ValueError, match="unknown state 'green'"):
+        lk.link("x", "X", "laptop", "green")

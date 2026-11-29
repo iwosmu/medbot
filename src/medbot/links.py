@@ -59,7 +59,8 @@ def ago(seconds: float | None) -> str:
 
 def link(id: str, name: str, end: str, state: str, *, word: str | None = None, number: str | None = None,
          detail: str = "", todo: str | None = None) -> dict:  # fmt: skip
-    assert state in STATES, state
+    if state not in STATES:  # a real check: an assert is gone under python -O
+        raise ValueError(f"link {id!r}: unknown state {state!r}; expected one of {', '.join(STATES)}")
     return {"id": id, "name": name, "end": end, "state": state, "word": word or WORDS[state], "number": number, "detail": detail,
             "todo": todo}  # fmt: skip
 

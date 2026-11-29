@@ -72,3 +72,12 @@ def test_recorder_muxes_video_only_when_no_audio(tmp_path):
     rec = CameraRecorder(tmp_path / "recordings", ffmpeg=ff)
     rec._mux(cam, [], out)
     assert out.is_file() and out.stat().st_size > 1000
+
+
+def test_no_ffmpeg_is_a_clear_error_also_under_python_O(tmp_path, monkeypatch):
+    monkeypatch.setattr("medbot.recorder._find_ffmpeg", lambda: None)
+    rec = CameraRecorder(tmp_path / "recordings")
+    with pytest.raises(RuntimeError, match="ffmpeg is not installed"):
+        rec._spawn_video(tmp_path / "cam.mkv")
+    with pytest.raises(RuntimeError, match="ffmpeg is not installed"):
+        rec._mux(tmp_path / "cam.mkv", [], tmp_path / "out.mp4")

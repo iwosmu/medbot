@@ -284,3 +284,18 @@ async def test_unconfigured_service_fails_closed():
             "/api/auth/login", json={"username": "medic", "password": "password"}
         )
         assert result.status_code == 503
+
+
+async def test_a_missing_provider_is_a_503_also_under_python_O(service, account):
+    client, auth, provider, _ = service
+    await sign_in(client, account[0], provider)
+    real, auth._provider = auth._provider, None
+    assert (await client.post("/api/auth/robots/cerber/challenge")).status_code == 503
+    auth._provider = real  # no pending code was left behind: the next challenge is not a 409
+    assert (await client.post("/api/auth/robots/cerber/challenge")).status_code == 200
+    auth._provider = None
+    code = {"code": provider.latest_code}
+    assert (await client.post("/api/auth/robots/cerber/verify", json=code)).status_code == 503
+    auth._provider = real  # the check was let go: the next one is not "already in progress"
+    assert (await client.post("/api/auth/robots/cerber/verify", json=code)).status_code == 200
+    assert auth.robot_allowed(connection(client), "cerber")
