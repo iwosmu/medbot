@@ -344,3 +344,66 @@ async def test_review_validates_each_finding_against_the_current_mission(monkeyp
         with pytest.raises(partners.PartnerError, match="citation"):
             await partners.mission_review(evidence)
         result[field] = original
+
+
+async def test_review_keeps_snapshot_totals_and_later_receipts_out_of_draft_faults(monkeypatch):
+    import json
+
+    import pytest
+
+    evidence = {
+        "N0": {"objective": "Record a handoff and its read-back."},
+        "T1": {"counts": {"handoff_reviewed": 1, "other": 28}},
+        "C1": {
+            "counts_match_local": True,
+            "counts": {"handoff_reviewed": 1, "other": 28},
+        },
+        "H1": {
+            "summary": "There were 24 logged events so far. Awaiting receiver.",
+            "approved_at": "2026-11-29T08:49:29Z",
+            "receipt": {"recorded_at": "2026-11-29T08:49:36Z"},
+        },
+    }
+    baseline = {
+        "summary": "Matching local and archive counts were recorded [T1, C1].",
+        "outcome": {
+            "status": "met",
+            "assessment": "A read-back followed approval [H1].",
+        },
+        "strengths": ["The receiving medic's read-back was recorded later [H1]."],
+        "gaps": [],
+        "improvements": [],
+        "unknowns": [],
+        "source_ids": ["T1", "C1", "H1"],
+    }
+    result = dict(baseline)
+
+    async def answer(payload, *, selected=None):
+        return selected or partners.GEMINI_MODEL, json.dumps(result)
+
+    monkeypatch.setattr(partners, "_gemini_json", answer)
+    assert (await partners.mission_review(evidence))["outcome"]["status"] == "met"
+    for field, invalid, reason in [
+        (
+            "summary",
+            "The gateway logged 24 matching SQLite and ClickHouse events [T1, C1].",
+            "totals",
+        ),
+        ("strengths", ["All 20 event categories matched [C1]."], "totals"),
+        ("gaps", ["Only twenty-four logged events were available [T1]."], "totals"),
+        (
+            "improvements",
+            ["Try replicating the event total of 24 sooner [C1]."],
+            "totals",
+        ),
+        (
+            "gaps",
+            [
+                "The pre-approval summary omitted the subsequent approval and read-back [H1]."
+            ],
+            "draft",
+        ),
+    ]:
+        result = {**baseline, field: invalid}
+        with pytest.raises(partners.PartnerError, match=reason):
+            await partners.mission_review(evidence)

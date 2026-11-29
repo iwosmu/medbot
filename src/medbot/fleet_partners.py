@@ -1378,6 +1378,43 @@ class _ObjectiveAssessment(BaseModel):
 
 _Finding = Annotated[str, Field(min_length=1, max_length=350)]
 
+_QUANTITY = (
+    r"(?:\d[\d,]*|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|"
+    r"fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)"
+)
+_AGGREGATE = r"(?:events?|rows?|entries|records?|event (?:types?|kinds?|categories))"
+_LEDGER_QUALIFIER = (
+    r"(?:logged|captured|recorded|committed|archived|exported|stored|matching|matched|"
+    r"total|distinct|unique|mission|gateway|telemetry|activity|database|local|cloud|"
+    r"frozen|ledger|sqlite|clickhouse|and|synced|synchronized)"
+)
+_REVIEW_TOTAL = re.compile(
+    rf"\b{_QUANTITY}\s+(?:{_LEDGER_QUALIFIER}\s+){{0,7}}{_AGGREGATE}\b"
+    rf"|\b{_AGGREGATE}\s*(?:counts?|totals?|totalled|totaled|numbered|:|=)"
+    rf"\s*(?:of\s+|was\s+|were\s+|is\s+|are\s+|[:=]\s*)?{_QUANTITY}\b",
+    re.IGNORECASE,
+)
+
+
+def _faults_draft_for_later_action(text: str) -> bool:
+    """Find explicit criticism for an approval or receipt that followed the draft."""
+    for sentence in re.split(r"[.!?]\s+|\n", text.lower()):
+        if (
+            re.search(r"\b(?:draft|summary|pre[- ]approval handoff)\b", sentence)
+            and re.search(
+                r"\b(?:omit\w*|miss\w*|lack\w*|fail\w*|should|without|did not)\b",
+                sentence,
+            )
+            and re.search(
+                r"\b(?:later|subsequent|eventual|future|its own)\b.{0,55}"
+                r"\b(?:approval|approv\w*|acknowledg\w*|read[- ]?back|receipt)\b",
+                sentence,
+            )
+        ):
+            return True
+    return False
+
 
 class _AfterAction(_Brief):
     outcome: _ObjectiveAssessment
@@ -1398,7 +1435,11 @@ async def mission_review(evidence: dict) -> dict:
         "change to a recorded event or gap and say how to check it on the next mission. Focus on "
         "navigation, communication, evidence capture and transfer of responsibility. Return an empty "
         "list where there is no evidence for a finding. Never assign blame or judge clinical care. "
-        "Distinguish station data from simulated movement. Base findings on counts, times and "
+        "Describe specific milestones and their times. Leave numeric database totals, row counts, "
+        "event counts and counts of event categories entirely to the exact database evidence panel. "
+        "This applies to every field. Describe local and cloud reconciliation in plain language "
+        "only when C1.counts_match_local establishes it; matching counts are not evidence that "
+        "every real-world action was captured. Distinguish station data from simulated movement. Use times and "
         "explicit outcomes. T2 lists recorded mission milestones in UTC. T3, when supplied, gives "
         "transport provenance and measured intervals with endpoints. Report relevant durations as "
         "time between the named records. An unpaired endpoint has no measured interval. A station "
@@ -1408,7 +1449,13 @@ async def mission_review(evidence: dict) -> dict:
         "its own establish contact with a person. Missing cloud counts do not mean local events were lost. "
         "Telemetry timestamps alone do not measure speech duration. H1, if present, is the "
         "medic-approved logistics handoff. Approval and a receiver's operator-recorded read-back "
-        "are distinct milestones. An older read-back does not acknowledge a newer correction. Use "
+        "are distinct milestones. Its summary and pending checks describe only the earlier drafting "
+        "cutoff. The separate approval and receipt timestamps, plus T2/T3, describe what happened "
+        "later. Resolve earlier open questions against those later records. Never fault an earlier "
+        "draft for omitting its own subsequent approval or read-back, or suggest writing later events "
+        "into that draft. Use T1/C1 at the final cutoff for database reconciliation. Earlier notebook "
+        "and H1 coverage must never substitute for the frozen ledger. An older read-back does not "
+        "acknowledge a newer correction. Use "
         "the latest approval's receipt status when a completed interval belongs to an earlier revision. "
         "Neither establishes dispatch, arrival, care or resolution. Never "
         "diagnose, triage or infer health findings. Do not invent patient conversations. "
@@ -1512,6 +1559,25 @@ async def mission_review(evidence: dict) -> dict:
             inline.update(citations)
         for item in result["unknowns"]:
             inline.update(_bracketed_citations(item))
+        sections = [
+            result["summary"],
+            outcome["assessment"],
+            *result["unknowns"],
+            *result["strengths"],
+            *result["gaps"],
+            *result["improvements"],
+        ]
+        if any(_REVIEW_TOTAL.search(section) for section in sections):
+            raise _InvalidCitation(
+                "numeric database totals belong in the frozen evidence panel"
+            )
+        if any(
+            _faults_draft_for_later_action(item)
+            for item in result["gaps"] + result["improvements"]
+        ):
+            raise _InvalidCitation(
+                "a draft cannot include its own later approval or read-back"
+            )
         if not inline <= set(result["source_ids"]) <= evidence.keys():
             raise _InvalidCitation(
                 "a review citation did not match the frozen mission evidence"
