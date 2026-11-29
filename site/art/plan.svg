@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <!-- outer wall, with the way in at the left end of the corridor -->
+  <path vector-effect="non-scaling-stroke" d="M64 168V44H576V316H64V192M64 168H72M64 192H72"/>
+  <!-- corridor -->
+  <path vector-effect="non-scaling-stroke" d="M72 168V152H216M252 152H292M328 152H510M540 152H568V208H450M420 208H150M120 208H72V192"/>
+  <!-- three rooms above, two below -->
+  <path vector-effect="non-scaling-stroke" d="M216 144H72V52H268V144H252M292 144H276V52H472V144H328M510 144H480V52H568V144H540"/>
+  <path vector-effect="non-scaling-stroke" d="M120 216H72V308H330V216H150M420 216H338V308H568V216H450"/>
+  <!-- door jambs -->
+  <path vector-effect="non-scaling-stroke" d="M216 144V152M252 144V152M292 144V152M328 144V152M510 144V152M540 144V152M120 208V216M150 208V216M420 208V216M450 208V216"/>
+  <!-- door leaves and their swings -->
+  <path vector-effect="non-scaling-stroke" d="M540 144V114A30 30 0 0 0 510 144M120 216V246A30 30 0 0 0 150 216M450 216V246A30 30 0 0 1 420 216"/>
+  <!-- windows -->
+  <path vector-effect="non-scaling-stroke" d="M130 44V52M190 44V52M130 48H190M340 44V52M400 44V52M340 48H400M500 44V52M548 44V52M500 48H548M170 308V316M250 308V316M170 312H250M410 308V316M500 308V316M410 312H500"/>
+  <!-- the way the phone came -->
+  <path vector-effect="non-scaling-stroke" stroke-dasharray="3 7" d="M28 180H250"/>
+  <!-- scan: rays stop at the corridor wall, or pass a door and reach the walls of a room -->
+  <path vector-effect="non-scaling-stroke" stroke-width="1" d="M272 174V152M272 174L263.6 152M272 174L280.4 152M272 174L161.1 52M272 174L115.8 52M272 174L72 66.9M272 174L382.9 52M272 174L428.2 52M272 174L472 66.9"/>
+  <!-- sweeps across the two beams -->
+  <path vector-effect="non-scaling-stroke" stroke-width="1" d="M221.5 118.5A75 75 0 0 0 205.9 138.6M194.6 88.9A115 115 0 0 0 170.6 119.7M167.7 59.4A155 155 0 0 0 135.4 100.8M322.5 118.5A75 75 0 0 1 338.1 138.6M349.4 88.9A115 115 0 0 1 373.4 119.7M376.3 59.4A155 155 0 0 1 408.6 100.8"/>
+  <!-- where the rays land -->
+  <g fill="#FFFFFF" stroke="none">
+    <circle cx="161.1" cy="52" r="1.8"/>
+    <circle cx="115.8" cy="52" r="1.8"/>
+    <circle cx="72" cy="66.9" r="1.8"/>
+    <circle cx="382.9" cy="52" r="1.8"/>
+    <circle cx="428.2" cy="52" r="1.8"/>
+    <circle cx="472" cy="66.9" r="1.8"/>
+  </g>
+  <!-- phone, its lens towards the doors -->
+  <path vector-effect="non-scaling-stroke" d="M267 174H277A4 4 0 0 1 281 178V200A4 4 0 0 1 277 204H267A4 4 0 0 1 263 200V178A4 4 0 0 1 267 174Z"/>
+  <circle cx="272" cy="181" r="1.6" fill="#FFFFFF" stroke="none"/>
+</svg>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <!-- the screen's frame, and the line between the menu and the map -->
+  <path vector-effect="non-scaling-stroke" d="M62 36H578A10 10 0 0 1 588 46V314A10 10 0 0 1 578 324H62A10 10 0 0 1 52 314V46A10 10 0 0 1 62 36ZM186 36V324"/>
+  <!-- menu: a title, four rows each with a lamp, a bar, a stop button -->
+  <path vector-effect="non-scaling-stroke" d="M70 62H128M70 96H168M70 126H168M70 156H168M70 186H168"/>
+  <path vector-effect="non-scaling-stroke" d="M88 111H140M88 141H152M88 171H132M88 201H146"/>
+  <path vector-effect="non-scaling-stroke" d="M74 111a4 4 0 1 0 8 0a4 4 0 1 0-8 0M74 141a4 4 0 1 0 8 0a4 4 0 1 0-8 0M74 171a4 4 0 1 0 8 0a4 4 0 1 0-8 0M74 201a4 4 0 1 0 8 0a4 4 0 1 0-8 0"/>
+  <path vector-effect="non-scaling-stroke" d="M73 230H165A3 3 0 0 1 168 233V239A3 3 0 0 1 165 242H73A3 3 0 0 1 70 239V233A3 3 0 0 1 73 230ZM132 230V242"/>
+  <path vector-effect="non-scaling-stroke" d="M76 268H162A6 6 0 0 1 168 274V300A6 6 0 0 1 162 306H76A6 6 0 0 1 70 300V274A6 6 0 0 1 76 268ZM112 280H126V294H112Z"/>
+  <!-- the room: floor, two back walls -->
+  <path vector-effect="non-scaling-stroke" d="M376 138L399.4 151.5M418.3 162.4L435.6 172.4M497.8 208.3L540.5 233M540.5 233L419.3 303M419.3 303L254.8 208M254.8 208L376 138"/>
+  <path vector-effect="non-scaling-stroke" d="M254.8 208L254.8 134M254.8 134L376 64M376 64L376 138M376 64L540.5 159M540.5 159L540.5 233"/>
+  <!-- a door in the left wall, a window in the right one -->
+  <path vector-effect="non-scaling-stroke" d="M321.5 169.5L321.5 117.5M321.5 117.5L297.2 131.5M297.2 131.5L297.2 183.5M433.6 149.2L433.6 117.2M433.6 117.2L474.7 141M474.7 141L474.7 173M474.7 173L433.6 149.2"/>
+  <!-- a low block on the floor -->
+  <path vector-effect="non-scaling-stroke" d="M440.1 170L497.6 203.2M497.6 203.2L467.3 220.8M467.3 220.8L409.8 187.5M409.8 187.5L440.1 170M409.8 187.5L409.8 213.5M409.8 213.5L467.3 246.8M467.3 246.8L497.6 229.2M497.6 229.2L497.6 203.2M467.3 220.8L467.3 246.8"/>
+  <!-- three map pins, each on its point of the floor -->
+  <path vector-effect="non-scaling-stroke" d="M334.5 219C326.5 208 322.5 197 322.5 189A12 12 0 0 1 346.5 189C346.5 197 342.5 208 334.5 219ZM330 189a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0"/>
+  <path vector-effect="non-scaling-stroke" d="M416.7 266.5C408.7 255.5 404.7 244.5 404.7 236.5A12 12 0 0 1 428.7 236.5C428.7 244.5 424.7 255.5 416.7 266.5ZM412.2 236.5a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0"/>
+  <path vector-effect="non-scaling-stroke" d="M410.8 174.9C402.8 163.9 398.8 152.9 398.8 144.9A12 12 0 0 1 422.8 144.9C422.8 152.9 418.8 163.9 410.8 174.9ZM406.3 144.9a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0"/>
+</svg>
