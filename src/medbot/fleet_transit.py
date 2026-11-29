@@ -3,12 +3,12 @@
 import re
 from urllib.parse import urlsplit
 
-from .fleet_calendar import EXAMPLE_CAMPUS
+from .fleet_calendar import DELTA_CAMPUS
 
-# https://campus.example/facts · https://futurium.de/en/accessibility
+# https://thedelta.io/facts · https://futurium.de/en/accessibility
 # https://www.tempelhoferfeld.de/en/service-infos/plan-your-visit/
 STOPS = {
-    EXAMPLE_CAMPUS: {"Zitadelle": ("zitadelle", "u zitadelle")},
+    DELTA_CAMPUS: {"Rathaus Neukölln": ("rathaus neukoelln", "rathaus neukolln")},
     "Futurium": {
         "Berlin Hauptbahnhof": (
             "berlin hauptbahnhof",

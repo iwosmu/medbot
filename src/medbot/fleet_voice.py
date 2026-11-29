@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import fleet_partners as partners
+from .fleet_checkin import mount_checkin
 from .fleet_sites import SITES, SimulatedLink
 
 NAVIGATION = {
@@ -80,6 +81,8 @@ async def classify(turn: VoiceTurn, choices: dict[str, str]) -> str:
 
 
 def mount_voice(app: FastAPI, fleet):
+    mount_checkin(app, fleet)
+
     @app.get("/api/fleet/{robot_id}/voice/access")
     async def planner_access(robot_id: str, request: Request):
         fleet.require_robot(request, robot_id)

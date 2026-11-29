@@ -6,6 +6,32 @@ export function mountMissionReview({ read, post, notebook }) {
   const path = (suffix) => "/api/fleet/" + encodeURIComponent(id) + "/drill/" + suffix;
   const status = (message) => { $("review-status").textContent = message; };
 
+  function showTimeline(box, evidence) {
+    const timeline = evidence?.T2;
+    if (!Array.isArray(timeline?.events) || !timeline.events.length) return;
+    const details = el("details", "");
+    const list = el("ol", "");
+    details.append(el("summary", "Mission timeline (UTC)"));
+    for (const event of timeline.events) {
+      const row = el("li", "");
+      const time = el("time", event.captured_at);
+      time.dateTime = event.captured_at;
+      row.append(time, " · " + event.kind.replaceAll("_", " "));
+      if (event.kind === "camera_clip_saved" && /^[a-f0-9]{32}$/.test(event.correlation_id || "")
+          && Date.now() - Date.parse(event.captured_at) < 24 * 3600_000) {
+        const link = el("a", "Play recording");
+        link.href = "/api/fleet/" + encodeURIComponent(id) + "/clips/" + event.correlation_id;
+        link.target = "_blank";
+        link.rel = "noopener";
+        row.append(" · ", link);
+      }
+      list.append(row);
+    }
+    details.append(list);
+    if (timeline.omitted_events) details.append(el("small", timeline.omitted_events + " additional milestones in the database"));
+    box.append(details);
+  }
+
   function venueReferences(box, evidence) {
     const lookup = evidence?.R0;
     if (!lookup) return;
@@ -69,8 +95,14 @@ export function mountMissionReview({ read, post, notebook }) {
       }
       details.append(el("p", "SQLite events exported by review time · " + ledger.exported_rows),
         el("p", "ClickHouse at review time · " + (archive?.status || "unknown")), list);
+      if (typeof archive?.counts_match_local === "boolean") {
+        details.append(el("p", archive.counts_match_local
+          ? "ClickHouse and local mission event counts matched at review time."
+          : "ClickHouse and local mission event counts differed at review time."));
+      }
       box.append(details);
     }
+    showTimeline(box, data.evidence);
     const notes = Object.entries(data.evidence || {}).filter(([id]) => /^N[1-9][0-9]*$/.test(id));
     if (notes.length) {
       const details = el("details", "");

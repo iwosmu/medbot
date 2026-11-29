@@ -212,6 +212,7 @@ class DrillReports:
                     )
                     state = await asyncio.to_thread(self._read, mission, robot_id)
                     evidence = {
+                        "T2": local.pop("timeline"),
                         "T1": {
                             "exercise_finished_at": finished_at,
                             "transport": "simulated"

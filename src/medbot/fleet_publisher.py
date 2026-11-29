@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from .fleet_calendar import CALENDARS, EXAMPLE_CAMPUS, EVENT_LISTING
+from .fleet_calendar import CALENDARS, DELTA_CAMPUS, HACK_LISTING
 
 _MAX_BYTES = 2 * 1024 * 1024
 _VOID = {
@@ -176,8 +176,8 @@ def _allowed(url, domains):
         )
     ):
         return False
-    if parts.netloc == "campus.example":
-        return url in (CALENDARS[EXAMPLE_CAMPUS][1], EVENT_LISTING)
+    if parts.netloc == "thedelta.io":
+        return url in (CALENDARS[DELTA_CAMPUS][1], HACK_LISTING)
     if parts.netloc in {"futurium.de", "www.futurium.de"}:
         return parts.path == "/en/events" or bool(
             re.fullmatch(r"/en/(?:[a-z0-9-]+/){1,5}[a-z0-9-]+/?", parts.path)
@@ -217,6 +217,7 @@ async def read_official_pages(urls: list[str], allowed_domains) -> dict[str, str
     headers = {
         "Accept": "text/html, application/xhtml+xml",
         "Accept-Encoding": "identity",
+        "Accept-Language": "en",
         "User-Agent": "MedBotVenueResearch/1.0 (+https://github.com/iwosmu/medbot)",
     }
     async with httpx.AsyncClient(

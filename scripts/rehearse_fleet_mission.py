@@ -1,0 +1,273 @@
+"""Run a fictional rescue through a new loopback simulator and the configured live partners.
+
+    PYTHONPATH=src .venv/bin/python scripts/rehearse_fleet_mission.py --keep-open
+
+Uses Terminal verification, the bundled floor, a simulated participant, and the normal
+fleet HTTP routes. Only staged evidence is shared. No physical station is selected.
+"""
+
+import argparse
+import base64
+import json
+import os
+import secrets
+import tempfile
+import threading
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import preview_fleet
+import uvicorn
+from staged_encounter import run_encounter
+
+ROBOT = "/api/fleet/cerber"
+OBJECTIVE = "Locate the staged participant, approach within two metres, establish voice contact and prepare a handoff for the medic."
+
+
+def write_json(path, data):
+    path.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+
+def post(client, path, body):
+    result = client.post(path, json=body)
+    if not result.is_success:
+        detail = (
+            result.json().get("detail")
+            if "application/json" in result.headers.get("content-type", "")
+            else None
+        )
+        raise RuntimeError(
+            f"{path} returned {result.status_code}: {detail or 'request failed'}"
+        )
+    return result.json()
+
+
+def authenticate(client, inbox, password):
+    if not isinstance(inbox, preview_fleet.TerminalInbox):
+        raise TypeError("This rehearsal requires a local Terminal inbox.")
+    post(client, "/api/auth/login", {"username": "medic", "password": password})
+    post(client, "/api/auth/login/verify", {"code": inbox.pending[1]})
+    post(client, "/api/auth/robots/cerber/challenge", {})
+    post(client, "/api/auth/robots/cerber/verify", {"code": inbox.pending[1]})
+
+
+def record_note(client, payload):
+    result = post(client, ROBOT + "/notes", payload)
+    if result["status"] == "pending":
+        retry = {"consent": True, "retry_note_id": result["note"]["id"]}
+        if payload.get("image_base64"):
+            retry.update(image_base64=payload["image_base64"], source=payload["source"])
+        result = post(client, ROBOT + "/notes", retry)
+    if not result.get("note", {}).get("summary"):
+        raise RuntimeError(
+            f"Gemini mission note was not generated ({result['status']})."
+        )
+    return result["note"]
+
+
+def finish_review(client, mission):
+    # A transient provider failure leaves the original mission snapshot available for retry.
+    body = {"drill_consent": True, "mission_id": mission}
+    path = ROBOT + "/drill/finish"
+    response = client.post(path, json=body)
+    if response.status_code in {502, 503, 504}:
+        return post(client, path, body)
+    response.raise_for_status()
+    return response.json()
+
+
+def rehearse(client, output):
+    """Operate only the newly started, verified simulator returned by the launcher."""
+    overview = client.get(ROBOT + "/overview").raise_for_status().json()
+    if not (overview["site"]["simulated"] and overview["control"]):
+        raise RuntimeError("The rehearsal requires a verified simulated Cerber 01.")
+    mission = overview["mission_id"]
+    print(f"Mission {mission} · {output}", flush=True)
+    write_json(
+        output / "mission.json",
+        {"mission_id": mission, "objective": OBJECTIVE, "simulated": True},
+    )
+
+    print(
+        "Researching the public venue from the simulator's assigned GPS pin…",
+        flush=True,
+    )
+    venue = post(client, ROBOT + "/research", {})
+    if (
+        not venue.get("sources")
+        or venue["location_context"]["origin"] != "simulation_pin"
+    ):
+        raise RuntimeError(
+            "The venue lookup did not return cited public sources for the simulator pin."
+        )
+    write_json(output / "venue.json", venue)
+
+    initial = record_note(client, {"consent": True, "objective": OBJECTIVE})
+    write_json(output / "opening-note.json", initial)
+    print(
+        "Exploring, approaching the participant, recording the camera replay and conducting a staged voice check-in…",
+        flush=True,
+    )
+    encounter = run_encounter(client, output)
+    if encounter["mission_id"] != mission:
+        raise RuntimeError(
+            "The encounter and the research belong to different missions."
+        )
+    write_json(output / "encounter.json", encounter)
+
+    still = base64.b64encode(Path(encounter["still_path"]).read_bytes()).decode("ascii")
+    range_m = encounter["approach"]["distance_to_person_m"]
+    conversation = (
+        f"Simulated approach ended {range_m:.2f} m from the staged participant. "
+        + encounter["conversation_outcome"]
+    )[:400]
+    print(
+        "Generating the medic's note and handoff from the selected video frame, dialogue and mission history…",
+        flush=True,
+    )
+    contact_note = record_note(
+        client,
+        {
+            "consent": True,
+            "objective": OBJECTIVE,
+            "conversation_outcome": conversation,
+            "source": "local_recording",
+            "image_base64": still,
+        },
+    )
+    write_json(output / "contact-note.json", contact_note)
+    draft = post(
+        client,
+        ROBOT + "/brief",
+        {"drill_consent": True, "observation": conversation, "image_base64": still},
+    )
+    # Exercise the medic's approval step only in this explicitly fictional run.
+    handoff = post(client, ROBOT + "/brief/approve", {"draft_id": draft["draft_id"]})
+    write_json(output / "handoff.json", handoff)
+
+    print(
+        "Finishing the simulation and verifying the saved after-action report…",
+        flush=True,
+    )
+    review = finish_review(client, mission)
+    write_json(output / "after-action.json", review)
+    saved = client.get(ROBOT + "/drill/reports").raise_for_status().json()
+    if (
+        saved["after_action"] != review
+        or not saved["finished"]
+        or review["mission_id"] != mission
+    ):
+        raise RuntimeError("The completed report did not round-trip for this mission.")
+    evidence = review["evidence"]
+    timeline = evidence["T2"]["events"]
+    kinds = {event["kind"] for event in timeline}
+    required = {
+        "simulated_person_found",
+        "simulated_arrived",
+        "camera_clip_saved",
+        "mission_note_saved",
+        "handoff_reviewed",
+    }
+    if required - kinds:
+        raise RuntimeError(
+            "Missing recorded stages: " + ", ".join(sorted(required - kinds))
+        )
+    if not any(
+        event.get("correlation_id") == encounter["clip"]["clip_id"]
+        for event in timeline
+    ):
+        raise RuntimeError(
+            "The saved recording is not linked to this mission's timeline."
+        )
+    if evidence["C1"].get("counts_match_local") is not True:
+        raise RuntimeError(
+            "The mission was saved, but ClickHouse readback did not match the local cut-off."
+        )
+    print(
+        f"Verified {len(timeline)} timed milestones in the completed {review['model']} review.",
+        flush=True,
+    )
+    return review
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--keep-open",
+        action="store_true",
+        help="Leave the simulator and its completed review open until Control-C.",
+    )
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        default=Path(".tools/mission-runs"),
+        help="Parent for private per-run evidence directories.",
+    )
+    args = parser.parse_args()
+    os.umask(0o077)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    output = (args.output_root / f"{stamp}-{secrets.token_hex(2)}").resolve()
+    output.mkdir(mode=0o700, parents=True)
+    password = secrets.token_urlsafe(12)
+    with (
+        tempfile.TemporaryDirectory(prefix="medbot-rehearsal-") as local,
+        preview_fleet.open_listener() as listener,
+    ):
+        port = listener.getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        inbox = preview_fleet.TerminalInbox()
+        app = preview_fleet.preview_app(
+            Path(local), password, port, services=True, terminal_inbox=inbox
+        )
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="warning", access_log=False)
+        )
+        thread = threading.Thread(
+            target=server.run, kwargs={"sockets": [listener]}, daemon=True
+        )
+        thread.start()
+        try:
+            deadline = time.monotonic() + 45
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() > deadline:
+                    raise RuntimeError("The local simulator did not start.")
+                time.sleep(0.05)
+            print(
+                f"Simulated fleet at {base}/ · Username: medic · Preview password: {password}",
+                flush=True,
+            )
+            print(
+                "Verification codes appear in this Terminal. All participants and camera images are simulated.",
+                flush=True,
+            )
+            with httpx.Client(
+                base_url=base, timeout=httpx.Timeout(300, connect=5), trust_env=False
+            ) as client:
+                authenticate(client, inbox, password)
+                try:
+                    rehearse(client, output)
+                except (RuntimeError, httpx.HTTPError) as error:
+                    if args.keep_open:
+                        print(
+                            f"Rehearsal incomplete ({error}). Evidence so far is in {output}. The simulator remains open at {base}/ for inspection. Control-C closes it.",
+                            flush=True,
+                        )
+                        thread.join()
+                    raise
+            if args.keep_open:
+                print(
+                    f"Completed review: {base}/ · Cerber 01 → Activity. Control-C closes this simulator.",
+                    flush=True,
+                )
+                thread.join()
+        finally:
+            server.should_exit = True
+            thread.join(timeout=20)
+
+
+if __name__ == "__main__":
+    main()

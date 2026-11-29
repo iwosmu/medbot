@@ -23,6 +23,23 @@ def test_simulator_exports_only_the_motion_fields_from_a_simulated_event():
     assert exported == [("simulated_goal", {"source": "map_simulator", "x": 1, "y": 2})]
 
 
+def test_simulated_find_and_incident_are_distinct_recorded_stages():
+    exported = []
+    trace = SimulatorTelemetry(lambda kind, **fields: exported.append((kind, fields)))
+    sample = {"source": "sim", "x": 1.25, "y": 2.5, "note": "local only"}
+    trace.record(None, "search.found", sample | {"source": "operator"}, 0)
+    trace.record(None, "search.started", sample, 1)
+    trace.record(None, "search.found", sample, 2)
+    trace.record(None, "search.reported", sample | {"id": None}, 3)
+    trace.record(None, "search.reported", sample | {"id": "m123"}, 4)
+    trace.record(None, "search.returned", sample, 5)
+    assert [kind for kind, _ in exported] == [
+        "simulated_search_started", "simulated_person_found", "simulated_person_reported", "simulated_search_completed",
+    ]
+    assert exported[1][1] == {"source": "map_simulator", "x": 1.25, "y": 2.5}
+    assert exported[2][1]["correlation_id"] == "m123" and "local only" not in str(exported)
+
+
 def test_native_planning_walk_reaches_only_the_selected_simulated_mission(tmp_path, enrolled_medic):
     from fastapi.testclient import TestClient
     from test_twin_api import until

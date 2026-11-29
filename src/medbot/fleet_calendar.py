@@ -5,17 +5,17 @@ from datetime import date
 from html import unescape
 from urllib.parse import urljoin, urlsplit
 
-EXAMPLE_CAMPUS = "Example Campus"
-CAMPUS_ADDRESS = "Example Street 1, 10000 Berlin"
-CAMPUS_FACTS = "https://campus.example/facts"
-EVENT_LISTING = (
-    "https://campus.example/events/demo-day"
+DELTA_CAMPUS = "The Delta Campus"
+DELTA_ADDRESS = "Donaustraße 44, 12043 Berlin"
+DELTA_FACTS = "https://thedelta.io/facts"
+HACK_LISTING = (
+    "https://thedelta.io/events/big-berlin-hack-350-builders-from-all-over-europe"
 )
-EVENT_DAYS = (date(2026, 11, 28), date(2026, 11, 29))
+HACK_DAYS = (date(2026, 11, 28), date(2026, 11, 29))
 
 # The Berlin Cathedral advertises activity at the adjacent cathedral, not at the park pin.
 CALENDARS = {
-    EXAMPLE_CAMPUS: ("Example Campus event calendar", "https://campus.example/events"),
+    DELTA_CAMPUS: ("The Delta Campus event calendar", "https://thedelta.io/events"),
     "Futurium": ("Futurium events", "https://futurium.de/en/events"),
     "Lustgarten": (
         "Berliner Dom, adjoining the Lustgarten",
@@ -193,17 +193,19 @@ def futurium_dated_event(
     def normal(value):
         return re.sub(r"[^\w]+", " ", value).strip().casefold()
 
+    headings = re.findall(r"^# (?!#)([^\n]{3,200})$", text, re.MULTILINE)
+    heading = headings[0].strip() if len(headings) == 1 else ""
+    if normal(heading) in {"events", "all events", "programme", "calendar"}:
+        heading = ""
     if title is None:
         # Search hits are hints only. Take the title from the detail page's own main heading.
-        headings = re.findall(r"^# (?!#)([^\n]{3,200})$", text, re.MULTILINE)
-        if len(headings) != 1 or normal(headings[0]) in {
-            "events",
-            "all events",
-            "programme",
-            "calendar",
-        }:
+        if not heading:
             return None
-        title = headings[0].strip()
+        title = heading
+    elif heading and normal(title).startswith(normal(heading) + " "):
+        # A linked organizer card may append the workshop type and "More details"
+        # to the actual heading. Its own detail page still supplies the date and time.
+        title = heading
     if not any(normal(title) == normal(line) for line in lines):
         return None
     listed = _TIME_RANGE.fullmatch(hours) if hours else None
@@ -228,7 +230,7 @@ def futurium_dated_event(
     return None
 
 
-_EVENT_TITLE = re.compile(r"\bDEMO\s+DAY\b", re.IGNORECASE)
+_HACK_TITLE = re.compile(r"\bBIG\s+BERLIN\s+HACK\b", re.IGNORECASE)
 _CANCELED = re.compile(
     r"\b(cancelled|canceled|postponed|abgesagt|verschoben)\b", re.IGNORECASE
 )
@@ -244,7 +246,7 @@ _NOV_28_2026 = re.compile(
 
 
 def _calendar_card_dated(label: str, preceding: str) -> bool:
-    if not _EVENT_TITLE.search(label) or _CANCELED.search(label):
+    if not _HACK_TITLE.search(label) or _CANCELED.search(label):
         return False
     if _NOV_28_2026.search(label):
         return True
@@ -260,11 +262,11 @@ def _calendar_card_dated(label: str, preceding: str) -> bool:
 
 
 def campus_calendar_start(markdown: str) -> bool:
-    """Require the date on the event's own card in the organizer's event index."""
+    """Require the date on the hackathon's own card in the organizer's event index."""
     text = unescape(markdown[:160_000]).replace("\xa0", " ").replace("\u200b", "")
     for match in _CARD_LINK.finditer(text):
-        url = urljoin(CALENDARS[EXAMPLE_CAMPUS][1], match[2]).rstrip("/")
-        if url == EVENT_LISTING and _calendar_card_dated(
+        url = urljoin(CALENDARS[DELTA_CAMPUS][1], match[2]).rstrip("/")
+        if url == HACK_LISTING and _calendar_card_dated(
             match[1], text[: match.start()]
         ):
             return True
@@ -272,20 +274,20 @@ def campus_calendar_start(markdown: str) -> bool:
     # Extract may return plain text without links. Only take a self-contained card
     # (or a date and the immediately following title on its own line).
     def linked_title(match):
-        url = urljoin(CALENDARS[EXAMPLE_CAMPUS][1], match[2]).rstrip("/")
-        return match[1] if url == EVENT_LISTING else "\n# Other listing\n"
+        url = urljoin(CALENDARS[DELTA_CAMPUS][1], match[2]).rstrip("/")
+        return match[1] if url == HACK_LISTING else "\n# Other listing\n"
 
     plain = _CARD_LINK.sub(linked_title, text)
     lines = [line.strip() for line in plain.splitlines() if line.strip()]
     heading = ""
     for i, line in enumerate(lines):
-        if line.startswith("#") and not _EVENT_TITLE.search(line):
+        if line.startswith("#") and not _HACK_TITLE.search(line):
             heading = line
-        if len(line) > 500 or not _EVENT_TITLE.search(line):
+        if len(line) > 500 or not _HACK_TITLE.search(line):
             continue
         prior = i - 1
         if prior >= 0 and re.fullmatch(
-            r"(?:The )?Main Hall", lines[prior].strip(" *|"), re.IGNORECASE
+            r"(?:The )?Ground Floor", lines[prior].strip(" *|"), re.IGNORECASE
         ):
             prior -= 1
         nearby_date = lines[prior].strip(" *|") if prior >= 0 else ""
@@ -304,7 +306,7 @@ def campus_sunday_programme(markdown: str) -> bool:
     """The individual event's own Sunday agenda, with a printed time."""
     text = unescape(markdown[:160_000]).split("More events on campus")[0]
     return bool(
-        _EVENT_TITLE.search(text)
+        _HACK_TITLE.search(text)
         and not _CANCELED.search(text)
         and re.search(r"\bSunday\b[\s:*#|.\-]*\d{1,2}:\d{2}", text, re.IGNORECASE)
     )
@@ -312,7 +314,7 @@ def campus_sunday_programme(markdown: str) -> bool:
 
 def campus_event_rows(markdown: str, day: date) -> list[str]:
     """Check both the event and its published date before naming the weekend programme."""
-    if day not in EVENT_DAYS:
+    if day not in HACK_DAYS:
         return []
     text = unescape(markdown[:160_000]).replace("\u200b", "").replace("\xa0", " ")
     # Use the canonical event's main content; a "next up" nav or related card is
@@ -328,11 +330,11 @@ def campus_event_rows(markdown: str, day: date) -> list[str]:
     )[0]
     text = _CARD_LINK.sub(lambda m: "" if "/events/" in m[2] else m[1], text)
     text = re.sub(r"https?://\S+", "", text)
-    if not _EVENT_TITLE.search(text) or _CANCELED.search(text):
+    if not _HACK_TITLE.search(text) or _CANCELED.search(text):
         return []
     # The date can follow the event intro or appear lower in the "Save your spot" section.
     if not any(
-        _EVENT_TITLE.search(text[max(0, m.start() - 800) : m.end() + 800])
+        _HACK_TITLE.search(text[max(0, m.start() - 800) : m.end() + 800])
         or re.search(
             r"(?:save your spot|register for (?:this |the )?event)[^\n]{0,50}$",
             text[max(0, m.start() - 100) : m.start()],
@@ -341,40 +343,40 @@ def campus_event_rows(markdown: str, day: date) -> list[str]:
         for m in _NOV_28_2026.finditer(text)
     ):
         return []
-    if day == EVENT_DAYS[1] and not (
+    if day == HACK_DAYS[1] and not (
         date_rows(text, day)
         or re.search(r"\bSunday\b[\s:*#|.\-]*\d{1,2}:\d{2}", text, re.IGNORECASE)
     ):
         return []
-    return [f"{day:%A, %d %B %Y} · DEMO DAY (published programme)"]
+    return [f"{day:%A, %d %B %Y} · BIG BERLIN HACK (published programme)"]
 
 
 def campus_schedule(detail: str, calendar: str, day: date) -> dict:
     """Verify the published event start, and require a timed agenda on day two."""
-    if day not in EVENT_DAYS or _CANCELED.search(detail):
+    if day not in HACK_DAYS or _CANCELED.search(detail):
         return {}
     if matches := campus_event_rows(detail, day):
         return {
             "status": "matched",
-            "scope": "DEMO DAY at Example Campus",
-            "url": EVENT_LISTING,
+            "scope": "BIG BERLIN HACK at The Delta Campus",
+            "url": HACK_LISTING,
             "excerpts": matches,
         }
     if not campus_calendar_start(calendar):
         return {}
-    calendar_url = CALENDARS[EXAMPLE_CAMPUS][1]
-    if day == EVENT_DAYS[0]:
+    calendar_url = CALENDARS[DELTA_CAMPUS][1]
+    if day == HACK_DAYS[0]:
         return {
             "status": "matched",
-            "scope": "Example Campus event calendar",
+            "scope": "The Delta Campus event calendar",
             "url": calendar_url,
-            "excerpts": [f"{day:%d %B %Y} · DEMO DAY (published start date)"],
+            "excerpts": [f"{day:%d %B %Y} · BIG BERLIN HACK (published start date)"],
         }
     if campus_sunday_programme(detail):
         return {
             "status": "matched",
-            "scope": "DEMO DAY · Sunday programme",
-            "url": EVENT_LISTING,
+            "scope": "BIG BERLIN HACK · Sunday programme",
+            "url": HACK_LISTING,
             "excerpts": [
                 f"{day:%d %B %Y} · Sunday activities listed in the event agenda"
             ],

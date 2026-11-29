@@ -580,3 +580,31 @@ def test_manual_research_uses_only_coordinates_and_keeps_previous_evidence_on_fa
             stored["summary"] == payload["summary"]
             and stored["summary"]["source_ids"] == []
         )
+
+
+def test_operator_device_location_is_fresh_scoped_and_distinct_from_a_station_fix(enrolled_medic, tmp_path, monkeypatch):
+    from medbot.fleet_sites import DELTA
+
+    queries = []
+
+    async def search(venue, *, public_pin):
+        queries.append((venue, public_pin))
+        return {"venue": venue, "sources": []}
+
+    monkeypatch.setattr(fleet_partners, "search_venue", search)
+    fix = {"origin": "device_gps", "latitude": DELTA.latitude, "longitude": DELTA.longitude,
+           "accuracy_m": 8.5, "observed_ms": round(datetime.now(UTC).timestamp() * 1000)}
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (_app, client, link):
+        enrolled_medic.login(client)
+        endpoint = "/api/fleet/cerber/research"
+        for bad in ({"accuracy_m": 500}, {"observed_ms": fix["observed_ms"] - 130_000},
+                    {"observed_ms": fix["observed_ms"] + 15_000}, {"origin": "station_gps"}):
+            assert client.post(endpoint, json={**fix, **bad}).status_code == 422
+        result = client.post(endpoint, json=fix)
+        assert result.status_code == 200, result.text
+        loc = result.json()["location_context"]
+        assert loc["origin"] == "device_gps" and loc["accuracy_m"] == 8.5 and loc["observed_at"]
+        assert (loc["latitude"], loc["longitude"]) == (52.480, 13.439)
+        assert queries == [(DELTA.venue, (52.480, 13.439))]
+        assert client.get("/api/fleet/cerber/overview").json()["location_context"]["origin"] == "unknown"
+        assert not link.commands

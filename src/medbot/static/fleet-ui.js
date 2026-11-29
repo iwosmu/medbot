@@ -1010,7 +1010,10 @@ async function loadTrials() {
     if (!valid(token) || requestId !== trialRequest) return;
     $("trials-list").replaceChildren();
     const trials = data.trials || [];
-    notice("trials-status", trials.length ? "" : "No recorded trials for this robot.");
+    let message = trials.length ? "" : "No recorded trials for this robot.";
+    if (data.archive_status === "retrying") message = "Showing local history while the gateway retries ClickHouse.";
+    if (data.archive_status === "query unavailable") message = "Showing local history. The last ClickHouse query was unavailable.";
+    notice("trials-status", message);
     if (!trials.length) return;
     const table = document.createElement("table");
     const header = table.createTHead().insertRow();

@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const coord = value => Number.isFinite(value) ? value.toFixed(5) : "—";
 const hasCoordinates = context => Number.isFinite(context?.latitude) && Number.isFinite(context?.longitude);
-const origins = {station_gps: "Station GPS fix", assigned_pin: "Assigned venue pin", manual_pin: "Manually entered coordinates"};
+const origins = {station_gps: "Station GPS fix", simulation_pin: "Simulated deployment pin", assigned_pin: "Assigned venue pin", manual_pin: "Manually entered coordinates", device_gps: "Operator device location"};
 
 function parseDegree(text, limit) {
   const trimmed = text.trim();
@@ -11,16 +11,18 @@ function parseDegree(text, limit) {
 }
 
 export function describeLocation(context) {
-  if (!hasCoordinates(context)) return "Station GPS is unavailable. Choose Enter public coordinates to research a location.";
+  if (!hasCoordinates(context)) return (context?.fix_stale ? "The station GPS fix expired." : "Station GPS is unavailable.") + " If you are on site, use this device’s location or enter public coordinates.";
   const {origin, latitude, longitude, observed_at, age_s, accuracy_m} = context;
   const parts = [origins[origin] || "Unknown coordinate source", coord(latitude) + ", " + coord(longitude)];
-  if (origin === "station_gps") {
+  if (origin === "station_gps" || origin === "device_gps") {
     const at = Date.parse(observed_at);
     if (Number.isFinite(at)) parts.push("measured " + new Date(at).toLocaleString());
     if (Number.isFinite(age_s)) parts.push(Math.max(0, Math.round(age_s)) + " s old at last update");
     if (Number.isFinite(accuracy_m)) parts.push("reported accuracy " + Math.round(accuracy_m) + " m");
   } else if (origin === "assigned_pin") {
     parts.push(context.fix_stale ? "last station fix expired" : "no current station fix");
+  } else if (origin === "simulation_pin") {
+    parts.push("rehearsal location");
   }
   return parts.join(" · ");
 }
@@ -43,6 +45,13 @@ export function mountVenueLocation(onSearch) {
   let site = null, station = null, busy = false, generation = 0;
   const drafts = new Map();
   const manual = () => $("venue-mode").value === "manual_pin";
+  const device = () => $("venue-mode").value === "device_gps";
+  let deviceFix = null, deviceMessage = "", deviceRequest = 0;
+  function forgetDeviceFix() {
+    deviceFix = null;
+    deviceMessage = "";
+    ++deviceRequest;
+  }
   function entered() {
     const latitude = parseDegree($("venue-lat").value, 90), longitude = parseDegree($("venue-lon").value, 180);
     return latitude === null || longitude === null ? null : {latitude, longitude};
@@ -50,16 +59,33 @@ export function mountVenueLocation(onSearch) {
   function paint() {
     const input = manual(), coords = input && entered();
     $("venue-inputs").hidden = !input;
-    $("venue-reset").hidden = !input;
-    $("venue-location").textContent = input
-      ? coords ? describeLocation({origin:"manual_pin", ...coords}) : "Enter latitude from −90 to 90 and longitude from −180 to 180 in decimal degrees."
-      : describeLocation(station);
-    const valid = !!site && (input ? !!coords : hasCoordinates(station));
+    $("venue-device").hidden = !device();
+    $("venue-device").disabled = busy;
+    $("venue-reset").hidden = !input && !device();
+    if (deviceFix && Date.now() - deviceFix.observed_ms >= 120000) {
+      deviceFix = null;
+      deviceMessage = "This fix expired. Request a fresh device location.";
+      $("venue-consent").checked = false;
+    }
+    let selected = station;
+    let message = describeLocation(station);
+    if (input) {
+      selected = coords;
+      message = coords ? describeLocation({origin:"manual_pin", ...coords})
+        : "Enter latitude from −90 to 90 and longitude from −180 to 180 in decimal degrees.";
+    } else if (device()) {
+      selected = deviceFix;
+      message = deviceFix ? describeLocation({...deviceFix, observed_at: new Date(deviceFix.observed_ms).toISOString()})
+        : deviceMessage || "Choose this option only when this device is at the mission site.";
+    }
+    $("venue-location").textContent = message;
+    const valid = !!site && hasCoordinates(selected);
     $("venue-consent").disabled = !valid || busy;
     $("lookup").disabled = !valid || busy || !$("venue-consent").checked;
     for (const id of ["venue-mode", "venue-lat", "venue-lon", "venue-reset"]) $(id).disabled = busy;
   }
   function change() {
+    forgetDeviceFix();
     $("venue-consent").checked = false;
     if (site) drafts.set(site.robot_id, {
       mode:$("venue-mode").value, latitude:$("venue-lat").value, longitude:$("venue-lon").value,
@@ -68,7 +94,7 @@ export function mountVenueLocation(onSearch) {
   }
   function setContext(context) {
     if (!context) return;
-    if (!manual() && (context.origin !== station?.origin || coord(context.latitude) !== coord(station?.latitude)
+    if (!manual() && !device() && (context.origin !== station?.origin || coord(context.latitude) !== coord(station?.latitude)
       || coord(context.longitude) !== coord(station?.longitude))) $("venue-consent").checked = false;
     station = context;
     paint();
@@ -76,13 +102,37 @@ export function mountVenueLocation(onSearch) {
   $("venue-mode").onchange = change;
   $("venue-lat").oninput = $("venue-lon").oninput = change;
   $("venue-consent").onchange = paint;
+  $("venue-device").onclick = () => {
+    if (busy || !device()) return;
+    forgetDeviceFix();
+    $("venue-consent").checked = false;
+    const geo = globalThis.navigator?.geolocation;
+    const request = deviceRequest;
+    deviceMessage = geo ? "Waiting for device location…" : "Device location is unavailable. Use HTTPS or localhost, or enter public coordinates.";
+    paint();
+    if (!geo) return;
+    geo.getCurrentPosition(position => {
+      if (request !== deviceRequest) return;
+      const {latitude, longitude, accuracy} = position.coords;
+      if (Number.isFinite(accuracy) && accuracy >= 0 && accuracy <= 250) {
+        deviceFix = {origin:"device_gps", latitude, longitude, accuracy_m:accuracy, observed_ms:Math.round(position.timestamp)};
+      } else deviceMessage = "The fix is too imprecise to identify a venue. Retry or enter public coordinates.";
+      paint();
+    }, error => {
+      if (request !== deviceRequest) return;
+      deviceMessage = error.code === 1 ? "Location permission was denied. Allow access in your browser or enter public coordinates."
+        : "The device could not get a location. Retry or enter public coordinates.";
+      paint();
+    }, {enableHighAccuracy:true, maximumAge:0, timeout:12000});
+  };
   $("venue-reset").onclick = () => {
     $("venue-mode").value = "default";
     $("venue-lat").value = $("venue-lon").value = "";
     change();
   };
   $("lookup").onclick = async () => {
-    const payload = manual() ? entered() : hasCoordinates(station) ? {} : null;
+    paint();
+    const payload = manual() ? entered() : device() ? deviceFix : hasCoordinates(station) ? {} : null;
     if (!site || busy || !payload || !$("venue-consent").checked) return;
     const requestedGeneration = generation;
     busy = true;
@@ -100,6 +150,7 @@ export function mountVenueLocation(onSearch) {
     get busy() { return busy; },
     setContext,
     setSite(next) {
+      forgetDeviceFix();
       ++generation;
       site = next;
       busy = false;

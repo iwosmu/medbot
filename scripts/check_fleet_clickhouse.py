@@ -136,7 +136,7 @@ def start_local(saved):
     return settings
 
 
-async def verify(settings, *, transport=None, startup_seconds=15):
+async def verify(settings, *, transport=None, startup_seconds=90):
     import httpx
 
     from medbot.fleet_events import TABLE, FleetRecorder
@@ -169,6 +169,8 @@ async def verify(settings, *, transport=None, startup_seconds=15):
                 not probe.status()["exported_this_process"]
                 and time.monotonic() < deadline
             ):
+                if probe.status()["upload_error"] in {"ClickHouse HTTP 401", "ClickHouse HTTP 403"}:
+                    break
                 await asyncio.sleep(0.15)
             if not probe.status()["exported_this_process"]:
                 error = (
@@ -459,7 +461,7 @@ def main():
                 "ClickHouse is not configured. Use --cloud for a Cloud service or --local for Docker Compose."
             )
         event = asyncio.run(
-            verify(settings, startup_seconds=60 if args.local or args.admin_key else 15)
+            verify(settings)
         )
         if args.cloud or args.local or args.admin_key:
             save_settings(PRIVATE, settings)

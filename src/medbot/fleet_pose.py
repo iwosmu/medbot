@@ -50,6 +50,7 @@ class StationPose:
         self._token = token.encode() if re.fullmatch(r"[!-~]{32,512}", token) else None
         self._last_mission = self._last_measured = None
         self._gps = None
+        self.simulation_place = None
         self._live = None
         self._live_until = 0.0
         self._timer = None
@@ -113,6 +114,11 @@ class StationPose:
             "age_s": None,
             "fix_stale": False,
         }
+        if site.robot_id == PRIMARY and self.simulation_place:
+            default.update(
+                origin="simulation_pin", latitude=self.simulation_place.latitude,
+                longitude=self.simulation_place.longitude,
+            )
         if (
             site.robot_id != PRIMARY
             or not self._gps

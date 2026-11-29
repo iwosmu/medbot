@@ -69,6 +69,7 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             primary = next(site for site in sites if site["robot_id"] == "cerber")
             assert primary["planning_map_name"] == client.get("/api/map").json()["map"]["name"] == "demo-floor"
             assert primary["latitude"] is None and primary["visitor_url"] is None
+            assert primary["location_context"]["origin"] == "simulation_pin"
             assert client.get("/console").status_code == 403
             for robot in ["cerber-02", "cerber"]:
                 target = f"/api/auth/robots/{robot}"
@@ -101,7 +102,9 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             assert nearby["by"] == "path" and nearby["planned_on"] == "simulation"
             assert nearby["place"]["name"] == "Practice AED" and len(nearby["path"]) > 1
             assert (tmp_path / "station-floor" / "demo-floor.yaml").is_file()
-            assert client.post("/api/fleet/cerber/research").status_code == 422
+            origin = client.get("/api/fleet/cerber/overview").json()["location_context"]
+            assert origin["origin"] == "simulation_pin" and origin["observed_at"] is None
+            assert client.post("/api/fleet/cerber/research").status_code == 503  # offline preview has no Tavily key
             assert client.post("/api/fleet/cerber-02/research").status_code == 503
             now[0] = SESSION_SECONDS
             assert client.get("/api/auth/status").json()["robot_ids"] == []
@@ -169,11 +172,11 @@ def test_service_preview_replays_earlier_simulated_mission_with_terminal_auth(
         first = preview_app(tmp_path / "run-1", password, 18057, services=True)
         assert os.environ["TAVILY_API_KEY"] == "test-venue"
         assert os.environ["GEMINI_API_KEY"] == "test-model"
+        assert Path(os.environ["MEDBOT_CLIPS_DIR"]) == state / "medbot" / "preview-clips"
         assert {
             "VONAGE_API_SECRET",
             "VONAGE_API_KEY",
             "MEDBOT_MEDIC_PHONE",
-            "MEDBOT_CLIPS_DIR",
             "MEDBOT_STATION_POSE_TOKEN",
         }.isdisjoint(os.environ)
         assert all(

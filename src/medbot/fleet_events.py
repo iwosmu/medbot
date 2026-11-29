@@ -79,6 +79,11 @@ KINDS = frozenset(
         "simulated_goal_rejected",
         "simulated_stopped",
         "simulated_arrived",
+        "simulated_search_started",
+        "simulated_person_found",
+        "simulated_person_reported",
+        "simulated_search_completed",
+        "simulated_search_stopped",
         "exercise_dialogue",
         "drive_rejected",
         "driver_connected",
@@ -88,6 +93,22 @@ KINDS = frozenset(
         "robot_verified",
         "provider_error",
     ]
+)
+# Ordered evidence for the medic. Position samples and repeated joystick inputs remain
+# in the full telemetry ledger and its aggregates, independently of this bounded view.
+TIMELINE_KINDS = (
+    "mission_started", "robot_verified", "incident_created",
+    "reference_requested", "reference_returned", "simulated_search_started",
+    "simulated_person_found", "simulated_person_reported", "simulated_search_completed",
+    "simulated_search_stopped", "simulated_goal", "simulated_arrived", "simulated_goal_rejected",
+    "simulated_stopped", "camera_drill_captured", "camera_clip_saved", "voice_input",
+    "voice_output", "exercise_dialogue", "mission_note_saved", "handoff_ready", "handoff_reviewed",
+    "drill_encounter_reported", "drill_crew_requested", "drill_observation_continued",
+)
+HANDOFF_KINDS = (
+    "simulated_person_found", "simulated_person_reported", "exercise_dialogue",
+    "simulated_search_started", "simulated_search_completed", "simulated_search_stopped",
+    "simulated_arrived", "camera_clip_saved", "mission_note_saved", "handoff_reviewed",
 )
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,95}\Z")
 TABLE = "medbot_fleet_events"
@@ -133,6 +154,35 @@ def _elapsed_ms(start, end):
         return None
     diff = datetime.fromisoformat(end) - datetime.fromisoformat(start)
     return round(diff.total_seconds() * 1000) if diff.total_seconds() >= 0 else None
+
+
+def _mission_timeline(db, mission, robot, counts):
+    # Keep the first two and final two occurrences of each stage. The underlying
+    # ledger retains every event, including routine movement and camera samples.
+    rows = db.execute(
+        """WITH scoped AS (
+                SELECT row_num, captured_at, body, json_extract(body,'$.kind') AS kind
+                FROM events WHERE mission_id=? AND json_extract(body,'$.robot_id')=?
+                  AND json_extract(body,'$.kind') IN (SELECT value FROM json_each(?))
+            ), ranked AS (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY captured_at, row_num) AS sequence,
+                       COUNT(*) OVER (PARTITION BY kind) AS occurrences FROM scoped
+            )
+            SELECT body FROM ranked WHERE sequence <= 2 OR sequence > occurrences - 2
+            ORDER BY captured_at, row_num""",
+        (mission, robot, json.dumps(TIMELINE_KINDS)),
+    )
+    events = []
+    for (body,) in rows:
+        row = json.loads(body)
+        entry = {key: row[key] for key in ("kind", "source")}
+        entry["captured_at"] = row["captured_at"].replace(" ", "T") + "Z"
+        for key in ("x", "y", "frame_count", "width", "height", "duration_ms", "correlation_id"):
+            if row.get(key) is not None:
+                entry[key] = row[key]
+        events.append(entry)
+    total = sum(counts.get(kind, 0) for kind in TIMELINE_KINDS)
+    return {"timezone": "UTC", "total_events": total, "omitted_events": total - len(events), "events": events}
 
 
 def _operational_metrics(counts, first, last, coordinates):
@@ -348,6 +398,9 @@ class FleetRecorder:
                     "position_estimated",
                     "simulated_position",
                     "simulated_goal",
+                    "simulated_arrived",
+                    "simulated_person_found",
+                    "simulated_person_reported",
                 }
                 or not _number(pos)
             ):
@@ -604,21 +657,24 @@ class FleetRecorder:
             self._read, mission_id, min(1000, max(1, int(limit)))
         )
 
-    def _milestones(self, mission_id):
-        # One recent observation of each kind keeps a held stick from burying the handoff.
+    def _milestones(self, mission_id, robot_id):
+        # Select the latest event per kind, then reserve the limited evidence slots for
+        # observed stages of the rescue before routine controls and connection events.
         with self._open() as conn:
             rows = conn.execute(
                 """
                 SELECT body FROM events WHERE row_num IN (
-                    SELECT max(row_num) FROM events WHERE mission_id = ?
+                    SELECT max(row_num) FROM events WHERE mission_id = ? AND json_extract(body,'$.robot_id') = ?
                     GROUP BY json_extract(body, '$.kind')
-                ) ORDER BY row_num DESC LIMIT 11
+                ) ORDER BY captured_at DESC, row_num DESC
             """,
-                (mission_id,),
+                (mission_id, robot_id),
             ).fetchall()
-        return [json.loads(body) for (body,) in rows]
+        latest = [json.loads(body) for (body,) in rows]
+        latest.sort(key=lambda row: row["kind"] not in HANDOFF_KINDS)
+        return sorted(latest[:11], key=lambda row: (row["captured_at"], row["source_seq"]))
 
-    async def milestones(self, mission_id):
+    async def milestones(self, mission_id, robot_id):
         if not self._initialized:
             return []
         if self._live:
@@ -626,7 +682,7 @@ class FleetRecorder:
                 await asyncio.wait_for(self._queue.join(), 0.4)
             except TimeoutError:
                 pass
-        return await asyncio.to_thread(self._milestones, mission_id)
+        return await asyncio.to_thread(self._milestones, mission_id, robot_id)
 
     async def save_venue_research(self, mission, robot, evidence):
         """The latest successful public lookup belongs to this mission and this robot."""
@@ -654,6 +710,7 @@ class FleetRecorder:
 
     def _drill_counts(self, mission_id, robot_id):
         with self._open() as conn:
+            conn.execute("BEGIN")  # freeze counts and their timeline at the same local snapshot
             rows = conn.execute(
                 """WITH scoped AS (
                        SELECT json_extract(body,'$.kind') AS kind, captured_at, exported,
@@ -669,7 +726,8 @@ class FleetRecorder:
                    FROM scoped GROUP BY kind ORDER BY kind""",
                 (mission_id, robot_id),
             ).fetchall()
-        counts = {kind: n for kind, n, *_ in rows}
+            counts = {kind: n for kind, n, *_ in rows}
+            chronology = _mission_timeline(conn, mission_id, robot_id, counts)
         first = {kind: begin for kind, _, begin, *_ in rows}
         last = {kind: end for kind, _, _, end, *_ in rows}
         coordinates = {r[0]: r[5:] for r in rows}
@@ -679,6 +737,7 @@ class FleetRecorder:
             "counts": counts,
             "first_seen": first,
             "last_seen": last,
+            "timeline": chronology,
             "exported_rows": sum(r[4] for r in rows),
             "operational_metrics": _operational_metrics(
                 counts, first, last, coordinates
@@ -694,54 +753,74 @@ class FleetRecorder:
         ledger = await asyncio.to_thread(self._drill_counts, mission_id, robot_id)
         if not self._http:
             return ledger, {"database": "ClickHouse", "status": "not configured"}
+        cutoff = max(ledger["last_seen"].values(), default=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f"))
+        cloud_host = (urlsplit(self._url).hostname or "").endswith(".clickhouse.cloud")
+        # The uploader already owns the write. Give it a short chance to acknowledge
+        # the final handoff/note before the independent, time-scoped archive read.
+        def acknowledged():
+            with self._open() as conn:
+                return conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE mission_id=? AND json_extract(body,'$.robot_id')=? "
+                    "AND captured_at<=? AND exported=1", (mission_id, robot_id, cutoff),
+                ).fetchone()[0]
+
+        total = sum(ledger["counts"].values())
+        self.wake_exporter()
+        deadline = asyncio.get_running_loop().time() + 2
+        while ledger["exported_rows"] < total and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.1)
+            ledger["exported_rows"] = await asyncio.to_thread(acknowledged)
         try:
-            async with asyncio.timeout(1.5):
-                res = await self._http.post(
-                    self._url,
-                    params={
-                        "database": self._database,
-                        "param_mission": mission_id,
-                        "param_robot": robot_id,
-                        "wait_end_of_query": 1,
+            res = await read_clickhouse_when_ready(
+                self._http, self._url,
+                params={
+                    "database": self._database,
+                    "param_mission": mission_id,
+                    "param_robot": robot_id,
+                    "param_cutoff": cutoff,
+                    "max_execution_time": 1,
+                    **({"select_sequential_consistency": 1} if cloud_host else {}),
+                    "wait_end_of_query": 1,
+                },
+                content=(
+                    "SELECT kind, count() AS n, min(captured_at) AS first_seen, max(captured_at) AS last_seen, "
+                    "countIf(isNotNull(x) AND isNotNull(y)) AS n_xy, "
+                    "uniqExactIf(tuple(source, source_session), isNotNull(x) AND isNotNull(y)) AS n_streams, "
+                    "maxIf(x, isNotNull(y)) - minIf(x, isNotNull(y)) AS span_x, "
+                    "maxIf(y, isNotNull(x)) - minIf(y, isNotNull(x)) AS span_y "
+                    f"FROM {TABLE} FINAL WHERE "
+                    "mission_id={mission:String} AND robot_id={robot:String} "
+                    "AND captured_at <= toDateTime64({cutoff:String}, 3, 'UTC') GROUP BY kind "
+                    "LIMIT 256 FORMAT JSON"
+                ).encode(),
+            )
+            rows = res.json()["data"]
+            if not isinstance(rows, list) or len(rows) > 256:
+                raise ValueError()
+            counts = {
+                row["kind"]: int(row["n"]) for row in rows if _label(row["kind"])
+            }
+            return ledger, {
+                "database": "ClickHouse",
+                "status": "queried",
+                "counts": counts,
+                "counts_match_local": counts == ledger["counts"],
+                "operational_metrics": _operational_metrics(
+                    counts,
+                    {r["kind"]: r.get("first_seen") for r in rows},
+                    {r["kind"]: r.get("last_seen") for r in rows},
+                    {
+                        r["kind"]: (
+                            int(r["n_xy"]),
+                            int(r["n_streams"]),
+                            r.get("span_x"),
+                            r.get("span_y"),
+                        )
+                        for r in rows
+                        if "n_xy" in r and "n_streams" in r
                     },
-                    content=(
-                        "SELECT kind, count() AS n, min(captured_at) AS first_seen, max(captured_at) AS last_seen, "
-                        "countIf(isNotNull(x) AND isNotNull(y)) AS n_xy, "
-                        "uniqExactIf(tuple(source, source_session), isNotNull(x) AND isNotNull(y)) AS n_streams, "
-                        "maxIf(x, isNotNull(y)) - minIf(x, isNotNull(y)) AS span_x, "
-                        "maxIf(y, isNotNull(x)) - minIf(y, isNotNull(x)) AS span_y "
-                        f"FROM {TABLE} FINAL WHERE "
-                        "mission_id={mission:String} AND robot_id={robot:String} GROUP BY kind "
-                        "LIMIT 256 SETTINGS max_execution_time=1 FORMAT JSON"
-                    ).encode(),
-                )
-                res.raise_for_status()
-                rows = res.json()["data"]
-                if not isinstance(rows, list) or len(rows) > 256:
-                    raise ValueError()
-                counts = {
-                    row["kind"]: int(row["n"]) for row in rows if _label(row["kind"])
-                }
-                return ledger, {
-                    "database": "ClickHouse",
-                    "status": "queried",
-                    "counts": counts,
-                    "operational_metrics": _operational_metrics(
-                        counts,
-                        {r["kind"]: r.get("first_seen") for r in rows},
-                        {r["kind"]: r.get("last_seen") for r in rows},
-                        {
-                            r["kind"]: (
-                                int(r["n_xy"]),
-                                int(r["n_streams"]),
-                                r.get("span_x"),
-                                r.get("span_y"),
-                            )
-                            for r in rows
-                            if "n_xy" in r and "n_streams" in r
-                        },
-                    ),
-                }
+                ),
+            }
         except (
             TimeoutError,
             httpx.HTTPError,
@@ -824,7 +903,7 @@ class FleetRecorder:
 
     async def _cloud_trials(self, robot_id, limit):
         if not self._http:
-            return []
+            return [], "not configured"
         sql = f"""
             SELECT mission_id,
                 if(countIf(kind = 'mission_started') > 0, minIf(captured_at, kind = 'mission_started'), NULL) AS started_at,
@@ -854,12 +933,12 @@ class FleetRecorder:
                 response.raise_for_status()
                 archive = response.json()["data"]
                 if not isinstance(archive, list):
-                    return []
+                    raise TypeError("Invalid archive response")
                 return [
                     self._trial_row(row, robot_id, "clickhouse")
                     for row in archive[:limit]
                     if _label(row["mission_id"])
-                ]
+                ], "queried"
         except (
             TimeoutError,
             httpx.HTTPError,
@@ -869,19 +948,24 @@ class FleetRecorder:
             ValueError,
         ) as error:
             self._wake_cold_service(error)
-            return []  # A private or unreachable archive must leave offline missions usable.
+            warming = self._cloud_wakeup and not self._cloud_wakeup.done()
+            return [], "retrying" if warming else "query unavailable"
 
     async def trials(self, robot_id: str, limit: int = 10) -> list[dict]:
+        rows, _ = await self.trial_history(robot_id, limit)
+        return rows
+
+    async def trial_history(self, robot_id: str, limit: int = 10) -> tuple[list[dict], str]:
         """Authoritative local missions plus additional archived missions from ClickHouse."""
         if not _label(robot_id) or not self._initialized:
-            return []
+            return [], "query unavailable"
         limit = max(1, min(50, int(limit)))
         if self._live:
             try:
                 await asyncio.wait_for(self._queue.join(), 0.4)
             except TimeoutError:
                 pass
-        local, archive = await asyncio.gather(
+        local, (archive, archive_status) = await asyncio.gather(
             asyncio.to_thread(self._local_trials, robot_id, limit),
             self._cloud_trials(robot_id, limit),
         )
@@ -896,7 +980,7 @@ class FleetRecorder:
         merged.update(current)
         ordered = sorted(merged.values(), key=lambda row: row["mission_id"])
         ordered.sort(key=lambda row: row["last_event_at"], reverse=True)
-        return ordered[:limit]
+        return ordered[:limit], archive_status
 
     async def stop(self):
         if not self._live:
