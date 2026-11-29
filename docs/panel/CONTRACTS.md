@@ -268,7 +268,7 @@ counts standable floor on other islands in `disconnected_m2`.
 The search looks for one list of simulated people: the space's hidden people
 (`hidden_people`) and the Person (simulation) tags in force. A find becomes an
 Injured person incident with `radius` and `"source":"sim"` (§5), from either start.
-- `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look.
+- `GET /api/twin/walkable` → gzip, one byte for each cell, top row first: `0` not allowed, `1` allowed, `2` allowed and in the robot's connected area. The scene tints `2` and uses it for the pointer's look. Over a model's floor the tint's edge is drawn round (`scene/floor.js softMask`, 0.2 m): the picture only; a click is tested against the cells themselves.
 
 Without `--map` the twin answers `no_map` and sends `state` with `mode: "idle"` at (0, 0).
 
