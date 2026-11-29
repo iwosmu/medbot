@@ -549,7 +549,7 @@ def test_the_bench_walks_the_stand_in_through_the_routes(tmp_path):
     """python -m medbot.nav.bench_walk: the robot arrives; the odometry reading long stops it; off by default."""
     from medbot.nav import bench_walk
 
-    results = {r["case"]: r for r in asyncio.run(bench_walk.run(["arrive", "diverge", "short", "jump", "gap", "off"], tmp_path))}
+    results = {r["case"]: r for r in asyncio.run(bench_walk.run(["arrive", "diverge", "odom", "short", "jump", "gap", "off"], tmp_path))}
     a = results["arrive"]
     assert a["outcome"] == "arrived" and a["true_to_goal_m"] < 0.2 and a["moved_after_the_end_m"] < 0.02
     assert a["true_top_speed"][0] <= 0.31 and a["true_top_speed"][1] == 0.0 and a["stand_sit_frames"] == 0
@@ -560,6 +560,9 @@ def test_the_bench_walks_the_stand_in_through_the_routes(tmp_path):
     assert [k for k, _ in d["mission_log"]][-1] == "walk.odom_kept"  # the check stopped it: the odometry is not placed again
     s = results["short"]  # the odometry 30 % short, as on Cerber: no longer a reason to stop; the scale is said
     assert s["outcome"] == "arrived" and dict(s["mission_log"])["walk.odom_scale"]["percent"] in range(67, 72)  # the stand-in's lines come in real time: 68 seen once
+    o = results["odom"]  # the same phone as diverge with --walk-pose odom: walks on the odometry, warns once, arrives
+    assert o["outcome"] == "arrived" and o["true_to_goal_m"] < 0.2 and o["moved_after_the_end_m"] < 0.02
+    assert [k for k, _ in o["mission_log"]].count("walk.warning") == 1 and "walk.odom_placed" not in dict(o["mission_log"])
     g = results["gap"]  # the phone silent for 1 s (a link gap, 2026-11-29): the walk holds, then goes on
     assert g["outcome"] == "arrived" and g["moved_after_the_end_m"] < 0.02
     assert [k for k, _ in g["mission_log"]][:5] == ["walk.planned", "walk.started", "walk.holding", "walk.resumed", "walk.ended"]

@@ -48,7 +48,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -169,6 +169,8 @@ class RobotOdom:
         self.placed_by: str | None = None
         self.dropped_why: str | None = None  # why the last placement was dropped
         self.walked = 0.0  # metres walked while standing, from the odometry (scaled), since medbot started
+        self.turned_rad = 0.0  # radians turned while standing since the last placement or stand-up (OdomWithView)
+        self._yaw: float | None = None
         self._walk_from: tuple[float, float] | None = None  # the odom-frame point the next step is measured from
         self.ended: str | None = None  # the command's end, for the operator
         self._n: int | None = None
@@ -217,6 +219,7 @@ class RobotOdom:
         self.standing = standing
         self.newest, self.at = m, now
         self._walk(m)
+        self._turn(m)
         self._counts.append((now, self._total))
         while len(self._counts) > 2 and self._counts[1][0] <= now - 1.0:
             self._counts.popleft()
@@ -238,8 +241,15 @@ class RobotOdom:
             self.walked += step
             self._walk_from = here
 
+    def _turn(self, m: OdomLine) -> None:
+        """Add the heading change since the last line to the angle turned since the placement (OdomWithView)."""
+        if self._yaw is not None and self.standing:
+            self.turned_rad += abs(wrap(m.yaw - self._yaw))
+        self._yaw = m.yaw if self.standing else None
+
     def _drop(self, why: str) -> None:
         self._walk_from = None  # a new odom frame: the next step starts from its first point
+        self.turned_rad, self._yaw = 0.0, None
         if self.alignment is not None:
             self.dropped_why = why
         self.alignment = self.placed_by = None
@@ -292,6 +302,7 @@ class RobotOdom:
         """The robot stands at map (x, y), facing heading, now."""
         self._ready(now)
         self.alignment, self.placed_by, self.dropped_why = Alignment.from_here(self.floor(), (x, y, wrap(heading))), by, None
+        self.turned_rad = 0.0  # placed: the turns count from here
         return self.alignment
 
     def place_from_phone(self, tracker, now: float) -> Alignment:
@@ -530,3 +541,47 @@ class PlacedOdom:
 
         sample = self.latest()
         return None if sample is None else MapAnchor(Pose2D(0, 0, 0), Pose2D(0, 0, 0), sample.frame)
+
+
+class OdomWithView:
+    """For a walk with --walk-pose odom: the position from the odometry (PlacedOdom), the report ahead from the phone.
+
+    Measured on Cerber (2026-11-29): in four turns of 360 deg on the spot the odometry closed within 1 deg and
+    5-13 cm, and the phone's ARKit position ended 1.1 to 10.9 m from its start (its heading within 1-6 deg), with its
+    tracking "normal" for a whole turn. So in a turn on the spot the phone gives the corridor check its sectors
+    ahead and nothing else. The report keeps its own time and tracking (view_at, view_ok): nav.guard ages it from
+    when it came, and no fresh report still means no walk.
+    """
+
+    def __init__(self, odom: RobotOdom, phone, slide_per_90_m: float = 0.05) -> None:
+        self.placed, self.phone, self.slide_per_90_m = PlacedOdom(odom), phone, slide_per_90_m
+        self.name = "the robot's leg odometry, placed on the map (the phone for the view ahead)"
+        self.max_age_s = PlacedOdom.max_age_s
+        # In a turn on the spot the robot slides more than its odometry says (measured once on Cerber, 2026-11-29: 17 cm
+        # by hand in 360 deg, the odometry 5 cm), so the position grows less certain with the angle turned since the
+        # placement (RobotOdom.turned_rad, from every line).
+
+    @property
+    def turned_rad(self) -> float:
+        return self.placed.odom.turned_rad
+
+    def uncertainty_m(self) -> float:
+        """ASSUMED: slide_per_90_m (0.05 m) for each 90 deg turned since the placement, until measured again."""
+        return self.slide_per_90_m * self.turned_rad / (math.pi / 2)
+
+    @property
+    def why_not(self) -> str | None:
+        return self.placed.why_not
+
+    def latest(self) -> PoseSample | None:
+        s = self.placed.latest()
+        if s is None:
+            return None
+        s = replace(s, sigma_m=self.uncertainty_m())
+        p = self.phone.latest() if self.phone is not None else None
+        if p is None:
+            return replace(s, view_at=s.at, view_ok=False)  # no report: "no reading ahead from the phone"
+        return replace(s, front_m=p.front_m, ahead=p.ahead, view_at=p.at, view_ok=p.ok)
+
+    def anchor(self):
+        return self.placed.anchor()

@@ -55,6 +55,7 @@ CASES = {
     "stale": (["--phone-cut-after", "4"], 1.0, None, "the phone goes silent 4 s into the walk: held 2.5 s (--walk-hold-s), then the walk ends"),
     "gap": (["--phone-cut-after", "3", "--phone-cut-for", "1"], 1.0, None, "the phone is silent for 1 s, 3 s into the walk (a link gap): the walk holds, then goes on"),
     "diverge": (["--phone-drift-yaw", "60"], 1.0, None, "the phone's heading drifts 60 deg a metre: the two positions drift apart from the walk's start"),
+    "odom": (["--phone-drift-yaw", "60"], 1.0, None, "--walk-pose odom: the same phone as diverge; the walk walks on the odometry and only warns"),
     "short": ([], 0.7, None, "the odometry reads 30 % short (as on Cerber, 2026-11-29): the walk arrives, and says the odometry's scale"),
     "jump": (["--phone-jump-at", "3,0,0.25"], 1.0, None, "the phone's position jumps 0.25 m sideways 3 s into the walk (a relocalisation)"),
     "depth": (["--phone-front-cut-after", "4"], 1.0, None, "the phone's depth reading becomes null 4 s into the walk"),
@@ -133,7 +134,7 @@ async def run_case(name: str, yaml_file: Path, to_map, out: Path, picture: Path 
                              "--phone-place", PLACE_FRAME, "--phone-front-free", "6", *options], stdout=subprocess.DEVNULL)  # fmt: skip
     medbot_args = [sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--cmd-port", str(cmd_port), "--no-video", "--port", str(http_port),
                    "--map", str(yaml_file), "--data-dir", str(case_dir / "data"), "--phone-pose", f"127.0.0.1:{phone_port}",
-                   "--robot-odom", str(odom_file)] + ([] if name == "off" else ["--allow-walk"])  # fmt: skip
+                   "--robot-odom", str(odom_file)] + ([] if name == "off" else ["--allow-walk"]) + (["--walk-pose", "odom"] if name == "odom" else [])  # fmt: skip
     medbot = subprocess.Popen(medbot_args, stdout=subprocess.DEVNULL, stderr=open(case_dir / "medbot.log", "w"), cwd=ROOT)
     stop_feed = asyncio.Event()
     feeder = asyncio.create_task(feed_odometry(truth, odom_file, odom_scale, stop_feed))

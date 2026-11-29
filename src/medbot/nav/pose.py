@@ -59,6 +59,10 @@ class PoseSample:
              see that (the phone's LiDAR). None: it cannot, or sees nothing.
     ahead    the phone's sectors ahead (phonepose.Ahead), when the source has
              them; nav.guard checks the robot's way with them.
+    view_at  when the report ahead came, when it came apart from the pose (the
+             odometry gives the pose, the phone the report: nav.odom.OdomWithView).
+             None: at `at`.
+    view_ok  the phone's tracking for that report (nav.guard). None: `ok`.
     """
 
     pose: Pose2D
@@ -70,6 +74,8 @@ class PoseSample:
     sigma_m: float | None = None
     front_m: float | None = None
     ahead: object | None = None  # phonepose.Ahead
+    view_at: float | None = None
+    view_ok: bool | None = None
 
 
 @runtime_checkable

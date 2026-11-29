@@ -161,7 +161,26 @@ The old `front` number stays in every pose.
   sees glass: the phone's depth sees through it (seen on 2026-11-29). Without
   `--robot-odom` there is no ultrasound: medbot says so at start, and the walk
   says "No ultrasound: the robot does not see glass." `--walk-need-ultrasound`
-  refuses a walk without a fresh reading. Only backing straight away from it is let through. It is taken as
+  refuses a walk without a fresh reading.
+  **Seen on Cerber (2026-11-29, a search leg):** the robot ended close in
+  front of a glass wall. The phone's sectors read 3.5–6.5 m through the
+  glass, and the ultrasound read 4.5 m (no echo: the glass stood at an
+  angle to the beam). Nothing on the robot saw the glass; only the map
+  could have stopped it, and the operator's placement was more than 1 m
+  wrong. **Near glass, trust only a placement "by place" (the phone
+  relocalised in a saved place).** A placement by hand (matching the
+  sectors to a wall) is still allowed, but it is ambiguous along a plain
+  wall and the sectors see through glass.
+- **After a turn on the spot (today).** The follower turns on the spot while
+  the way is more than 0.7 rad (40°) off its heading, at up to 0.3 rad/s.
+  Within 40° it goes forward at once, at up to 0.3 m/s (times cos² of the
+  error). Before the turn the sectors may not cover the new way at all (the
+  phone sees about ±31°). The first forward command needs a fresh report
+  (0.5 s at most, its own age included) that sees straight ahead; that
+  report can be from the end of the turn. There is no pause for new
+  reports and no slow start. Proposed, not built: stand after a turn until
+  3 fresh reports taken after it have come, then go at most 0.15 m/s for
+  the first 0.5 m. Only backing straight away from it is let through. It is taken as
   pointing straight forward from the robot's front, with readings from 0.03 to
   4.0 m (both ASSUMED: neither is in the repo). A reading older than 0.5 s, or
   outside that range, is no reading.
@@ -373,7 +392,34 @@ and `api.js`.
 - **Slow.** 0.3 m/s forward, 0.3 rad/s turning (the follower's own default
   is 0.5), no sideways. `--walk-speed` lowers the forward speed (for a slow
   link, above); nothing raises it.
-- **The phone is the position source.** The odometry is a cross-check only,
+- **Where the position comes from: `--walk-pose`** (2026-11-29). `phone`
+  (the default) is as below: no change. `odom` (needs `--robot-odom`) walks
+  on the odometry placed on the map (`nav/odom.py` `OdomWithView`), scaled
+  by `--robot-odom-scale`. With `odom`:
+  - the phone still gives the sectors ahead (and the camera to the search).
+    The report keeps its own time and tracking, and the guard ages it from
+    when the phone sent it. No fresh report still means no plan, no start,
+    and a hold, then an end, while walking;
+  - the check against the phone (below) is a **warning** on the page
+    ("Warning: …", `walk.warning` once a walk), never a stop. A plan or a
+    start with the two more than 0.5 m apart is not refused: it warns;
+  - after a walk the odometry is **not** placed again from the phone;
+  - an odometry that is not placed, is stale (1.0 s), or was dropped by a
+    new stand-up refuses a plan and a start; a new stand-up during a walk
+    ends it (a new frame), as before;
+  - **the position grows less certain with the angle turned**: 0.05 m per
+    90° turned since the odometry was placed (ASSUMED, from one measurement
+    below). The plan's margin adds what was turned since the placement and
+    the turns the path will make (to its first heading, then at each bend).
+    Over 0.5 m (`--walk-gap-m`) a plan, a start and a turn are refused:
+    "place the robot again". The page says "Position from the odometry, up
+    to X m off after N° turned";
+  - every stop rule stays: teleop, Stop, the dead-man, the corridor check,
+    the ultrasound, the holds and their limits, the follower's jump check.
+  Why: in a turn on the spot the phone's position is not usable (measured
+  below), and with `phone` the check ends every route with a turn on the
+  spot.
+- **The phone is the position source** (`--walk-pose phone`). The odometry is a cross-check only,
   never fused. Everything counts **from the walk's start**: how far apart
   the two are at the first check is the zero (`nav/walk.py` `CrossCheck`).
   The walk stops:
@@ -473,6 +519,28 @@ the gap was the two scales, not a fault.
   odometry stood still while the phone moved about 0.3 m back toward the
   start. Not explained: a phone that slid back, or odometry that stopped.
 
+- **Turns on the spot (measured 2026-11-29, Cerber, four 360° turns through
+  `/ws/drive`, each closed on the odometry's yaw).** The phone was mounted
+  0.3 m ahead of the centre, so its true path is a circle of 0.3 m.
+
+  | Turn | Rate | Odometry turned | Phone heading turned | Odometry moved | Phone position ended from its start |
+  |---|---|---|---|---|---|
+  | 1 | 0.4 rad/s | 361.0° | 359.6° | 0.06 m | 1.14 m |
+  | 2 | 0.4 rad/s | 360.7° | 361.7° | 0.07 m | 10.87 m (path 47 m, one step of 15 m; tracking "limited: excessive motion" for 3 s) |
+  | 3 | 0.2 rad/s | 360.4° | 354.7° | 0.13 m | 3.25 m (path 30 m, 67 steps over 0.15 m; tracking "normal" all the time) |
+  | 4 | 0.4 rad/s | 360.7° | 357.5° | 0.05 m | 2.12 m |
+
+  Reading: in a turn on the spot the phone's heading stays within 1–6°,
+  but its ARKit **position** is not usable, and its tracking state does not
+  say so. The odometry closes the turn within 1° and 5–13 cm.
+- **But the robot slides more than the odometry says.** After turn 4, the
+  centre of the robot on the floor (measured by hand) had moved 8 cm back
+  and 15 cm to the right: 17 cm. The odometry said 0.051 m. So the odometry
+  under-reads the slide in a turn about 3 times (one measurement). Hence
+  0.05 m per 90° turned (ASSUMED, until measured again).
+- **The odometry's distance scale is ASSUMED** (`--robot-odom-scale`
+  1.0): it read about 30 % short of the phone once (above), 10–25 % before.
+
 **For a first real walk:** 1–2 m, in open floor, a person at the robot with
 the drive page open. Keep the 5 m cap.
 
@@ -493,6 +561,7 @@ a browser.
 | `stale`: the phone stops sending | lost pose | 1.29 m | held 2.5 s, then "the newest good pose is 2.51 s old … did not come back" (2026-11-29) |
 | `gap`: the phone is silent for 1 s at 3 s | arrived | 2.15 m, 8.0 s | `walk.holding`, `walk.resumed`; 0.11 m from the goal (2026-11-29) |
 | `diverge`: the phone's heading drifts 60° a metre | lost pose | 1.45 m | drifted 1.03 m apart, limit 1.01 m (2026-11-29) |
+| `odom`: as `diverge`, with `--walk-pose odom` | arrived | 2.17 m, 7.5 s | 0.09 m from the goal (true); one `walk.warning`, the phone 1.97 m off at most (2026-11-29) |
 | `short`: odometry reads 30 % short | arrived | 2.09 m (phone) | "the odometry reads 69 % of the phone", then placed again (2026-11-29) |
 | `jump`: the phone's position jumps 0.25 m at 3 s | lost pose | | "the phone's position jumped" (2026-11-29) |
 | `depth`: the depth reading stops | blocked | 1.15 m | held, then "no reading ahead from the phone, for 2.5 s" (2026-11-29) |
