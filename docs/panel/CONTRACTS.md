@@ -15,11 +15,17 @@ work: to change it, ask the coordinator.
 **It started as a simulation.** `src/medbot/twin/` must not import
 `medbot.drive`, and from `medbot.lite3` nothing at all. The panel page
 never opens `/ws/drive`: one tab drives at a time, and the panel would lock
-the teleop page out. Three real things came later, each behind its own
+the teleop page out. Four real things came later, each behind its own
 rule: the real robot's place with `--robot-odom` (nothing goes to the
 robot), a real walk to a clicked point only with `--allow-walk` (section 6,
-`api.js`), and the call card, which carries sound and the camera picture
-and never moves the robot. `tests/test_panel_safety.py` holds all three.
+`api.js`), the call card, which carries sound and the camera picture
+and never moves the robot, and the drive bar of the Focus view
+(`/panel?view=interview`, `record-drive.js`): the operator drives by hand
+from the page that shows the camera and the interview. That one file may
+open `/ws/drive`, and only while the Focus view is up, so the plain panel
+still leaves the teleop page alone; with the Focus view and the teleop page
+both open, the one that took the socket first drives and the other says so.
+`tests/test_panel_safety.py` holds all four.
 
 ## 1. Packages and who owns which files
 
@@ -444,8 +450,11 @@ the card's files are the only files of the page that may open an
 `RTCPeerConnection`. They name no address of this server outside
 `/voice/`, and the drive page's addresses (`/ws/drive`, `/api/stop`,
 `/api/stand-sit`, `/api/status`, `/whep`) stay banned in every file of
-the page. No other file of the page names a `/voice/` route. The page still
-opens exactly two sockets, both in `api.js`: `/ws/twin` and `/ws/walk`.
+the page but the Focus view's drive bar (`record-drive.js`, which names
+`/ws/drive`, `/api/stop`, `/api/stand-sit` and its own `/api/record`).
+No other file of the page names a `/voice/` route. The page opens three
+sockets: `/ws/twin` and `/ws/walk` in `api.js`, and `/ws/drive` in the
+drive bar.
 `src/medbot/voice/` imports no drive code (`tests/test_voice.py`).
 
 **The interview as text** (`src/medbot/voice/interview.py`, `stt.py`).

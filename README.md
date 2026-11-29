@@ -917,8 +917,10 @@ walked back.
 - The picture is Cerber's camera stream as it comes (copied, not coded again). The sound is the
   person's microphone (`phone-mic`) and Cerber's own voice (`phone-robot`), mixed. The operator's
   voice is not in the file.
-- **X** hands the conversation to Cerber, as **Let Cerber talk** does. With no link on, X starts
-  the link first.
+- **X** starts Cerber's own interview with the person (Gemini), and X again ends and saves it.
+  With no voice link on, Cerber has the conversation alone: this page opens no link, asks for no
+  microphone, plays no sound and puts no tag on the map. It shows what Cerber is doing and what is
+  said. With the voice link on, X is the **Let Cerber talk** switch.
 - In the Focus view (`/panel?view=interview`) a bar under the camera drives the robot by hand:
   W goes forward, A and D turn, Q and E go sideways, Space or **STOP** stops. The arrow keys do
   the same, and the Down arrow goes back. S does not go back here as it does on the Drive page:

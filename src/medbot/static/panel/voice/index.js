@@ -77,6 +77,10 @@ export function createVoice(stage, { eye = null } = {}) {
   let levels = 0;
   let robot = null;    // what the server says Cerber's own side of the conversation is doing; null: nothing known
   let told = "";       // the last thing about it that was said on the panel's line
+  // X with no voice link on: Cerber alone has the conversation. No link from this page, no microphone, no sound
+  // here, no tag: the server's interview and the robot's voice only (/voice/operator/handover starts both).
+  let solo = false;
+  let soloHeard = false; // the server has said that Cerber is on: when it is off again, the conversation is over
 
   // --- the head and the picture ---------------------------------------------------------
   // A title and quiet links, as the menu's sections have. Nothing is laid over the picture but the
@@ -108,7 +112,12 @@ export function createVoice(stage, { eye = null } = {}) {
   const person = line("The person", "in"), you = line("You", "out"), cerber = line("Cerber", "robot");
   // What both say, as text (issue #6: "their answer appears as text on the operator's screen").
   const transcript = createTranscript({ said: (text, kind) => emit("say", { text, kind }), interview: (id) => { interviewId = id; noteTheInterview(); },
-    robot: (r) => { robot = r; link.hearRobot(r.on); tellAbout(r); show(); } });
+    robot: (r) => {
+      robot = r; link.hearRobot(r.on); tellAbout(r);
+      if (solo && r.on) soloHeard = true;
+      if (solo && soloHeard && !r.on) endSolo(); // Cerber ended by itself: save the interview, show the card as it was
+      show();
+    } });
 
   const talkLabel = h("span", { id: "talk-label", text: "Hold to talk" });
   const talk = h("button", { class: "call__talk", id: "talk", type: "button", "aria-keyshortcuts": "T" }, talkLabel, h("kbd", { text: "T" }));
@@ -242,11 +251,29 @@ export function createVoice(stage, { eye = null } = {}) {
     link.start();
     return transcript.start();
   }
+  // Cerber alone: the interview and the robot's voice, nothing from this page but the two requests.
+  async function startSolo() {
+    solo = true; soloHeard = false;
+    robot = null; told = "";
+    show();
+    await transcript.start();
+    if (solo) await transcript.handover(true);
+    show();
+  }
+  async function endSolo() {
+    if (!solo) return;
+    solo = false; soloHeard = false;
+    await transcript.handover(false);
+    await transcript.stop(true); // the interview is this page's: end and save it
+    robot = null;
+    show();
+  }
   function begin(e) {
     e.currentTarget.blur(); // Space is Stop on this page: a button that kept the focus would take it as a press
     startLink();
   }
   function finish() {
+    if (solo && !link.on) return void endSolo();
     if (Date.now() - startedAt <= 800) return; // sooner is the second half of a double click on Start
     transcript.stop(link.heard === "on");
     robot = null;
@@ -256,7 +283,7 @@ export function createVoice(stage, { eye = null } = {}) {
   talk.addEventListener("pointerdown", (e) => { talk.setPointerCapture(e.pointerId); link.hold("button"); });
   for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) talk.addEventListener(name, () => link.release("button"));
   // T from anywhere on the page, except while the operator types: a tag's name with a "t" in it
-  // must not open the microphone. X toggles Cerber's Gemini interview (starting the voice link if needed).
+  // must not open the microphone. X starts and ends Cerber's Gemini interview: alone when no voice link is on, as the switch when one is.
   // Not Space: Space is Stop, and one key must not mean two things.
   document.addEventListener("keydown", (e) => {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
@@ -264,8 +291,9 @@ export function createVoice(stage, { eye = null } = {}) {
     if (e.code === "KeyX" && !MOCK) {
       e.preventDefault();
       if (!link.on) {
-        // Cerber can be handed the conversation only once the server has it: wait for the start.
-        Promise.resolve(startLink()).then(() => transcript.handover(true));
+        // No link from this page: Cerber alone talks with the person. X again ends it.
+        if (solo) endSolo();
+        else startSolo();
       } else {
         transcript.handover(!(robot && robot.on));
       }
@@ -300,11 +328,34 @@ export function createVoice(stage, { eye = null } = {}) {
     return ["You hear the person. Hold Talk to speak.", "ok"];
   }
 
+  // Cerber alone: one sentence, Cerber's line, what is said, and the way to end it. Nothing of the operator's link.
+  function showSolo() {
+    start.hidden = true;
+    now.hidden = false;
+    live.hidden = false;
+    for (const part of [person.row, you.row, take, talk, hint, open, hand, more, facts]) part.hidden = true;
+    cerber.row.hidden = false;
+    put(end, "End Cerber's interview (X)");
+    const r = robot;
+    const [text, kind] = r && r.on ? ROBOT[r.state] || ROBOT.off : r && r.problem ? ["cannot talk", "bad"] : ROBOT.starting;
+    put(cerber.state, text);
+    cerber.state.dataset.kind = kind;
+    const words = r && r.problem ? r.problem : r && r.wants_medic ? "The person asks for a human." : r && r.on ? "Cerber is talking with the person. Press X to end." : "Starting Cerber's interview…";
+    put(nowText, words);
+    lamp.className = "lamp" + (r && (r.problem || r.wants_medic) ? " is-warn" : r && r.on ? " is-on" : "");
+    pillLamp.className = lamp.className;
+    put(pillText, "Cerber talks · X to end");
+  }
+
   function show() {
+    card.classList.toggle("is-solo", solo && !link.on);
+    if (solo && !link.on) return showSolo();
     const live_ = link.on;
     start.hidden = live_;
     now.hidden = !live_;
     live.hidden = !live_;
+    for (const part of [person.row, you.row, talk, open, hand, more]) part.hidden = false; // what Cerber alone hid
+    put(end, "End the voice link");
     if (live_) {
       const [words, kind] = sentence();
       put(nowText, words);
