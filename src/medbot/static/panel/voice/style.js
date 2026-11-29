@@ -108,29 +108,28 @@ export const STYLE = `
 body.is-interview-focus #menu,
 body.is-interview-focus #scene,
 body.is-interview-focus #stage > :not(.call) { display: none !important; }
-body.is-interview-focus { background: var(--bg); }
+body.is-interview-focus { background: var(--surface); }
 body.is-interview-focus #stage {
-  position: fixed; inset: 0; display: grid; place-items: center; padding: var(--space-5);
-  background: var(--bg); overflow: auto;
+  position: fixed; inset: 0; display: block; padding: 0;
+  background: var(--surface); overflow: hidden;
 }
 .call.is-focus {
-  position: static; width: min(1440px, 100%); max-width: 100%;
-  height: min(860px, calc(100vh - 2 * var(--space-5))); max-height: calc(100vh - 2 * var(--space-5));
-  display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(340px, 440px); grid-template-rows: auto minmax(0, 1fr);
-  box-shadow: 0 20px 50px rgb(0 0 0 / .08);
+  position: static; width: 100%; max-width: none; height: 100%; max-height: none;
+  border: 0; border-radius: 0; box-shadow: none;
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(340px, 24vw, 460px); grid-template-rows: auto minmax(0, 1fr);
 }
 .call.is-focus .call__head { grid-column: 1 / -1; border-bottom: 1px solid var(--line); padding: var(--space-3) var(--space-5); }
 .call.is-focus .call__head h2 { font-size: 16px; }
-.call.is-focus .call__view { aspect-ratio: auto; height: 100%; min-height: 360px; border-block: 0; border-right: 1px solid var(--line); background: #141518; }
-.call.is-focus .call__view video { background: #141518; object-fit: contain; }
+.call.is-focus .call__view { aspect-ratio: auto; height: 100%; min-height: 0; border-block: 0; border-right: 1px solid var(--line); background: #0E0F12; }
+.call.is-focus .call__view video { background: #0E0F12; object-fit: contain; }
 .call.is-focus .call__body { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: var(--space-4) var(--space-5); gap: var(--space-3); }
 .call.is-focus .call__live { flex: 1; display: flex; flex-direction: column; min-height: 0; gap: var(--space-3); }
 .call.is-focus .call__said { flex: 1; min-height: 200px; max-height: none; padding: var(--space-3); font-size: 14px; }
 .call.is-focus .call__offline { display: flex; flex-direction: column; min-height: 0; }
 .call.is-focus .call__offline-list { max-height: none; overflow-y: auto; }
 @media (max-width: 900px) {
-  body.is-interview-focus #stage { padding: var(--space-3); display: block; box-sizing: border-box; }
-  .call.is-focus { width: 100%; max-width: 100%; height: auto; max-height: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; box-sizing: border-box; }
+  body.is-interview-focus #stage { padding: 0; overflow: auto; }
+  .call.is-focus { width: 100%; max-width: 100%; height: auto; min-height: 100%; max-height: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; box-sizing: border-box; }
   .call.is-focus .call__head { padding: var(--space-3); }
   .call.is-focus .call__view { aspect-ratio: 16 / 9; height: auto; min-height: 0; border-right: 0; border-bottom: 1px solid var(--line); }
   .call.is-focus .call__body { min-width: 0; padding: var(--space-3); }
