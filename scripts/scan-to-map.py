@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 # map_server's values for a trinary map. With negate 0 a pixel v means
 # p = (255 - v) / 255: occupied when p > occupied_thresh, free when
@@ -53,6 +54,11 @@ CLOUD_SCHEMA = "medbot.cloud/1"
 MOST_POINTS = 2_000_000  # the panel's budget
 COARSE, MEDIUM = 4, 2  # the first two ranges hold one point for each voxel this many times larger: 0.12 and 0.06 m
 GREY = 200  # the colour of a point from a file with no colours
+
+# Limits on what a scan file can make this script do. A phone scan is well under them.
+MAX_SCAN_BYTES = 8 * 1024**3  # a 20 M point ASCII scan is about 1 GB
+LEVEL_STEP = 0.02  # metres in one bin of the height histogram
+MAX_LEVEL_BINS = 100_000  # 2 km of height: no building is taller; a crafted file could ask for billions
 
 
 class ScanError(Exception):
@@ -110,7 +116,13 @@ def read_ply(path: Path, colours: bool = False) -> Cloud:
             if words[0] == "format":
                 fmt = words[1]
             elif words[0] == "element":
-                elements.append((words[1], int(words[2]), []))
+                try:
+                    n = int(words[2])
+                except (IndexError, ValueError):
+                    raise ScanError(f"{path}: a bad element line in the PLY header") from None
+                if n < 0:
+                    raise ScanError(f"{path}: element {words[1]!r} has a count below 0")
+                elements.append((words[1], n, []))
             elif words[0] == "property" and elements:
                 elements[-1][2].append((words[-1], None if words[1] == "list" else words[1]))
         if fmt not in ("ascii", "binary_little_endian", "binary_big_endian"):
@@ -161,6 +173,9 @@ def read_ply(path: Path, colours: bool = False) -> Cloud:
             if any(kind is None for _, kind in props):
                 raise ScanError(f"{path}: the vertices have a list property; this reader cannot read them in binary")
             dtype = np.dtype([(p, order + PLY_TYPES[kind]) for p, kind in props])
+            left = path.stat().st_size - f.tell() - skip
+            if count * dtype.itemsize > left:  # checked first: numpy would set aside memory for count points
+                raise ScanError(f"{path}: the file ends after {max(0, left) // dtype.itemsize:,} of {count:,} points")
             f.seek(skip, 1)
             data = np.fromfile(f, dtype=dtype, count=count)
             if len(data) != count:
@@ -182,6 +197,10 @@ def read_cloud(path: Path, colours: bool = False) -> Cloud:
     reader = READERS.get(path.suffix.lower())
     if reader is None:
         raise ScanError(f"{path.name}: cannot read {path.suffix or 'this'} files (known: {', '.join(READERS)})")
+    if not path.is_file():  # not a device, a pipe or a folder: those never end or are not a scan
+        raise ScanError(f"{path}: not a regular file")
+    if path.stat().st_size > MAX_SCAN_BYTES:
+        raise ScanError(f"{path}: {path.stat().st_size / 1e9:.1f} GB, more than the {MAX_SCAN_BYTES / 1e9:.1f} GB this reads")
     cloud = reader(path, colours)
     good = np.isfinite(cloud.points).all(axis=1)
     if not good.all():
@@ -310,9 +329,12 @@ def detect_units(height: float) -> str:
 
 def flat_levels(s: np.ndarray) -> tuple[float, float]:
     """The lowest and the highest strong peak of the height histogram (2 cm bins)."""
-    step = 0.02
+    step = LEVEL_STEP
     lo = float(s.min())
-    bins = max(3, int(np.ceil((float(s.max()) - lo) / step)) + 1)
+    span = float(s.max()) - lo
+    if span / step > MAX_LEVEL_BINS:  # checked before numpy sets aside one bin for each 2 cm
+        raise ScanError(f"the scan is {span:,.0f} m tall, more than {MAX_LEVEL_BINS * step:,.0f} m: check --units, or give --floor")
+    bins = max(3, int(np.ceil(span / step)) + 1)
     h = _smooth3(np.histogram(s, bins=bins, range=(lo, lo + bins * step))[0])
     strong = np.flatnonzero(h >= 0.25 * h.max())
     i, j = int(strong[0]), int(strong[-1])
@@ -1137,11 +1159,24 @@ def place_lines(fm: FloorMap, app: AppScan) -> list[str]:
     ] + ["    - [" + ", ".join(f"{v:.9f}" for v in row) + "]" for row in fm.matrix]
 
 
+def _yaml_line(key: str, value: str) -> str:
+    """'key: value' as the YAML library writes it: quoted and escaped when the value needs it, on one line."""
+    line = yaml.safe_dump({key: value}, default_flow_style=False, allow_unicode=False, width=2**31).rstrip("\n")
+    if "\n" in line:  # a value with a line break: double quotes, where \n is an escape, keep it on one line
+        line = yaml.safe_dump({key: value}, default_style='"', allow_unicode=False, width=2**31).rstrip("\n")
+    return line
+
+
+def _one_line(text: str) -> str:
+    """text for a comment line: control characters (a new line would end the comment) written as escapes."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
 def yaml_text(fm: FloorMap, image: str, source: str = "", app: AppScan | None = None) -> str:
     num = lambda v: f"{v:.6f}".rstrip("0").rstrip(".") or "0"  # noqa: E731
     lines = [
         "# A floor map for ROS map_server and for medbot (uv run medbot --map <this file>).",
-        f"# Made by scripts/scan-to-map.py{' from ' + source if source else ''}.",
+        f"# Made by scripts/scan-to-map.py{' from ' + _one_line(source) if source else ''}.",
         "# Black: something in the way. White: floor seen, nothing in the way. Grey: not seen.",
         "# origin is the lower-left corner of the picture, in metres. The frame is right-handed:",
         "# x to the right, y up the picture, z up from the floor.",
@@ -1150,7 +1185,7 @@ def yaml_text(fm: FloorMap, image: str, source: str = "", app: AppScan | None = 
     lines += ["# From a point in the scan to the map: [x, y, height, 1] = M @ [scan x, scan y, scan z, 1], M ="]
     lines += ["#   [" + ", ".join(f"{v: .6f}" for v in row) + "]" for row in fm.matrix]
     lines += [
-        f"image: {image}",
+        _yaml_line("image", image),  # a file name can hold any character: written by the YAML library, quoted
         f"resolution: {num(fm.resolution)}",
         f"origin: [{num(fm.origin[0])}, {num(fm.origin[1])}, {num(fm.origin[2])}]",
         "negate: 0",

@@ -83,7 +83,7 @@ tag (`@main`) is refused, because it can move to other weights.
 cd assess
 uv sync --extra local --extra gemini   # the detector, the local model's runtime (Apple Silicon), Google's SDK
 ./scripts/get-test-media.sh    # test video into media/, 110 MB, not committed; refuses a media/ that is a symlink
-uv run pytest                  # 99 tests; the 41 Gemini tests are skipped without --extra gemini
+uv run pytest                  # 120 tests; the 41 Gemini tests are skipped without --extra gemini
 ```
 
 The first run fetches the weights from Hugging Face into its cache: the
