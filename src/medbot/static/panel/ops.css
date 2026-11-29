@@ -223,6 +223,18 @@
   text-transform: uppercase;
 }
 
+/* The floor switch and the floor plates of the Stack view (scene/floors.js): as the view buttons. */
+:root[data-theme="ops"] .scene-floors { border-radius: 2px; box-shadow: none; }
+:root[data-theme="ops"] .scene-floors button,
+:root[data-theme="ops"] .floor-plate {
+  border-radius: 1px;
+  font-family: var(--ops-mono);
+  font-size: 10.5px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+:root[data-theme="ops"] .floor-plate { border-radius: 2px; background: rgb(28 33 39 / .92); box-shadow: none; }
+
 /* Rooms on the floor */
 :root[data-theme="ops"] .area-label { font-family: var(--ops-mono); font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; }
 :root[data-theme="ops"] .area-label__head { font-weight: 500; }
