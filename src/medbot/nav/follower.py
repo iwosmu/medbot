@@ -13,6 +13,15 @@ again by itself:
     lost pose   the pose source went stale, jumped, changed its frame, said
                 it cannot be trusted, or was a guess for too long
 
+Holding (`hold_s` > 0, a real walk: --walk-hold-s, default 2.5 s): a pose older
+than `max_age_s`, or no fresh report ahead, does not end the goal at once. The
+robot stands at once (zero speeds, the token kept) and the goal "holds": no
+fresh position, or no fresh view ahead. It goes on by itself only when all hold:
+the gap stayed under hold_s, the pose is of the same frame, it moved
+`hold_move_m` (0.3 m) or less during the gap, the report ahead is fresh, and
+the corridor check has no latch. A longer gap ends the goal as before. A stop
+always ends it.
+
 Safety, in the order it is checked every tick:
   * Teleop wins. The follower is never the Driver's owner; it holds a token
     the Driver kills on anything teleop does. After that nothing more is
@@ -45,6 +54,9 @@ from enum import Enum
 from ..drive import Driver
 from .guard import Guard, Verdict
 from .pose import MapAnchor, Pose2D, PoseSource, wrap
+
+POSITION, VIEW, ROBOT = "no fresh position", "no fresh view ahead", "the robot does not answer"  # why a goal holds
+HOLD = object()  # _check: the pose is stale but the gap is short: stand and wait
 
 
 class Outcome(str, Enum):
@@ -100,6 +112,8 @@ class Follower:
         guard: Guard | None = None,
         ultrasound=None,
         people=None,
+        hold_s: float = 0.0,
+        hold_move_m: float = 0.30,
     ):
         if len(path) < 1:
             raise ValueError("an empty path")
@@ -109,6 +123,11 @@ class Follower:
         self.tolerance_m, self.lookahead_m, self.off_path_m = tolerance_m, lookahead_m, off_path_m
         self.stall_s, self.guess_limit_m, self.tick_s = stall_s, guess_limit_m, tick_s
         self.front_wait_s = front_wait_s  # held still by the guard this long: blocked
+        self.hold_s, self.hold_move_m = hold_s, hold_move_m  # 0: a stale pose ends the goal at once (as before 2026-11-29)
+        self.holding: str | None = None  # "no fresh position" or "no fresh view ahead" while the goal holds
+        self.hold_since: float | None = None  # when the gap began (the last fresh pose, or the first look with no report)
+        self._hold_pose: Pose2D | None = None  # the last fresh pose before a gap of the position
+        self.holds: list[dict] = []  # each hold that ended: {"why", "seconds", "resumed"}
         self.guard = guard if guard is not None else Guard(require=False)
         if limits.vx > self.guard.rules.top_speed:  # the stop distance holds only up to the guard's top speed
             raise ValueError(f"limits.vx {limits.vx} m/s is above the corridor check's top speed {self.guard.rules.top_speed} m/s")
@@ -146,7 +165,7 @@ class Follower:
     def start(self) -> Result | None:
         """Take the token. Returns a Result at once when the Driver refuses."""
         self._t0 = self._progress_at = self._clock()
-        self._token = self.driver.engage(self._on_cancel)
+        self._token = self.driver.engage(self._on_cancel, hold_unheard=True) if self.hold_s > 0 else self.driver.engage(self._on_cancel)
         if self._token is None:
             return self._end(Outcome.CANCELLED, "refused: teleop is moving the robot, or another goal is under way", stop=False)
         return None
@@ -209,7 +228,33 @@ class Follower:
                 why += f"; the source says: {sample.quality}"
             elif sample is None and getattr(self.source, "why_not", None):
                 why += f"; {self.source.why_not}"  # e.g. the phone is not placed on the map
+            if good is not None and self.hold_s > 0 and now - good.at <= self.hold_s:
+                if self.holding != POSITION:  # a short gap: stand and wait for the pose to come back
+                    since, at = good.at, self.anchor.to_map(good.pose)
+                    if self.holding is not None:  # one gap: it began with the hold before
+                        since, at = min(since, self.hold_since), self._hold_pose or at
+                    self._hold_end(now, resumed=False)
+                    self.holding, self.hold_since, self._hold_pose = POSITION, since, at
+                return HOLD
+            if self.holding == POSITION:
+                why += f"; the robot held for {self.hold_s:.1f} s (--walk-hold-s) and the pose did not come back"
             return self._end(Outcome.LOST_POSE, why, stop=True)
+        unheard = getattr(self.driver, "unheard", None)
+        if self.hold_s > 0 and callable(unheard) and unheard():  # the watchdog on the robot does not answer: stand
+            if self.holding != ROBOT:
+                since, at = now, self.anchor.to_map(good.pose)
+                if self.holding is not None:  # one gap: it began with the hold before
+                    since, at = min(since, self.hold_since), self._hold_pose or at
+                    self._hold_end(now, resumed=False)
+                self.holding, self.hold_since, self._hold_pose = ROBOT, since, at
+            if now - self.hold_since > self.hold_s:
+                return self._end(Outcome.CANCELLED, f"the watchdog on the robot does not answer; the robot held for {self.hold_s:.1f} s (--walk-hold-s)", stop=True)
+            return HOLD
+        if self.holding in (POSITION, ROBOT):  # the pose is fresh again, of the same frame (checked above), and the robot answers
+            moved = self.anchor.to_map(good.pose).distance(self._hold_pose)
+            if moved > self.hold_move_m:
+                return self._end(Outcome.LOST_POSE, f"the pose moved {moved:.2f} m during a gap of {now - self.hold_since:.1f} s (limit {self.hold_move_m:.2f} m)", stop=True)
+            self._hold_end(now, resumed=True)
         if good.guess_m is not None:
             if self._guess_from is None:
                 self._guess_from = good.guess_m
@@ -222,12 +267,29 @@ class Follower:
             self.track.append((now - self._t0, pose.x, pose.y, pose.yaw))
         return sample, pose
 
+    def _hold_end(self, now: float, *, resumed: bool) -> None:
+        if self.holding is not None:
+            self.holds.append({"why": self.holding, "seconds": round(now - self.hold_since, 2), "resumed": resumed})
+        self.holding = self.hold_since = self._hold_pose = None
+
     def _guarded(self, want: tuple[float, float, float], sample, now: float) -> Result | float:
         """The corridor check for this command: the body swept along it against what is seen. 1.0: go on; less:
         slower; 0.0: stand still. A Result when it held the robot still too long. Only a fresh report counts."""
         verdict = self.verdict = self.guard.check(
             *want, sample, now, us=self.ultrasound() if self.ultrasound else None, people=self.people() if self.people else None)
         slow = verdict.scale
+        blind = slow == 0.0 and not verdict.seen and self.guard.require and self.guard.latched is None
+        if blind and self.hold_s > 0:  # no fresh report ahead: hold, and end only after hold_s
+            if self.holding != VIEW:
+                self._hold_end(now, resumed=False)
+                self.holding, self.hold_since = VIEW, now
+            self._front_since = None
+            self._progress_at = now
+            if now - self.hold_since > self.hold_s:
+                return self._end(Outcome.BLOCKED, f"{verdict.why or 'no reading ahead'}, for {self.hold_s:.1f} s: nothing ahead of the robot is seen", stop=True)
+            return 0.0
+        if self.holding == VIEW:
+            self._hold_end(now, resumed=True)
         if slow == 0.0:
             if self._front_since is None:
                 self._front_since = now
@@ -237,6 +299,12 @@ class Follower:
         else:
             self._front_since = None
         return slow
+
+    def _stand(self, now: float) -> Result | None:
+        """Hold: zero speeds, the token kept, the dead-man fed. Waiting is not a stall."""
+        self._progress_at = now
+        self._turn_from = None
+        return self._send(0.0, 0.0, 0.0)
 
     def _send(self, vx: float, vy: float, w: float) -> Result | None:
         self.sent = (vx, vy, w)
@@ -256,6 +324,8 @@ class Follower:
         checked = self._check(now)
         if isinstance(checked, Result):
             return checked
+        if checked is HOLD:
+            return self._stand(now)
         sample, pose = checked
 
         goal = self.path[-1]
@@ -360,13 +430,17 @@ class Turner(Follower):
         checked = self._check(now)
         if isinstance(checked, Result):
             return checked
+        if checked is HOLD:
+            return self._stand(now)
         sample, pose = checked
         if self._spot is None:
             self._spot = (pose.x, pose.y)
             self.path = [self._spot]
         moved = math.hypot(pose.x - self._spot[0], pose.y - self._spot[1])
         if moved > self.drift_m:
-            return self._end(Outcome.BLOCKED, f"it moved {moved:.2f} m while it turned on the spot (limit {self.drift_m:.2f} m)", stop=True)
+            # The pose is the steered point: the phone moved to the robot's centre by --phone-mount. With the mount wrong
+            # (0,0,0 while the phone sits 0.3 m ahead) that point circles in a turn and ends every turn over about 60 deg.
+            return self._end(Outcome.BLOCKED, f"the steered point moved {moved:.2f} m in a turn (limit {self.drift_m:.2f} m): is --phone-mount right?", stop=True)
         error = wrap(self.heading - pose.yaw)
         if abs(error) <= self.tolerance_rad:
             return self._end(Outcome.ARRIVED, f"it faces {math.degrees(pose.yaw):.0f} deg, {math.degrees(abs(error)):.0f} deg from the heading asked", stop=True)

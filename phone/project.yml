@@ -13,6 +13,9 @@ targets:
     platform: iOS
     sources:
       - MedbotPhone
+      # The interview's questions: one list for the laptop and the app (Offline/OfflineInterview.swift, OfflineWords).
+      - path: ../src/medbot/voice/questions.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: MedbotPhone
@@ -29,6 +32,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Medbot Phone
         INFOPLIST_KEY_NSCameraUsageDescription: "Medbot Phone uses the camera to track where the phone is (ARKit), to show you what the phone sees, and, when you switch it on, to send that picture to your laptop."
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Medbot Phone sends the phone's position, and the camera picture when you switch it on, to your laptop: to the address you type, or to the laptop it finds nearby when you switch that on. It sends nothing anywhere else."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "When the link to the laptop is lost, or you press Talk to me, Medbot Phone asks the person a few fixed questions and listens to the answers, to write them down on this phone. No sound is kept. The words stay on this phone until the app sends them to your laptop."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Medbot Phone writes down the person's answers with the speech recogniser on this phone, with no network. The words go only to your laptop."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeRight

@@ -10,7 +10,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 out="${TMPDIR:-/tmp}/medbot-talk-sample"
 mkdir -p "$out"
 app="$here/phone/MedbotPhone"
-swiftc -swift-version 6 -o "$out/talk-sample" "$here"/phone/Offline/*.swift "$here/phone/Tests/TalkSample/main.swift" \
+swiftc -swift-version 6 -o "$out/talk-sample" "$here"/phone/MedbotPhone/Offline/*.swift "$here/phone/Tests/TalkSample/main.swift" \
   "$app/Wire/PhoneLinkWire.swift" "$app/Wire/AheadSectors.swift" "$app/Wire/FrontCorridor.swift" \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$here/phone/Tests/TalkSample/Info.plist"
-exec "$out/talk-sample" "$@"
+MEDBOT_QUESTIONS="$here/src/medbot/voice/questions.json" exec "$out/talk-sample" "$@"

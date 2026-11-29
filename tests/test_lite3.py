@@ -1,5 +1,7 @@
 """The bytes medbot sends, checked against robot-bridge's, which walked Cerber on 2026-11-26."""
 
+import time
+
 from medbot.lite3 import AUTO_MODE, HEARTBEAT, MANUAL_MODE, STAND_SIT, FullStick, Lite3Link, command, simple
 
 # Dumped from robot-bridge's lite3.py (command, simple).
@@ -60,3 +62,77 @@ def test_no_auto_mode_sends_velocities_only():
     link.stop()
     assert link.sent == command(0.3, 0.0, 0.0) + command(0.0, 0.0, 0.0) * 3
 
+
+
+# --- the round trip to the watchdog (round_trip), for the walk's stop distance --------------------------------
+
+
+def _watchdog(delay_s):
+    """Acks each datagram after delay_s, as the relay does (onboard/medbot_watchdog.py)."""
+    import socket
+    import threading
+
+    from medbot.lite3 import ACK, ACK_MAGIC
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    s.settimeout(0.2)
+    stop = threading.Event()
+    count = [0]
+
+    def serve():
+        while not stop.is_set():
+            try:
+                _, sender = s.recvfrom(256)
+            except OSError:
+                continue
+            count[0] += 1
+            time.sleep(delay_s)
+            s.sendto(ACK.pack(ACK_MAGIC, 1, 0, 0, count[0]), sender)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return s, stop
+
+
+def _wait_acks(link, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        link._read_acks()
+        time.sleep(0.005)
+
+
+def test_the_round_trip_comes_from_clean_pings():
+    s, stop = _watchdog(0.08)
+    try:
+        link = Lite3Link("127.0.0.1", s.getsockname()[1], relay=True)
+        assert link.round_trip() is None  # nothing measured yet
+        for _ in range(3):
+            assert link.ping()
+            _wait_acks(link, 0.15)
+        rtt = link.round_trip()
+        assert rtt is not None and 0.07 <= rtt < 0.15
+    finally:
+        stop.set()
+        s.close()
+
+
+def test_a_ping_after_a_command_still_in_flight_measures_nothing():
+    """The first ack after the ping could be the command's: no synced clock, so such a ping is not counted."""
+    s, stop = _watchdog(0.08)
+    try:
+        link = Lite3Link("127.0.0.1", s.getsockname()[1], relay=True)
+        link.send(0.0, 0.0, 0.0)  # three datagrams, not acked yet
+        link.ping()
+        _wait_acks(link, 0.6)
+        assert len(link._rtts) == 0
+        link.ping()  # now all is acked: this one is clean
+        _wait_acks(link, 0.15)
+        assert len(link._rtts) == 1
+    finally:
+        stop.set()
+        s.close()
+
+
+def test_without_the_relay_there_is_no_round_trip():
+    link = Lite3Link("127.0.0.1", 9, relay=False)
+    assert link.ping() and link.round_trip() is None

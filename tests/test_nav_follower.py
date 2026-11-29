@@ -164,6 +164,80 @@ async def test_stale_reports_stop_the_robot_and_give_up_the_goal():
         assert r.robot.vel == pytest.approx([0.0, 0.0, 0.0], abs=1e-3)
 
 
+# --- 2026-11-29: a short gap holds the goal (a real walk: --walk-hold-s), a long one ends it ---------------
+
+
+async def test_a_short_gap_in_the_pose_holds_the_robot_and_it_goes_on_by_itself():
+    async with rig() as r:
+        f = r.follower(ahead(2.0), max_age_s=0.3, hold_s=2.5)
+        walk = asyncio.create_task(f.run())
+        await asyncio.sleep(1.0)
+        r.runner.reports_on = False  # a gap of 1 s, as through the relay
+        await asyncio.sleep(0.7)
+        assert f.holding == "no fresh position" and not walk.done()
+        assert r.robot.vel == pytest.approx([0.0, 0.0, 0.0], abs=1e-3)  # it stands
+        assert r.driver.moving or r.driver.auto  # the goal keeps its token: the dead-man is fed with zeros
+        r.runner.reports_on = True
+        result = await asyncio.wait_for(walk, 15)
+        assert result.outcome is Outcome.ARRIVED and f.holding is None
+        assert f.holds and f.holds[0]["why"] == "no fresh position" and f.holds[0]["resumed"] and 0.4 < f.holds[0]["seconds"] < 1.5
+
+
+async def test_a_gap_longer_than_hold_s_ends_the_goal_as_before():
+    async with rig() as r:
+        f = r.follower(ahead(3.0), max_age_s=0.3, hold_s=0.8)
+        walk = asyncio.create_task(f.run())
+        await asyncio.sleep(1.0)
+        r.runner.reports_on = False
+        cut = time.monotonic()
+        result = await asyncio.wait_for(walk, 3)
+        assert result.outcome is Outcome.LOST_POSE and "held for 0.8 s (--walk-hold-s) and the pose did not come back" in result.reason
+        assert 0.6 < time.monotonic() - cut < 1.3
+        r.runner.reports_on = True  # the reports come back: the goal does NOT resume
+        assert velocities(await settle(r, 0.6)) == [] and not r.driver.moving
+
+
+async def test_a_pose_that_moved_during_the_gap_ends_the_goal():
+    async with rig() as r:
+        f = r.follower(ahead(3.0), max_age_s=0.3, hold_s=2.5, hold_move_m=0.02)  # the robot coasts more than 2 cm to a stand
+        walk = asyncio.create_task(f.run())
+        await asyncio.sleep(1.0)
+        r.runner.reports_on = False
+        await asyncio.sleep(0.8)
+        assert f.holding == "no fresh position"
+        r.runner.reports_on = True
+        result = await asyncio.wait_for(walk, 3)
+        assert result.outcome is Outcome.LOST_POSE and "the pose moved" in result.reason and "(limit 0.02 m)" in result.reason
+
+
+async def test_a_stop_during_a_hold_ends_the_goal():
+    async with rig() as r:
+        f = r.follower(ahead(3.0), max_age_s=0.3, hold_s=2.5)
+        walk = asyncio.create_task(f.run())
+        await asyncio.sleep(1.0)
+        r.runner.reports_on = False
+        await asyncio.sleep(0.6)
+        assert f.holding == "no fresh position"
+        assert r.driver.stop()
+        result = await asyncio.wait_for(walk, 2)
+        assert result.outcome is Outcome.CANCELLED
+        r.runner.reports_on = True
+        assert velocities(await settle(r, 0.6)) == [] and not r.driver.moving
+
+
+async def test_no_view_ahead_holds_the_robot_then_ends_blocked():
+    from medbot.nav.guard import Guard
+    from medbot.nav.phone import PhoneMount
+
+    async with rig(source="phone") as r:
+        assert r.phone.latest().front_m is None  # the stand-in's phone sends no report ahead
+        f = r.follower(ahead(1.0), guard=Guard(GuardRules(), PhoneMount(), require=True), hold_s=0.8)
+        result = await asyncio.wait_for(f.run(), 5)
+        assert result.outcome is Outcome.BLOCKED and "for 0.8 s: nothing ahead of the robot is seen" in result.reason
+        assert all(v == 0.0 for _, v in velocities(r.runner.received))  # it never moved
+        assert f.holds == [] or f.holds[-1]["why"] == "no fresh view ahead"
+
+
 async def test_no_pose_at_all_means_it_never_moves():
     async with rig() as r:
         class Nothing:
@@ -476,6 +550,12 @@ async def test_the_turn_on_the_spot_faces_the_heading_moves_no_metre_and_ends_wi
         assert all(v == 0.0 for c, v in velocities(got) if c in (VX, VY))  # nothing but a turn ...
         assert max(abs(v) for c, v in velocities(got) if c == YAW) <= 0.3 / FullStick().yaw + 1e-6  # ... at most 0.3 rad/s
         assert velocities(got)[-9:] == [(VX, 0.0), (VY, 0.0), (YAW, 0.0)] * 3 and not r.driver.auto
+
+
+async def test_a_turn_that_moves_the_steered_point_asks_about_the_mount():
+    async with rig() as r:
+        result = await asyncio.wait_for(turner(r, START.yaw + math.pi, limits=Limits(vx=0.0, vy=0.0, yaw=0.3), drift_m=-1.0).run(), 5)
+        assert result.outcome is Outcome.BLOCKED and result.reason.startswith("the steered point moved ") and result.reason.endswith("is --phone-mount right?")
 
 
 async def test_a_robot_that_does_not_turn_ends_the_turn_blocked():

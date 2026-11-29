@@ -36,7 +36,7 @@ nonisolated protocol FindEyes: Sendable {
 /// newest answer with its age. "Running" is told before anything is said or
 /// heard, and the link's heartbeat does not wait for the voice or the ears.
 nonisolated final class OfflineRoutine: Sendable {
-  struct Status: Sendable {
+  struct Status: Sendable, Equatable {
     var running = false
     /// One line for the screen.
     var words = "No interview."
@@ -135,8 +135,33 @@ nonisolated final class OfflineRoutine: Sendable {
     }
   }
 
-  /// Start an interview now, whatever the robot says: a button, for the bench and for a phone carried by hand.
-  func begin() { queue.async { [weak self] in self?.beginNow(why: "started by hand") } }
+  /// Start an interview now, whatever the robot says: a button, for the bench and for a phone carried by hand,
+  /// and the app's own watch on the laptop's answers (AppModel.checkLoss).
+  func begin(why: String = "started by hand") { queue.async { [weak self] in self?.beginNow(why: why) } }
+
+  /// The link to the laptop is back while the phone asks: it says so (OfflineWords.back) and ends (reason: operator).
+  func linkBack() {
+    queue.async { [weak self] in
+      guard let self else { return }
+      let actions = self.state.withLock { state -> [OfflineInterview.Action] in
+        let actions = state.interview?.linkBack(now: Self.now()) ?? []
+        if !actions.isEmpty { state.generation += 1 }  // the line or the listening under way: their late calls are dropped
+        return actions
+      }
+      guard !actions.isEmpty else { return }
+      self.voice.stop()
+      self.finish(actions)
+    }
+  }
+
+  /// Count the finds again, after one was deleted.
+  func recount() {
+    let counts = store.count()
+    state.withLock {
+      $0.status.finds = counts.all
+      $0.status.unsent = counts.unsent
+    }
+  }
 
   /// End the interview now: a button.
   func end(_ reason: EndReason = .byOperator) {
@@ -257,10 +282,11 @@ nonisolated final class OfflineRoutine: Sendable {
 
   // --- to the laptop, when it is there again ------------------------------------------------------
 
-  /// Send every find the laptop does not have yet. One line for each, for the screen and the log.
-  func upload(hosts: [String], port: UInt16) async -> [String] {
+  /// Send every find the laptop does not have yet, or only the one named (Send again: also one it has).
+  /// One line for each, for the screen and the log: counts, never the words.
+  func upload(hosts: [String], port: UInt16, only: String? = nil) async -> [String] {
     var lines: [String] = []
-    for id in store.unsent() {
+    for id in only.map({ [$0] }) ?? store.unsent() {
       guard let (record, pictures) = store.load(id) else {
         lines.append("find \(id.prefix(8)): cannot be read on this phone")
         continue

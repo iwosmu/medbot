@@ -126,3 +126,22 @@ def test_a_turn_on_the_spot_says_turning_and_turned_not_walking_0_m():
     a, b = run([["walkWords", turning, None], ["walkWords", turned, None]])
     assert a["title"] == "Turning on the spot" and a["kind"] == "live" and a["progress"] is None
     assert b["title"] == "Turned on the spot" and b["kind"] == "done"
+
+
+def test_a_hold_says_why_the_robot_stands_and_for_how_long():
+    """2026-11-29: a short gap in the link holds the walk (nav/follower.py); the panel says it and the limit."""
+    progress = {"along_m": 1.12, "length_m": 2.24, "seconds": 4.2, "holding": {"why": "no fresh position", "seconds": 1.2, "limit_s": 2.5}}
+    walking = WALK | {"state": "walking", "plan": {"id": 1, "goal": {"x": 3.0, "y": 2.0}, "length_m": 2.24}, "progress": progress}
+    view = walking | {"progress": progress | {"holding": {"why": "no fresh view ahead", "seconds": 0.4, "limit_s": 2.5}}}
+    a, b = run([["walkWords", walking, None], ["walkWords", view, None]])
+    assert (a["title"], a["kind"]) == ("Holding: no fresh position", "warn") and a["progress"] == pytest.approx(0.5)
+    assert a["line"] == "The robot stands 1.2 of 2.5 s. It goes on by itself when the link is back; after that it stops."
+    assert b["title"] == "Holding: no fresh view ahead"
+
+
+def test_with_no_ultrasound_the_walk_says_the_robot_does_not_see_glass():
+    glass = "No ultrasound: the robot does not see glass."
+    planned = WALK | {"state": "planned", "plan": {"id": 1, "goal": {"x": 3.0, "y": 2.0}, "length_m": 2.24}, "glass": glass}
+    walking = planned | {"state": "walking", "progress": {"along_m": 1.12, "length_m": 2.24, "seconds": 4.2}}
+    a, b = run([["walkWords", planned, None], ["walkWords", walking, None]])
+    assert a["line"].endswith(glass) and b["line"].endswith(glass)

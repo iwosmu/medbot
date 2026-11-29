@@ -152,6 +152,8 @@ export function createTeller(labelOf = plain) {
       case "walk.odom_scale": return "Real Cerber: the odometry reads " + d.percent + " % of the phone over a straight " + num(d.phone_m, 2) + " m"
         + (typeof d.suggest === "number" ? " (now --robot-odom-scale " + d.scale + "; " + d.suggest + " would match the phone; not applied)" : "");
       case "walk.odom_placed": return "Real Cerber: the odometry placed from the phone again after the walk" + (typeof d.gap_m === "number" ? " (they were " + num(d.gap_m, 2) + " m apart)" : "");
+      case "walk.holding": return "Real Cerber holds: " + (d.why || "a gap in the link") + "; it stands and goes on by itself within " + num(d.limit_s) + " s";
+      case "walk.resumed": return "Real Cerber goes on after " + num(d.seconds) + " s with " + (d.after || "a gap");
       case "walk.odom_kept": return "Real Cerber: the odometry not placed again" + (d.reason ? ": " + d.reason : "");
       // The search (docs/search.md): the simulated one (twin/search.py), or the real robot's (search/real.py, "source": "real").
       case "search.planned": return search + " planned: " + d.viewpoints + (d.viewpoints === 1 ? " viewpoint, " : " viewpoints, ") + percent(d.covered) + " of the floor in view";
