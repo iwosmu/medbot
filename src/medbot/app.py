@@ -43,6 +43,7 @@ from .search.real import Frames, RealSearch, SearchRules, add_routes as add_sear
 from .lead.exits import ways_out
 from .lead.machine import LeadRules
 from .lead.real import RealLead, add_routes as add_lead_routes
+from .nav.guard import GuardRules
 from .nav.watch import AheadWatch, PeopleWatch, add_routes as add_ahead_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
@@ -130,6 +131,7 @@ def create_app(
     network: Network | None = None,
     teleop_guard: bool = False,
     phone_mount: PhoneMount | None = None,
+    us_stop_m: float = GuardRules.us_stop_m,
 ) -> FastAPI:
     simulation = isinstance(link, SimulatedLink)
     station_scan = map_file  # the real station's scan may also be assigned to the primary fleet site
@@ -357,7 +359,7 @@ def create_app(
     # The corridor check's inputs (nav/watch.py): the phone's sectors ahead, the ultrasound, the person detector on
     # the camera while a walk runs. /api/ahead gives the pages the fan and the warning.
     mount = robot.mount if robot else (phone_mount or PhoneMount())  # --phone-mount
-    ahead = AheadWatch(None, robot, mount,  # RealWalk gives it the placed phone
+    ahead = AheadWatch(None, robot, mount, GuardRules(us_stop_m=us_stop_m),  # RealWalk gives it the placed phone
                        people=PeopleWatch(lambda: Frames(search_camera or camera_url), PersonDetector, missing=person_model_missing),
                        teleop_guard=teleop_guard)  # fmt: skip
     if teleop_guard:

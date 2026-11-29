@@ -216,6 +216,22 @@ def test_the_ultrasound_is_a_second_stop():
     assert g.check(0.3, 0.0, 0.0, s, NOW, us=(0.6, NOW)).scale == 1.0
 
 
+def test_us_stop_m_can_be_lowered_or_turned_off():
+    s = sample(report())
+    # Corner side-wall echo at 0.43 m blocks default 0.50 m, passes at 0.35 m, still stops at 0.30 m.
+    assert Guard().check(0.3, 0.0, 0.0, s, NOW, us=(0.43, NOW)).stopped
+    low = Guard(GuardRules(us_stop_m=0.35))
+    assert low.check(0.3, 0.0, 0.0, s, NOW, us=(0.43, NOW)).scale == 1.0
+    assert low.check(0.3, 0.0, 0.0, s, NOW, us=(0.30, NOW)).stopped
+    off = Guard(GuardRules(us_stop_m=0.0))
+    v = off.check(0.3, 0.0, 0.0, s, NOW, us=(0.20, NOW))
+    assert v.scale == 1.0 and v.us_m == pytest.approx(0.20)
+    with pytest.raises(ValueError, match="us_stop_m"):
+        Guard(GuardRules(us_stop_m=-0.1))
+    with pytest.raises(ValueError, match="us_stop_m"):
+        Guard(GuardRules(us_stop_m=2.5))
+
+
 # --- no report, no walk -----------------------------------------------------------
 
 
@@ -307,6 +323,38 @@ def test_a_walks_guard_holds_a_near_stop_and_the_pages_guard_does_not():
     assert 0 < walk2.check(0.3, 0.0, 0.0, sample(report({4: 0.8 + HX})), NOW).scale < 1
     assert walk2.check(0.3, 0.0, 0.0, gone, NOW + 3.0).scale == 1.0
     assert AheadWatch(None).guard().latch and not AheadWatch(None)._page.latch
+
+
+def test_flickering_edge_sector_does_not_end_walk_but_unseen_ahead_still_stops():
+    """Real Cerber case: phone mounted 0.3 m ahead, leftmost sector (far open hall at 5-6 m) flickers unseen
+    for 0.12-0.63 s while all other sectors stay clear. Brief flickers hold; longer ones stop without latching
+    and resume when clear returns. Centre sector unseen is never held."""
+    mount = PhoneMount(forward_m=0.3)
+    walk = Guard(mount=mount, latch=True)
+    pose = Pose2D(0.0, 0.0, 0.0)
+    clear_all = Ahead(0.05, 35.0, -35.0, (None,) * 9, (5.5, 4.8, 3.2, 2.7, 2.4, 2.1, 2.0, 1.9, 1.8), (1.0,) * 9, True, None)
+    left_flicker = Ahead(0.05, 35.0, -35.0, (None,) * 9, (0.0, 4.8, 3.2, 2.7, 2.4, 2.1, 2.0, 1.9, 1.8), (0.0,) + (1.0,) * 8, True, None)
+    # 1. All clear at t=0.
+    assert walk.check(0.3, 0.0, 0.0, sample(clear_all, at=NOW, pose=pose), NOW).scale == 1.0
+    # 2. Leftmost edge flickers unseen for 0.4 s (<= unseen_hold_s): held clear, walk keeps moving.
+    v_hold = walk.check(0.3, 0.0, 0.0, sample(left_flicker, at=NOW + 0.4, pose=pose), NOW + 0.4)
+    assert v_hold.scale == 1.0 and walk.latched is None
+    # 3. Still unseen at 0.65 s (> unseen_hold_s): stops, says unseen sector (not "0.00 m ahead"), and does NOT latch.
+    v_stop = walk.check(0.3, 0.0, 0.0, sample(left_flicker, at=NOW + 0.65, pose=pose), NOW + 0.65)
+    assert v_stop.stopped and "not seen" in v_stop.why and walk.latched is None
+    # 4. Leftmost sector reads clear again at 0.8 s: walk resumes immediately.
+    v_back = walk.check(0.3, 0.0, 0.0, sample(clear_all, at=NOW + 0.8, pose=pose), NOW + 0.8)
+    assert v_back.scale == 1.0
+    # 5. Turning away invalidates the edge hold immediately (cannot carry clear space across a turn).
+    turned = Pose2D(0.0, 0.0, math.radians(25.0))
+    v_turn = walk.check(0.0, 0.0, 0.3, sample(left_flicker, at=NOW + 0.9, pose=turned), NOW + 0.9)
+    assert v_turn.stopped and walk.latched is None
+    # 6. Centre sector (straight ahead) is NEVER held even 0.1 s after being clear.
+    walk2 = Guard(mount=mount, latch=True)
+    assert walk2.check(0.3, 0.0, 0.0, sample(clear_all, at=NOW, pose=pose), NOW).scale == 1.0
+    centre_unseen = mixed(set(range(9)) - {4})
+    v_centre = walk2.check(0.3, 0.0, 0.0, sample(centre_unseen, at=NOW + 0.1, pose=pose), NOW + 0.1)
+    assert v_centre.stopped and not v_centre.seen and "straight ahead" in v_centre.why
 
 
 def test_each_report_is_remembered_once():

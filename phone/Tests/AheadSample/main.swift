@@ -91,7 +91,9 @@ show("down", report([], pitchDown: 85))
 
 // The message as it goes out in a pose.
 let session = UUID(uuidString: "3F2504E0-4F89-41D3-9A0C-0305E82C3301")!
-let left = report([Box(ahead: 1.2...1.5, right: -0.9 ... -0.6, from: 0, to: 0.5)])
+var left = report([Box(ahead: 1.2...1.5, right: -0.9 ... -0.6, from: 0, to: 0.5)])
+left.height = 0.4  // what FrontDistance sets on the phone: the height the sectors used, and where it came from
+left.floor = .plane
 let pose = PoseMessage(
   seq: 1, session: session, ts: 10, wall: 20, p: [0, 0, 0], q: [0, 0, 0, 1], track: .normal, front: 1.5,
   ahead: AheadMessage(report: left, age: 0.0425))
@@ -101,3 +103,38 @@ bad.distance[0] = .nan
 print(String(decoding: PoseMessage(
   seq: 2, session: session, ts: 10, wall: 20, p: [0, 0, 0], q: [0, 0, 0, 1], track: .limitedExcessiveMotion,
   ahead: AheadMessage(report: bad, age: 0.2)).encoded()!, as: UTF8.self))
+var unknown = report([])
+unknown.height = 0.4
+unknown.floor = .floorUnknown
+print(String(decoding: PoseMessage(
+  seq: 3, session: session, ts: 10, wall: 20, p: [0, 0, 0], q: [0, 0, 0, 1], track: .normal,
+  ahead: AheadMessage(report: unknown, age: 0.1)).encoded()!, as: UTF8.self))
+
+// The floor's height (FloorLevel). Lines "floorlevel NAME | y=... | h=... | from=...", the phone at y = 0.
+func level(_ name: String, _ floor: FloorLevel, setting: Float = 0.4) {
+  let (h, from) = FloorLevel.height(phoneY: 0, floorY: floor.y, setting: setting)
+  print("floorlevel \(name) | y=\(floor.y.map { String(format: "%.2f", $0) } ?? "-") | h=\(String(format: "%.2f", h)) | from=\(from.rawValue)")
+}
+let a = UUID(), b = UUID(), c = UUID()
+var floor = FloorLevel()
+level("none", floor)
+floor.update(.init(id: a, y: -0.4, isFloor: true, area: 4))
+level("one-plane", floor)
+floor.update(.init(id: b, y: -0.2, isFloor: true, area: 0.3))  // a small patch: maybe a low shelf
+level("small-patch", floor)
+// The robot's evening (2026-11-29): a floor plane from the frame before the saved place was found sits 1.3 m
+// lower in the new frame's numbers. The old rule (the lowest ever) kept it; ARKit moving the plane must win.
+floor.update(.init(id: a, y: -1.3, isFloor: true, area: 4))
+level("stale", floor)
+floor.update(.init(id: a, y: -0.4, isFloor: true, area: 4))
+level("moved-back", floor)
+// The frame jumps: only the planes held now count, in the new frame.
+// What the robot showed: the only floor plane 0.26 m above the phone, so the phone "below the floor".
+level("below", { var f = FloorLevel(); f.update(.init(id: c, y: 0.26, isFloor: true, area: 4)); return f }())
+floor.update(.init(id: c, y: 0.26, isFloor: true, area: 4))
+floor.reset(to: [.init(id: a, y: -0.41, isFloor: true, area: 4), .init(id: c, y: -0.39, isFloor: false, area: 4)])
+level("after-jump", floor)
+floor.remove(a)
+level("removed", floor)
+level("too-high", { var f = FloorLevel(); f.update(.init(id: a, y: -3, isFloor: true, area: 4)); return f }())
+level("too-near", { var f = FloorLevel(); f.update(.init(id: a, y: -0.02, isFloor: true, area: 4)); return f }())

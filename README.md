@@ -153,7 +153,9 @@ is seen with a person at the pad.
   (`--walk-hold-s`), and the walk ends after that. A start is refused when the measured
   round trip to the robot's watchdog is too slow for the stop distance (`--walk-speed`
   lowers the top speed). Without `--robot-odom` there is no ultrasound, and nothing sees
-  glass (`--walk-need-ultrasound` refuses such a walk). Every walk passes a
+  glass (`--walk-need-ultrasound` refuses such a walk). `--walk-pose odom` walks on the
+  robot's odometry instead of the phone's position (the phone still gives the view ahead):
+  in a turn on the spot the phone's position ran up to 10.9 m off on Cerber. Every walk passes a
   corridor check (`nav/guard.py`): the phone's 9 sectors ahead, the body swept along the
   command, slow under 1.0 m and stop under 0.5 m, doubled for a person the camera sees,
   the front ultrasound as a second stop; the Drive page warns in red and draws the fan

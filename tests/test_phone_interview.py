@@ -34,7 +34,7 @@ APP = ROOT / "phone" / "MedbotPhone"
 QUESTIONS = ROOT / "src" / "medbot" / "voice" / "questions.json"
 SOURCES = [
     *sorted((APP / "Offline").glob("*.swift")),
-    APP / "Wire" / "PhoneLinkWire.swift", APP / "Wire" / "Wire.swift", APP / "Wire" / "AheadSectors.swift", APP / "Wire" / "FrontCorridor.swift",
+    APP / "Wire" / "PhoneLinkWire.swift", APP / "Wire" / "Wire.swift", APP / "Wire" / "AheadSectors.swift", APP / "Wire" / "FloorLevel.swift", APP / "Wire" / "FrontCorridor.swift",
     ROOT / "phone" / "Tests" / "InterviewSample" / "main.swift",
 ]  # fmt: skip
 SESSION = "3F2504E0-4F89-41D3-9A0C-0305E82C3301"

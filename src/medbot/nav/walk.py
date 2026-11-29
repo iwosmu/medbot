@@ -25,7 +25,9 @@ slows and stops it):
   * The phone's depth reading ("front") must be there: no plan and no start without it, and a
     walk stops when it is missing for 1 s. A missing reading is never read as "nothing ahead".
   * 0.3 m/s forward at most, 0.3 rad/s turning, nothing sideways.
-  * The odometry (--robot-odom) is a check, not a second position, and nothing fuses the two.
+  * The odometry (--robot-odom) is a check, not a second position, and nothing fuses the two. With
+    --walk-pose odom the roles turn: the odometry is the position (nav.odom.OdomWithView), the phone
+    gives only the view ahead, and the check below is a warning, never a stop.
     When it is placed at the start, everything counts from the walk's start (CrossCheck): the
     walk stops when the two drift apart by more than --walk-gap-m (0.5 m) plus --walk-gap-per-m
     (35 %) of the distance walked, when the phone's position jumps against the odometry, when
@@ -51,6 +53,7 @@ import math
 import time
 from collections import deque
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 from dataclasses import dataclass, field
 
@@ -64,7 +67,8 @@ from .watch import AheadWatch
 from .follower import Follower, Limits, Outcome, Turner
 from .phone import PhoneMount, PlacedPhone
 from .planner import GridPlanner
-from .pose import Pose2D
+from .odom import OdomWithView
+from .pose import Pose2D, wrap
 
 MAX_ABS = 1e6
 STEP_M = 0.02  # a source's walked length grows in steps this long: standing still and swaying adds nothing
@@ -93,6 +97,15 @@ class WalkRules:
     hold_s: float = 2.5  # --walk-hold-s: a gap longer than this ends the walk as before; 0: end at once
     hold_move_m: float = 0.30  # the pose may have moved this much during the gap, else the walk ends
     need_ultrasound: bool = False  # --walk-need-ultrasound: no start without a fresh reading from the robot's ultrasound
+    # --walk-pose: where the walk's position comes from. "phone" (the default): the placed phone, the odometry a check
+    # that stops the walk. "odom": the odometry placed on the map (nav.odom.OdomWithView), the phone for the view
+    # ahead only, and the check against the phone a warning on the page. In a turn on the spot the phone's position
+    # is not usable (measured on Cerber, 2026-11-29: docs/autonomy.md).
+    pose: str = "phone"
+    # --walk-pose odom: the odometry's position grows less certain with the angle turned. ASSUMED 0.05 m per 90 deg
+    # (measured once: the dog slid 17 cm in a 360 deg turn on the spot, the odometry said 5 cm). It widens the
+    # plan's margin, and a plan or a turn is refused when it is over gap_m: then place the odometry again.
+    turn_slide_m: float = 0.05
     limits: Limits = field(default_factory=lambda: Limits(vx=0.3, vy=0.0, yaw=0.3))  # vx: --walk-speed (never above 0.3)
 
 
@@ -205,6 +218,22 @@ class CrossCheck:
         }  # fmt: skip
 
 
+def path_turn(yaw: float, path: list[tuple[float, float]], step_m: float = 0.3) -> float:
+    """Radians the robot turns along a path: to its first heading, then at each bend. Points closer than step_m are
+    taken together, so a grid path's small steps are not counted as turns."""
+    turned, pts = 0.0, [path[0]]
+    for q in path[1:]:
+        if math.dist(pts[-1], q) >= step_m or q == path[-1]:
+            pts.append(q)
+    for a, b in pairwise(pts):
+        if a == b:
+            continue
+        heading = math.atan2(b[1] - a[1], b[0] - a[0])
+        turned += abs(wrap(heading - yaw))
+        yaw = heading
+    return turned
+
+
 def tight_spot(floor: FloorMap, path: list[tuple[float, float]], base_m: float, per_m: float) -> tuple[float, float, float] | None:
     """The first point of the path with less room than base_m + per_m x the distance walked to it.
 
@@ -266,7 +295,10 @@ class RealWalk:
         # The map the floor was built from, its saved place's id (its medbot_place), and the map in
         # use now (phonescan's newest, or None while no scan came): see new_map() and other_place().
         self.map_file, self.map_place, self.map_now = map_file, map_place, map_now
-        self.source = PlacedPhone(phone, mount) if phone is not None else None
+        self.source = PlacedPhone(phone, mount) if phone is not None else None  # the phone: its view ahead, and its position
+        # The walk's position (--walk-pose): the phone, or the odometry with the phone's view ahead.
+        self._odom_view: OdomWithView | None = None  # see walker
+        self.warning: str | None = None  # --walk-pose odom: the phone and the odometry disagree (said, never a stop)
         # The corridor check's inputs (nav.watch): the phone's sectors, the ultrasound, people on the camera.
         self.watch = watch if watch is not None else AheadWatch(self.source, odom, mount)
         if self.watch.source is None:
@@ -282,6 +314,7 @@ class RealWalk:
         self.owner_heard = 0.0
         self.cross: CrossCheck | None = None
         self._cross_stopped = False  # the check against the odometry stopped the last walk: the odometry is not placed again by itself
+        self._warned = False  # --walk-pose odom: this walk's warning is in the log
         self._ids = 0
         self._front: float | None = None  # the phone's last reading ahead (its sectors, or the old "front"), from pose_now()
         self._front_why: str | None = "no pose from the phone"
@@ -292,6 +325,16 @@ class RealWalk:
 
     # --- what may happen now ------------------------------------------------------
 
+    @property
+    def walker(self):
+        """The walk's position source (--walk-pose): the placed phone, or the odometry with the phone's view ahead."""
+        if self.rules.pose != "odom" or self.odom is None or self.source is None:
+            return self.source
+        v = self._odom_view
+        if v is None or v.phone is not self.source or v.placed.odom is not self.odom:
+            v = self._odom_view = OdomWithView(self.odom, self.source, self.rules.turn_slide_m)
+        return v
+
     def why_off(self) -> str | None:
         if not self.rules.allowed:
             return "real walks are off: start medbot with --allow-walk"
@@ -299,6 +342,8 @@ class RealWalk:
             return self.floor_why or "no map: start medbot with --map"
         if self.source is None:
             return "no phone: start medbot with --phone-pose (a real walk follows the phone placed on the map)"
+        if self.rules.pose == "odom" and self.odom is None:
+            return "--walk-pose odom needs the odometry: start medbot with --robot-odom"
         return self.new_map()
 
     def new_map(self) -> str | None:
@@ -319,7 +364,9 @@ class RealWalk:
                 "load this map's place in the app, or restart medbot with the map of the place the phone is in")  # fmt: skip
 
     def pose_now(self) -> Pose2D:
-        """The robot's place on the map from the phone, or Refused with why not."""
+        """The robot's place on the map from the walk's position source (--walk-pose), or Refused with why not."""
+        if self.walker is not self.source:
+            return self._odom_pose_now()
         sample = self.source.latest()
         if sample is None:
             raise Refused(self.source.why_not or "no pose from the phone")
@@ -335,6 +382,38 @@ class RealWalk:
         self.front_m = sample.front_m  # the old single number straight ahead, for whom wants metres (lead/real.py)
         return sample.pose
 
+    def _odom_pose_now(self) -> Pose2D:
+        """--walk-pose odom: the odometry's place, fresh, placed and standing; the phone's report for the view ahead."""
+        sample = self.walker.latest()
+        if sample is None:
+            raise Refused(f"the odometry: {self.walker.why_not or 'not placed'} (--walk-pose odom walks on it)")
+        age = self.clock() - sample.at
+        if age > self.walker.max_age_s:
+            raise Refused(f"the odometry is {age:.1f} s old (--walk-pose odom walks on it)")
+        place = self.other_place()
+        if place:
+            raise Refused(place)
+        phone = self.source.latest()
+        self._front, self._front_why = self.watch.guard()._fresh(phone, self.clock())
+        self.front_m = None if phone is None else phone.front_m
+        return sample.pose
+
+    def _turned_too_much(self) -> None:
+        """--walk-pose odom: no plan, start or turn when the odometry's position may be more than gap_m off from its turns."""
+        if self.walker is self.source:
+            return
+        off = self.walker.uncertainty_m()
+        if off > self.rules.gap_m:
+            raise Refused(f"the odometry turned {math.degrees(self.walker.turned_rad):.0f} deg since it was placed: its position may be {off:.2f} m off "
+                          f"(ASSUMED {self.rules.turn_slide_m:.2f} m per 90 deg; limit {self.rules.gap_m:.2f} m): place the robot again")  # fmt: skip
+
+    def _turn_margin(self, pose: Pose2D, path) -> float:
+        """--walk-pose odom: the room the plan adds for the odometry's turns, those since its placement and those the
+        path will make (to its first heading, then at each bend). 0 with the phone."""
+        if self.walker is self.source:
+            return 0.0
+        return self.walker.uncertainty_m() + self.rules.turn_slide_m * path_turn(pose.yaw, path) / (math.pi / 2)
+
     def _depth(self) -> None:
         if self._front is None:
             raise Refused(f"{self._front_why}: without a depth reading nothing ahead of the robot is seen")
@@ -348,6 +427,13 @@ class RealWalk:
         return None if pose is None else (pose[0], pose[1])
 
     def _gap(self, pose: Pose2D) -> None:
+        if self.walker is not self.source:  # --walk-pose odom: the phone against the odometry is only said
+            phone = self.source.latest()
+            gap = None if phone is None else math.dist((phone.pose.x, phone.pose.y), (pose.x, pose.y))
+            self.warning = None
+            if gap is not None and gap > self.rules.gap_m:
+                self.warning = f"the phone and the odometry disagree by {gap:.2f} m (limit {self.rules.gap_m:.2f} m); the walk uses the odometry"
+            return
         odom = self.odom_now()
         if odom is not None:
             gap = math.dist((pose.x, pose.y), odom)
@@ -420,6 +506,7 @@ class RealWalk:
             pose = self.pose_now()
             self._depth()
             self._gap(pose)
+            self._turned_too_much()
             plan = await asyncio.to_thread(self.planner.plan, self.floor, (pose.x, pose.y), (x, y))
             if verify:
                 verify()  # the robot grant can change during the threaded planner
@@ -427,11 +514,13 @@ class RealWalk:
                 raise Refused(plan.reason + (f": {plan.detail}" if plan.detail else ""))
             if plan.length_m > self.rules.max_plan_m:
                 raise Refused(f"the path is {plan.length_m:.1f} m, longer than the {self.rules.max_plan_m:.1f} m a walk may be (--walk-max-m)")
-            tight = tight_spot(self.floor, plan.path, self.planner.inflate_m, self.rules.margin_per_m)
+            turns = self._turn_margin(pose, plan.path)
+            tight = tight_spot(self.floor, plan.path, self.planner.inflate_m + turns, self.rules.margin_per_m)
             if tight:
                 at, room, need = tight
+                extra = f", {turns:.2f} m for the odometry's turns" if turns else ""
                 raise Refused(f"the path passes {room:.2f} m from what is not floor, {at:.1f} m into the walk; it needs {need:.2f} m there "
-                              f"({self.planner.inflate_m:.2f} m and {self.rules.margin_per_m:.0%} of the distance walked, as the positions read short): "
+                              f"({self.planner.inflate_m:.2f} m and {self.rules.margin_per_m:.0%} of the distance walked, as the positions read short{extra}): "
                               "choose a goal nearer, or farther from the walls")  # fmt: skip
         except Refused as e:
             self._log("walk.refused", {"x": round(x, 3), "y": round(y, 3), "reason": str(e)})
@@ -480,15 +569,16 @@ class RealWalk:
             self._gap(pose)
             self._stop_distance(self._limits(limits).vx)
             self._ultrasound_needed()
-            anchor = self.source.anchor()
+            self._turned_too_much()
+            anchor = self.walker.anchor()
             if anchor is None:
-                raise Refused(self.source.why_not or "the phone is not placed on the map")
+                raise Refused(self.walker.why_not or "the phone is not placed on the map")
         except Refused as e:
             self._log("walk.refused", {"id": plan_id, "reason": str(e)})
             raise
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
-        self._cross_stopped = False
-        self.follower = Follower(self.driver, self.source, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=self.source.max_age_s,
+        self._cross_stopped = self._warned = False
+        self.follower = Follower(self.driver, self.walker, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=self.walker.max_age_s,
                                  guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people,
                                  hold_s=self.rules.hold_s, hold_move_m=self.rules.hold_move_m)  # fmt: skip
         if self.watch.people_watch is not None:
@@ -519,9 +609,10 @@ class RealWalk:
             self._depth()
             self._gap(pose)
             self._ultrasound_needed()
-            anchor = self.source.anchor()
+            self._turned_too_much()
+            anchor = self.walker.anchor()
             if anchor is None:
-                raise Refused(self.source.why_not or "the phone is not placed on the map")
+                raise Refused(self.walker.why_not or "the phone is not placed on the map")
         except Refused as e:
             self._log("walk.refused", {"turn": True, "reason": str(e)})
             raise
@@ -531,8 +622,8 @@ class RealWalk:
                 "path": [[round(pose.x, 3), round(pose.y, 3)]], "turn": round(heading, 4), "at": self.clock()}  # fmt: skip
         lim = self._limits(limits)
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
-        self._cross_stopped = False
-        self.follower = Turner(self.driver, self.source, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=self.source.max_age_s,
+        self._cross_stopped = self._warned = False
+        self.follower = Turner(self.driver, self.walker, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=self.walker.max_age_s,
                                guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people,
                                hold_s=self.rules.hold_s, hold_move_m=self.rules.hold_move_m)  # fmt: skip
         if self.watch.people_watch is not None:
@@ -594,7 +685,12 @@ class RealWalk:
             # A stale phone sample is left out: its catch-up after a gap is then measured over the whole gap.
             if sample is not None and sample.ok and now - sample.at <= self.source.max_age_s:
                 why = self.cross.add((sample.pose.x, sample.pose.y), odom, now, getattr(self.odom, "at", None))
-                if why:
+                if why and self.walker is not self.source:  # --walk-pose odom: said on the page, never a stop
+                    if not self._warned:  # the log says it once a walk; the page keeps the newest words
+                        self._warned = True
+                        self._log("walk.warning", {"reason": why})
+                    self.warning = why
+                elif why:
                     self._cross_stopped = True
                     return why, Outcome.LOST_POSE
         return None
@@ -662,6 +758,8 @@ class RealWalk:
         if self._cross_stopped:
             self._log("walk.odom_kept", {"id": plan["id"], "reason": "the check against the odometry stopped the walk: place the robot again"})
             return
+        if self.walker is not self.source:  # the walk's own position: the phone's is not better (it is worse in turns)
+            return
         o, tracker = self.odom, getattr(self.phone, "tracker", None)
         if o is None or getattr(o, "alignment", None) is None or tracker is None:
             return
@@ -708,8 +806,13 @@ class RealWalk:
             "why_off": off,
             "phone": self.source is not None,  # a phone to walk on (--phone-pose)
             "rules": {"max_plan_m": r.max_plan_m, "gap_m": r.gap_m, "gap_per_m": r.gap_per_m, "vx": r.limits.vx, "yaw": r.limits.yaw, "hold_s": r.hold_s,
-                      "need_ultrasound": r.need_ultrasound},
+                      "need_ultrasound": r.need_ultrasound, "us_stop_m": self.watch.rules.us_stop_m},
             "link": self.link_now(),
+            # --walk-pose: where the walk's position comes from; with "odom" the phone's disagreement is a warning only.
+            "pose_source": "odom" if self.walker is not self.source else "phone",
+            "warning": self.warning if self.walker is not self.source else None,
+            "odom_turned_deg": round(math.degrees(self.walker.turned_rad)) if self.walker is not self.source else None,
+            "odom_uncertainty_m": round(self.walker.uncertainty_m(), 2) if self.walker is not self.source else None,
             "ultrasound_m": None if us is None else round(us, 2),
             # No --robot-odom (or no fresh reading): nothing sees glass; the phone's depth sees through it.
             "glass": None if us is not None else "No ultrasound: the robot does not see glass.",
