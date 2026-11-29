@@ -71,11 +71,20 @@ export class Heap {
 // Returns { dist: Float64Array (Infinity where not reached), from: Int32Array (the cell before, -1) }.
 // Float64: a float32 cost rounded up would look improvable for ever, and the heap would never empty.
 export function distances(g, start, pass = () => true) {
+  return distancesFrom(g, start < 0 ? [] : [[start, 0]], pass);
+}
+
+// The same from many starts at once: seeds [[cell, metres it starts with], ...]. Each cell gets the metres to the
+// nearest seed by walking (the panel's "Ways out" field, evac/field.js). One seed at 0 is distances() above.
+export function distancesFrom(g, seeds, pass = () => true) {
   const n = g.w * g.h, dist = new Float64Array(n).fill(Infinity), from = new Int32Array(n).fill(-1);
-  if (start < 0) return { dist, from };
   const heap = new Heap();
-  dist[start] = 0;
-  heap.push(start, 0);
+  for (const [start, d0] of seeds) {
+    if (start < 0 || !(d0 < dist[start])) continue;
+    dist[start] = d0;
+    heap.push(start, d0);
+  }
+  if (!heap.size) return { dist, from };
   const ok = (i) => g.free[i] && pass(i);
   while (heap.size) {
     const i = heap.pop(), d = dist[i], c = i % g.w, r = (i - c) / g.w;
