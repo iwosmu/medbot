@@ -214,6 +214,7 @@ def test_the_sound_paths_are_in_medbots_mediamtx_config():
     assert config["paths"][voice.MIC] == {"source": "publisher"}  # the phone that comes back takes its path again
     assert config["paths"][voice.SPEAKER] == {"source": "publisher", "overridePublisher": False}  # one operator at a time
     assert config["paths"][voice.ROBOT] == {"source": "publisher", "overridePublisher": False}  # the robot's voice: one sender, this server
+    assert config["paths"][voice.ROBOT_AHEAD] == config["paths"][voice.ROBOT]  # the same voice, sent ahead of its time for the phone
     # The WebRTC signalling and the API listen on this laptop only. RTSP listens on the network for the phone's
     # voice link, and lets the network in to the phone's three sound paths only (tests/test_phone_voice.py).
     assert config["webrtcAddress"].startswith("127.0.0.1:") and config["apiAddress"].startswith("127.0.0.1:")

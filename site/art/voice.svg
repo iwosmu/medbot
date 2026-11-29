@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <!-- floor -->
+  <path vector-effect="non-scaling-stroke" d="M24 246H616"/>
+  <!-- head, face up, and the back of the neck -->
+  <path vector-effect="non-scaling-stroke" d="M212 204.3A27.6 27.6 0 0 0 199.2 192.2L196.8 185.3L188.1 189.7A27.6 27.6 0 1 0 208.8 235C214.1 239.1 222.1 243.7 233.6 246"/>
+  <!-- throat, chest and belly, then the near leg: thigh, knee, shin, foot -->
+  <path vector-effect="non-scaling-stroke" d="M212 204.3C217.5 208.1 224.4 208.1 231.3 204.6C242.8 198.8 249.7 186.2 268.1 186.2C291.1 186.2 309.5 195.4 327.9 196.6C337.1 197.1 344 198.8 349.8 202.3L428.2 138.4A14.9 14.9 0 0 1 449.3 141.1L507.8 226.7C518.8 229.9 533.8 231.6 543 233.3C551 235.1 555 240.2 553.3 246"/>
+  <!-- under the near leg: thigh, the back of the knee, calf, heel -->
+  <path vector-effect="non-scaling-stroke" d="M377.4 234.5C379.1 231.1 381.4 228.8 384.2 226.7L432 183.2Q440.6 175.4 447.5 184.6C459 205.1 476.2 221.3 493 237.7L490 246"/>
+  <!-- the far leg, flat on the floor, toes up -->
+  <path vector-effect="non-scaling-stroke" d="M395.8 216.7L475.1 223M509.6 225.9L557.9 229.3C562.5 220.7 567.1 204.6 569.4 194.2C570.5 187.3 575.1 183.9 579.8 185.1C584.3 186.2 586.6 190.8 586.6 196.6L584.3 246"/>
+  <!-- the near arm, along the body, hand by the hip -->
+  <path vector-effect="non-scaling-stroke" d="M241.6 229.9C245.1 220.7 256.6 217.2 270.4 219L314.1 226.4L376.2 233.9C390 234.5 407.2 234.5 414.7 237.4C419.9 239.7 421.6 243.1 419.9 246"/>
+  <!-- the device: a phone on its stand -->
+  <path vector-effect="non-scaling-stroke" d="M49 190H67A5 5 0 0 1 72 195V241A5 5 0 0 1 67 246H49A5 5 0 0 1 44 241V195A5 5 0 0 1 49 190ZM54 197H62M72 222L82 246"/>
+  <!-- speech, from the person to the device -->
+  <path vector-effect="non-scaling-stroke" d="M84 208L91 204L98 214L105 195L112 223L119 197L126 216L133 203L140 211L147 206L153 208"/>
+</svg>

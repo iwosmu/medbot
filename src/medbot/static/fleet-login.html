@@ -3,23 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0A0A0A">
   <meta name="referrer" content="no-referrer">
-  <title>Medic sign in · MedBot</title>
-  <link rel="icon" href="data:,">
+  <title>Medic sign in · Florian</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230A0A0A'/%3E%3Cpath d='M6 2h4v4h4v4h-4v4H6v-4H2V6h4z' fill='%23F2F2F2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/fleet-login.css">
   <script defer src="/static/fleet-login.js"></script>
 </head>
 <body class="fleet-login">
-  <div class="login-brand"><span class="login-mark" aria-hidden="true"></span>MedBot<span class="login-product">Fleet console</span></div>
-  <main class="login-main">
-    <section class="login-card" aria-labelledby="login-title">
-      <nav class="login-progress" aria-label="Sign-in progress">
-        <span id="step-password" aria-current="step">Password</span>
-        <span id="step-code">Verification</span>
-      </nav>
+  <header class="bar">
+    <svg class="bar__mark" aria-hidden="true" focusable="false" viewBox="0 0 16 16"><path d="M6 1h4v5h5v4h-5v5H6v-5H1V6h5z" fill="currentColor"/></svg>
+    <span class="bar__name">Florian</span>
+  </header>
+  <main class="login">
+    <section class="login__in" aria-labelledby="login-title">
       <h1 id="login-title">Medic sign in</h1>
-      <p id="login-hint">Sign in with your enrolled medic account.</p>
+      <ol class="steps" aria-label="Sign-in steps">
+        <li id="step-password" aria-current="step">Password</li>
+        <li id="step-code">Code</li>
+      </ol>
+      <p id="login-hint"></p>
       <form id="password-form" method="post">
         <fieldset disabled>
           <label for="username">Username</label>
@@ -31,14 +35,15 @@
       </form>
       <form id="code-form" method="post" hidden>
         <fieldset disabled>
-          <label for="code">Six-digit code</label>
+          <label for="code">Code</label>
           <input id="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" spellcheck="false" required>
-          <button type="submit">Verify and sign in</button>
+          <button type="submit">Sign in</button>
         </fieldset>
       </form>
       <p class="login-state" id="login-state" role="status" aria-live="polite"></p>
-      <noscript>Enable JavaScript to sign in to the fleet console.</noscript>
+      <noscript>This page needs JavaScript to sign in.</noscript>
     </section>
   </main>
+  <p class="word" aria-hidden="true">Florian</p>
 </body>
 </html>

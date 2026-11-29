@@ -22,7 +22,7 @@ from medbot.app import create_app
 from medbot.lite3 import FullStick, Lite3Link
 
 HOST = {"host": "127.0.0.1:8000"}
-PUBLISHERS = {"fake", voice.MIC, voice.SPEAKER, voice.ROBOT}
+PUBLISHERS = {"fake", voice.MIC, voice.SPEAKER, voice.ROBOT, voice.ROBOT_AHEAD}
 
 
 def config() -> dict:
@@ -43,7 +43,7 @@ def test_loopback_publishes_only_on_the_paths_that_take_a_publisher():
     laptop = c["authInternalUsers"][1]
     assert laptop["user"] == "any" and laptop["ips"] == ["127.0.0.1", "::1"]
     publish = [p["path"] for p in laptop["permissions"] if p["action"] == "publish"]
-    assert publish == ["~^(fake|phone-mic|phone-speaker|phone-robot)$"]
+    assert publish == ["~^(fake|phone-mic|phone-speaker|phone-robot|phone-robot-ahead)$"]
     assert {name for name, p in c["paths"].items() if p.get("source") == "publisher"} == PUBLISHERS
 
 

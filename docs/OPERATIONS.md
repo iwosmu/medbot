@@ -410,7 +410,7 @@ The design each was built to: [SIDE_CHALLENGES.md](SIDE_CHALLENGES.md). The mode
 Also used: FastAPI and uvicorn (the server), MediaMTX (RTSP to WebRTC, the
 sound paths), three.js (the panel's 3D, kept in the repo: the robot's wifi
 has no internet), NumPy, Pillow and OpenCV (maps, the person detector, tags),
-the MCP SDK (the hub), PyAV, RT-DETRv2 and a local vision-language model
+the MCP SDK (the hub), the ffmpeg command, RT-DETRv2 and a local vision-language model
 (`assess/`), Swift with ARKit and AVFoundation (the iPhone app), ROS 2 topics
 on the robot's Jetson (the odometry), Tailscale (the robot beyond its wifi),
 uv and pytest. CI (`.github/workflows/security.yml`) runs the tests,

@@ -4,8 +4,13 @@ import Synchronization
 
 /// The live call's sound on the phone (issue #6): the phone's microphone to
 /// the laptop's MediaMTX ("phone-mic"), and the operator's voice
-/// ("phone-speaker") and the robot's ("phone-robot") from it, both to the
-/// loudspeaker. Opus over RTSP (RTSPSound, OpusCoder).
+/// ("phone-speaker") and the robot's ("phone-robot-ahead") from it, both to
+/// the loudspeaker. Opus over RTSP (RTSPSound, OpusCoder).
+///
+/// The robot's voice comes a whole line ahead of its time, and the phone plays
+/// it evenly from its own store: a network that stalls for a second (a relay,
+/// a busy wifi) is not heard. The operator's voice is live, so its store is
+/// short; it grows after a stall and shrinks again in the pauses (Ear).
 ///
 /// One AVAudioEngine with Apple's voice processing on the microphone: the
 /// echo canceller takes what the loudspeaker plays out of what the microphone
@@ -38,7 +43,9 @@ nonisolated final class VoiceLink: Sendable {
   static let port: UInt16 = 8554
   static let micPath = "phone-mic"
   static let operatorPath = "phone-speaker"
-  static let robotPath = "phone-robot"
+  /// The robot's voice, each line sent as soon as it is made (mediamtx.yml). "phone-robot" is the same voice at its
+  /// own pace, for the operator's page.
+  static let robotPath = "phone-robot-ahead"
   /// In turns: the microphone stays shut this long after the laptop's sound ends.
   static let turnHangover = 0.3
   /// A frame louder than this (root mean square) is speech, not the silence the senders send between words.
@@ -113,7 +120,10 @@ nonisolated final class VoiceLink: Sendable {
         try engine.inputNode.setVoiceProcessingEnabled(true)
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw Failure.words("this device has no microphone") }
-        guard let pipe = MicPipe(from: format), let operatorEar = Ear(), let robotEar = Ear() else {
+        // The operator: 120 ms to start, 1 s at most, back to 200 ms in the pauses. The robot: a whole line, up to 30 s.
+        guard let pipe = MicPipe(from: format), let operatorEar = Ear(start: 6, most: 50, keep: 10),
+          let robotEar = Ear(start: 5, most: 1500, ahead: true)
+        else {
           throw Failure.words("the Opus coder could not be made")
         }
         let mic = RTSPSound(host: host, port: port, path: Self.micPath, mode: .send)
@@ -219,9 +229,12 @@ nonisolated final class VoiceLink: Sendable {
 
   /// One packet from the laptop (the listener's queue).
   private func heard(_ packet: RTPPacket, by ear: Ear) {
-    guard let level = ear.play(packet.payload) else { return }
-    guard level > Self.speechLevel else { return }
-    let until = ProcessInfo.processInfo.systemUptime + ear.queuedSeconds + Self.turnHangover
+    let (level, cut) = ear.play(packet)
+    let now = ProcessInfo.processInfo.systemUptime
+    // The robot cut its line: what held the microphone shut is not played any more.
+    if cut { turns.withLock { $0.laptopUntil = min($0.laptopUntil, now + Self.turnHangover) } }
+    guard let level, level > Self.speechLevel else { return }
+    let until = now + ear.queuedSeconds + Self.turnHangover
     turns.withLock { $0.laptopUntil = max($0.laptopUntil, until) }
   }
 }
@@ -284,44 +297,90 @@ nonisolated final class MicPipe: @unchecked Sendable {
   }
 }
 
-/// One sound from the laptop: decoded, held back a moment against the
-/// network's bursts (Playout), and played.
+/// One sound from the laptop: decoded, held back against the network's bursts
+/// (Playout), and played.
+///
+/// `ahead`: the sender sends each line ahead of its time and a jump of its
+/// clock when it cuts the line (FlushWatch). Its silence between lines only
+/// keeps the path open and is not played, so a line starts as soon as it comes.
 nonisolated final class Ear: @unchecked Sendable {
-  // @unchecked: the decoder is used on the listener's queue only; the playout is behind its lock;
+  // @unchecked: the decoder is used on the listener's queue only; the store is behind its lock;
   // an AVAudioPlayerNode takes buffers from any thread.
   let player = AVAudioPlayerNode()
   let level = Level()
   private let decoder: OpusDecoder
-  private let playout = Mutex(Playout<AVAudioPCMBuffer>())
+  private let ahead: Bool
   private let on = Mutex(true)
 
-  init?() {
+  private struct Store {
+    var playout: Playout<AVAudioPCMBuffer>
+    var watch = FlushWatch()
+    /// Goes up when what waits is thrown away: a buffer of an older round that ends is not counted.
+    var round = 0
+  }
+  private let store: Mutex<Store>
+
+  init?(start: Int = 3, most: Int = 10, keep: Int? = nil, ahead: Bool = false) {
     guard let decoder = OpusDecoder() else { return nil }
     self.decoder = decoder
+    self.ahead = ahead
+    store = Mutex(Store(playout: Playout(start: start, most: most, keep: keep)))
   }
 
   /// What waits to be played, in seconds.
-  var queuedSeconds: Double { Double(playout.withLock { $0.queued }) * Double(OpusRTP.frameSamples) / Double(OpusRTP.clockRate) }
+  var queuedSeconds: Double { Double(store.withLock { $0.playout.queued }) * Double(OpusRTP.frameSamples) / Double(OpusRTP.clockRate) }
 
-  /// One Opus packet. Its level; nil: it could not be read.
-  func play(_ packet: Data) -> Float? {
-    guard on.withLock({ $0 }), let buffer = decoder.decode(packet) else { return nil }
+  /// One packet. level: how loud it is; nil when it is not played (it could not be read, or it is the sender's
+  /// own silence between lines). cut: the sender cut its line, and what waited was thrown away.
+  func play(_ packet: RTPPacket) -> (level: Float?, cut: Bool) {
+    guard on.withLock({ $0 }) else { return (nil, false) }
+    var cut = false
+    if ahead {
+      if store.withLock({ $0.watch.isFlush(packet.timestamp) }) {
+        flush()
+        cut = true
+      }
+      if packet.payload == OpusRTP.silence { return (nil, cut) }
+    }
+    guard let buffer = decoder.decode(packet.payload) else { return (nil, cut) }
     let loudness = OpusCoder.level(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
     level.add(loudness, now: ProcessInfo.processInfo.systemUptime)
-    let now = playout.withLock { $0.arrived(buffer) }
+    let quiet = loudness <= VoiceLink.speechLevel
+    let (now, round) = store.withLock { ($0.playout.arrived(buffer, quiet: quiet), $0.round) }
     for buffer in now {
       player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-        self?.playout.withLock { $0.played() }
+        self?.store.withLock { if $0.round == round { $0.playout.played() } }
       }
     }
-    return loudness
+    return (loudness, cut)
   }
 
-  func reset() { playout.withLock { $0.reset() } }
+  /// The sender is gone: what waits is not played, and the next sender's clock starts anywhere.
+  func reset() {
+    flush()
+    store.withLock { $0.watch.reset() }
+  }
 
   func stop() {
     on.withLock { $0 = false }
     player.stop()
-    reset()
+    store.withLock {
+      $0.round += 1
+      $0.playout.reset()
+    }
+  }
+
+  /// Throw away what waits to be played. The lock is not held while the player stops: the player then calls
+  /// back for every buffer it drops, and those calls take the lock.
+  private func flush() {
+    let had = store.withLock { store -> Bool in
+      let had = store.playout.queued > 0
+      store.round += 1
+      store.playout.reset()
+      return had
+    }
+    guard had else { return }
+    player.stop()
+    if on.withLock({ $0 }), player.engine?.isRunning == true { player.play() }
   }
 }

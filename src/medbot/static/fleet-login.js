@@ -23,10 +23,8 @@
     byId("step-password").removeAttribute("aria-current");
     byId("step-code").removeAttribute("aria-current");
     byId(verifying ? "step-code" : "step-password").setAttribute("aria-current", "step");
-    byId("login-title").textContent = verifying ? "Enter your verification code" : "Medic sign in";
-    byId("login-hint").textContent = verifying
-      ? "Use the six-digit code for this sign-in."
-      : "Sign in with your enrolled medic account.";
+    byId("login-title").textContent = verifying ? "Enter the code" : "Medic sign in";
+    byId("login-hint").textContent = verifying ? "Six digits, sent by SMS to the enrolled phone." : "";
   }
 
   async function status() {
@@ -40,7 +38,7 @@
     ready = data.configured;
     stage = data.login_pending ? "code" : "password";
     render();
-    if (!ready) message("Sign-in is unavailable. Ask the fleet administrator to configure the medic account and SMS provider.", true);
+    if (!ready) message("Sign-in is not set up on this station: the medic account or the SMS provider is missing.", true);
   }
 
   async function submit(event) {
@@ -53,7 +51,7 @@
       : { username: byId("username").value, password: field.value };
     busy = true;
     render();
-    message(verifying ? "Verifying the code…" : "Requesting your verification code…");
+    message(verifying ? "Checking the code…" : "Sending the code…");
     try {
       const res = await fetch(verifying ? "/api/auth/login/verify" : "/api/auth/login", {
         method: "POST",
@@ -65,30 +63,30 @@
       field.value = "";
       if (res.ok) {
         if (verifying) {
-          message("Signed in. Opening the fleet console…");
+          message("Signed in.");
           window.location.replace("/");
           return;
         }
         stage = "code";
         message("");
       } else if (res.status === 429) {
-        message("Too many attempts. Wait before trying again.", true);
+        message("Too many attempts. Wait, then try again.", true);
       } else if (res.status === 409 && !verifying) {
         await status();
-        message("A verification is already in progress. Use the browser that requested the code or wait for it to expire.", true);
+        message("A code is already out. Use the browser that asked for it, or wait until it expires.", true);
       } else if ([400, 401, 403, 422].includes(res.status)) {
         if (verifying) await status();
         message(verifying
-          ? (stage === "code" ? "Code incorrect. Check the code and try again." : "Verification ended. Sign in again.")
-          : "Unable to sign in. Check your username and password.", true);
+          ? (stage === "code" ? "Wrong code. Try again." : "The code expired. Sign in again.")
+          : "Wrong username or password.", true);
       } else if (res.status === 503) {
         const problem = await res.json().catch(() => ({}));
-        message(typeof problem.detail === "string" ? problem.detail : "Verification service unavailable.", true);
+        message(typeof problem.detail === "string" ? problem.detail : "The SMS service does not answer. Try again.", true);
       } else {
-        message("Verification is unavailable. Try again in a moment.", true);
+        message("The server refused. Try again in a moment.", true);
       }
     } catch {
-      message("The console could not be reached. Check your connection and try again.", true);
+      message("No answer from the server. Check the connection and try again.", true);
     } finally {
       busy = false;
       render();
@@ -101,6 +99,6 @@
   status().catch(() => {
     ready = false;
     render();
-    message("Sign-in status is unavailable. Check your connection and reload the page.", true);
+    message("No answer from the server. Check the connection and reload the page.", true);
   });
 })();

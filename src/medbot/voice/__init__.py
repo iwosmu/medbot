@@ -22,7 +22,8 @@ When the medic has stopped talking, the robot can talk with the person by
 itself (robot.py): the operator hands the conversation over with a switch
 (/voice/operator/handover). Its voice goes out on a third path,
 
-    phone-robot    the robot's own voice; the phone plays it, and so does the operator's page
+    phone-robot          the robot's own voice, at its own pace; the operator's page plays it
+    phone-robot-ahead    the same voice, each line sent as soon as it is made; the phone holds the line and plays it
 
 which this server sends on itself.
 
@@ -43,7 +44,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from ..video import PATH as CAMERA, SESSION_ID, api_auth
 from .interview import Transcripts
-from .robot import PATH as ROBOT, Robot
+from .robot import AHEAD as ROBOT_AHEAD, PATH as ROBOT, Robot
 
 log = logging.getLogger("medbot.voice")
 

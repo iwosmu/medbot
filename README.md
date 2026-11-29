@@ -226,15 +226,22 @@ Cerber is a robot that walks. The steps are in the [operator guide](docs/OPERATI
 - **No `--walk-back` on the floor** until the new watchdog is on the robot and one run is seen with a person at the pad.
 - No driving beyond the robot's own wifi unless the watchdog runs on the robot.
 
-**Before a demo, once on the operator's laptop: our trained person detector.** The search, the lead to safety and the walk's people watch use it when its file is there; without it they use YOLOX-s.
+**Once before a demo, on the operator's laptop.** medbot finds people with a person detector. The detector runs on the laptop, inside medbot, not on the robot.
 
 ```sh
-uv sync
-scripts/get-person-model.sh yolox_s yolo26x_spotter   # yolo26x_spotter: 213 MB from this repository's release, `gh` signed in
-uv run python -m medbot.detect.evaluate               # loads it once: about 13 s the first time on a Mac, under 1 s after
+uv sync                                                # onnxruntime for the trained detector
+scripts/get-person-model.sh yolox_s yolo26x_spotter    # yolo26x_spotter needs gh signed in
+uv run python -m medbot.detect.evaluate                # the first load (13 s on a Mac) happens now, not in the demo
 ```
 
-Do this before the demo, not during it: the first load prepares the model for the Mac's GPU. To check, start medbot with `--allow-walk` and read the line `medbot: person detector: yolo26x_spotter`. If it says `yolox_s`, the file is missing or the laptop has no fast way to run the model (Apple's CoreML, or an NVIDIA GPU). The detector runs on the laptop, not on the robot. More in [docs/search.md](docs/search.md), section 4.
+The third command loads the detector once. CoreML keeps its own form of the model in `.tools/models/coreml-cache/`, so later loads take 0.6 s.
+
+Check which detector medbot picked:
+
+- The last line of `medbot.detect.evaluate` shows `"model": "yolo26x_spotter"`.
+- medbot with `--allow-walk` prints `medbot: person detector: yolo26x_spotter` when it starts.
+
+`yolox_s` there means the trained file is missing or the laptop has no fast way to run it (CoreML or CUDA): [search.md](docs/search.md#the-trained-detector-yolo26x_spotter-issue-5-2026-11-29).
 
 What is still open on the robot: the [operator guide](docs/OPERATIONS.md#not-known-yet).
 
@@ -260,7 +267,7 @@ MIT, see [LICENSE](LICENSE). The YOLOX and RT-DETRv2 weights are Apache-2.0. The
 
 ## Team
 
-Iwo Smura, greg, Pewciu6, Tymon Drop, Kimoworwa, Iwo Wojtakajtis, Paweł Litwin and Bukareszt.
+Iwo Smura, greg (Bukareszt), Paweł Litwin (Pewciu6), Tymon Drop (Kimoworwa) and Iwo Wojtakajtis.
 
 ## More docs
 

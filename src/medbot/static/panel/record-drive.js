@@ -206,6 +206,7 @@ export function createRecordDrive() {
   const held = new Set();
   const buttons = new Map();
   let speedScale = 0.3;
+  let lost = false; // the socket this page held was closed under it: it is taken again without a key
 
   const inFocus = () => document.body.classList.contains("is-interview-focus");
   const driveSay = h("div", { class: "fdrive__say", id: "fdrive-say", role: "status" });
@@ -224,7 +225,7 @@ export function createRecordDrive() {
     sock.onmessage = (e) => {
       let m = null;
       try { m = JSON.parse(e.data); } catch { return; }
-      if (m.t === "hello") say("This page drives the robot.");
+      if (m.t === "hello") { lost = false; say("This page drives the robot."); }
       else if (m.t === "link") say(`Command not sent: ${m.error || "no route to the robot"}`, true);
       else if (m.t === "rejected") say(`The server refused a message: ${m.reason}`, true);
     };
@@ -234,14 +235,20 @@ export function createRecordDrive() {
       if (held.size) { held.clear(); markButtons(); }
       // One page drives at a time (the server closes a second socket with 4409). The Drive page takes the socket
       // when it opens, so with that tab open this bar cannot drive: say so, a silent bar looks broken.
-      say(e.code === 4409 ? "Another tab drives the robot. Close the Drive page tab; this page takes over by itself."
-        : e.code === 4403 ? "Robot access ended." : "Not connected to the robot's drive socket.", true);
+      if (e.code === 4409 || e.code === 4403) {
+        lost = false;
+        say(e.code === 4409 ? "Another tab drives the robot. Close the Drive page tab; this page takes over by itself." : "Robot access ended.", true);
+        return;
+      }
+      // The server went away (a restart) or the network dropped: said once, and the socket is taken again by itself.
+      if (!lost) say("Not connected to the robot's drive socket. Connecting again…", true);
+      lost = true;
     };
     sock.onerror = () => {};
     if (!tick) tick = setInterval(driveTick, 50);
   }
   // The socket is taken when the Focus view is up, not at the first key: the bar then says at once who drives.
-  setInterval(() => { if (inFocus() && !document.hidden) ensureWs(); }, 2000);
+  setInterval(() => { if ((inFocus() || lost) && !document.hidden) ensureWs(); }, 2000);
   if (inFocus()) ensureWs();
 
   let postureBusy = false;

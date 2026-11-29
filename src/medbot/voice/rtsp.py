@@ -214,6 +214,10 @@ class Publisher:
             while await self._reader.read(4096):
                 pass
 
+    def skip(self, samples: int) -> None:
+        """Move the sound's clock on by 'samples' with nothing sent: a listener sees a jump (robot.py, a line that was cut)."""
+        self._timestamp = (self._timestamp + samples) & 0xFFFFFFFF
+
     def send(self, packet: bytes, samples: int) -> None:
         """One Opus packet that holds 'samples' of sound. Raises Lost when the server has gone."""
         if self._writer.is_closing() or (self._drain is not None and self._drain.done()):

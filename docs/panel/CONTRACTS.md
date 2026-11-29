@@ -596,6 +596,20 @@ and the camera card's head use the same sentence case; the rooms' names on the m
 Every select and checkbox of the menu is drawn by the page, not the browser. No line in the menu
 ends with one word alone (`text-wrap: pretty`).
 
+**Less to read (2026-11-29).** The menu says a thing once. The map's name is the title of "Cerber". A reading's
+details (minutes left, Wh used, walls crossed, where the robot is and how far it walked) are the title of its stat.
+With the real robot the twin's battery and signal and the time scale are not shown: they are not the robot's. The
+state's word ("Standing", "Not placed") stands beside its button; a line under it comes only for a placing under
+way or missing odometry. The Walk row says "Click the floor" when idle, "Plan: 2.4 m" (", straight" for
+`--walk-free`'s straight line) and shows a line only for a stop or a warning. A walk that ended without one step
+says "The robot did not move. If it lies down, press P to stand it up.": the odometry keeps its last height, so
+the menu cannot tell that the robot lies. The way ahead is one short line in the menu (`createAhead({ brief: true })`);
+the Drive page keeps all of it. Rows carry no "real robot" mark (the badge says it), the Tags head has no idle hint,
+a fold's head has no "Simulation" mark. `#stage` has `user-select: none`: a drag that turns the map selected the
+rooms' names in Safari and drew them as marked text.
+
+**The drive socket comes back by itself (2026-11-29).** A page that held the drive socket and lost it (the server restarted, the network dropped) says "Not connected to the robot's drive socket. Connecting again…" once and takes the socket again every 2 s until it has it, with no key and no reload. No key is held after a loss, so nothing moves. A socket closed because another tab drives (4409) or because access ended (4403) is not taken again.
+
 The clean model's tones are worked out from the tokens (`scene/model.js`). A look
 may name them itself: `--scene-floor`, `--scene-wall` (the walls' sides),
 `--scene-wall-top` (where the walls are cut), `--scene-thing`,
@@ -880,3 +894,4 @@ At any moment the map shows one prominent route, and each actor once. Who draws 
   (`state.nearest.from.person`): all three draw, the picked one strong, the others thin, for the casualty's
   AED, kit and way out at a glance. A fire drill's way out (`state.drillRoute`) draws as before.
   `scene/fx/paths.js` reads the mode again on `twin` and `walk` and redraws only when it changes.
+

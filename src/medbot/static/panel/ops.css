@@ -679,3 +679,10 @@
 :root[data-theme="ops"] .call__head h2,
 :root[data-theme="ops"] .call__head :is(.link, .rec-btn) { font-family: var(--font); font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; }
 :root[data-theme="ops"] .call__head h2 { font-size: 13px; }
+
+/* With the real robot: the state's word, and its button beside it (panel.css "less to read"). */
+:root[data-theme="ops"] #menu .status.is-real { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; row-gap: 8px; align-items: center; }
+:root[data-theme="ops"] #menu .status.is-real > * { grid-column: 1 / -1; margin: 0; }
+:root[data-theme="ops"] #menu .status.is-real > .status__grid { grid-column: 1; display: block; }
+:root[data-theme="ops"] #menu .status.is-real > .status__grid > .stat { padding: 0; border: 0; min-height: 0; }
+:root[data-theme="ops"] #menu .status.is-real > .odom__place { grid-column: 2; grid-row: 1; margin: 0; padding: 0; border: 0; }

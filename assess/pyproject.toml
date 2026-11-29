@@ -4,8 +4,6 @@ version = "0.1.0"
 description = "Find a person in video and give a first, structured assessment of their state (medbot issue #5)"
 requires-python = ">=3.12"
 dependencies = [
-    # 18.1.1 has the memory-safety fixes (freed and out-of-range reads); no 19.x release has them yet (19.0.2 is the newest).
-    "av>=18.1.1,!=19.0.0,!=19.0.1,!=19.0.2",
     "numpy>=2",
     "pillow>=11",
     "pydantic>=2.9",

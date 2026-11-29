@@ -48,9 +48,11 @@ export function createHeader() {
   const where = h("span", { class: "head__map" });
   const drive = h("a", { class: "link head__drive", href: "/console", text: "Open drive console", hidden: true });
   watchLinks((links, old) => { drive.hidden = old || !links?.drive_console; });
+  // The map's name is the title of "Cerber": it is read once, not on every look at the menu.
+  const name = h("h1", { text: "Cerber" });
   const head = h("header", { class: "head" },
-    h("div", { class: "head__row" }, h("h1", { text: "Cerber" }), badge),
-    h("p", { class: "head__line" }, where, h("span", { class: "head__dot", "aria-hidden": "true", text: "·" }), createLinksBar()),
+    h("div", { class: "head__row" }, name, badge),
+    h("p", { class: "head__line" }, createLinksBar()),
     drive);
 
   function show() {
@@ -62,6 +64,7 @@ export function createHeader() {
     // (ops.css, panel.css: #menu[data-sim-only]). "measured" always stays: nothing simulated may look measured.
     document.getElementById("menu")?.toggleAttribute("data-sim-only", m.mode !== "real");
     put(where, state.map ? state.map.display_name || state.map.name : "No map");
+    name.title = "Map: " + where.textContent;
   }
   for (const name of ["online", "map", "odom", "walk"]) on(name, show);
   show();
@@ -85,7 +88,8 @@ export function createReadings() {
   const fill = h("i");
   const bar = h("div", { class: "bar", role: "img", "aria-label": "Battery" }, fill);
   // Two short lines, never one long one that leaves a word alone: what is left first, then what was used.
-  const used = h("p", { class: "stat__more battery__more", text: " \n " });
+  // Not shown: the stat's title says it (what is left, what was used; the walls on the signal's line).
+  const used = h("p", { class: "stat__more battery__more", text: " \n ", hidden: true });
   const batteryMark = mark(), signalMark = mark(), wifiMark = mark(), doingMark = mark();
   const battery = h("div", { class: "stat battery" },
     h("p", { class: "stat__label" }, h("span", { text: "Battery" }), batteryMark),
@@ -96,7 +100,7 @@ export function createReadings() {
   const bars = h("span", { class: "bars", role: "img" }, h("i"), h("i"), h("i"), h("i"));
   const dbm = h("span", { class: "signal__dbm", text: "–" });
   const dbmUnit = h("span", { class: "signal__unit", text: "dBm" });
-  const walls = h("p", { class: "stat__more", text: " " });
+  const walls = h("p", { class: "stat__more", text: " ", hidden: true });
   const wifi = h("p", { class: "status__line wifi", hidden: true });
   const wifiText = h("span");
   wifi.title = "This laptop's own wifi, read from macOS";
@@ -110,7 +114,7 @@ export function createReadings() {
   // simulation's, and marked so as the battery and the signal are: "Walking" must not read as Cerber walking.
   // With the real robot (state.odom) the block is the real robot's: "Real robot", "measured", why, and the placing.
   const mode = h("p", { class: "stat__value mode", text: "–" });
-  const where = h("p", { class: "status__line", text: " " });
+  const where = h("p", { class: "status__line", text: " ", hidden: true }); // the title of the state's word
   const simName = h("p", { class: "stat__label" }, h("span", { text: "Movement" }), doingMark);
   const realName = h("p", { class: "stat__label", hidden: true }, h("span", { text: "Real robot" }), mark("measured"));
   const why = h("p", { class: "status__line odom__why", hidden: true });
@@ -119,6 +123,7 @@ export function createReadings() {
   const placing = h("div", { class: "odom__place", hidden: true }, here, fromPhone);
   const doing = h("div", { class: "stat doing" }, simName, realName, mode);
 
+  const sayWhy = (text) => { put(why, text || " "); why.hidden = !text; };
   function hereClick() {
     if (state.placing) return api.setPlacing(null);
     api.setPlacing({ at: null });
@@ -127,8 +132,11 @@ export function createReadings() {
   // 7 times a second while medbot reads the robot's odometry; not at all without it.
   function showOdom() {
     const o = state.odom, real = isReal();
-    realName.hidden = !real;
+    realName.hidden = true; // the header's badge says "Real robot" once
     simName.hidden = real;
+    // With the real robot the twin's battery and signal are not the robot's: they go (panel.css .status.is-real).
+    readings.classList.toggle("is-real", real);
+    battery.hidden = signal.hidden = real;
     why.hidden = placing.hidden = !real;
     if (!real) return;
     if (!o) {
@@ -137,7 +145,8 @@ export function createReadings() {
       put(mode, p ? "Placed by the phone" : "No position");
       mode.dataset.mode = p ? "odom-live" : "odom-wait";
       put(where, p ? "at " + place(p.x, p.y) + " m" + inWords(p.x, p.y) + " · heading " + Math.round((((p.heading * 180) / Math.PI) % 360 + 360) % 360) + "°" : " ");
-      put(why, p ? "From the phone on the robot. No odometry to check it against (--robot-odom)." : "The phone: " + (w.pose_why || "no pose") + ".");
+      mode.title = p ? where.textContent + ". From the phone on the robot; no odometry to check it against (--robot-odom)." : "";
+      sayWhy(p ? "" : "The phone: " + (w.pose_why || "no pose") + ".");
       placing.hidden = true;
       return;
     }
@@ -145,8 +154,11 @@ export function createReadings() {
     put(mode, w.mode);
     mode.dataset.mode = "odom-" + w.kind;
     put(where, w.where || " ");
+    mode.title = [w.where, w.kind === "live" || w.kind === "ask" ? w.why : ""].filter(Boolean).join(". ");
     const p = state.placing;
-    put(why, p ? (p.at ? "Now click toward where the robot faces." : "Click the robot's place on the map. Esc cancels.") : w.why);
+    // Under the state only what the operator must do or know now: a placing under way, or no odometry. Where the
+    // robot stands and who placed it are the word's title; "Not placed" has its button beside it.
+    sayWhy(p ? (p.at ? "Now click toward where the robot faces." : "Click the robot's place on the map. Esc cancels.") : w.kind === "live" || w.kind === "ask" ? "" : w.why);
     why.classList.toggle("is-ask", !!p);
     placing.hidden = !(w.place || p);
     put(here, p ? "Cancel" : o.pose ? "Place again" : "The robot is here");
@@ -164,6 +176,7 @@ export function createReadings() {
     // Green is "fine". The log says "Battery under 20 %" once; the bar says it for as long as it is true.
     bar.dataset.level = b.pct < 10 ? "bad" : b.pct < 20 ? "warn" : "fine";
     put(used, (Number.isFinite(b.eta_min) ? Math.round(b.eta_min) + " min left" : "–") + "\n" + num(b.used_wh) + " Wh used");
+    battery.title = used.textContent.replace("\n", ", ");
 
     bars.dataset.bars = String(s.bars);
     bars.setAttribute("aria-label", s.bars + " of 4 bars");
@@ -173,6 +186,7 @@ export function createReadings() {
     put(walls, s.walls === 0 ? "no walls crossed"
       : s.walls > counted ? s.walls + " things on the line, counted as " + counted + " walls"
       : s.walls === 1 ? "1 wall crossed" : s.walls + " walls crossed");
+    signal.title = walls.textContent;
     batteryMark.say(b.source);
     signalMark.say(s.source);
 
@@ -180,6 +194,7 @@ export function createReadings() {
     put(mode, MODES[t.mode] || t.mode);
     mode.dataset.mode = t.mode;
     put(where, "At " + place(t.pose.x, t.pose.y) + " m" + inWords(t.pose.x, t.pose.y) + " · walked " + num(t.odometer_m) + " m");
+    mode.title = where.textContent;
   }
 
   function showWifi() {
@@ -283,6 +298,7 @@ export function createControls() {
     shown = key;
     stop.title = "Stops the twin and a real walk, and sends the robot a stop (also Space)";
     choices.forEach((one) => { one.disabled = real; });
+    scale.hidden = real; // the time scale is the simulation's: with the real robot it is not there
     scale.setAttribute("aria-disabled", String(real));
     why.hidden = !real;
     put(why, walks ? "Stop and Space stop a real walk and send the robot a stop. The time scale belongs to the simulation."
