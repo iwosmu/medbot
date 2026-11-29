@@ -21,7 +21,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "phone" / "MedbotPhone"
-SOURCES = [APP / "Wire" / "PhoneLinkWire.swift", APP / "Wire" / "AheadSectors.swift", APP / "Wire" / "FrontCorridor.swift",
+SOURCES = [APP / "Wire" / "PhoneLinkWire.swift", APP / "Wire" / "AheadSectors.swift", APP / "Wire" / "FloorLevel.swift", APP / "Wire" / "FrontCorridor.swift",
            APP / "Net" / "PhoneLinkServer.swift", ROOT / "phone" / "Tests" / "LinkSample" / "main.swift"]  # fmt: skip
 
 spec = importlib.util.spec_from_file_location("phone_bridge", ROOT / "onboard" / "phone_bridge.py")

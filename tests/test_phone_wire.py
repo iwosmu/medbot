@@ -304,6 +304,7 @@ def test_the_apps_encoder_and_this_parser_agree(tmp_path):
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "Wire.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "FrontCorridor.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Wire" / "AheadSectors.swift"),
+         str(ROOT / "phone" / "MedbotPhone" / "Wire" / "FloorLevel.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Scan" / "PointCloud.swift"),
          str(ROOT / "phone" / "MedbotPhone" / "Video" / "RTP.swift"),
          str(ROOT / "phone" / "Tests" / "WireSample" / "main.swift")],

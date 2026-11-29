@@ -367,7 +367,7 @@ def test_the_listen_option_needs_the_pose_stream():
 
 SOURCES = [
     # the app's own: the robot link
-    "phone/MedbotPhone/Wire/PhoneLinkWire.swift", "phone/MedbotPhone/Wire/AheadSectors.swift", "phone/MedbotPhone/Wire/FrontCorridor.swift",
+    "phone/MedbotPhone/Wire/PhoneLinkWire.swift", "phone/MedbotPhone/Wire/AheadSectors.swift", "phone/MedbotPhone/Wire/FloorLevel.swift", "phone/MedbotPhone/Wire/FrontCorridor.swift",
     "phone/MedbotPhone/Net/PhoneLinkServer.swift",
     # the interview with no connection, as in the app
     "phone/MedbotPhone/Offline/FindWire.swift", "phone/MedbotPhone/Offline/OfflineInterview.swift", "phone/MedbotPhone/Offline/FindStore.swift", "phone/MedbotPhone/Offline/OfflineRoutine.swift",

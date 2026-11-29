@@ -895,9 +895,12 @@ private struct StatusRows: View {
     let snapshot = model.snapshot
     guard let metres = snapshot.front else { return "No reading (no depth, or the phone looks up or down)" }
     let words = "\(metres.formatted(.number.precision(.fractionLength(2)))) m"
-    let floor =
+    let floor: String =
       if let floorY = snapshot.floorY, let y = snapshot.position?.y {
-        "floor found, phone \(Int(((y - floorY) * 100).rounded())) cm up"
+        switch FloorLevel.height(phoneY: y, floorY: floorY, setting: Float(model.phoneHeightCm) / 100).source {
+        case .plane: "floor found, phone \(Int(((y - floorY) * 100).rounded())) cm up"
+        default: "the floor found says \(Int(((y - floorY) * 100).rounded())) cm: not believed, \(model.phoneHeightCm) cm as set is used"
+        }
       } else {
         "floor not found yet, phone \(model.phoneHeightCm) cm up as set"
       }
