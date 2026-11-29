@@ -7,6 +7,7 @@ fleet HTTP routes. Only staged evidence is shared. No physical station is select
 """
 
 import argparse
+import asyncio
 import base64
 import json
 import os
@@ -20,7 +21,10 @@ from pathlib import Path
 import httpx
 import preview_fleet
 import uvicorn
+from review_rehearsal_clip import review_rehearsal_clip
 from staged_encounter import run_encounter
+
+from medbot.fleet_partners import PartnerError
 
 ROBOT = "/api/fleet/cerber"
 OBJECTIVE = "Locate the staged participant, approach within two metres, establish voice contact and prepare a handoff for the medic."
@@ -119,14 +123,38 @@ def rehearse(client, output):
         )
     write_json(output / "encounter.json", encounter)
 
-    still = base64.b64encode(Path(encounter["still_path"]).read_bytes()).decode("ascii")
+    capture = encounter["capture"]
+    if capture["kind"] != "synthetic_camera_replay":
+        raise RuntimeError("Only the replay rendered by this rehearsal can be shared.")
+    print("Reviewing the entire rendered camera clip with Gemini…", flush=True)
+    dialogue = json.loads((output / "dialogue.json").read_text(encoding="utf-8"))
+    reply = dialogue["participant_reply"]
+    video_review = asyncio.run(
+        review_rehearsal_clip(
+            (output / "robot-camera.webm").read_bytes(),
+            mission_id=mission,
+            clip_id=encounter["clip"]["clip_id"],
+            recorded_at=capture["capture_started_at"],
+            duration_ms=round(capture["video_duration_s"] * 1000),
+            scripted_transcript=reply,
+        )
+    )
+    write_json(output / "full-video-review.json", video_review)
+    still = base64.b64encode((output / "selected-still.jpg").read_bytes()).decode(
+        "ascii"
+    )
     range_m = encounter["approach"]["distance_to_person_m"]
+    # Preserve provenance when these observations enter the notebook and the medic's handoff.
     conversation = (
-        f"Simulated approach ended {range_m:.2f} m from the staged participant. "
-        + encounter["conversation_outcome"]
-    )[:400]
+        f"Simulated range {range_m:.2f} m. Staged reply (Gradium): “{reply}”. "
+        f"Full simulated video ({video_review['model']}): {video_review['visual_summary']}"
+    )
+    if len(conversation) > 400:
+        raise RuntimeError(
+            "The staged encounter observation exceeds the mission note limit."
+        )
     print(
-        "Generating the medic's note and handoff from the selected video frame, dialogue and mission history…",
+        "Generating the medic's note and handoff from the camera review, selected frame, dialogue and mission history…",
         flush=True,
     )
     contact_note = record_note(
@@ -250,7 +278,7 @@ def main():
                 authenticate(client, inbox, password)
                 try:
                     rehearse(client, output)
-                except (RuntimeError, httpx.HTTPError) as error:
+                except (RuntimeError, httpx.HTTPError, PartnerError) as error:
                     if args.keep_open:
                         print(
                             f"Rehearsal incomplete ({error}). Evidence so far is in {output}. The simulator remains open at {base}/ for inspection. Control-C closes it.",
