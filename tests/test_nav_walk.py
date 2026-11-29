@@ -337,6 +337,27 @@ def test_a_plan_says_where_and_how_far_and_is_logged_as_real():
     assert w.snapshot()["state"] == "planned" and w.snapshot()["plan"]["goal"] == {"x": 3.0, "y": 2.0}
 
 
+def test_tight_spot_checks_the_first_point_too():
+    """Aikido 1241658537: the robot stands at the path's first point when the follower starts."""
+    floor = room()
+    path = [(0.1, 2.0)] + [(0.6 + 0.1 * i, 2.0) for i in range(10)]  # starts 0.1 m from the west wall
+    at, room_m, need = wk.tight_spot(floor, path, 0.46, 0.0)
+    assert at == 0.0 and room_m < need
+    assert wk.tight_spot(floor, path[1:], 0.46, 0.0) is None
+
+
+def test_a_start_checks_the_whole_stored_path_before_the_follower():
+    """The follower sends commands only along a path checked at the start, from its first point on."""
+    w, clock, log = a_walk()
+    plan(w, 3.0, 2.0)
+    w.driver = Driver()
+    w.source.at = None
+    w.plan["path"][0] = [0.1, 2.0]  # its first point now 0.1 m from the wall
+    with pytest.raises(wk.Refused, match="the plan's path passes"):
+        w.start(1, object())
+    assert w.state == "planned" and w.follower is None and log[-1][0] == "walk.refused"
+
+
 @pytest.mark.parametrize(
     "spoil, says",
     [

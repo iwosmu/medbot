@@ -9,11 +9,15 @@ free floor: cells in the way, cells the scan did not see, the map's edge.
 Cells closer than `comfort_m` more cost extra, so paths keep to the middle
 of corridors and doorways when there is room.
 
-Every point of a path passed the clearance check. The start and the goal as
-given are the path's ends only when their own cells are allowed. A start
-too close to something (within `start_snap_m` of allowed floor) is moved:
-the path starts at the centre of the nearest allowed cell, and `moved_start_m`
-says how far that is. The robot gets there along the follower's usual rules.
+Every point of a path passed the clearance check, the ends too. The search
+runs over cell centres. The start and the goal as given are the path's ends
+only when they pass the check themselves: the exact point, and every point of
+the line from it to the next point of the path, at least `radius_m + margin_m`
+from what is not floor (`fits`). Else the path ends at the cell's centre,
+which passed it (Aikido 1241658537). A start whose own cell is too close to
+something (within `start_snap_m` of allowed floor) is moved: the path starts at
+the centre of the nearest allowed cell, and `moved_start_m` says how far that
+is. The robot gets there along the follower's usual rules.
 """
 
 from __future__ import annotations
@@ -89,23 +93,49 @@ class GridPlanner:
         if not ok[g]:
             what = "not seen by the scan" if floor.unknown[g] else "in the way" if floor.occupied[g] else f"closer than {self.inflate_m:.2f} m to something"
             return Plan(False, reason="goal blocked", detail=f"the goal is {what}")
-        first = start  # the path's first point: the start as given only when its own cell is allowed
+        snapped = False
         if not ok[s]:
             near = self._nearest(ok, s, int(self.start_snap_m / floor.resolution))
             if near is None:
                 return Plan(False, reason="start blocked", detail=f"no allowed floor within {self.start_snap_m:.2f} m of the start")
-            s = near
-            first = floor.point(*s)  # never the unchecked start: it is closer to something than the clearance allows
+            s, snapped = near, True  # never the unchecked start: it is closer to something than the clearance allows
         cells = self._search(ok, clear, s, g, floor.resolution, prepared, max_steps)
         if cells is TOO_LONG:
             return Plan(False, reason="too long", detail=f"no path found within {max_steps} cells")
         if cells is None:
             return Plan(False, reason="no path", detail=f"start and goal are not joined by floor wide enough for {2 * self.inflate_m:.2f} m")
+        # The checked path, cell centre to cell centre. Its ends become the start and the goal as given only when
+        # those exact points, and the lines from them to the path's next points, pass the check too.
         points = [floor.point(*c) for c in self._shortcut(cells, clear)]
-        points = [first, *points[1:-1], goal] if len(points) > 1 else [first, goal]
+        if len(points) == 1:
+            points = [points[0], points[0]]
+        first, last = points[0], points[-1]
+        if not snapped and self.fits(floor, start, points[1] if len(points) > 2 else last, clear):
+            first = start
+        if self.fits(floor, goal, points[-2] if len(points) > 2 else first, clear):
+            last = goal
+        points = [first, *points[1:-1], last]
         moved = math.dist(first, start)
         detail = f"the start is closer to something than {self.inflate_m:.2f} m: the path starts {moved:.2f} m away, on allowed floor" if moved else ""
         return Plan(True, self._resample(points), detail=detail, moved_start_m=moved)
+
+    def fits(self, floor: FloorMap, a: Point, b: Point, clear: np.ndarray | None = None) -> bool:
+        """Every point of the line a-b, ends included, is at least inflate_m from what is not floor (FloorMap.room).
+        Checked every half cell: the same measure as the cells' clearance, but at the exact points. `clear`: the
+        cells' clearance (allowed()[1]), for a quick pass: a point is at least its cell's clearance minus its
+        distance to the cell's centre from anything; only a point that bound does not clear is measured exactly."""
+        step = floor.resolution / 2
+        n = max(1, int(math.ceil(math.dist(a, b) / step)))
+        need = self.inflate_m
+        for k in range(n + 1):
+            x, y = a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n
+            if clear is not None:
+                cell = floor.cell(x, y)
+                if floor.inside(*cell) and float(clear[cell]) - math.dist((x, y), floor.point(*cell)) >= need:
+                    continue
+            if floor.room(x, y, need + floor.resolution) < need:
+                return False
+        return True
 
     @staticmethod
     def _nearest(ok: np.ndarray, cell: tuple[int, int], reach: int) -> tuple[int, int] | None:
