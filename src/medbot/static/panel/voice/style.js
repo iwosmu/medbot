@@ -129,8 +129,10 @@ body.is-interview-focus #stage {
 .call.is-focus .call__offline { display: flex; flex-direction: column; min-height: 0; }
 .call.is-focus .call__offline-list { max-height: none; overflow-y: auto; }
 @media (max-width: 900px) {
-  body.is-interview-focus #stage { padding: var(--space-3); align-items: start; }
-  .call.is-focus { height: auto; max-height: none; grid-template-columns: 1fr; grid-template-rows: auto auto auto; }
+  body.is-interview-focus #stage { padding: var(--space-3); display: block; box-sizing: border-box; }
+  .call.is-focus { width: 100%; max-width: 100%; height: auto; max-height: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; box-sizing: border-box; }
+  .call.is-focus .call__head { padding: var(--space-3); }
   .call.is-focus .call__view { aspect-ratio: 16 / 9; height: auto; min-height: 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  .call.is-focus .call__body { min-width: 0; padding: var(--space-3); }
 }
 `;
