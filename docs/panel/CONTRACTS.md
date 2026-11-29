@@ -35,7 +35,7 @@ both open, the one that took the socket first drives and the other says so.
 | T1 | Point cloud for the panel | `scripts/scan-to-map.py`, `tests/room.py`, `tests/test_cloud_export.py`, `docs/mapping.md` |
 | T2 | Twin | `src/medbot/twin/**`, `tests/test_twin_*.py` |
 | T3 | Incidents, mission log, wifi probe | `src/medbot/incidents/**`, `tests/test_incidents*.py`, `tests/test_wifi.py` |
-| T4 | Menu and design system | `src/medbot/static/panel/{index.html,tokens.css,panel.css}`, `src/medbot/static/panel/menu/**` |
+| T4 | Menu and design system | `src/medbot/static/panel/{index.html,tokens.css,panel.css,ops.css,theme.js}`, `src/medbot/static/panel/menu/**` |
 | T5 | 3D scene | `src/medbot/static/panel/scene/**` |
 | T6 | Cerber model | `src/medbot/static/panel/robot/**` |
 | T7 | Integration | `src/medbot/panel/**`, `src/medbot/static/panel/{main.js,state.js,api.js}`, and the frozen files below |
@@ -332,6 +332,7 @@ Plain ES modules, no build step, nothing from the network: three.js is in
 static/panel/
   index.html      <aside id="menu"> and <main id="stage"><div id="scene"></div></main>
   tokens.css      the design tokens          panel.css   layout and components
+  ops.css         the dark "ops" look, opt-in (see Design tokens)    theme.js   the menu's Dark / Light link
   state.js        the store                  api.js      REST, /ws/twin, mock mode
   main.js         creates everything and wires it
   menu/           the left side              scene/      the 3D view          robot/   the Cerber model
@@ -511,8 +512,22 @@ MacBook.
 
 White and green, quiet, in the manner of Apple's own apps: white surfaces,
 one green accent, hairlines, a lot of space, SF through the system font
-stack, slow soft motion. Light only. The names are fixed; T4 may tune the
+stack, slow soft motion. Light by default. The names are fixed; T4 may tune the
 values.
+
+A second look, dark and dense, for a control room and the demo film: `ops.css`,
+in the manner of Palantir's Blueprint. It is on only under
+`<html data-theme="ops">`: a small script in the head of `index.html` sets it
+from `?theme=ops` (and keeps it in `localStorage` "medbot.theme"; `?theme=light`
+clears it), before the stylesheets and before `main.js`, because the scene
+reads the tokens once, when it is built (`scene/util.js` `rgbOf`). Every rule in
+`ops.css` starts with `:root[data-theme="ops"]`, so the light look does not
+change. It sets the same token names to dark values, plus its own few
+(`--ops-go` and `--ops-stop`: the green and red fills under white words, since
+`--accent-strong` and `--bad-strong` are light text colours there), and
+overrides the few places that write a colour of their own (white words on a
+fill, the lead card's warning, the drill's labels). A new rule that writes a
+colour by hand needs its line in `ops.css` too.
 
 ```
 --surface #FFFFFF   --surface-2 #F5F5F7   --stage #FAFAFA   --line #E3E3E8

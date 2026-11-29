@@ -416,6 +416,15 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
 - **Mock mode.** `/panel?mock=1` asks the server for nothing: a small
   built-in room, a twin that walks a straight line to each click, incidents
   kept in the page. For work on the page with no map.
+- **The dark "ops" look.** `/panel?theme=ops` turns the whole page dark: the
+  menu, the cards, and the 3D map with its labels, in the manner of Palantir's
+  Blueprint (hairlines, square corners, small uppercase mono labels, mono
+  numbers, a faint grid over the stage). This browser keeps it until
+  `/panel?theme=light`; the "Dark" / "Light" link beside "Hub" switches too
+  (it loads the page again). The light look stays the default. The colours are
+  in `static/panel/ops.css`; the scene reads them once, when it is built, so
+  the choice is made in the head of `index.html`, before anything is drawn.
+  [Picture](docs/panel/img/panel-ops.jpg).
 - **Next to the drive page.** The drive page has a link to the panel and the
   panel one back. One tab drives the real robot at a time; the panel is
   never that tab, so both can be open.
