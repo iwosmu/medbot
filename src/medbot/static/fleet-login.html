@@ -12,12 +12,35 @@
   <script defer src="/static/fleet-login.js"></script>
 </head>
 <body class="fleet-login">
-  <header class="bar">
-    <svg class="bar__mark" aria-hidden="true" focusable="false" viewBox="0 0 16 16"><path d="M6 1h4v5h5v4h-5v5H6v-5H1V6h5z" fill="currentColor"/></svg>
-    <span class="bar__name">Florian</span>
+  <header class="identity">
+    <svg class="field-drawing" aria-hidden="true" focusable="false" viewBox="0 0 540 350" preserveAspectRatio="xMinYMid meet" fill="none">
+      <defs>
+        <pattern id="field-grid" width="16" height="16" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="#fff" opacity=".22"/>
+        </pattern>
+        <!-- One section through a medical cross, projected into the same plane as the maps. -->
+        <path id="cross-section" d="M-38-114H38V-38H114V38H38V114H-38V38H-114V-38H-38Z"/>
+      </defs>
+      <rect width="540" height="350" fill="url(#field-grid)"/>
+      <g stroke="#77777c" stroke-width="1" opacity=".65">
+        <path d="M16 32H32V16M508 16V32H524M16 318H32V334M508 334V318H524"/>
+        <path d="M46 277 469 59M62 73 477 285" stroke-dasharray="3 7"/>
+      </g>
+      <g transform="translate(270 155)" stroke-linejoin="round" stroke-width="1.5">
+        <use href="#cross-section" transform="translate(0 53) matrix(1 .51 -1 .51 0 0)" fill="#222225" stroke="#737377"/>
+        <use href="#cross-section" transform="translate(0 41) matrix(1 .51 -1 .51 0 0)" fill="#222225" stroke="#86868b"/>
+        <use href="#cross-section" transform="translate(0 29) matrix(1 .51 -1 .51 0 0)" fill="#222225" stroke="#a4a4a9"/>
+        <use href="#cross-section" transform="translate(0 17) matrix(1 .51 -1 .51 0 0)" fill="#28282b" stroke="#bcbcc1"/>
+        <g transform="matrix(1 .51 -1 .51 0 0)">
+          <use href="#cross-section" fill="#323235" stroke="#e4e4e8" stroke-width="2"/>
+          <use href="#cross-section" fill="url(#field-grid)"/>
+        </g>
+      </g>
+    </svg>
+    <p class="word">Florian</p>
   </header>
   <main class="login">
-    <section class="login__in" aria-labelledby="login-title">
+    <section class="panel" aria-labelledby="login-title">
       <h1 id="login-title">Medic sign in</h1>
       <ol class="steps" aria-label="Sign-in steps">
         <li id="step-password" aria-current="step">Password</li>
@@ -30,20 +53,19 @@
           <input id="username" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="128" required>
           <label for="password">Password</label>
           <input id="password" type="password" name="password" autocomplete="current-password" maxlength="512" required>
-          <button type="submit">Continue</button>
+          <button type="submit"><span>Continue</span><svg class="arrow" aria-hidden="true" focusable="false" viewBox="0 0 16 16"><path d="M2 8h11M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
         </fieldset>
       </form>
       <form id="code-form" method="post" hidden>
         <fieldset disabled>
           <label for="code">Code</label>
           <input id="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" spellcheck="false" required>
-          <button type="submit">Sign in</button>
+          <button type="submit"><span>Sign in</span><svg class="arrow" aria-hidden="true" focusable="false" viewBox="0 0 16 16"><path d="M2 8h11M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
         </fieldset>
       </form>
       <p class="login-state" id="login-state" role="status" aria-live="polite"></p>
       <noscript>This page needs JavaScript to sign in.</noscript>
     </section>
   </main>
-  <p class="word" aria-hidden="true">Florian</p>
 </body>
 </html>
