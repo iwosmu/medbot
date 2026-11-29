@@ -87,8 +87,13 @@ class WalkRules:
     plan_moved_m: float = 0.3
     owner_quiet_s: float = 3.0
     margin_per_m: float = 0.25  # more room from what is not floor: this part of the distance walked to each point of the path
-    front_missing_s: float = 1.0  # no depth reading ("front") from the phone for this long: stop
-    limits: Limits = field(default_factory=lambda: Limits(vx=0.3, vy=0.0, yaw=0.3))
+    front_missing_s: float = 1.0  # no depth reading ("front") from the phone for this long: stop (only with hold_s 0)
+    # A short gap of the position or of the report ahead holds the walk (the robot stands) instead of ending it
+    # (nav/follower.py). Through a relay the link had spikes of 0.3-2 s (2026-11-29); the median was 40 ms.
+    hold_s: float = 2.5  # --walk-hold-s: a gap longer than this ends the walk as before; 0: end at once
+    hold_move_m: float = 0.30  # the pose may have moved this much during the gap, else the walk ends
+    need_ultrasound: bool = False  # --walk-need-ultrasound: no start without a fresh reading from the robot's ultrasound
+    limits: Limits = field(default_factory=lambda: Limits(vx=0.3, vy=0.0, yaw=0.3))  # vx: --walk-speed (never above 0.3)
 
 
 class Refused(Exception):
@@ -118,27 +123,32 @@ class CrossCheck:
         self.limit_m = rules.gap_m  # the drift rule's limit now: it grows with the walk
         self.start_gap_m: float | None = None  # how far apart the two were at the first check: the zero
         self._zero: tuple[float, float] | None = None  # phone minus odometry at the first check
-        self._last: tuple[float, float, float | None] | None = None  # phone minus odometry, and when, at the last check
+        self._last: tuple[float, float, float | None, float | None] | None = None  # phone minus odometry, when, and the odometry line's time, at the last check
         self._start: tuple[tuple[float, float], tuple[float, float]] | None = None  # both positions at the first check
         self._now: tuple[tuple[float, float], tuple[float, float]] | None = None  # both positions at the last check
         self._from: tuple[tuple[float, float], tuple[float, float]] | None = None
         self._seen: deque[tuple[float, float]] = deque()  # (phone_m, odom_m) at each check
 
-    def add(self, phone: tuple[float, float], odom: tuple[float, float], now: float | None = None) -> str | None:
-        """Both robot positions on the map, at `now` (the clock, for the jump rule). Returns why the walk must stop, or None."""
+    def add(self, phone: tuple[float, float], odom: tuple[float, float], now: float | None = None, odom_at: float | None = None) -> str | None:
+        """Both robot positions on the map, at `now` (the clock, for the jump rule), and when the odometry's newest line came.
+        Returns why the walk must stop, or None."""
         r = self.rules
         d = (phone[0] - odom[0], phone[1] - odom[1])
         if self._zero is None:
             self._zero, self._start, self.start_gap_m = d, (phone, odom), math.hypot(*d)
         if self._last is not None:
-            lx, ly, lt = self._last
+            lx, ly, lt, lo = self._last
             change = math.hypot(d[0] - lx, d[1] - ly)
             dt = 0.0 if now is None or lt is None else max(0.0, now - lt)
+            # The odometry is fresh for 1.0 s (nav/odom.py STALE_S): after a pause its next line catches up the whole
+            # pause at once. So the time a walking robot had is the time since the odometry's last line, when longer.
+            if odom_at is not None and lo is not None:
+                dt = max(dt, odom_at - lo)
             explained = r.jump_m + r.jump_mps * dt
             if change > explained:
                 return (f"the phone's position jumped: the phone and the odometry moved {change:.2f} m apart in {dt:.1f} s, "
                         f"more than a walking robot explains ({explained:.2f} m): the phone may have relocalised, place the robot again")  # fmt: skip
-        self._last = (d[0], d[1], now)
+        self._last = (d[0], d[1], now, odom_at)
         self._now = (phone, odom)
         if self._from is None:
             self._from = (phone, odom)
@@ -344,6 +354,51 @@ class RealWalk:
             if gap > self.rules.gap_m:
                 raise Refused(f"the phone and the odometry disagree by {gap:.2f} m (limit {self.rules.gap_m:.2f} m): place the odometry again, or check the phone")
 
+    def link_now(self) -> dict:
+        """The delay to the robot and the stop distance the walk needs with it, at the walk's speed (docs/autonomy.md).
+
+        Measured: the round trip to the watchdog on the robot (nav: lite3.Lite3Link.round_trip), from pings sent while
+        nothing else was in flight: no synced clock is needed. ASSUMED: half of it each way, and the phone's poses
+        come the same way (through the same relay), so the same one-way delay holds for them; without a measurement
+        the guard's own link_s (0.05 s) stands for the phone and no delay for the commands.
+        """
+        r, g = self.rules, self.watch.rules
+        rtt = None
+        link = getattr(self.driver, "link", None)
+        measure = getattr(link, "round_trip", None)
+        if callable(measure):
+            rtt = measure()
+        one_way = None if rtt is None else rtt / 2
+        phone_s = g.link_s if one_way is None else max(g.link_s, one_way)
+        command_s = 0.0 if one_way is None else one_way
+        reaction = g.robot_stop_s + g.report_s + g.max_age_s + phone_s + command_s + g.tick_s
+        speed = r.limits.vx
+        need = speed * reaction + g.noise_m
+        return {"round_trip_s": None if rtt is None else round(rtt, 3), "measured": rtt is not None, "phone_s": round(phone_s, 3), "command_s": round(command_s, 3),
+                "reaction_s": round(reaction, 3), "speed": speed, "stop_needed_m": round(need, 3), "stop_m": g.stop_m}  # fmt: skip
+
+    def _stop_distance(self, speed: float) -> None:
+        """No start when the robot could not stand within the guard's stop distance at this speed with the measured delay."""
+        link = self.link_now()
+        g = self.watch.rules
+        need = speed * link["reaction_s"] + g.noise_m
+        if need > g.stop_m:
+            fits = max(0.0, (g.stop_m - g.noise_m) / link["reaction_s"])
+            raise Refused(f"the link to the robot is slow (round trip {link['round_trip_s']:.2f} s): at {speed:.2f} m/s the robot needs {need:.2f} m to stand, "
+                          f"more than the {g.stop_m:.2f} m it keeps from things; start medbot with --walk-speed {math.floor(fits * 100) / 100:.2f} or less")  # fmt: skip
+
+    def ultrasound_fresh(self) -> float | None:
+        """The robot's front ultrasound in metres when its reading is fresh, else None (no --robot-odom: never)."""
+        us = self.watch.ultrasound()
+        if us is None:
+            return None
+        metres, at = us
+        return metres if self.clock() - at <= self.watch.rules.us_max_age_s else None
+
+    def _ultrasound_needed(self) -> None:
+        if self.rules.need_ultrasound and self.ultrasound_fresh() is None:
+            raise Refused("no fresh reading from the robot's ultrasound (--walk-need-ultrasound): without it the robot does not see glass")
+
     def _log(self, kind: str, data: dict) -> None:
         try:
             self.emit(kind, {**data, "source": "real"})
@@ -423,6 +478,8 @@ class RealWalk:
                 raise Refused(f"the robot is {moved:.2f} m from where the plan starts: click the goal again")
             self._depth()
             self._gap(pose)
+            self._stop_distance(self._limits(limits).vx)
+            self._ultrasound_needed()
             anchor = self.source.anchor()
             if anchor is None:
                 raise Refused(self.source.why_not or "the phone is not placed on the map")
@@ -432,7 +489,8 @@ class RealWalk:
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
         self._cross_stopped = False
         self.follower = Follower(self.driver, self.source, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=self.source.max_age_s,
-                                 guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people)  # fmt: skip
+                                 guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people,
+                                 hold_s=self.rules.hold_s, hold_move_m=self.rules.hold_move_m)  # fmt: skip
         if self.watch.people_watch is not None:
             self.watch.people_watch.start()  # the person detector on the camera, while the walk runs
         self.owner, self.owner_heard = owner, self.clock()
@@ -460,6 +518,7 @@ class RealWalk:
             pose = self.pose_now()
             self._depth()
             self._gap(pose)
+            self._ultrasound_needed()
             anchor = self.source.anchor()
             if anchor is None:
                 raise Refused(self.source.why_not or "the phone is not placed on the map")
@@ -474,7 +533,8 @@ class RealWalk:
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
         self._cross_stopped = False
         self.follower = Turner(self.driver, self.source, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=self.source.max_age_s,
-                               guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people)  # fmt: skip
+                               guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people,
+                               hold_s=self.rules.hold_s, hold_move_m=self.rules.hold_move_m)  # fmt: skip
         if self.watch.people_watch is not None:
             self.watch.people_watch.start()
         self.owner, self.owner_heard = owner, self.clock()
@@ -522,16 +582,18 @@ class RealWalk:
         reading, why = self.watch.guard()._fresh(sample, now)
         if reading is not None:
             self._front_at = now
-        elif now - self._front_at > self.rules.front_missing_s:
-            return f"{why}, for {self.rules.front_missing_s:.0f} s: nothing ahead of the robot is seen", Outcome.BLOCKED
+        elif now - self._front_at > (self.rules.hold_s or self.rules.front_missing_s):  # the follower holds meanwhile
+            limit = self.rules.hold_s or self.rules.front_missing_s
+            return f"{why}, for {limit:.1f} s: nothing ahead of the robot is seen", Outcome.BLOCKED
         if self.cross is not None:
             odom = self.odom_now()
             if odom is None:
                 o = self.odom
                 why = o.why_not(o.clock()) if o is not None else None
                 return f"the odometry stopped ({why or 'not placed'}): the check against the phone cannot run", Outcome.LOST_POSE
-            if sample is not None and sample.ok:
-                why = self.cross.add((sample.pose.x, sample.pose.y), odom, now)
+            # A stale phone sample is left out: its catch-up after a gap is then measured over the whole gap.
+            if sample is not None and sample.ok and now - sample.at <= self.source.max_age_s:
+                why = self.cross.add((sample.pose.x, sample.pose.y), odom, now, getattr(self.odom, "at", None))
                 if why:
                     self._cross_stopped = True
                     return why, Outcome.LOST_POSE
@@ -541,11 +603,18 @@ class RealWalk:
         follower = self.follower
         walk = asyncio.create_task(follower.run())
         try:
+            held = None
             while not walk.done():
                 if verified is not None and not verified():
                     self.stop("Robot verification expired")
                 elif why := self.check():
                     self.stop(*why)
+                if follower.holding != held:
+                    if held is not None and follower.holds and follower.holds[-1]["resumed"]:
+                        self._log("walk.resumed", {"id": plan["id"], "after": follower.holds[-1]["why"], "seconds": follower.holds[-1]["seconds"]})
+                    held = follower.holding
+                    if held is not None:
+                        self._log("walk.holding", {"id": plan["id"], "why": held, "limit_s": self.rules.hold_s})
                 await asyncio.wait({walk}, timeout=0.1)
             result = walk.result()
         except asyncio.CancelledError:
@@ -625,18 +694,25 @@ class RealWalk:
             total = f._s[-1]
             v = f.verdict
             progress = {"along_m": round(min(f._progress, total), 2), "length_m": round(total, 2), "pose": _pose(f.pose),
+                        "holding": None if f.holding is None else {"why": f.holding, "seconds": round(self.clock() - f.hold_since, 1), "limit_s": self.rules.hold_s},
                         "speed": [round(v, 2) for v in f.sent], "seconds": round(self.clock() - f._t0, 1),
                         "guard": None if v is None else {"scale": round(v.scale, 2), "why": v.why, "person": v.person,
                                                          "clear_m": None if v.clear_m is None else round(v.clear_m, 2)}}  # fmt: skip
         cross = None
         if self.cross is not None and self.state == "walking":
             cross = self.cross.report()
+        us = self.ultrasound_fresh()
         r = self.rules
         return {
             "allowed": off is None,
             "why_off": off,
             "phone": self.source is not None,  # a phone to walk on (--phone-pose)
-            "rules": {"max_plan_m": r.max_plan_m, "gap_m": r.gap_m, "gap_per_m": r.gap_per_m, "vx": r.limits.vx, "yaw": r.limits.yaw},
+            "rules": {"max_plan_m": r.max_plan_m, "gap_m": r.gap_m, "gap_per_m": r.gap_per_m, "vx": r.limits.vx, "yaw": r.limits.yaw, "hold_s": r.hold_s,
+                      "need_ultrasound": r.need_ultrasound},
+            "link": self.link_now(),
+            "ultrasound_m": None if us is None else round(us, 2),
+            # No --robot-odom (or no fresh reading): nothing sees glass; the phone's depth sees through it.
+            "glass": None if us is not None else "No ultrasound: the robot does not see glass.",
             "state": self.state,
             "plan": plan,
             "progress": progress,

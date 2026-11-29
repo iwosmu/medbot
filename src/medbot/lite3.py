@@ -55,6 +55,12 @@ QUALITY_S = 2.0
 # An older watchdog never sends it.
 DRIVE, BACK, WAIT, PROBE, LISTEN, HOLD = 0, 1, 2, 3, 4, 5
 # The person's answers after a walk back.
+# The round trip to the watchdog (round_trip): from pings sent while nothing else was in flight, so the first ack
+# that comes after one is its own. No synced clock is needed. An ack counts from when it is read (each drive tick,
+# 0.05 s), so the time is up to a tick long: on the safe side.
+RTT_LOST_S = 2.0  # a datagram not acked in this long is lost: it no longer keeps a ping from being clean
+RTT_WINDOW_S = 60.0  # the round trip is the median of the clean pings in this window
+RTT_MIN_SAMPLES = 3
 RELAY_RESUME = b"MBWDresu"
 RELAY_PROBE = struct.Struct("<8sdddd")  # magic, vx, vy, yaw (wire sign), seconds
 RELAY_PROBE_MAGIC = b"MBWDprob"
@@ -130,6 +136,11 @@ class Lite3Link:
         self.robot_leg = 0  # the leg of a walk back, in BACK and LISTEN: 0 in the pause before the first
         self._sent_at: collections.deque[float] = collections.deque()
         self._acks_at: collections.deque[float] = collections.deque()
+        self._sent_n = 0  # datagrams sent, and acks read: in flight when the first is larger
+        self._acked_n = 0
+        self._last_write: float | None = None
+        self._ping_at: float | None = None  # a clean ping in flight: when it left
+        self._rtts: collections.deque[tuple[float, float]] = collections.deque(maxlen=200)  # (when read, round trip)
 
     @property
     def heard(self) -> bool | None:
@@ -173,8 +184,25 @@ class Lite3Link:
         return self._write([frame]) if self.relay else False
 
     def ping(self) -> bool:
-        """Relay only: ask for an ack without commanding anything."""
-        return self._write([RELAY_PING]) if self.relay else True
+        """Relay only: ask for an ack without commanding anything. A ping sent while nothing else is in flight
+        (every datagram acked, or the rest lost) measures the round trip (round_trip)."""
+        if not self.relay:
+            return True
+        self._read_acks()
+        now = time.monotonic()
+        clean = self._acked_n >= self._sent_n or (self._last_write is not None and now - self._last_write > RTT_LOST_S)
+        if clean:
+            self._acked_n = self._sent_n  # the rest is lost
+        return self._write([RELAY_PING], ping_at=now if clean else None)
+
+    def round_trip(self, now: float | None = None) -> float | None:
+        """Relay only: the median round trip to the watchdog over the last minute, in seconds, or None with too few
+        clean pings (no relay, or the robot moved the whole time: pings go out only while it stands)."""
+        now = time.monotonic() if now is None else now
+        recent = sorted(rtt for at, rtt in self._rtts if now - at <= RTT_WINDOW_S)
+        if len(recent) < RTT_MIN_SAMPLES:
+            return None
+        return recent[len(recent) // 2]
 
     def send(self, vx: float, vy: float, yaw: float) -> bool:
         """Sticks from -1 to 1, turned into speeds."""
@@ -216,8 +244,13 @@ class Lite3Link:
                     self.robot_leg = state >> 8
                     self._acks_at.append(self.acked_at)
                     self._trim(self._acks_at, self.acked_at)
+                    self._acked_n += 1
+                    if self._ping_at is not None:
+                        self._rtts.append((self.acked_at, self.acked_at - self._ping_at))
+                        self._ping_at = None
 
-    def _write(self, datagrams: list[bytes]) -> bool:
+    def _write(self, datagrams: list[bytes], *, ping_at: float | None = None) -> bool:
+        self._ping_at = None
         try:
             source = source_for(*self.address)
             if ipaddress.ip_address(source) not in self.robot_net:
@@ -236,6 +269,9 @@ class Lite3Link:
         self.last_error = None
         if self.relay:
             now = time.monotonic()
+            self._sent_n += len(datagrams)
+            self._last_write = now
+            self._ping_at = ping_at  # any other datagram in flight makes the next ack not the ping's own
             self._sent_at.extend([now] * len(datagrams))
             self._trim(self._sent_at, now)
             self._read_acks()

@@ -19,6 +19,7 @@ from .panel import load_cloud
 from .nav.odom import RobotOdom
 from .nav.phone import PhoneMount
 from .nav.walk import WalkRules
+from .nav.follower import Limits
 from .search.real import SearchRules
 from .lead.machine import LeadRules
 from .panel.mesh import load_mesh
@@ -64,6 +65,13 @@ def main() -> None:
     p.add_argument("--walk-gap-m", type=float, default=0.5, metavar="M",
                    help="with --allow-walk and --robot-odom: the fixed part of the gap allowed between the phone and the odometry, from the walk's start; "
                         "also the most they may be apart at a plan or a start (default 0.5)")  # fmt: skip
+    p.add_argument("--walk-hold-s", type=float, default=2.5, metavar="S",
+                   help="with --allow-walk: a gap this short in the phone's position or its view ahead holds the walk (the robot stands) and it goes on by itself; "
+                        "a longer gap ends it (default 2.5; 0: end at once)")  # fmt: skip
+    p.add_argument("--walk-speed", type=float, default=0.3, metavar="MPS",
+                   help="with --allow-walk: the walk's top speed, 0.05 to 0.3 m/s (default 0.3). Lower it when a start is refused for a slow link")  # fmt: skip
+    p.add_argument("--walk-need-ultrasound", action="store_true",
+                   help="with --allow-walk: refuse a walk without a fresh reading from the robot's ultrasound (needs --robot-odom): the phone's depth does not see glass")  # fmt: skip
     p.add_argument("--walk-gap-per-m", type=float, default=0.35, metavar="PART",
                    help="with --walk-gap-m: and this part of the distance walked (default 0.35, ASSUMED: the odometry read 30 %% short of the phone)")  # fmt: skip
     p.add_argument("--teleop-guard", action="store_true", help="also slow and stop the Drive page's forward motion when something is ahead, as a walk would (docs/autonomy.md). Off by default: the page only warns")
@@ -99,6 +107,10 @@ def main() -> None:
         p.error("--phone-scan needs --phone-pose: medbot takes a scan only from a phone that sends its pose")
     if not (0.1 <= a.walk_max_m <= 50 and 0.05 <= a.walk_gap_m <= 5 and 0 <= a.walk_gap_per_m <= 1):
         p.error("--walk-max-m must be 0.1 to 50, --walk-gap-m 0.05 to 5 and --walk-gap-per-m 0 to 1")
+    if not (0 <= a.walk_hold_s <= 10 and 0.05 <= a.walk_speed <= 0.3):
+        p.error("--walk-hold-s must be 0 to 10 and --walk-speed 0.05 to 0.3 (never faster than 0.3 m/s)")
+    if a.walk_need_ultrasound and not a.robot_odom:
+        p.error("--walk-need-ultrasound needs --robot-odom: the ultrasound comes with the robot's odometry")
     if a.map:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
@@ -150,7 +162,8 @@ def main() -> None:
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
-                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m),
+                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m,
+                                              hold_s=a.walk_hold_s, need_ultrasound=a.walk_need_ultrasound, limits=Limits(vx=a.walk_speed, vy=0.0, yaw=0.3)),
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
                          lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
                          allow_lead=a.allow_lead, lead_camera=a.lead_camera,
@@ -175,7 +188,12 @@ def main() -> None:
     if a.allow_lead:
         print(f"medbot: REAL leads to safety allowed: legs of {a.lead_leg_m} m at {a.lead_mps} m/s, the person detector on {a.lead_camera or a.search_camera or 'the camera'}; a confirm starts each", flush=True)
     if a.allow_walk:
-        print(f"medbot: REAL walks allowed from the panel: paths up to {a.walk_max_m} m, 0.3 m/s" + ("" if phone else " (no --phone-pose: every walk is refused)"), flush=True)
+        print(f"medbot: REAL walks allowed from the panel: paths up to {a.walk_max_m} m, {a.walk_speed} m/s" + ("" if phone else " (no --phone-pose: every walk is refused)"), flush=True)
+        if mount.forward_m == 0.0 and mount.left_m == 0.0:
+            print("medbot: WARNING: --phone-mount is 0,0,0: a turn on the spot then moves the phone's point, and a turn can end \"blocked\". "
+                  "Measure where the phone sits (e.g. --phone-mount 0.3,0,0: 0.3 m ahead of the centre)", file=sys.stderr, flush=True)  # fmt: skip
+        if not a.robot_odom:
+            print("medbot: no --robot-odom: no ultrasound, so the robot does not see glass (the phone's depth sees through it)", file=sys.stderr, flush=True)
     announcer = None
     if a.announce:
         announcer = Announcer(int(phone.address.rpartition(":")[2]), int(scan.address.rpartition(":")[2]) if scan else None)

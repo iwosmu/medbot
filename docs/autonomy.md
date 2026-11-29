@@ -154,14 +154,22 @@ The old `front` number stays in every pose.
   runs as before.
 - **The ultrasound.** The robot's front ultrasound
   (`/us_publisher/ultrasound_distance`, read with `--robot-odom` as `us`) is a
-  second stop on its own: under 0.30 m the robot stands, whatever the phone
-  says. Only backing straight away from it is let through. It is taken as
+  second stop on its own: under 0.50 m the robot stands, whatever the phone
+  says. 0.50 m, not 0.30 m as before 2026-11-29: at 0.3 m/s the robot moves
+  0.3 × (0.40 stop + 0.5 reading age + 0.05 tick + 0.05 link) + 0.10 noise
+  = 0.39 m before it stands, more than 0.30 m. It is the only sensor that
+  sees glass: the phone's depth sees through it (seen on 2026-11-29). Without
+  `--robot-odom` there is no ultrasound: medbot says so at start, and the walk
+  says "No ultrasound: the robot does not see glass." `--walk-need-ultrasound`
+  refuses a walk without a fresh reading. Only backing straight away from it is let through. It is taken as
   pointing straight forward from the robot's front, with readings from 0.03 to
   4.0 m (both ASSUMED: neither is in the repo). A reading older than 0.5 s, or
   outside that range, is no reading.
 - **No report, no walk.** No plan and no start without a fresh report. A walk
-  under way stops when the report is older than 0.5 s, untrusted, or missing,
-  and ends "blocked" after 1 s of that.
+  under way stops when the report is older than 0.5 s, untrusted, or missing.
+  It holds (the robot stands) and goes on by itself when a fresh report comes
+  back within 2.5 s (`--walk-hold-s`); after that it ends "blocked". With
+  `--walk-hold-s 0` it ends after 1 s, as before.
 - **Blocked.** Held still longer than 3 s: the walk ends "blocked", with the
   reason, for example "stop: something was 0.48 m ahead along the way; a thing
   that near can leave the phone's view, so the walk does not go on by itself,
@@ -174,9 +182,37 @@ The old `front` number stays in every pose.
 | The robot stands after a stop command | 0.40 | measured on Cerber |
 | A thing can wait this long for the next report | 0.10 | the report rate |
 | The oldest report the check takes (the depth picture on the phone, and since it came) | 0.50 | `max_age_s` |
-| The wifi to the laptop | 0.05 | ASSUMED |
+| The wifi to the laptop | 0.05 | ASSUMED (the floor: the measured delay replaces it when larger) |
 | The follower's tick | 0.05 | the code |
 | **Sum** | **1.10** | |
+
+**The link's real delay (2026-11-29).** Through the relay the link was
+40 ms most of the time, with spikes of 0.3–2 s. A report's age does not
+hold the time it spent on the way, so at the start of a walk medbot
+measures the delay it can:
+
+- **Measured:** the round trip to the watchdog on the robot
+  (`Lite3Link.round_trip`). medbot pings the watchdog while the robot
+  stands. A ping counts only when nothing else is in flight (every datagram
+  acked, or older than 2 s and taken as lost), so the first ack after it is
+  its own. No synced clock is needed. The median of the pings of the last
+  minute counts; 3 at least. An ack counts from when it is read (each 0.05 s),
+  so the time can be up to 0.05 s long: on the safe side.
+- **ASSUMED:** the delay is the same each way (half the round trip). The
+  phone's poses and reports come the same way, through the same relay, so
+  the same one-way delay is added for them. Not measured: the phone's clock
+  is not the laptop's.
+- The start adds the one-way delay twice (the phone's report coming, the
+  stop command going) and refuses when the robot then needs more than the
+  0.5 m stop distance: "the link to the robot is slow (round trip 0.80 s):
+  at 0.30 m/s the robot needs 0.66 m to stand … start medbot with
+  --walk-speed 0.21 or less". `--walk-speed` (0.05 to 0.3, default 0.3)
+  lowers the walk's top speed; it can never raise it.
+- Spikes are not in the median. A spike longer than 0.5 s makes the pose or
+  the report stale, and the robot stands (the hold, below). The robot's own
+  dead-man (0.3 s without a command) stops it when the commands stop coming.
+- With no relay (`--relay` not set) nothing is measured: the table above
+  stands, and `GET /api/walk` says `"measured": false` in its `link` block.
 
 At the walk's top speed, 0.3 m/s, the robot covers 0.3 × 1.1 = 0.33 m before
 it stands. With 0.10 m for noise (ASSUMED) it needs 0.43 m. The stop
@@ -235,7 +271,8 @@ because the map then holds things nobody has looked at.
 - The sectors from the real phone on the walking robot. The code ran on
   ray-cast pictures and in the app on the desk only.
 - The ultrasound's direction and range, and its rate.
-- The 0.05 s picture and link delays, and the 1.5 s memory.
+- The 0.05 s picture delay, the phone's one-way delay (taken as half the
+  measured round trip to the robot), and the 1.5 s memory.
 - The person check on the real camera during a walk.
 
 ## Click to walk in the panel (`--allow-walk`)
@@ -297,7 +334,21 @@ and `api.js`.
 
 - **Off by default.** `--allow-walk` switches it on.
 - **The follower's rules all stay.** Any teleop or the drive page's STOP
-  ends the walk. The pose must be fresh (0.5 s) and must not jump.
+  ends the walk, also during a hold. The pose must be fresh (0.5 s) and must
+  not jump.
+- **Hold on a short gap, do not end (2026-11-29).** One walk on Cerber ended
+  "lost pose: the newest good pose is 0.50 s old": the link through the
+  relay has spikes of 0.3–2 s. Now a pose older than 0.5 s, or no fresh
+  report ahead, makes the robot stand at once (zero speed; the walk keeps the
+  robot). The walk says "Holding: no fresh position" or "Holding: no fresh
+  view ahead" (`progress.holding` in `GET /api/walk`, the panel's line, the
+  log's `walk.holding` and `walk.resumed`). It goes on by itself only when
+  all of these hold: the gap stayed under 2.5 s (`--walk-hold-s`, ASSUMED),
+  the pose is of the same session and frame, it moved at most 0.30 m during
+  the gap, the report ahead is fresh, and no stop for a thing seen near is
+  latched. Else the walk ends as before. Legs of a search and of a lead are
+  walks, so they hold the same way. Seen on the bench only (the `gap` and
+  `stale` cases below).
 - **The page that started the walk must stay.** A closed socket ends the
   walk. So does a page that sends nothing for 3 s (it pings every second).
 - **Refuse to plan or start** when the robot is not placed, the pose is
@@ -311,7 +362,8 @@ and `api.js`.
   position error grows with the distance walked. At the goal this is 25 % of
   the whole walk.
 - **Slow.** 0.3 m/s forward, 0.3 rad/s turning (the follower's own default
-  is 0.5), no sideways.
+  is 0.5), no sideways. `--walk-speed` lowers the forward speed (for a slow
+  link, above); nothing raises it.
 - **The phone is the position source.** The odometry is a cross-check only,
   never fused. Everything counts **from the walk's start**: how far apart
   the two are at the first check is the zero (`nav/walk.py` `CrossCheck`).
@@ -323,7 +375,12 @@ and `api.js`.
     difference alone does not stop a walk; a heading that drifts does;
   - when the **phone's position jumps** (a relocalisation): the gap changes
     between two checks by more than 0.15 m plus 0.6 m/s (ASSUMED: the
-    robot's top speed) times the time between them. "the phone's position
+    robot's top speed) times the time between them, or the time since the
+    odometry's last line when that is longer. The odometry counts as fresh
+    for 1 s, and after a pause its next line catches up the whole pause: a
+    0.7 s pause read as a jump before (0.24 m against 0.21 m). A stale phone
+    pose is left out of the check, so its catch-up after a gap counts over
+    the whole gap too. "the phone's position
     jumped". The follower's own check (0.30 m between two phone samples)
     still holds;
   - when one moves less than half of the other over the last metre.
@@ -348,8 +405,8 @@ and `api.js`.
 - **The phone's sectors ahead** (or the old `front`) go through the corridor
   check ("Do not hit things"): slower below 1.0 m along the way, held below
   0.5 m; held for 3 s ends the walk. **A missing reading is not "nothing
-  ahead".** No reading: no plan and no start. No reading for 1 s while
-  walking: the walk stops.
+  ahead".** No reading: no plan and no start. No reading while walking: the
+  robot holds; after 2.5 s (`--walk-hold-s`) the walk ends "blocked".
 - **One map.** The walk plans on the map medbot started with (`--map`).
   A scan sent from the phone (`--phone-scan`) makes a new map and places
   the phone on it, and the panel shows it at once (docs/mapping.md,
@@ -361,9 +418,16 @@ and `api.js`.
   the map's `medbot_place`.
 - **No hidden scale correction for the phone.** `--robot-odom-scale`
   exists for the odometry; the phone's distances are used as they come.
+- **The phone's mount.** `--phone-mount` is where the phone sits on the
+  robot. On Cerber it sits 0.3 m ahead of the centre (`--phone-mount
+  0.3,0,0`). At 0,0,0 the steered point circles in a turn on the spot, and
+  a turn ends "blocked: the steered point moved X m in a turn (limit 0.30 m):
+  is --phone-mount right?". medbot prints a warning at start when
+  `--allow-walk` runs with the mount at 0,0,0.
 - **The mission log** writes `walk.planned`, `walk.refused`,
-  `walk.started`, `walk.ended`, `walk.odom_scale`, `walk.odom_placed`
-  and `walk.odom_kept`, each with `"source": "real"`. The panel
+  `walk.started`, `walk.holding`, `walk.resumed`, `walk.ended`,
+  `walk.odom_scale`, `walk.odom_placed` and `walk.odom_kept`, each with
+  `"source": "real"`. The panel
   reads them as "Real Cerber …".
 
 ### Measured on 2026-11-28 (one walk each, shoe lengths, not a tape)
@@ -417,11 +481,12 @@ a browser.
 | `arrive` | arrived | 2.14 m, 7.4 s | 0.11 m from the goal (true) |
 | `stop`: Stop in the panel at 4 s | cancelled | 1.14 m | |
 | `closed`: the page closes at 4 s | cancelled | 1.14 m | "the page that started the walk closed" |
-| `stale`: the phone stops sending | lost pose | 1.29 m | pose 0.55 s old |
+| `stale`: the phone stops sending | lost pose | 1.29 m | held 2.5 s, then "the newest good pose is 2.51 s old … did not come back" (2026-11-29) |
+| `gap`: the phone is silent for 1 s at 3 s | arrived | 2.15 m, 8.0 s | `walk.holding`, `walk.resumed`; 0.11 m from the goal (2026-11-29) |
 | `diverge`: the phone's heading drifts 60° a metre | lost pose | 1.45 m | drifted 1.03 m apart, limit 1.01 m (2026-11-29) |
 | `short`: odometry reads 30 % short | arrived | 2.09 m (phone) | "the odometry reads 69 % of the phone", then placed again (2026-11-29) |
 | `jump`: the phone's position jumps 0.25 m at 3 s | lost pose | | "the phone's position jumped" (2026-11-29) |
-| `depth`: the depth reading stops | blocked | 1.13 m | "no reading ahead from the phone, for 1 s" |
+| `depth`: the depth reading stops | blocked | 1.15 m | held, then "no reading ahead from the phone, for 2.5 s" (2026-11-29) |
 | `passer`: something 1.3 m ahead for 3 s | arrived | 2.14 m, 9.2 s | slowed, waited, walked on |
 | `far`: goal (4.6, 2.9) | refused | | the growing margin: 1.30 m of room, 1.32 m needed |
 | `off`: no `--allow-walk` | refused | | "start medbot with --allow-walk" |
