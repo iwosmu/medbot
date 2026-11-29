@@ -22,6 +22,7 @@ import { startAreas } from "./areas.js";
 import { startFloors } from "./floors.js";
 import { pressClosedPlaceBox } from "./menu/places.js";
 import { drillTakesClick } from "./drill/index.js";
+import { addThemeSwitch } from "./theme.js";
 
 const ASKED_MS = 2000; // a path that comes this soon after a click is the answer to that click
 
@@ -82,3 +83,6 @@ api.start().then(() => Promise.all([startPlaces(), startPlanFloor(), startAreas(
   console.error(e);
   emit("say", { text: "The panel could not start: " + e.message, kind: "warn" });
 });
+
+// The menu's switch between the light look and the dark ops look (theme.js, ops.css).
+addThemeSwitch(document.querySelector("#menu .head__links"));
