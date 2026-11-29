@@ -42,6 +42,8 @@ KINDS = frozenset(
         "voice_output",
         "reference_requested",
         "reference_returned",
+        "handoff_requested",
+        "handoff_generation_started",
         "handoff_ready",
         "handoff_reviewed",
         "mission_note_saved",
@@ -97,13 +99,15 @@ KINDS = frozenset(
 # Ordered evidence for the medic. Position samples and repeated joystick inputs remain
 # in the full telemetry ledger and its aggregates, independently of this bounded view.
 TIMELINE_KINDS = (
-    "mission_started", "robot_verified", "incident_created",
+    "mission_started", "robot_verified", "incident_created", "incident_updated", "incident_deleted",
     "reference_requested", "reference_returned", "simulated_search_started",
     "simulated_person_found", "simulated_person_reported", "simulated_search_completed",
     "simulated_search_stopped", "simulated_goal", "simulated_arrived", "simulated_goal_rejected",
     "simulated_stopped", "camera_drill_captured", "camera_clip_saved", "voice_input",
-    "voice_output", "exercise_dialogue", "mission_note_saved", "handoff_ready", "handoff_reviewed",
+    "voice_output", "exercise_dialogue", "mission_note_saved",
+    "handoff_requested", "handoff_generation_started", "handoff_ready", "handoff_reviewed",
     "drill_encounter_reported", "drill_crew_requested", "drill_observation_continued",
+    "drill_finished", "drill_debrief_ready", "mission_ended",
 )
 HANDOFF_KINDS = (
     "simulated_person_found", "simulated_person_reported", "exercise_dialogue",
@@ -132,6 +136,8 @@ CREATE TABLE IF NOT EXISTS events (
     exported INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS by_mission ON events(mission_id, captured_at, row_num);
+CREATE INDEX IF NOT EXISTS mission_starts ON events(mission_id, json_extract(body,'$.robot_id'), captured_at)
+    WHERE json_extract(body,'$.kind') = 'mission_started';
 CREATE INDEX IF NOT EXISTS pending ON events(row_num) WHERE exported = 0;
 CREATE TABLE IF NOT EXISTS mission_venue_research (
     mission_id TEXT NOT NULL, robot_id TEXT NOT NULL, evidence TEXT NOT NULL,
@@ -637,12 +643,26 @@ class FleetRecorder:
 
     def _read(self, mission_id, limit):
         with self._open() as conn:
+            # The start can have scrolled out of the latest page of telemetry.
+            conn.execute("BEGIN")
+            starts = dict(
+                conn.execute(
+                    "SELECT json_extract(body,'$.robot_id') AS robot, MIN(captured_at) FROM events "
+                    "WHERE mission_id=? AND json_extract(body,'$.kind') = 'mission_started' GROUP BY robot",
+                    (mission_id,),
+                )
+            )
             rows = conn.execute(
                 "SELECT body FROM events WHERE mission_id = ? "
                 "ORDER BY captured_at DESC, row_num DESC LIMIT ?",
                 (mission_id, limit),
             ).fetchall()
-        return [json.loads(body) for (body,) in reversed(rows)]
+        events = [json.loads(body) for (body,) in reversed(rows)]
+        for event in events:
+            event["mission_elapsed_ms"] = _elapsed_ms(
+                starts.get(event["robot_id"]), event["captured_at"]
+            )
+        return events
 
     async def timeline(self, mission_id: str, limit: int = 100) -> list[dict]:
         """Last N local events for one mission, chronological, including offline observations."""
@@ -848,6 +868,7 @@ class FleetRecorder:
                         AND (? IS NULL OR mission_id IN (SELECT value FROM json_each(?)))
                 )
                 SELECT mission_id, min(CASE WHEN kind = 'mission_started' THEN captured_at END) AS started_at,
+                    min(CASE WHEN kind = 'drill_finished' THEN captured_at END) AS drill_finished_at,
                     max(captured_at) AS last_event_at, count(*) AS event_count,
                     sum(kind = 'simulated_goal') AS map_goals, sum(kind = 'simulated_arrived') AS map_arrivals,
                     sum(kind = 'simulated_stopped') AS map_stops, sum(kind = 'simulated_goal_rejected') AS map_rejections,
@@ -890,7 +911,7 @@ class FleetRecorder:
             source=source,
             status=row["status"],
         )
-        for key in ("started_at", "last_event_at"):
+        for key in ("started_at", "drill_finished_at", "last_event_at"):
             result[key] = (
                 datetime.fromisoformat(row[key])
                 .replace(tzinfo=UTC)
@@ -899,6 +920,7 @@ class FleetRecorder:
                 if row[key]
                 else None
             )
+        result["drill_elapsed_ms"] = _elapsed_ms(result["started_at"], result["drill_finished_at"])
         return result
 
     async def _cloud_trials(self, robot_id, limit):
@@ -907,6 +929,7 @@ class FleetRecorder:
         sql = f"""
             SELECT mission_id,
                 if(countIf(kind = 'mission_started') > 0, minIf(captured_at, kind = 'mission_started'), NULL) AS started_at,
+                if(countIf(kind = 'drill_finished') > 0, minIf(captured_at, kind = 'drill_finished'), NULL) AS drill_finished_at,
                 max(captured_at) AS last_event_at, count() AS event_count,
                 countIf(kind = 'simulated_goal') AS map_goals, countIf(kind = 'simulated_arrived') AS map_arrivals,
                 countIf(kind = 'simulated_stopped') AS map_stops, countIf(kind = 'simulated_goal_rejected') AS map_rejections,

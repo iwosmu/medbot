@@ -199,7 +199,7 @@ def main() -> None:
     via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     if a.map:
-        print(f"medbot: map {m['name']}, {m['width']} x {m['height']} cells of {m['resolution']} m", flush=True)
+        print(f"medbot: map {m.get('display_name', m['name'])}, {m['width']} x {m['height']} cells of {m['resolution']} m", flush=True)
     if phone:
         print(f"medbot: listening for the phone's pose on UDP {phone.address}" + ("" if a.map or a.phone_scan else " (give --map to see it on the page)"), flush=True)
     if robot:
