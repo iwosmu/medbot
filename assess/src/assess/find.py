@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass
 import torch
 from PIL import Image
 
+from .pins import is_commit
+
 # Pinned by name and commit, so every machine runs the same weights.
 DEFAULT_MODEL = "PekingU/rtdetr_v2_r50vd"
 # Read from each model's Hugging Face page (revision main) on 2026-11-28. Another detector needs --detector NAME@COMMIT.
@@ -68,6 +70,8 @@ class PersonDetector:
         revision = revision or given or REVISIONS.get(model)
         if not revision:
             raise ValueError(f"{model} has no pinned revision: give it as {model}@<commit> (see the model's page on Hugging Face)")
+        if not is_commit(revision):
+            raise ValueError(f"{model}@{revision}: give the full 40-character commit, not a branch or a tag")
         self.model_id = model
         self.threshold = threshold
         self.device = pick_device(device)

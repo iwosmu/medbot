@@ -7,6 +7,7 @@ Three parts:
 - end to end on 127.0.0.1: the real watchdog (--walk-back --phone-link), the real bridge, medbot, and the routine
   as a command-line program (phone/Tests/FindSample: the app's own link server, the rules, the store and the
   upload, with a stand-in voice, ears and camera). The link's own frames are tests/test_phone_robot_link_app.py's. The link is cut by freezing medbot. No phone, no robot, no speech.
+  The watchdog holds for the interview and then waits for the operator: it never walks back after a hold.
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ def record(**changes) -> dict:
             {"channel": "scene", "text": "yes I can hear you", "started": 1795900007.0, "ended": 1795900008.5},
             {"channel": "robot", "text": "Got it. Where does it hurt?", "started": 1795900011.0, "ended": 1795900013.0},
             {"channel": "scene", "text": "my leg is trapped", "started": 1795900014.0, "ended": 1795900016.0},
-            {"channel": "robot", "text": "Okay. I have that. I am going back to where I have a connection.", "started": 1795900019.0, "ended": 1795900024.0},
+            {"channel": "robot", "text": "Okay. I have that. I will pass on what you told me and where I found you as soon as I have a connection.", "started": 1795900019.0, "ended": 1795900024.0},
         ],
         "pictures": [{"name": "p1.jpg", "wall": 1795900000.1, "bytes": len(JPEG)}, {"name": "p2.jpg", "wall": 1795900006.1, "bytes": len(JPEG)}],
     }  # fmt: skip
@@ -154,13 +155,13 @@ async def test_a_find_becomes_a_tag_an_interview_and_pictures(tmp_path):
         {"question": "Hello. This is an automatic voice. Can you hear me?", "answer": "yes I can hear you"},
         {"question": "Got it. Where does it hurt?", "answer": "my leg is trapped"},
     ]
-    assert interview["unanswered"] == ["Okay. I have that. I am going back to where I have a connection."]
+    assert interview["unanswered"] == ["Okay. I have that. I will pass on what you told me and where I found you as soon as I have a connection."]
     assert [turn["channel"] for turn in interview["turns"]] == ["robot", "scene", "robot", "scene", "robot"] and "with no connection" in interview["note"]
     kept = json.loads((tmp_path / "finds" / FIND / "find.json").read_text())
     assert kept["on_map"] == {"x": 11.0, "y": 22.0} and kept["no_place"] is None and kept["interview"] == interview["id"]
     # The mission log: ids and counts, never words.
-    assert rig.events == [("find.received", {"find_id": FIND, "interview_id": "iv_20261128T210640Z", "turns": 5, "scene_turns": 2, "chars": 177,
-                                             "pictures": 2, "reason": "done", "placed": True, "no_place": None, "incident": "inc_1"})]  # fmt: skip
+    assert rig.events == [("find.received", {"find_id": FIND, "interview_id": "iv_20261128T210640Z", "turns": 5, "scene_turns": 2, "chars": 217,
+                                             "pictures": 2, "reason": "done", "placed": True, "no_place": None, "incident": "inc_1", "no_tag": None})]  # fmt: skip
     assert "leg" not in json.dumps(rig.events)
 
 
@@ -218,7 +219,9 @@ async def test_nobody_answered_is_a_find_with_no_answer_in_it(tmp_path):
         find = record(reason="no_answer", turns=record()["turns"][:1] + [{"channel": "robot", "text": "I did not hear an answer.", "started": 1795900040.0, "ended": 1795900042.0}])
         assert (await send(rig.port, find))[-1]["turns"] == 2
     interview = json.loads((tmp_path / "interviews" / "iv_20261128T210640Z.json").read_text())
-    assert interview["qa"] == [] and len(interview["unanswered"]) == 1  # no answer was heard: that is all that is known
+    # No answer was heard: that is all that is known. The two lines are 34 s apart: what is said after a silence that
+    # long is another question (Interview.pairs, SAME_QUESTION_S), so they are two with no answer, not one.
+    assert interview["qa"] == [] and interview["unanswered"] == ["Hello. This is an automatic voice. Can you hear me?", "I did not hear an answer."]
     assert "0 answers, ended: no_answer." in rig.tags[0]["note"]
 
 
@@ -258,6 +261,9 @@ async def test_a_bad_header_is_refused_before_a_byte_of_the_find_is_read(tmp_pat
     assert said == [{"v": 1, "t": "refused", "why": why}] and files(tmp_path) == []
 
 
+A_TURN_NEEDS = 'a turn needs "text", and "started" and "ended" as times, seconds since 1970'
+
+
 @pytest.mark.parametrize(
     ("find", "pictures", "why"),
     [
@@ -267,12 +273,21 @@ async def test_a_bad_header_is_refused_before_a_byte_of_the_find_is_read(tmp_pat
         (record(started="now"), None, '"started" and "ended" must be times, seconds since 1970'),
         (record(ended=1.0), None, '"started" and "ended" must be times, seconds since 1970'),
         (record(turns=[{"channel": "medic", "text": "hi", "started": 1, "ended": 2}]), None, 'a turn\'s "channel" must be "robot" or "scene"'),
-        (record(turns=[{"channel": "scene", "text": "  ", "started": 1, "ended": 2}]), None, 'a turn needs "text", "started" and "ended"'),
+        (record(turns=[{"channel": "scene", "text": "  ", "started": 1, "ended": 2}]), None, A_TURN_NEEDS),
+        # Milliseconds by mistake, or a number no clock can show: no date can be made of it.
+        (record(ended=3e11), None, '"started" and "ended" must be times, seconds since 1970'),
+        (record(started=3e11, ended=3e11), None, '"started" and "ended" must be times, seconds since 1970'),
+        (record(ended=int("9" * 400)), None, '"started" and "ended" must be times, seconds since 1970'),
+        (record(turns=[{"channel": "scene", "text": "x", "started": 1795900001000, "ended": 2}]), None, A_TURN_NEEDS),
+        (record(turns=[{"channel": "scene", "text": "x", "started": 1, "ended": int("9" * 400)}]), None, A_TURN_NEEDS),
+        (record(turns=[{"channel": "scene", "text": "x", "started": -1, "ended": 2}]), None, A_TURN_NEEDS),
         (record(turns=[{"channel": "scene", "text": "x", "started": 1, "ended": 2}] * (pf.MAX_TURNS + 1)), None, f'"turns" must be a list of at most {pf.MAX_TURNS}'),
         (record(pictures=[]), None, "the record names another number of pictures than the header"),
         (record(place={"p": [0, 0], "q": [0, 0, 0, 1]}), None, '"place" needs "p" (3 numbers) and "q" (4 numbers)'),
         (record(place={"p": [0, 0, 0], "q": [0, 0, 0, 0]}), None, '"place": "q" must be a unit quaternion and "p" within a kilometre'),
         (record(place={"p": [0, 5000, 0], "q": [0, 0, 0, 1]}), None, '"place": "q" must be a unit quaternion and "p" within a kilometre'),
+        (record(place={"p": [0, 0, 0], "q": [1e200, 0, 0, 0]}), None, '"place": "q" must be a unit quaternion and "p" within a kilometre'),
+        (record(place={"p": [0, 0, 0], "q": [int("9" * 400), 0, 0, 0]}), None, '"place" needs "p" (3 numbers) and "q" (4 numbers)'),
         (record(), [JPEG, b"GIF89a" + b"x" * 50], "a picture is not a JPEG"),
     ],
 )
@@ -283,6 +298,117 @@ async def test_a_find_that_does_not_check_is_refused_and_nothing_of_it_is_kept(t
         said = await send(rig.port, find, pictures)
     assert said[-1] == {"v": 1, "t": "refused", "why": why}
     assert files(tmp_path) == [] and rig.tags == [] and rig.events == []
+
+
+async def test_a_pictures_time_that_is_not_one_is_not_known_and_the_picture_is_kept(tmp_path):
+    find = record(pictures=[{"name": "p1.jpg", "wall": 1795900000100, "bytes": len(JPEG)}, {"name": "p2.jpg", "wall": int("9" * 400), "bytes": len(JPEG)}])
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        assert (await send(rig.port, find))[-1]["pictures"] == 2
+    kept = json.loads((tmp_path / "finds" / FIND / "find.json").read_text())
+    assert kept["pictures"] == [{"name": "p1.jpg", "wall": None}, {"name": "p2.jpg", "wall": None}] and (tmp_path / "finds" / FIND / "p2.jpg").read_bytes() == JPEG
+
+
+# --- "have" is said only for a find that is whole ---------------------------------------------------------
+
+
+async def test_a_find_whose_interview_cannot_be_made_is_refused_before_anything_is_written_and_is_taken_when_sent_again(tmp_path, monkeypatch):
+    """The phone marks a find sent when it is told "have": a find with no interview file must never get that word."""
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        rig.on_a_map_of_the_phones_place()
+        whole = pf.Interview.as_file
+        monkeypatch.setattr(pf.Interview, "as_file", lambda self: 1 / 0)
+        said = await send(rig.port, record())
+        assert said == [{"v": 1, "t": "go"}, {"v": 1, "t": "refused", "why": "the laptop could not make the interview of this find (ZeroDivisionError)"}]
+        assert files(tmp_path) == [] and rig.tags == [] and rig.events == [] and rig.find.busy is False
+        monkeypatch.setattr(pf.Interview, "as_file", whole)
+        again = await send(rig.port, record())  # not "have": the whole find, now
+    assert again[-1] == {"v": 1, "t": "received", "id": FIND, "tag": "Injured person 1", "pictures": 2, "turns": 5}
+    assert files(tmp_path) == [f"finds/{FIND}/find.json", f"finds/{FIND}/p1.jpg", f"finds/{FIND}/p2.jpg", "interviews/iv_20261128T210640Z.json"]
+    assert len(rig.tags) == 1 and len(rig.events) == 1
+
+
+async def test_the_finds_folder_is_put_in_place_last_after_its_interview_file(tmp_path, monkeypatch):
+    seen = []
+    replace = os.replace
+
+    def watched(src, dst):
+        if Path(dst) == tmp_path / "finds" / FIND:
+            seen.append(files(tmp_path))
+        replace(src, dst)
+
+    monkeypatch.setattr(pf.os, "replace", watched)
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        assert (await send(rig.port, record()))[-1]["t"] == "received"
+    assert seen == [[f"finds/{FIND}.part/find.json", f"finds/{FIND}.part/p1.jpg", f"finds/{FIND}.part/p2.jpg", "interviews/iv_20261128T210640Z.json"]]
+
+
+async def test_an_interview_file_that_cannot_be_written_leaves_no_find_and_the_phone_is_told(tmp_path):
+    (tmp_path / "interviews").write_text("a file where the folder should be")
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        rig.on_a_map_of_the_phones_place()
+        said = await send(rig.port, record())
+        assert said[-1] == {"v": 1, "t": "refused", "why": "the laptop could not write the find to its disk"}
+        assert files(tmp_path) == ["interviews"] and rig.tags == [] and rig.events == []
+        (tmp_path / "interviews").unlink()
+        assert (await send(rig.port, record()))[-1]["t"] == "received"  # not "have"
+    assert f"finds/{FIND}/find.json" in files(tmp_path) and "interviews/iv_20261128T210640Z.json" in files(tmp_path)
+
+
+@pytest.mark.parametrize("missing", ["interviews/iv_20261128T210640Z.json", f"finds/{FIND}/p2.jpg"])
+async def test_a_find_that_is_there_with_a_part_missing_is_not_had_it_is_taken_again(tmp_path, missing):
+    """What an older medbot could leave behind: the folder in place, the interview never written."""
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        assert (await send(rig.port, record()))[-1]["t"] == "received"
+        assert rig.find.whole(FIND)
+        (tmp_path / missing).unlink()
+        assert not rig.find.whole(FIND)
+        again = await send(rig.port, record())
+    assert [line["t"] for line in again] == ["go", "received"] and rig.find.had == 0
+    assert files(tmp_path) == [f"finds/{FIND}/find.json", f"finds/{FIND}/p1.jpg", f"finds/{FIND}/p2.jpg", "interviews/iv_20261128T210640Z.json"]
+
+
+async def test_a_tag_that_cannot_be_made_does_not_lose_the_find(tmp_path):
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        rig.on_a_map_of_the_phones_place()
+
+        def broken(place):
+            raise RuntimeError("the incident store is broken")
+
+        rig.find.tag = broken
+        said = await send(rig.port, record())
+        assert said[-1] == {"v": 1, "t": "received", "id": FIND, "tag": None, "pictures": 2, "turns": 5}
+        assert files(tmp_path) == [f"finds/{FIND}/find.json", f"finds/{FIND}/p1.jpg", f"finds/{FIND}/p2.jpg", "interviews/iv_20261128T210640Z.json"]
+        ((kind, event),) = rig.events
+        assert kind == "find.received" and event["placed"] is True and event["incident"] is None
+        assert event["no_tag"] == "the tag could not be made: RuntimeError: the incident store is broken"
+        assert (await send(rig.port, record())) == [{"v": 1, "t": "have", "id": FIND}]  # it is whole: the tag is not part of it
+        rig.find.tag = lambda place: None  # a panel with no incidents
+        other = record(id="11111111-2222-4333-8444-555555555555", pictures=[])
+        header = {"v": 1, "t": "find", "session": SESSION, "id": other["id"], "bytes": len(json.dumps(other).encode()), "pictures": []}
+        assert (await send(rig.port, other, [], header=header))[-1]["tag"] is None and rig.events[-1][1]["no_tag"] == "the panel made no tag"
+
+
+async def test_a_mission_log_that_cannot_be_written_does_not_lose_the_find_or_its_answer(tmp_path):
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        rig.on_a_map_of_the_phones_place()
+        rig.find.emit = lambda kind, data: 1 / 0
+        assert (await send(rig.port, record()))[-1] == {"v": 1, "t": "received", "id": FIND, "tag": "Injured person 1", "pictures": 2, "turns": 5}
+    assert f"finds/{FIND}/find.json" in files(tmp_path)
+
+
+async def test_a_find_half_written_is_not_listed(tmp_path):
+    async with Rig(tmp_path) as rig:
+        rig.heard()
+        assert (await send(rig.port, record()))[-1]["t"] == "received"
+        shutil.copytree(tmp_path / "finds" / FIND, tmp_path / "finds" / (FIND + ".part"))
+        assert [find["id"] for find in rig.find.finds()] == [FIND]
 
 
 async def test_text_is_kept_as_text_and_unknown_words_become_not_known(tmp_path):
@@ -365,22 +491,53 @@ def test_the_listen_option_needs_the_pose_stream():
 
 # --- the app's own Swift, compiled here ----------------------------------------------------------------
 
-SOURCES = [
-    # the app's own: the robot link
-    "phone/MedbotPhone/Wire/PhoneLinkWire.swift", "phone/MedbotPhone/Wire/AheadSectors.swift", "phone/MedbotPhone/Wire/FloorLevel.swift", "phone/MedbotPhone/Wire/FrontCorridor.swift",
-    "phone/MedbotPhone/Net/PhoneLinkServer.swift",
-    # the interview with no connection, as in the app
-    "phone/MedbotPhone/Offline/FindWire.swift", "phone/MedbotPhone/Offline/OfflineInterview.swift", "phone/MedbotPhone/Offline/FindStore.swift", "phone/MedbotPhone/Offline/OfflineRoutine.swift",
-    "phone/MedbotPhone/Offline/FindUpload.swift", "phone/Tests/FindSample/main.swift",
-]  # fmt: skip
+# the app's own: the robot link
+APP = ["Wire/PhoneLinkWire.swift", "Wire/AheadSectors.swift", "Wire/FloorLevel.swift", "Wire/FrontCorridor.swift", "Net/PhoneLinkServer.swift"]
+# the interview with no connection, as in the app (phone/MedbotPhone/Offline/)
+OFFLINE = ["FindWire.swift", "OfflineInterview.swift", "FindStore.swift", "OfflineRoutine.swift", "FindUpload.swift"]
+
+
+def sources(root: Path = ROOT) -> list[Path]:
+    """What the sample is built from. An Offline file is taken from the app's sources by its name, wherever under
+    phone/MedbotPhone/ it is: the app's owner may move the folder, and the tests must not break on that day."""
+    app = root / "phone" / "MedbotPhone"
+
+    def offline(name: str) -> Path:
+        found = sorted(app.rglob(name))
+        if not found:
+            raise FileNotFoundError(f"{name} is not under {app}")
+        return found[0]
+
+    return [app / name for name in APP] + [offline(name) for name in OFFLINE] + [root / "phone" / "Tests" / "FindSample" / "main.swift"]
+
+
+def test_the_offline_sources_are_found_in_the_app_wherever_they_are(tmp_path):
+    built = sources()
+    assert all(path.is_file() for path in built), [str(path) for path in built if not path.is_file()]
+    at = len(APP)
+    assert [str(path.relative_to(ROOT)) for path in built[at : at + len(OFFLINE)]] == [f"phone/MedbotPhone/Offline/{name}" for name in OFFLINE]
+    assert not (ROOT / "phone" / "Offline").exists()  # one copy of the interview's code: the app's
+    (tmp_path / "phone" / "MedbotPhone" / "Interview").mkdir(parents=True)  # moved, into a folder of the owner's choosing
+    for name in OFFLINE[:-1]:
+        (tmp_path / "phone" / "MedbotPhone" / "Interview" / name).write_text("")
+    with pytest.raises(FileNotFoundError, match=OFFLINE[-1]):  # one is missing: said by name, not left to the compiler
+        sources(tmp_path)
+    (tmp_path / "phone" / "MedbotPhone" / "Interview" / OFFLINE[-1]).write_text("")
+    moved = [str(path.relative_to(tmp_path)) for path in sources(tmp_path)]
+    assert moved[at : at + len(OFFLINE)] == [f"phone/MedbotPhone/Interview/{name}" for name in OFFLINE] and moved[0] == "phone/MedbotPhone/Wire/PhoneLinkWire.swift"
 
 
 @pytest.fixture(scope="module")
 def sample(tmp_path_factory) -> Path:
     """The app's routine as a program of this laptop."""
     binary = tmp_path_factory.mktemp("find-sample") / "find-sample"
-    subprocess.run(["swiftc", "-swift-version", "6", "-o", str(binary), *(str(ROOT / s) for s in SOURCES)], check=True)
+    subprocess.run(["swiftc", "-swift-version", "6", "-o", str(binary), *(str(path) for path in sources())], check=True)
     return binary
+
+
+def ran(sample: Path, *args, seconds: float = 60) -> list[str]:
+    """The sample's lines for one of its modes."""
+    return subprocess.run([str(sample), *(str(a) for a in args)], capture_output=True, text=True, timeout=seconds).stdout.splitlines()
 
 
 @SWIFT
@@ -413,8 +570,10 @@ def test_the_interviews_rules(sample):
     # An answer is over 2 s after the last thing understood, not sooner: nothing was said at 1.9 s.
     assert [line.split(" ")[0] for line in first if "stop-listening" in line][0] == "109.1"
     # 2: nobody answers: asked twice more, 15 s each, then it says it goes, and why.
-    assert said[12:16] == [f"{opening} Can you hear me?", nudge, nudge, "I did not hear an answer. I will tell the rescue team that I found you as soon as I have a connection."]
-    assert "turns 4 phase ended(main.EndReason.noAnswer)" in lines and sum(line.endswith("finish no_answer") for line in lines) == 1
+    no_answer = "I did not hear an answer. I will tell the rescue team that I found you as soon as I have a connection."
+    assert said[12:16] == [f"{opening} Can you hear me?", nudge, nudge, no_answer]
+    # Up to here, once: further down the same line ends another interview (9).
+    assert sum(line.endswith("finish no_answer") for line in lines[: lines.index("turns 4 phase ended(main.EndReason.noAnswer)")]) == 1
     # 3: stopped from outside: what was heard so far is kept. A voice that never finishes is an error, after a minute.
     assert "5.0 finish operator" in lines and "turns scene:help me phase ended(main.EndReason.byOperator)" in lines
     assert "61.0 finish error" in lines and not any(line.startswith("59.0") for line in lines)
@@ -428,6 +587,241 @@ def test_the_interviews_rules(sample):
     assert all(others[said].endswith(more) for said in ("yes, two people", "No, my wife is in the kitchen", "I do not know"))
     assert others["nobody"] == closing and others["No. Just me."] == closing
     assert "alone 111000100" in lines  # the same answers the laptop's own check is tested with
+    # 7: a clock set back in the middle of an interview: the record does not end before it starts, nor does a turn.
+    assert "clock started 1000.0 ended 1000.0 turns robot 1000.0-1000.0 / scene 985.0-985.0 / robot 990.0-990.0" in lines
+    # 8: stopped while a line is being said: the line is in the turns, with the laptop's mark for a cut line.
+    assert "cut scene:yes / robot:Got it. What is your name?…" in lines
+    # 9: out of time in a silence: not one more "can you hear me?". After answers it says what it does with them;
+    # with none, that it heard none.
+    assert lines[lines.index("27.1 stop-listening") + 1] == f"27.1 say {nudge}" and not any(line.startswith("44.9 ") for line in lines)
+    assert lines[lines.index("45.1 stop-listening") + 1 :][:2] == [f"45.1 say {closing}", "50.0 finish done"]
+    assert lines[lines.index("45.2 stop-listening") + 1 :][:2] == [f"45.2 say {no_answer}", "51.0 finish no_answer"]
+    # 10: the link is back while a line is being said: the line is in the turns as cut, then the one last line, and
+    # the end as the operator's. Once: a second "the link is back" and the time passing add nothing.
+    back = "The connection to the rescue team is back."
+    assert lines[lines.index(f"8.0 say {back}") - 1 :][:3] == ["8.0 stop-listening", f"8.0 say {back}", "10.0 finish operator"]
+    assert not any(line.startswith(("8.5 ", "8.6 ")) for line in lines)
+    assert f"returned scene:yes / robot:Got it. What is your name?… / robot:{back}" in lines
+
+
+# What a person may answer to "Is anyone else here?": the answers that say nobody is, and the ones that do not.
+SAYS_ALONE = ["no", "No.", "nope", "nobody", "no one", "No one else", "just me", "only me", "I'm on my own", "I’m on my own", "I am alone",
+              "No, I am alone.", "alone", "by myself", "No. Just me.", "noone", "no-one", "None, sir.", "No, ma'am, nobody else is here.",
+              "It is just me here", "Nope, it's only me.", "I am all by myself", "no no no", "No, I'm all alone here", "No—just me"]  # fmt: skip
+DOES_NOT = ["", "yes", "I don't know", "no idea", "No idea", "not sure", "I am not alone", "No, a man is upstairs", "No, two more are under the stairs",
+            "nobody knows where she is", "I have no idea where they are", "nobody but my dog", "no, my wife is in the kitchen",
+            "there's someone next door", "I am here", "me", "?!", "yes, my brother", "no, but there is a man upstairs", "I do not know",
+            "else is here", "one", "just one", "No, just one", "No, only one", "my", "No, my", "just me and my son",
+            "only my daughter", "no one knows", "No, I am", "no, it is", "we are alone", "No, we are all here", "No, all are here",
+            "No one's left but us"]  # fmt: skip
+
+
+@SWIFT
+def test_nobody_else_is_here_is_read_only_from_an_answer_that_says_nothing_else_and_as_the_laptop_reads_it(sample):
+    """A wrong "alone" is the dangerous mistake: the question about the others is then never asked.
+
+    The laptop has the same check (says_alone in src/medbot/voice/dialogue.py). The two must agree: every answer
+    here goes through both.
+    """
+    from medbot.voice import dialogue
+
+    answers = SAYS_ALONE + DOES_NOT
+    phone = [line == "1" for line in ran(sample, "alone", *answers)]
+    assert len(phone) == len(answers)
+    assert [answer for answer, alone in zip(answers, phone) if alone != (answer in SAYS_ALONE)] == []
+    assert [answer for answer, alone in zip(answers, phone) if alone != dialogue.says_alone(answer)] == []  # the phone and the laptop agree
+
+
+# --- the routine, with a stand-in voice and ears, and no robot -------------------------------------------
+
+
+@SWIFT
+@pytest.mark.parametrize("before", [[], ["stop-first"]])
+def test_an_interview_begun_by_hand_runs_to_its_end_with_no_start_before_it(sample, tmp_path, before):
+    """As phone/Tests/TalkSample does: begin(), no start(). And after start() and stop()."""
+    lines = ran(sample, "hand", tmp_path / "phone", "yes|Anna|my leg|no|no|no|today|the ceiling fell|no", *before)
+    assert lines[-1] == "hand ended" and "tell running " in lines and "tell ended done" in lines
+    said = [line for line in lines if line.startswith("say ")]
+    assert len(said) == 10 and said[-1].startswith("say Okay. I have that. I will pass on")  # past the first answer, to the last line
+    find = next(line for line in lines if line.startswith("find "))
+    assert find.startswith("find reason=done hearing=stand-in ") and find.count("scene:") == 9
+    assert lines.index("tell ended done") < lines.index("routine running=false finds=1 unsent=1 | Interview ended (done): saved on the phone.")
+
+
+@SWIFT
+def test_ears_that_stop_do_not_end_the_interview_the_question_counts_as_not_heard(sample, tmp_path):
+    lines = ran(sample, "hand", tmp_path / "once", "!|yes|Anna|my leg|no|no|no|today|the ceiling fell|no")  # they stop once, then work
+    assert lines[-1] == "hand ended" and "tell ended done" in lines and not any(line.startswith("tell ended error") for line in lines)
+    said = [line[4:] for line in lines if line.startswith("say ")]
+    assert said[1] == "I am still here. Can you hear me? Say something if you can." and said[2].endswith("What is your name?")
+    assert "routine running=true finds=0 unsent=0 | Interview: the phone stopped listening (stand-in ears that stop); it will ask again." in lines
+    assert next(line for line in lines if line.startswith("find ")).startswith("find reason=done hearing=stand-in; stopped 1x ")
+    lines = ran(sample, "hand", tmp_path / "always", "!|!|!")  # they stop every time: the usual prompts, then "no answer"
+    assert [line[:20] for line in lines if line.startswith(("say ", "tell "))] == [
+        "tell running ", "say Hello. I am Cerb", "say I am still here.", "say I am still here.", "say I did not hear a", "tell ended no_answer",
+    ]  # fmt: skip
+    assert next(line for line in lines if line.startswith("find ")).startswith("find reason=no_answer hearing=stand-in; stopped 3x ")
+
+
+@SWIFT
+def test_ears_that_cannot_listen_at_all_end_the_interview_with_error(sample, tmp_path):
+    lines = ran(sample, "hand", tmp_path / "phone", "yes|x")
+    assert "tell ended error" in lines and lines[-1] == "hand ended" and sum(line.startswith("say ") for line in lines) == 2
+    assert "routine running=false finds=1 unsent=1 | Interview ended (error): saved on the phone. The phone cannot listen: stand-in ears that cannot listen." in lines
+
+
+BACK = "say The connection to the rescue team is back."
+
+
+@SWIFT
+def test_an_interview_the_phone_started_is_ended_when_the_operator_drives_again_and_one_started_by_hand_is_not(sample, tmp_path):
+    """A lost link that heals inside the watchdog's pause: the robot said "back", and says "drive" again.
+
+    It ends as it does when the laptop's answers come back (the app's linkBack()): one last line, then "ended"."""
+    lines = ran(sample, "scene", "heals", tmp_path / "phone")
+    for seen in ("1 began by itself: true", "1 ended: true", "2 began by itself: true", "2 goes on in the hold: true", "2 ended by hand: true",
+                 "3 began by hand: true", "3 goes on while the robot says drive: true"):  # fmt: skip
+        assert seen in lines, seen
+    drive = [i for i, line in enumerate(lines) if line == "robot drive"]
+    first_end = lines.index("tell ended operator")
+    assert drive[1] < lines.index(BACK) < first_end < lines.index("1 ended: true")  # said, then told to the robot: "ended", reason "operator"
+    assert lines.count(BACK) == 1  # not for the one ended by hand, nor for the one that went on while the robot said "drive"
+    find = next(line for line in lines if line.startswith("find "))
+    # The last turn is that line. What was heard so far, or a line it cut off, is kept before it: the rules' own
+    # cases, with no clock in them (10 in test_the_interviews_rules, and tests/test_phone_interview.py).
+    assert find.startswith("find reason=operator ") and find.endswith(f" / robot:{BACK[4:]}")
+    # "2 began by itself": the lost link after it has an interview of its own, so the first one's "had one" was let go.
+    assert lines.count("tell running ") == 3
+
+
+@SWIFT
+def test_an_interview_the_apps_watch_started_goes_on_while_the_robot_says_drive_and_the_link_back_ends_it_once(sample, tmp_path):
+    """The app starts one when the laptop's acks stop (AppModel.checkLoss, begin(why:)). A robot that stood when
+    the link went says "drive" all along: that must not end it. The acks come again: linkBack(), one line, one end.
+    And for one the rule started, the robot's "drive" and the app's linkBack() together are still one ending."""
+    lines = ran(sample, "scene", "watch", tmp_path / "phone")
+    for seen in ("1 began by the app's watch: true", "1 goes on while the robot says drive: true", "1 ended by the link back: true",
+                 "2 began by itself: true", "2 ended: true", "watch over"):  # fmt: skip
+        assert seen in lines, seen
+    assert "routine running=true finds=0 unsent=0 | Interview: no answer from the laptop for 10 s." in lines
+    assert lines.count(BACK) == 2 and lines.count("tell ended operator") == 2 and lines.count("tell running ") == 2  # two interviews, each ended once
+    first = lines[: lines.index("1 ended by the link back: true")]
+    assert first.index(BACK) < first.index("tell ended operator") and first.count(BACK) == 1  # linkBack() twice: said once
+    find = next(line for line in lines if line.startswith("find "))
+    assert find.startswith("find reason=operator ") and find.endswith(f" / robot:{BACK[4:]}")
+    assert lines[-1] == "watch over" and lines[-2].startswith("2 ended")  # with no interview, the link back says nothing
+
+
+@SWIFT
+def test_a_voice_that_says_finished_twice_for_a_line_does_not_make_the_phone_listen_while_it_speaks(sample, tmp_path):
+    lines = [line for line in ran(sample, "scene", "twice", tmp_path / "phone") if line.startswith(("say ", "finished ", "listen"))]
+    assert sum(line.endswith(" again") for line in lines) >= 3 and lines.count("listen") >= 3
+    speaking = None
+    for line in lines:
+        if line.startswith("say "):
+            speaking = line.split(" ")[1]
+        elif line == f"finished {speaking}":
+            speaking = None
+        elif line == "listen":
+            assert speaking is None, lines  # never while a line is being said
+    assert any(a.startswith("say ") and b.endswith(" again") for a, b in zip(lines, lines[1:]))  # the second "finished" did come during the next line
+
+
+@SWIFT
+def test_a_line_cut_off_by_the_end_of_the_interview_is_in_the_find_marked_as_cut(sample, tmp_path):
+    lines = ran(sample, "scene", "cut", tmp_path / "phone")
+    find = next(line for line in lines if line.startswith("find "))
+    assert find.startswith("find reason=operator ") and find.endswith("Can you hear me?…") and find.count("robot:") == 1
+
+
+@SWIFT
+def test_the_store_keeps_each_picture_with_its_own_time(sample, tmp_path):
+    """Four pictures taken at 1001 to 1004: the first is over the wire's limit and the second is empty."""
+    assert ran(sample, "store", tmp_path / "phone") == ["saved true", "kept p1.jpg wall=1003.0 bytes=100 / p2.jpg wall=1004.0 bytes=200"]
+
+
+# --- the upload: the addresses, and a laptop that does not read ----------------------------------------------
+
+NOT_FOLLOWED = "this address is not the phone medbot follows: start streaming in the app first"
+
+
+async def upload(sample: Path, store: Path, hosts: str, port: int, pictures: int = 2, size: int = 300, write_s: float = 5.0) -> list[str]:
+    process = await asyncio.create_subprocess_exec(str(sample), "upload", str(store), SESSION.lower(), hosts, str(port), str(pictures), str(size), str(write_s),
+                                                   stdout=asyncio.subprocess.PIPE)  # fmt: skip
+    out, _ = await asyncio.wait_for(process.communicate(), 60)
+    return out.decode().splitlines()
+
+
+class OtherWay:
+    """The laptop's other address (::1 here), by which medbot does not hear this phone's poses: it refuses, as medbot does."""
+
+    def __init__(self):
+        self.asked = 0
+
+    async def __call__(self, reader, writer):
+        self.asked += 1
+        await reader.readline()
+        writer.write(json.dumps({"v": 1, "t": "refused", "why": NOT_FOLLOWED}).encode() + b"\n")
+        await writer.drain()
+        writer.close()
+
+
+@SWIFT
+async def test_a_refusal_by_one_address_is_about_the_way_the_next_address_takes_the_find(sample, tmp_path):
+    """The poses go over the wifi, and the upload tries the cable's address first."""
+    async with Rig(tmp_path) as rig:
+        rig.on_a_map_of_the_phones_place()
+        other = OtherWay()
+        async with await asyncio.start_server(other, "::1", rig.port):
+            rig.heard()
+            lines = await upload(sample, tmp_path / "phone", "::1,127.0.0.1", rig.port)
+    assert any(line.startswith("upload find ") and "the laptop has it (tag Injured person 1, 2 pictures, 2 turns)" in line for line in lines), lines
+    assert "after-upload finds=1 unsent=0" in lines and other.asked == 1 and rig.find.received == 1
+
+
+@SWIFT
+async def test_when_no_address_takes_the_find_the_refusal_is_told_and_the_find_waits(sample, tmp_path):
+    async with Rig(tmp_path) as rig:  # medbot hears no poses from this phone at all
+        other = OtherWay()
+        async with await asyncio.start_server(other, "::1", rig.port):
+            lines = await upload(sample, tmp_path / "phone", "::1,127.0.0.1", rig.port)
+            assert any(line.startswith("upload find ") and line.endswith(f"the laptop refused it: {NOT_FOLLOWED}") for line in lines), lines
+            assert "after-upload finds=1 unsent=1" in lines and other.asked == 1 and rig.find.refused == 1  # both were asked
+            rig.heard()
+            lines = await upload(sample, tmp_path / "phone", "::1,127.0.0.1,127.0.0.1", rig.port)  # the same find, later
+    assert "after-upload finds=1 unsent=0" in lines and rig.find.received == 1
+
+
+@SWIFT
+def test_a_laptop_that_says_go_and_then_reads_nothing_is_not_waited_for(sample, tmp_path):
+    """Every write has a time limit. Without one the upload never came back (70 s and more were seen)."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024)
+    server.bind(("127.0.0.1", 0))
+    server.listen(2)
+    held = []
+
+    def stall():
+        try:
+            while True:
+                client, _ = server.accept()
+                held.append(client)
+                client.recv(1024)
+                client.sendall(b'{"v":1,"t":"go"}\n')  # and not one byte is read after it
+        except OSError:
+            pass
+
+    threading.Thread(target=stall, daemon=True).start()
+    try:
+        began = time.monotonic()
+        lines = ran(sample, "upload", tmp_path / "phone", SESSION.lower(), "127.0.0.1", server.getsockname()[1], 4, 2 * 1024 * 1024, 1.0, seconds=30)
+        took = time.monotonic() - began
+    finally:
+        server.close()
+        for client in held:
+            client.close()
+    assert any(line.startswith("upload find ") and line.endswith("not sent, 127.0.0.1 did not take the find in time") for line in lines), lines
+    assert "after-upload finds=1 unsent=1" in lines and took < 10, took  # the find waits on the phone
 
 
 # --- end to end, on 127.0.0.1 --------------------------------------------------------------------------

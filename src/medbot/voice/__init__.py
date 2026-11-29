@@ -41,7 +41,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-from ..video import PATH as CAMERA, SESSION_ID
+from ..video import PATH as CAMERA, SESSION_ID, api_auth
 from .interview import Transcripts
 from .robot import PATH as ROBOT, Robot
 
@@ -103,7 +103,7 @@ def mount(
     async def on_or_off(request: Request) -> bool:
         try:
             on = json.loads(await request.body())["on"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):  # RecursionError: JSON nested thousands deep
             raise HTTPException(422, 'the body must be {"on": true} or {"on": false}') from None
         if not isinstance(on, bool):
             raise HTTPException(422, '"on" must be true or false')
@@ -117,7 +117,7 @@ def mount(
     async def taken(path: str) -> bool:
         """Does somebody send on this path already? When MediaMTX cannot say, no: it will refuse by itself."""
         try:
-            r = await http.get(f"{API}/v3/paths/get/{path}", timeout=1.0)
+            r = await http.get(f"{API}/v3/paths/get/{path}", timeout=1.0, auth=api_auth())
             return r.status_code == 200 and bool(r.json().get("source"))
         except (httpx.HTTPError, ValueError):
             return False
@@ -130,6 +130,11 @@ def mount(
         # (overridePublisher: no), and that page would come and go for ever: it is told so here, plainly.
         if session is None and (end, way) == ("operator", "talk") and await taken(SPEAKER):
             raise HTTPException(409, "another page is already talking to the phone")
+        # One phone at a time, for the stand-in tab. MediaMTX lets a new sender take phone-mic (the phone that
+        # comes back must get its path again, over RTSP): two tabs would take it from each other for ever, and
+        # a tab would take it from the phone itself.
+        if session is None and (end, way) == ("phone", "talk") and await taken(MIC):
+            raise HTTPException(409, "another tab, or the phone, is already sending as the phone")
         if session is not None:
             if not SESSION_ID.match(session):
                 raise HTTPException(404, "no such voice session")
@@ -182,7 +187,7 @@ def mount(
             raise HTTPException(404, "not listening for the phone: start medbot with --phone-pose")
         try:
             armed = json.loads(await request.body())["armed"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):  # RecursionError: JSON nested thousands deep
             raise HTTPException(422, 'the body must be {"armed": true} or {"armed": false}') from None
         if not isinstance(armed, bool):
             raise HTTPException(422, '"armed" must be true or false')
@@ -207,11 +212,11 @@ def mount(
         """
         guard_media(request)
         try:
-            r = await http.get(f"{API}/v3/paths/get/{SPEAKER}", timeout=1.0)
+            r = await http.get(f"{API}/v3/paths/get/{SPEAKER}", timeout=1.0, auth=api_auth())
             source = r.json().get("source") if r.status_code == 200 else None
             ended = False
             if isinstance(source, dict) and source.get("type") == "webRTCSession" and isinstance(source.get("id"), str) and SESSION_ID.match(source["id"]):
-                ended = (await http.post(f"{API}/v3/webrtcsessions/kick/{source['id']}", timeout=2.0)).status_code == 200
+                ended = (await http.post(f"{API}/v3/webrtcsessions/kick/{source['id']}", timeout=2.0, auth=api_auth())).status_code == 200
         except (httpx.HTTPError, ValueError):
             raise HTTPException(503, "the sound server is not answering") from None
         return {"ended": ended}
@@ -266,7 +271,7 @@ def mount(
         out: dict = {"ok": True}
         for name in (MIC, SPEAKER, ROBOT):
             try:
-                r = await http.get(f"{API}/v3/paths/get/{name}", timeout=1.0)
+                r = await http.get(f"{API}/v3/paths/get/{name}", timeout=1.0, auth=api_auth())
             except httpx.HTTPError:
                 return {"ok": False, "detail": "the sound server is not answering"}
             info = r.json() if r.status_code == 200 else {}

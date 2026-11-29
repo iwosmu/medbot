@@ -234,7 +234,20 @@ uv run scripts/scan-to-map.py scans/room.ply    # writes maps/room.png and maps/
 ```
 
 The script prints what it found. Read it: it is the check that the map is
-of the right thing. For the first scan:
+of the right thing.
+
+The script reads a regular file only (not a device or a pipe), at most
+8 GB, and a binary PLY whose header promises more points than the file
+holds is refused before any memory is set aside. A cloud more than 2 km
+tall is refused before the floor search: check `--units`, or give
+`--floor`. The PNG's file name goes into the YAML through the YAML
+library, quoted when it needs to be, so a name cannot add a key.
+medbot reads the picture only from the YAML file's folder or a folder
+below it; a map inside `maps/` may also name a picture elsewhere in
+`maps/`. An absolute path, `..` out of that folder, or a link that
+points out is refused, and so is anything but a regular file.
+
+For the first scan:
 
 ```
 file       Untitled_Scan_13_19_42.ply: PLY ascii, 21,662,406 points, properties: x y z red green blue nx ny nz curvature

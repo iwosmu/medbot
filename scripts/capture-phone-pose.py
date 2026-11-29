@@ -6,6 +6,7 @@ datagram, whatever is inside, raw and with its receive time.
 
     python3 scripts/capture-phone-pose.py                # UDP 0.0.0.0:47800, until Ctrl-C
     python3 scripts/capture-phone-pose.py --port 47800 --seconds 120
+    python3 scripts/capture-phone-pose.py --bind 192.168.2.10   # only the wifi's address
 
 In the phone app, set the address to this laptop's (printed at the start)
 and the port to --port. Phone and laptop are on the same wifi. Then walk the
@@ -22,6 +23,13 @@ convention: how far the phone is from where it started, and how long its
 track is. Walk a measured distance and compare.
 
 No datagram from a real phone had been seen when this was written.
+
+Anyone on the wifi can send to the port, so a datagram is treated as
+hostile: the file stops at --max-mb (default 100 MB), at most --max-rate
+datagrams a second are saved (default 500; the phone sends far fewer),
+a datagram that cannot be decoded is noted and skipped, and text from a
+datagram is printed with control characters made visible (\x1b), so it
+cannot move the cursor or fake a line.
 
 Standard library only, Python 3.8 or newer.
 """
@@ -59,6 +67,11 @@ def my_addresses() -> list:
     return found
 
 
+def shown(text: str) -> str:
+    """text with control and format characters written as escapes (\\x1b, \\n, \\u202e)."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
+
+
 def numbers(v, n):
     """A list of n finite floats, or None."""
     if isinstance(v, (list, tuple)) and len(v) == n and all(
@@ -71,7 +84,7 @@ def read(data: bytes):
     """(position or None, rotation or None, a note to print)."""
     try:
         msg = json.loads(data.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: nested too deep
         return None, None, "not JSON, {} bytes: {}".format(len(data), data[:32].hex())
     if not isinstance(msg, dict):
         return None, None, "JSON, but not an object"
@@ -87,13 +100,16 @@ def read(data: bytes):
     return position, rotation, "seq {} track {} map {} session {}".format(msg.get("seq"), msg.get("track"), msg.get("map"), str(msg.get("session"))[:8])
 
 
-def main() -> None:
+def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--port", type=int, default=47800, help="UDP port the phone sends to (default: 47800)")
     p.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")  # listen-only recorder; the phone sends from the wifi  # nosec B104
     p.add_argument("--seconds", type=float, default=0.0, help="stop after this long (default: until Ctrl-C)")
     p.add_argument("--out-dir", default="nav-local/captures", help="where the capture file goes")
-    a = p.parse_args()
+    p.add_argument("--max-mb", type=float, default=100.0, help="stop when the file reaches this many MB (default: 100)")
+    p.add_argument("--max-rate", type=int, default=500, help="save at most this many datagrams a second; the rest are counted (default: 500)")
+    a = p.parse_args(argv)
+    max_bytes = int(a.max_mb * 1e6)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -113,9 +129,14 @@ def main() -> None:
     newest = (None, None, "")
     senders = set()
     next_print = t0 + 1.0
+    saved_in_second = 0
+    dropped = 0
+    stopped = ""
     try:
         with path.open("w") as f:
-            f.write(json.dumps({"kind": "medbot-phone-pose-capture", "version": 1, "port": port, "started_unix": time.time()}) + "\n")
+            head = json.dumps({"kind": "medbot-phone-pose-capture", "version": 1, "port": port, "started_unix": time.time()}) + "\n"
+            f.write(head)
+            written = len(head)
             while True:
                 now = time.monotonic()
                 if a.seconds and now - t0 >= a.seconds:
@@ -125,12 +146,24 @@ def main() -> None:
                 except socket.timeout:
                     data = None
                 now = time.monotonic()
+                if data is not None and saved_in_second >= a.max_rate:
+                    dropped += 1  # a flood: counted, not saved, not read
+                    data = None
                 if data is not None:
-                    f.write(json.dumps({"t": round(now - t0, 6), "from": "{}:{}".format(*sender), "hex": data.hex()}) + "\n")
+                    record = json.dumps({"t": round(now - t0, 6), "from": "{}:{}".format(*sender), "hex": data.hex()}) + "\n"
+                    if written + len(record) > max_bytes:
+                        stopped = "the file reached --max-mb {:g}".format(a.max_mb)
+                        break
+                    f.write(record)
+                    written += len(record)
+                    saved_in_second += 1
                     total += 1
                     in_second += 1
                     senders.add(sender[0])
-                    newest = read(data)
+                    try:
+                        newest = read(data)
+                    except Exception as e:  # one bad datagram must not end the capture
+                        newest = (None, None, "unreadable datagram ({}), {} bytes".format(type(e).__name__, len(data)))
                     pos = newest[0]
                     if pos:
                         if first is None:
@@ -149,12 +182,17 @@ def main() -> None:
                             pos[0], pos[1], pos[2], ", ".join("{:+.4f}".format(x) for x in rot), math.dist(pos, first), track, note)
                     else:
                         line += "  " + note
-                    print(line, flush=True)
+                    print(shown(line), flush=True)  # the note holds text from the datagram
                     in_second = 0
+                    saved_in_second = 0
     except KeyboardInterrupt:
         pass
     elapsed = max(time.monotonic() - t0, 1e-6)
     print("\n{} datagrams in {:.1f} s ({:.1f}/s) from {} -> {}".format(total, elapsed, total / elapsed, sorted(senders) or "nobody", path))
+    if dropped:
+        print("{} datagrams not saved: more than --max-rate {} a second".format(dropped, a.max_rate))
+    if stopped:
+        print("stopped early: " + stopped, file=sys.stderr)
     if first is not None:
         print("the phone ended {:.2f} m from where it started; its track is {:.2f} m long".format(
             math.dist(prev, first), track))

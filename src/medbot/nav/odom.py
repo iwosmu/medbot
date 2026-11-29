@@ -15,7 +15,9 @@ medbot reads those lines from a stream (RobotOdom, --robot-odom SOURCE):
     a path   a file another program appends to; read from its end on, as tail -f
     -        medbot's stdin
     cmd:...  a command medbot starts and reads (the operator's own SSH command)
-The source is set on the command line only. medbot does not start the command again when
+The source is set on the command line only. A cmd: command runs with no shell: its words are
+split as a shell splits them (quotes work), and the first word is the program. For a pipe or
+a ";", name a script ("cmd:sh odom.sh") or say the shell yourself ("cmd:sh -c '...'"). medbot does not start the command again when
 it ends: the reader stops by itself after its time, and the page says so.
 
 What the recording of 2026-11-28 showed, and the rules here:
@@ -43,6 +45,7 @@ import asyncio
 import json
 import math
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -147,6 +150,25 @@ def parse(line: str | bytes) -> OdomLine:
     return OdomLine(n, **values)
 
 
+SHELL_WORDS = {"|", "||", "&", "&&", ";", ">", ">>", "<", "2>", "2>&1"}
+
+
+def command_argv(cmd: str) -> list[str]:
+    """The words of a --robot-odom cmd: command, run with no shell. Raises ValueError that says what is wrong."""
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as e:
+        raise ValueError(f"--robot-odom cmd: cannot split the command: {e}") from None
+    if not argv:
+        raise ValueError("--robot-odom cmd: the command is empty")
+    if shell := [w for w in argv if w in SHELL_WORDS]:
+        raise ValueError(
+            f"--robot-odom cmd: {shell[0]!r} needs a shell, and medbot starts the command without one. "
+            "Put the command in a script (cmd:sh odom.sh) or say the shell (cmd:sh -c '...')"
+        )
+    return argv
+
+
 class RobotOdom:
     """The newest odometry, its age, standing or lying, and its place on the map.
 
@@ -159,6 +181,7 @@ class RobotOdom:
         self.source, self.scale, self.stand_z, self.clock = source, scale, stand_z, clock
         self.mount = mount or PhoneMount()
         self.kind = None if source is None else "cmd" if source.startswith("cmd:") else "stdin" if source == "-" else "file"
+        self.argv = command_argv(source[4:]) if self.kind == "cmd" else None
         self.newest: OdomLine | None = None  # the newest line with fresh odometry
         self.at: float | None = None  # when it came
         self.heard_at: float | None = None  # when any line came
@@ -370,7 +393,7 @@ class RobotOdom:
     async def _run(self) -> None:
         try:
             if self.kind == "cmd":
-                await self._from_command(self.source[4:])
+                await self._from_command(self.argv)
             elif self.kind == "stdin":
                 await self._from_stdin()
             else:
@@ -405,10 +428,10 @@ class RobotOdom:
 
         return take
 
-    async def _from_command(self, cmd: str) -> None:
-        # A shell on purpose: the operator's own command from medbot's command line (--robot-odom), never from a route.
-        self._proc = proc = await asyncio.create_subprocess_shell(
-            cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, start_new_session=True
+    async def _from_command(self, argv: list[str]) -> None:
+        # No shell: the operator's own words from medbot's command line (--robot-odom), never from a route.
+        self._proc = proc = await asyncio.create_subprocess_exec(
+            *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, start_new_session=True
         )  # stderr: medbot's own, so the operator sees what SSH says
         take = self._splitter()
         while chunk := await proc.stdout.read(65536):

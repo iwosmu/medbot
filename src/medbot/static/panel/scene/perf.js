@@ -104,7 +104,12 @@ async function measure(count) {
   const result = { points: facts.count, firstPictureMs: Math.round(first), ranges: facts.ranges };
   if (!count) result.firstPictureSinceOpenMs = Math.round(sinceOpen);
   // The models, when the map has them: the scene asked for them itself when the map came.
-  const asked = async (address, key) => (count ? null : (await (await fetch(address)).json().catch(() => ({})))[key]);
+  const asked = async (address, key) => {
+    if (count) return null;
+    const url = new URL(address, location.origin);  // only this page's own server: never another host
+    if (url.origin !== location.origin) throw new Error(address + " is not on this page's server");
+    return (await (await fetch(url)).json().catch(() => ({})))[key];
+  };
   const clean = await asked("/api/map/model", "model"), model = await asked("/api/map/mesh", "mesh");
   const look = LOOK || (clean ? "clean" : model ? "solid" : "points");
   if ((look === "clean" && !clean) || (look === "solid" && !model)) return say("The server's map has no such look: " + query.get("look")), null;

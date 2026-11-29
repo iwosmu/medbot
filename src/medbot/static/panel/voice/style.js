@@ -7,8 +7,11 @@
 // "fine", and here it says "the person hears you".
 
 export const STYLE = `
+/* Never taller than the stage: the head (the title, Larger, Hide) and the picture stay where they are, and what
+   is under them gives way. First the text of what was said gets shorter; then the body scrolls inside itself. */
 .call {
   position: absolute; right: var(--space-4); bottom: var(--space-4); z-index: 5; width: 340px; max-width: calc(100% - 2 * var(--space-4));
+  display: flex; flex-direction: column; max-height: calc(100% - 2 * var(--space-4));
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow);
   overflow: hidden; transition: opacity var(--fast) var(--ease), width var(--slow) var(--ease);
 }
@@ -16,24 +19,31 @@ export const STYLE = `
 .call.is-under { opacity: .15; pointer-events: none; }
 
 /* One line: the title, then Record (record-drive.js), then the links. The title gives way last, with an ellipsis. */
-.call__head { display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-3) var(--space-4) 10px; white-space: nowrap; }
+.call__head { flex: none; display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-3) var(--space-4) 10px; white-space: nowrap; }
 .call__head h2 { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 
 /* The picture's place. Empty, it is the quiet grey of the page's other wells, with a camera on it. */
-.call__view { position: relative; aspect-ratio: 16 / 9; background: var(--surface-2); border-block: 1px solid var(--line); }
+.call__view { position: relative; flex: none; aspect-ratio: 16 / 9; background: var(--surface-2); border-block: 1px solid var(--line); }
+/* The large picture is as large as the stage's height lets it be: it and the body give way together, so the
+   controls stay in reach on a low window. Never smaller than the small card's picture. */
+.call.is-large .call__view { flex: 0 1 auto; min-height: 190px; }
 .call__view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--surface-2); }
 .call__empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--space-2); padding: 0 var(--space-4); }
 .call__sign { width: 36px; height: 36px; fill: #C7C7CC; } /* a picture, not text: the line under it says the same in words */
 .call__note { color: var(--text-2); font-size: 12px; text-align: center; }
 /* The simulated view: the scene's picture over the grey, and its name on it, where nobody can miss it. */
-.call__sim { position: absolute; inset: 0; width: 100%; height: 100%; }
+.call__sim { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .call__sim[hidden], .call__label[hidden] { display: none; }
 .call__label {
   position: absolute; left: var(--space-2); top: var(--space-2); padding: 2px 8px; border-radius: 99px;
   background: rgb(29 29 31 / .72); color: #FFFFFF; font-size: 11px; font-weight: 600; letter-spacing: .01em; pointer-events: auto;
 }
 
-.call__body { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4); }
+.call__body {
+  flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+}
+.call__body > *, .call__live > * { flex: none; }
 .call__now { display: flex; align-items: baseline; gap: var(--space-2); min-height: 2.8em; font-weight: 500; line-height: 1.4; }
 .call__now .lamp { position: relative; top: -1px; }
 .call__now .lamp.is-warn, .call-pill .lamp.is-warn { background: var(--warn); }
@@ -45,7 +55,7 @@ export const STYLE = `
 .call__start:active { transform: scale(.97); }
 .call__start:disabled { background: var(--surface-2); color: var(--text-3); cursor: default; }
 
-.call__live { display: grid; gap: var(--space-3); }
+.call__live { display: contents; } /* its parts are the body's own rows: one of them, the text, can give way */
 .call__line { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--space-2); align-items: baseline; }
 .call__line > span:first-child { font-weight: 500; }
 .call__state { color: var(--text-2); font-size: 12px; }
@@ -55,9 +65,11 @@ export const STYLE = `
 .call__level i { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); }
 .call__level.is-silent i { background: var(--text-3); }
 
-/* What was said: a quiet well that scrolls inside itself, as the menu does. The person's words are the dark ones. */
-.call__said {
-  max-height: 132px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+/* What was said: a quiet well that scrolls inside itself, as the menu does. The person's words are the dark ones.
+   It is the one row of the body that gives way when the stage is low. transcript.js keeps it at its end; the
+   browser's own anchoring would hold it at a line while the card changes size (overflow-anchor). */
+.call__live > .call__said {
+  flex: 0 1 auto; min-height: 56px; max-height: 132px; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
   padding: var(--space-2) 10px; border-radius: var(--radius-s); background: var(--surface-2);
 }
 .call.is-large .call__said { max-height: 240px; }
@@ -83,12 +95,13 @@ export const STYLE = `
 .call__talk.is-held kbd { border-color: rgb(255 255 255 / .45); color: #FFFFFF; }
 .call__talk:disabled { color: var(--text-3); cursor: default; }
 .call__talk:disabled kbd { visibility: hidden; }
-.call__take { justify-self: start; border-color: var(--warn); }
+.call__take { align-self: flex-start; border-color: var(--warn); }
 .call__hint, .call__facts { color: var(--text-2); font-size: 12px; line-height: 1.45; }
 .call__hint { margin-top: -4px; }
 .call__facts { font-variant-numeric: tabular-nums; }
 .call__live > .switch { margin: -4px 0; }
-.call__live > .switch + .switch { margin-top: -10px; } /* the menu's own switch: the words on the left, the switch on the right */
+.call__live > .switch + .switch, .call__live > .switch + [hidden] + .switch { margin-top: -10px; } /* the menu's own switch: the words on the left, the switch on the right */
+.call__live > .switch:disabled { color: var(--text-3); cursor: default; }
 /* The phone's own interview (offline.js): under the link, with a line above it. */
 .call__offline { display: grid; gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--line); }
 .call__offline > .switch { margin: -4px 0; }
@@ -127,7 +140,7 @@ body.is-interview-focus #stage {
 .call.is-focus .call__live { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; gap: var(--space-3); }
 .call.is-focus .call__live:not([hidden]) ~ .call__offline { display: none; }
 .call.is-focus .call__said { flex: 1 1 auto; min-height: 260px; max-height: none; padding: var(--space-3); font-size: 14px; }
-.call.is-focus .call__offline { display: flex; flex-direction: column; min-height: 0; }
+.call.is-focus .call__offline { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; } /* it gives way here, and its list scrolls inside itself */
 .call.is-focus .call__offline-list { max-height: none; overflow-y: auto; }
 @media (max-width: 900px) {
   body.is-interview-focus #stage { padding: 0; overflow: auto; }

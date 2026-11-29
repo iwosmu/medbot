@@ -53,7 +53,9 @@ class Camera:
             "dist": [round(float(v), 6) for v in self.dist],
             "focal_sigma": self.focal_sigma, "calibrated": self.calibrated, "note": self.note, **self.extra,
         }
-        Path(path).write_text("# Camera intrinsics for medbot.localize (OpenCV model: k1 k2 p1 p2 k3).\n" + yaml.safe_dump(d, sort_keys=False))
+        from ..files import out_path
+
+        out_path(path, (".yaml", ".yml")).write_text("# Camera intrinsics for medbot.localize (OpenCV model: k1 k2 p1 p2 k3).\n" + yaml.safe_dump(d, sort_keys=False))
 
     @classmethod
     def load(cls, path: str | Path) -> "Camera":

@@ -17,18 +17,24 @@ nonisolated struct FindStore: Sendable {
 
   private func place(_ id: String) -> URL { folder.appendingPathComponent(id.lowercased(), isDirectory: true) }
 
-  /// Write a find and its pictures. The record names the pictures it was given, in order. false: the disk refused.
+  /// Can this picture be kept: is it one the laptop takes (FindWire)? An empty one, or one over the limit, is not.
+  static func keeps(_ picture: Data) -> Bool { !picture.isEmpty && picture.count <= FindWire.maxPictureBytes }
+
+  /// Write a find and its pictures. `record.pictures` says when each of `pictures` was taken, in the same order.
+  /// A picture that cannot be kept (`keeps`) is left out, and so is any after the first FindWire.maxPictures:
+  /// the record names the ones written, each with its own time. false: the disk refused.
   @discardableResult
   func save(_ record: FindRecord, pictures: [Data]) -> Bool {
     var record = record
-    let kept = Array(pictures.prefix(FindWire.maxPictures).filter { !$0.isEmpty && $0.count <= FindWire.maxPictureBytes })
-    record.pictures = kept.enumerated().map { index, data in
-      FindPicture(name: "p\(index + 1).jpg", wall: index < record.pictures.count ? record.pictures[index].wall : record.started, bytes: data.count)
-    }
+    // Each picture with its own time first, and only then the ones that cannot be kept are left out: the other
+    // way round, every picture after one that was left out got the time of the one before it.
+    let taken = pictures.enumerated().map { index, data in (data: data, wall: index < record.pictures.count ? record.pictures[index].wall : record.started) }
+    let kept = Array(taken.filter { Self.keeps($0.data) }.prefix(FindWire.maxPictures))
+    record.pictures = kept.enumerated().map { index, picture in FindPicture(name: "p\(index + 1).jpg", wall: picture.wall, bytes: picture.data.count) }
     let home = place(record.id)
     do {
       try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-      for (picture, data) in zip(record.pictures, kept) {
+      for (picture, data) in zip(record.pictures, kept.map(\.data)) {
         try data.write(to: home.appendingPathComponent(picture.name), options: .atomic)
       }
       try record.encoded().write(to: home.appendingPathComponent("find.json"), options: .atomic)  // last: a find with no record is not one

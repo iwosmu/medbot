@@ -43,12 +43,18 @@ log = logging.getLogger("medbot.voice")
 
 SCENE, MEDIC, ROBOT = "scene", "medic", "robot"
 ASKS = (MEDIC, ROBOT)  # whose turns are the questions, in the file assess/ reads
+CUT = "…"  # ends a line of the robot's that was not said in whole: the medic spoke over it, or the conversation ended in it
 PATHS = {SCENE: "phone-mic", MEDIC: "phone-speaker"}
 RTSP = "rtsp://127.0.0.1:8554"  # medbot's own MediaMTX, see mediamtx.yml
 SCHEMA = "medbot.interview/1"
 LANGUAGES = ("en", "fr", "de", "es", "pt", "any")  # what Gradium's speech to text takes; "any": it finds out itself
 LANGUAGE_ENV = "MEDBOT_VOICE_LANGUAGE"
 
+# In the file: two turns of who asks are one question when the second starts within this of the first's end, and two
+# when it comes later. A medic's two sentences with a breath between are one question. Over GAP_S, which parts
+# two turns at all; under robot.TAKE_OVER_S (8 s), the soonest the robot speaks after the medic or after a line of
+# its own that was cut off, and far under its wait for an answer (15 s): what the robot asks again is another question.
+SAME_QUESTION_S = 6.0
 GAP_S = 2.0  # a turn is whole when this much of the stream has been heard after its last word with no new one
 PACKETS_A_MESSAGE = 4  # 4 packets of 20 ms: the service's own step, 80 ms
 TICK_S = 0.08  # with no packet for this long, the stream is filled with silence up to now, less LATE_S
@@ -67,6 +73,24 @@ def iso(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(at * 1000) % 1000:03d}Z"
 
 
+async def _ended(task: asyncio.Task) -> None:
+    """End a task of this code's own and wait for it to be gone.
+
+    Its own "cancelled" is expected and dropped. But when the task that waits here has been cancelled too (the
+    interview is being stopped), that must not be dropped with it: a listener that swallowed its own cancel went
+    on for ever, and stop() waited for it with the lock held (seen 2026-11-29: End never answered again).
+    """
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        me = asyncio.current_task()
+        if me is not None and me.cancelling():
+            raise
+    except Exception:  # what the task died of is its own business: it is over
+        pass
+
+
 class Interview:
     """The turns of one interview, in the order they were spoken."""
 
@@ -81,9 +105,10 @@ class Interview:
         self._made = 0
 
     def word(self, channel: str, text: str, at: float) -> None:
-        """One more word on a channel, spoken at 'at' by this laptop's clock. The text is kept as the service gave it."""
+        """One more word on a channel, spoken at 'at' by this laptop's clock. The text is kept as the service gave it.
+        An interview that has ended takes no more words: its file is written, and the log has said what is in it."""
         text = text.strip()
-        if not text:
+        if not text or self.ended is not None:
             return
         turn = self._open.get(channel)
         if turn is None:
@@ -134,11 +159,17 @@ class Interview:
         said before any question is the text. A question nobody answered is in
         no pair: an empty answer would say "the person did not answer", and all
         this code knows is that no answer was heard (issue #19: silence is unknown).
+
+        What is asked after a silence longer than SAME_QUESTION_S is another question, and the one before it
+        was not answered: "What hurts?", silence, "Can you hear me?", "yes" is one question with no answer and
+        one with the answer "yes", and not one question that was answered.
         """
         before: list[str] = []
         pairs: list[dict] = []
+        unanswered: list[str] = []
         question: list[str] = []
         answer: list[str] = []
+        asked_until = 0.0  # when the last turn of the question in hand ended
         for turn in self.turns:
             if not turn["final"]:
                 continue
@@ -146,12 +177,15 @@ class Interview:
                 if answer:
                     pairs.append({"question": " ".join(question), "answer": " ".join(answer)})
                     question, answer = [], []
+                elif question and turn["started"] - asked_until > SAME_QUESTION_S:
+                    unanswered.append(" ".join(question))
+                    question = []
+                asked_until = max(asked_until, turn["ended"]) if question else turn["ended"]
                 question.append(turn["text"])
             elif question:
                 answer.append(turn["text"])
             else:
                 before.append(turn["text"])
-        unanswered = []
         if question and answer:
             pairs.append({"question": " ".join(question), "answer": " ".join(answer)})
         elif question:
@@ -242,7 +276,9 @@ class Transcripts:
             for channel in (SCENE, MEDIC):
                 interview.close(channel)
                 self.states[channel] = "off"
-            interview.close(ROBOT)
+            line = interview.close(ROBOT)
+            if line is not None:  # the robot was in the middle of a line (robot.py): it ends here, and is written so
+                line["text"] += CUT
             interview.ended = self._now()
             self.save()
             turns = [t for t in interview.turns if t["final"]]
@@ -281,98 +317,136 @@ class Transcripts:
         """Send one path's sound to the service for as long as the interview is on. A path that nobody sends on is
         asked again; a new sender (a take-over, the phone coming back) gets a new stream.
 
+        The path is read for as long as its sender sends, whatever the service does: when it refuses, or closes
+        its stream, there is no text for a while, and the sound is still looked at as it comes (_pump). That the
+        medic is talking is known from the sound alone, and it is what stops the robot's own voice (robot.py).
+        """
+        url = f"{self._rtsp}/{PATHS[channel]}"
+        again_at = 0.0  # the service refused: it is not asked again before this
+        while True:
+            self.states[channel] = "waiting"
+            arrived: asyncio.Queue = asyncio.Queue(maxsize=1000)
+            pump = asyncio.create_task(self._pump(channel, url, arrived))
+            try:
+                while True:  # one stream after the other: the service ends each after its longest time
+                    try:
+                        await self._stream(channel, arrived, again_at)
+                        again_at = self._now() + RETRY_S  # it ended its stream: the next one a moment later, as for a path
+                    except stt.Refused as e:
+                        self.states[channel] = "refused"
+                        self.problem = f"No transcript: {e}."
+                        log.warning("speech to text, %s: %s", channel, e)
+                        again_at = self._now() + REFUSED_S
+            except (NotThere, Lost):
+                pass
+            finally:
+                await _ended(pump)
+            await asyncio.sleep(RETRY_S)
+
+    async def _stream(self, channel: str, arrived: asyncio.Queue, not_before: float) -> None:
+        """One stream to the service, from the path's next packet. Returns when the service has ended the stream;
+        raises Refused when it will not listen, and NotThere or Lost when the path's sender has gone.
+
         The stream that goes to the service runs with the clock. A sender that is silent sends few packets or
         none (a muted microphone, a page that is not held to talk), and the service counts only the sound it
         gets: left alone, its seconds would fall behind the clock, the last words before a silence would wait
         in it, and the two channels' turns would come out in the wrong order. So every hole is filled with
         packets of silence: up to a packet's own time when one comes, and up to now when none comes.
         """
-        url = f"{self._rtsp}/{PATHS[channel]}"
-        while True:
-            self.states[channel] = "waiting"
-            session = reader = None
-            arrived: asyncio.Queue = asyncio.Queue(maxsize=1000)
-            pump = asyncio.create_task(self._pump(url, arrived))
-            wait = RETRY_S
-            try:
-                ogg = OggOpus(serial=secrets.randbits(32))
-                pending, pages = b"", 0
-                first, began, sent = 0, 0.0, 0  # the first packet's own time; the clock then; samples sent since
-                while True:
-                    try:
-                        item = await asyncio.wait_for(arrived.get(), TICK_S)
-                    except asyncio.TimeoutError:
-                        item = None
-                    if isinstance(item, Exception):
-                        raise item
-                    now = self._now()
-                    if item is None:
-                        if session is None:
-                            continue
-                        position = int((now - began - LATE_S) * RATE)
+        session = reader = None
+        try:
+            ogg = OggOpus(serial=secrets.randbits(32))
+            pending, pages = b"", 0
+            first, began, sent = 0, 0.0, 0  # the first packet's own time; the clock then; samples sent since
+            late_since: float | None = None  # since when packets have come for places that were already filled
+            while True:
+                try:
+                    item = await asyncio.wait_for(arrived.get(), TICK_S)
+                except asyncio.TimeoutError:
+                    item = None
+                if isinstance(item, Exception):
+                    raise item
+                now = self._now()
+                if item is None:
+                    late_since = None
+                    if session is None:
+                        continue
+                    position = int((now - began - LATE_S) * RATE)
+                else:
+                    timestamp, packet = item
+                    if session is None:  # the first packet: only now is a stream opened, and paid for
+                        if now < not_before:
+                            continue  # the service refused a moment ago: the packet is taken off the path and dropped
+                        session = await self._provider.open(self.language)
+                        first, began, pending = timestamp, now, ogg.head()  # 'now': when the packet came, not when the stream was open
+                        reader = asyncio.create_task(self._read(channel, session, began))
+                        self.states[channel] = "listening"
+                        log.info("speech to text, %s: a stream is open", channel)
+                        if self.problem and self.problem.startswith("No transcript"):
+                            self.problem = None
+                    position = (timestamp - first) & 0xFFFFFFFF
+                    if position - sent > JUMP_S * RATE:
+                        raise Lost("the packets' clock jumped")
+                    if position >= sent:
+                        late_since = None
                     else:
-                        timestamp, packet = item
-                        if session is None:  # the first packet: only now is a stream opened, and paid for
-                            session = await self._provider.open(self.language)
-                            first, began, pending = timestamp, now, ogg.head()  # 'now': when the packet came, not when the stream was open
-                            reader = asyncio.create_task(self._read(channel, session, began))
-                            self.states[channel] = "listening"
-                            log.info("speech to text, %s: a stream is open", channel)
-                            if self.problem and self.problem.startswith("No transcript"):
-                                self.problem = None
-                        if channel == MEDIC:
-                            self._operator_at = now
-                            if len(packet) > len(SILENCE):  # a muted microphone sends packets of silence, an open one sends sound
-                                self.medic_at = now
-                        position = (timestamp - first) & 0xFFFFFFFF
-                        if position - sent > JUMP_S * RATE:
-                            raise Lost("the packets' clock jumped")
-                        if channel == SCENE and self.scene_deaf(now):
-                            # The robot's own voice, come back through the phone's microphone: silence takes its place.
-                            position += samples(packet)
-                            packet = None
-                    while position - sent >= SILENCE_SAMPLES:
-                        sent += SILENCE_SAMPLES
-                        pending += ogg.page(SILENCE, sent)
-                        pages += 1
-                    if item is not None and packet is not None:
-                        sent += samples(packet)
-                        pending += ogg.page(packet, sent)
-                        pages += 1
-                    if pending and (pages >= PACKETS_A_MESSAGE or item is None):
-                        if reader.done():  # the service ended the stream (its longest time, or an error): a new one
-                            reader.result()
-                            break
-                        await session.send(pending)
-                        pending, pages = b"", 0
-            except (NotThere, Lost):
-                pass
-            except stt.Refused as e:
-                self.states[channel] = "refused"
-                self.problem = f"No transcript: {e}."
-                log.warning("speech to text, %s: %s", channel, e)
-                wait = REFUSED_S
-            finally:
-                pump.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await pump
+                        # It comes for a place that was filled with silence as the clock went. When the link
+                        # stalled and then gave all it held at once, this is old sound, and it is dropped: appended,
+                        # it would put the stream ahead of the clock, and every word after it would be written
+                        # that much late. Such a burst is over within LATE_S.
+                        late_since = now if late_since is None else late_since
+                        if now - late_since < LATE_S:
+                            continue
+                        # They still come, as fast as sound is made: a sender whose own clock stood still while
+                        # it sent nothing. Its sound is new, and goes on from where the clock is now.
+                        position = max(sent, int((now - began - LATE_S) * RATE))
+                        first = (timestamp - position) & 0xFFFFFFFF
+                        late_since = None
+                    if channel == SCENE and self.scene_deaf(now):
+                        # The robot's own voice, come back through the phone's microphone: silence takes its place.
+                        position += samples(packet)
+                        packet = None
+                while position - sent >= SILENCE_SAMPLES:
+                    sent += SILENCE_SAMPLES
+                    pending += ogg.page(SILENCE, sent)
+                    pages += 1
+                if item is not None and packet is not None:
+                    sent += samples(packet)
+                    pending += ogg.page(packet, sent)
+                    pages += 1
+                if pending and (pages >= PACKETS_A_MESSAGE or item is None):
+                    if reader.done():  # the service ended the stream (its longest time, or an error): a new one
+                        reader.result()
+                        return
+                    await session.send(pending)
+                    pending, pages = b"", 0
+        finally:
+            try:
                 if reader is not None:
-                    reader.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await reader
+                    await _ended(reader)
+            finally:
                 if session is not None:
                     with contextlib.suppress(Exception):
                         await session.close()
                 if self.interview.close(channel):  # the stream is over: so is the turn it was in
                     self.save()
-            await asyncio.sleep(wait)
 
-    @staticmethod
-    async def _pump(url: str, arrived: asyncio.Queue) -> None:
-        """The path's packets into a queue, and at the end the reason they stopped."""
+    async def _pump(self, channel: str, url: str, arrived: asyncio.Queue) -> None:
+        """The path's packets into a queue, and at the end the reason they stopped.
+
+        The medic's sound is noted here, the moment a packet comes, and not where the packets go to the service:
+        a service that refuses, is slow to open or has closed its stream must not hide that the medic is talking.
+        """
         try:
             async for _, timestamp, packet in opus_packets(url):
-                await arrived.put((timestamp, packet))
+                if channel == MEDIC:
+                    self._operator_at = now = self._now()
+                    if len(packet) > len(SILENCE):  # a muted microphone sends packets of silence, an open one sends sound
+                        self.medic_at = now
+                try:
+                    arrived.put_nowait((timestamp, packet))
+                except asyncio.QueueFull:
+                    pass  # nobody takes them (the service has not answered for 20 s): the hole is filled with silence later
         except (NotThere, Lost) as e:
             await arrived.put(e)
 

@@ -9,10 +9,12 @@ talks to one origin only.
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import logging
 import os
 import re
+import secrets
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -27,6 +29,32 @@ MEDIAMTX_CONFIG = ROOT / "mediamtx.yml"
 PATH = "cam"  # the one MediaMTX path, see mediamtx.yml
 API = "http://127.0.0.1:9997"
 WHEP = f"http://127.0.0.1:8889/{PATH}/whep"
+
+# MediaMTX's API needs a password, also on loopback (mediamtx.yml, the user "medbot"). One per medbot process:
+# new each run, or MEDBOT_MEDIAMTX_PASS when a person sets it (to call the API by hand). Only this process and the
+# MediaMTX it starts know it. Each of medbot's API calls sends api_auth().
+API_USER = "medbot"
+API_PASS = os.environ.get("MEDBOT_MEDIAMTX_PASS") or secrets.token_urlsafe(24)
+
+
+def api_auth() -> httpx.BasicAuth:
+    """The credentials for MediaMTX's API (httpx)."""
+    return httpx.BasicAuth(API_USER, API_PASS)
+
+
+def api_auth_header() -> dict[str, str]:
+    """The same credentials as one header, for a client that is not httpx (urllib)."""
+    return {"Authorization": "Basic " + base64.b64encode(f"{API_USER}:{API_PASS}".encode()).decode()}
+
+
+def mediamtx_env(camera_url: str) -> dict[str, str]:
+    """The environment MediaMTX starts with: the camera's address and the API password of this run.
+
+    MTX_AUTHINTERNALUSERS_0_*: MediaMTX's override of the first user in mediamtx.yml, "medbot".
+    """
+    return {**os.environ, "MTX_PATHS_CAM_SOURCE": camera_url,
+            "MTX_AUTHINTERNALUSERS_0_USER": API_USER, "MTX_AUTHINTERNALUSERS_0_PASS": API_PASS}
+
 
 # A session ID as MediaMTX gives them out. Checked before it goes into a URL.
 SESSION_ID = re.compile(r"\A[A-Za-z0-9-]{1,64}\Z")  # \Z, not $: $ also matches before a final newline
@@ -79,9 +107,8 @@ class Video:
             self.problem = "MediaMTX is missing: run ./scripts/get-mediamtx.sh"
             log.warning(self.problem)
             return
-        # The camera's address goes in through MediaMTX's own override of paths.cam.source.
-        env = {**os.environ, "MTX_PATHS_CAM_SOURCE": self.camera_url}
-        self.proc = subprocess.Popen([str(MEDIAMTX), str(MEDIAMTX_CONFIG)], env=env)
+        # The camera's address goes in through MediaMTX's own override of paths.cam.source; the API password too.
+        self.proc = subprocess.Popen([str(MEDIAMTX), str(MEDIAMTX_CONFIG)], env=mediamtx_env(self.camera_url))
         log.info("MediaMTX started, camera %s", public_url(self.camera_url))
 
     async def close(self) -> None:
@@ -105,7 +132,7 @@ class Video:
         if self.proc is not None and self.proc.poll() is not None:
             return {"ok": False, "detail": f"MediaMTX exited ({self.proc.returncode})"}
         try:
-            r = await self._http.get(f"{API}/v3/paths/get/{PATH}", timeout=1.0)
+            r = await self._http.get(f"{API}/v3/paths/get/{PATH}", timeout=1.0, auth=api_auth())
         except httpx.HTTPError:
             return {"ok": False, "detail": "MediaMTX is not answering"}
         if r.status_code != 200:

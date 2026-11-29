@@ -27,6 +27,8 @@ from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Request
 
+from .video import api_auth_header
+
 log = logging.getLogger("medbot.recorder")
 
 RTSP_BASE = "rtsp://127.0.0.1:8554"
@@ -45,7 +47,8 @@ def _find_ffmpeg() -> str | None:
 
 def _path_ready(name: str, api_base: str = MTX_API) -> bool:
     try:
-        with urllib.request.urlopen(f"{api_base}/v3/paths/get/{name}", timeout=0.6) as r:
+        ask = urllib.request.Request(f"{api_base}/v3/paths/get/{name}", headers=api_auth_header())  # the API needs medbot's password
+        with urllib.request.urlopen(ask, timeout=0.6) as r:
             if r.status != 200:
                 return False
             return bool(json.loads(r.read()).get("ready"))
@@ -122,10 +125,15 @@ class CameraRecorder:
                 "ffmpeg": self.ffmpeg is not None,
             }
 
+    def _ffmpeg(self) -> str:
+        """The ffmpeg program. A real check, not an assert: it holds under python -O too."""
+        if self.ffmpeg is None:
+            raise RuntimeError("ffmpeg is not installed on this machine")
+        return self.ffmpeg
+
     def _spawn_video(self, out_file: Path) -> subprocess.Popen:
-        assert self.ffmpeg is not None
         cmd = [
-            self.ffmpeg, "-y", "-loglevel", "warning",
+            self._ffmpeg(), "-y", "-loglevel", "warning",
             "-rtsp_transport", "tcp",
             "-i", f"{self.rtsp_base}/cam",
             "-c:v", "copy", "-an",
@@ -134,9 +142,8 @@ class CameraRecorder:
         return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _spawn_audio(self, stream_name: str, out_file: Path) -> subprocess.Popen:
-        assert self.ffmpeg is not None
         cmd = [
-            self.ffmpeg, "-y", "-loglevel", "warning",
+            self._ffmpeg(), "-y", "-loglevel", "warning",
             "-rtsp_transport", "tcp",
             "-i", f"{self.rtsp_base}/{stream_name}",
             "-vn", "-c:a", "libopus", "-b:a", "48k",
@@ -227,7 +234,8 @@ class CameraRecorder:
         for proc, _, _ in audio_items:
             _stop_ffmpeg(proc)
 
-        assert tmp_dir is not None and stem is not None
+        if tmp_dir is None or stem is None:  # set with _recording under the lock; a real check, also under python -O
+            raise RuntimeError("recorder: a recording with no folder or name")
         cam_file = tmp_dir / "cam.mkv"
         out_mp4 = self.folder / f"{stem}.mp4"
         try:
@@ -247,17 +255,17 @@ class CameraRecorder:
         return self.snapshot()
 
     def _mux(self, cam_file: Path, audio_tracks: list[tuple[Path, float]], out_mp4: Path) -> None:
-        assert self.ffmpeg is not None
+        ffmpeg = self._ffmpeg()
         if not audio_tracks:
             cmd = [
-                self.ffmpeg, "-y", "-loglevel", "warning",
+                ffmpeg, "-y", "-loglevel", "warning",
                 "-i", str(cam_file),
                 "-c:v", "copy", "-an", "-movflags", "+faststart",
                 str(out_mp4),
             ]
             subprocess.run(cmd, check=True, timeout=60)
             return
-        cmd = [self.ffmpeg, "-y", "-loglevel", "warning", "-i", str(cam_file)]
+        cmd = [ffmpeg, "-y", "-loglevel", "warning", "-i", str(cam_file)]
         filters = []
         labels = []
         for idx, (af, off_s) in enumerate(audio_tracks, start=1):

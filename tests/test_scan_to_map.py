@@ -587,3 +587,52 @@ def test_cli_flags_disable_local_floor_and_smoothing(tmp_path):
     gs, gr = read_png(tmp_path / "smooth.png"), read_png(tmp_path / "raw.png")
     assert (gs == s2m.FREE).sum() > 1.3 * (gr == s2m.FREE).sum()
     assert (gs == s2m.OCCUPIED).sum() < 0.5 * (gr == s2m.OCCUPIED).sum()
+
+
+# --- what a crafted scan file or file name cannot do ------------------------------------
+
+
+def test_a_header_that_promises_more_points_than_the_file_holds_is_refused_before_reading(tmp_path):
+    # Before the fix numpy set aside memory for the header's count: 10^12 points is terabytes.
+    path = tmp_path / "huge.ply"
+    path.write_bytes(b"ply\nformat binary_little_endian 1.0\nelement vertex 1000000000000\nproperty float x\nproperty float y\nproperty float z\nend_header\n" + b"\0" * 12)
+    with pytest.raises(s2m.ScanError, match="ends after 1 of 1,000,000,000,000"):
+        s2m.read_ply(path)
+    path.write_bytes(b"ply\nformat ascii 1.0\nelement vertex -5\nproperty float x\nproperty float y\nproperty float z\nend_header\n")
+    with pytest.raises(s2m.ScanError, match="below 0"):
+        s2m.read_ply(path)
+
+
+def test_only_a_regular_file_is_read(tmp_path):
+    (tmp_path / "dir.ply").mkdir()
+    with pytest.raises(s2m.ScanError, match="not a regular file"):
+        s2m.read_cloud(tmp_path / "dir.ply")
+    if Path("/dev/zero").exists():
+        link = tmp_path / "zero.ply"
+        link.symlink_to("/dev/zero")  # it never ends
+        with pytest.raises(s2m.ScanError, match="not a regular file"):
+            s2m.read_cloud(link)
+
+
+def test_a_scan_kilometres_tall_is_refused_before_the_height_histogram(flat):
+    # Before the fix: about 500 million 2 cm bins for this cloud, several GB, before any other check.
+    tall = flat.copy()
+    tall[:10, 2] = 10_000_000.0
+    with pytest.raises(s2m.ScanError, match="tall"):
+        s2m.flat_levels(tall[:, 2])
+    with pytest.raises(s2m.ScanError, match="tall"):
+        s2m.build_map(tall, up="+z", units="m")
+    s2m.flat_levels(flat[:, 2])  # a room is fine
+
+
+def test_a_file_name_cannot_add_keys_to_the_map_yaml(tmp_path, scan):
+    fm = s2m.build_map(scan)
+    # Before the fix this name added a second image key that pointed at /etc/passwd.
+    name = "room\nimage: /etc/passwd\n#"
+    png, yml = s2m.write_map(fm, tmp_path / name, "scan\nimage: /etc/passwd.ply")
+    meta = yaml.safe_load(yml.read_text())
+    assert meta["image"] == png.name and "\n" in meta["image"]  # the whole name, one value, quoted
+    assert set(meta) == {"image", "resolution", "origin", "negate", "occupied_thresh", "free_thresh"}
+    assert all(line.startswith("#") or ":" in line for line in yml.read_text().splitlines())
+    plain = s2m.write_map(fm, tmp_path / "room", "room.ply")[1].read_text()
+    assert "\nimage: room.png\n" in plain  # an ordinary name is written as before

@@ -55,3 +55,75 @@ def test_a_huge_seq_cannot_freeze_the_marker():
     t.feed(pose(10**18), 0.01, "10.0.0.66")  # before the fix every later pose of the session was "late"
     t.feed(pose(2), 0.03, "10.0.0.2")
     assert t.pose.seq == 2 and t.invalid == 1
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 100.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def quiet_listener(**kw) -> tuple[pp.PhonePose, Clock]:
+    clock = Clock()
+    phone = pp.PhonePose(pp.listen("127.0.0.1:0"), clock=clock, **kw)
+    phone.send_acks = lambda *a, **k: None  # no acks to the made-up addresses
+    return phone, clock
+
+
+def test_only_the_named_senders_reach_the_parser():
+    """Aikido 1241658539 / 1241658557: --phone-pose-from limits who may send a pose."""
+    phone, clock = quiet_listener(allow=pp.senders("100.64.0.0/10, 192.168.1.23"))
+    phone.received(pose(1), ("10.0.0.66", 5000))
+    assert phone.dropped["sender"] == 1 and phone.tracker.pose is None and phone.tracker.invalid == 0
+    phone.received(pose(1), ("100.101.102.103", 5000))  # the phone's Tailscale address
+    phone.received(pose(2), ("192.168.1.23", 5001))  # the phone's wifi address
+    assert phone.tracker.poses == 2 and phone.snapshot()["only_from"] == ["100.64.0.0/10", "192.168.1.23/32"]
+    phone.close()
+    assert pp.senders(None) is None and pp.senders("") is None
+    with pytest.raises(ValueError, match="--phone-pose-from"):
+        pp.senders("the phone")
+
+
+def test_a_large_datagram_is_dropped_before_the_parser():
+    phone, _ = quiet_listener()
+    phone.received(b"{" + b" " * pp.MAX_DATAGRAM + b"}", ("10.0.0.66", 5000))
+    assert phone.dropped["size"] == 1 and phone.tracker.invalid == 0  # never parsed
+    phone.close()
+
+
+def test_a_flood_is_cut_to_the_rate_limits_and_the_phone_still_gets_through():
+    """Aikido 1241658557: per sender and in all, the listener parses a bounded number of datagrams a second."""
+    phone, clock = quiet_listener()
+    for i in range(1000):  # one second's flood from one address, all at once
+        phone.received(b"rubbish", ("10.0.0.66", 5000))
+    assert phone.tracker.invalid == pp.SENDER_RATE and phone.dropped["rate"] == 1000 - pp.SENDER_RATE
+    for k in range(10):  # many addresses: the total limit holds
+        for i in range(100):
+            phone.received(b"rubbish", (f"10.0.1.{k}", 5000))
+    assert phone.tracker.invalid <= pp.TOTAL_RATE
+    clock.t += 1.0  # a second later the budgets are full again
+    for seq in range(30):  # the phone: 30 poses a second
+        clock.t += 1 / 30
+        phone.received(pose(seq), ("192.168.1.23", 5001))
+    assert phone.tracker.poses == 30
+    assert len(phone._budgets) <= pp.RATE_SENDERS
+    phone.close()
+
+
+def test_a_new_session_from_another_address_cannot_take_over_a_live_one():
+    """Aikido 1241658539: a stranger's session must not drop the operator's alignment while the phone sends."""
+    t = pp.Tracker()
+    t.feed(pose(1), 0.0, "192.168.1.23")
+    t.alignment = pp.Alignment(0.1, 1.0, 2.0)
+    stranger = str(uuid.uuid4())
+    assert t.feed(pose(1, stranger), 0.1, "10.0.0.66") is None
+    assert t.session == SESSION and t.alignment is not None and t.refused_sessions == 1
+    t.feed(pose(2), 0.2, "100.101.102.103")  # the same session on the phone's second path
+    restarted = str(uuid.uuid4())
+    assert t.feed(pose(0, restarted), 0.3, "100.101.102.103") is not None  # the app restarted: from an address it used
+    assert t.session == restarted and t.alignment is None
+    later = str(uuid.uuid4())
+    assert t.feed(pose(0, later), 0.3 + pp.STALE_S + 0.1, "10.0.0.9") is not None  # the current session is stale: any address
+    assert t.session == later

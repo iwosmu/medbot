@@ -89,9 +89,25 @@ def test_start_and_goal_blocked_are_their_own_answers(tmp_path):
     assert p.plan(f, (1.0, 1.0), (9.0, 1.0)).reason == "goal off the map"
     assert p.plan(f, (-1.0, 1.0), (5.0, 3.0)).reason == "start off the map"
     near_wall = p.plan(f, (0.35, 1.0), (5.0, 3.0))  # 0.25 m from the wall: moved onto allowed floor
-    assert near_wall.ok and near_wall.path[0] == (0.35, 1.0)
+    assert near_wall.ok and near_wall.path[0] != (0.35, 1.0)  # never the start that failed the clearance check
+    assert 0.0 < near_wall.moved_start_m <= p.start_snap_m and "starts" in near_wall.detail
+    assert math.dist(near_wall.path[0], (0.35, 1.0)) == pytest.approx(near_wall.moved_start_m)
     walled = FloorMap.load(write_map(tmp_path, ["#" * 30] + ["#" + "." * 5 + "#" + "." * 22 + "#"] * 28 + ["#" * 30], name="closet"))
     assert p.plan(walled, (0.35, 1.5), (2.0, 1.5)).reason == "start blocked"  # a 0.5 m closet: no allowed floor near
+
+
+def test_every_point_of_a_path_passed_the_clearance_check(tmp_path):
+    """Aikido 1241658537: a start moved onto allowed floor must not come back as the path's first point."""
+    f = FloorMap.load(write_map(tmp_path, two_rooms(door_cells=14)))
+    p = GridPlanner()
+    ok, _ = p.allowed(f)
+    for start in ((0.35, 1.0), (1.5, 0.35), (2.68, 1.0), (1.5, 3.62)):  # each closer to a wall than the clearance allows
+        assert not ok[f.cell(*start)]
+        plan = p.plan(f, start, (5.0, 3.0))
+        assert plan.ok and plan.moved_start_m > 0
+        assert all(ok[f.cell(*q)] for q in plan.path), "a path point is closer to something than the clearance allows"
+    plain = p.plan(f, (1.0, 1.0), (5.0, 3.0))  # an allowed start stays the path's first point
+    assert plain.path[0] == (1.0, 1.0) and plain.moved_start_m == 0.0 and plain.detail == ""
 
 
 def test_start_equals_goal(tmp_path):

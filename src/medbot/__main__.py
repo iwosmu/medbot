@@ -25,7 +25,7 @@ from .lead.machine import LeadRules
 from .panel.mesh import load_mesh
 from .places import Places
 from .areas import Areas
-from .phonepose import PhonePose, listen
+from .phonepose import PhonePose, listen, senders
 from . import phonefind, phonescan
 from .announce import SERVICE, Announcer
 
@@ -57,6 +57,7 @@ def main() -> None:
     p.add_argument("--robot-odom-scale", type=float, default=1.0, metavar="K", help="multiply the odometry's x and y by this (default 1.0: the scale is not measured yet)")
     p.add_argument("--phone-mount", default="0,0,0", metavar="FWD,LEFT,DEG", help='where the phone sits on the robot, for "From the phone": metres forward and left of the robot\'s centre, and its look in degrees (default 0,0,0)')
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
+    p.add_argument("--phone-pose-from", metavar="ADDR[,ADDR]", help="take the phone's pose only from these addresses or networks, comma-separated, e.g. 100.64.0.0/10,192.168.1.23 (the phone's Tailscale and wifi addresses); default: any sender (see docs/security.md)")
     p.add_argument("--announce", action="store_true", help="say on the local network (Bonjour, _medbot-laptop._udp) where the phone's pose and scan ports are, so the app finds the laptop with no address typed, over the wifi or the USB cable; needs --phone-pose (see phone/README.md)")
     p.add_argument("--phone-scan", metavar="[HOST:]PORT", help="listen on this TCP port for a scan from the phone app (Send scan to laptop), make it into a map in maps/ and show it on the page, e.g. 47801; needs --phone-pose (see docs/mapping.md)")
     p.add_argument("--phone-find", metavar="[HOST:]PORT", help="listen on this TCP port for what the phone gathered about a person while there was no connection (pictures, its place, the interview as text): it becomes an Injured person tag, an interview file and pictures in the data folder, e.g. 47802; needs --phone-pose (see phone/README.md)")
@@ -73,6 +74,12 @@ def main() -> None:
                    help="with --allow-walk: the walk's top speed, 0.05 to 0.3 m/s (default 0.3). Lower it when a start is refused for a slow link")  # fmt: skip
     p.add_argument("--walk-need-ultrasound", action="store_true",
                    help="with --allow-walk: refuse a walk without a fresh reading from the robot's ultrasound (needs --robot-odom): the phone's depth does not see glass")  # fmt: skip
+    p.add_argument("--walk-free", action="store_true",
+                   help="with --allow-walk: the operator takes the walk's own checks on themselves: no depth reading needed (as --walk-no-front), no refusal for the odometry's turns, "
+                        "for the phone and the odometry disagreeing or for a slow link, no extra room for positions that read short, any path up to 50 m. "
+                        "Kept: the planner's own room from walls, the ultrasound's stop (--us-stop-m), the person check, Stop and the watchdog")  # fmt: skip
+    p.add_argument("--walk-no-front", action="store_true",
+                   help="with --allow-walk: plan and walk with NO depth reading from the phone. Nothing ahead of the robot is seen but by the ultrasound (--us-stop-m): a person at the robot and the Stop key are the safety")  # fmt: skip
     p.add_argument("--us-stop-m", type=float, default=0.5, metavar="M",
                    help="with --robot-odom: stop when the front ultrasound reads below this, in metres (default 0.5, 0 turns it off; lowering it leaves less room before glass)")  # fmt: skip
     p.add_argument("--walk-pose", choices=("phone", "odom"), default="phone",
@@ -111,6 +118,8 @@ def main() -> None:
         p.error("--search-leg-m must be 0.3 to 5")
     if a.search_approach_m is not None and not (a.allow_search and 0.8 <= a.search_approach_m <= 5):
         p.error("--search-approach-m needs --allow-search and must be 0.8 to 5")
+    if a.phone_pose_from and not a.phone_pose:
+        p.error("--phone-pose-from needs --phone-pose: it limits who may send the phone's pose")
     if a.announce and not a.phone_pose:
         p.error("--announce needs --phone-pose: it announces the pose port")
     if a.phone_scan and not a.phone_pose:
@@ -146,7 +155,8 @@ def main() -> None:
     phone = None
     if a.phone_pose:
         try:
-            phone = PhonePose(listen(a.phone_pose))  # a taken port stops medbot here
+            allow = senders(a.phone_pose_from)  # a bad list stops medbot before it binds
+            phone = PhonePose(listen(a.phone_pose), allow=allow)  # a taken port stops medbot here
         except ValueError as e:
             p.error(str(e))
     scan = None
@@ -187,8 +197,9 @@ def main() -> None:
     link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
-                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m,
-                                              hold_s=a.walk_hold_s, need_ultrasound=a.walk_need_ultrasound, pose=a.walk_pose, limits=Limits(vx=a.walk_speed, vy=0.0, yaw=0.3)),
+                         walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=50.0 if a.walk_free else a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m,
+                                              free=a.walk_free, **({"margin_per_m": 0.0} if a.walk_free else {}),
+                                              hold_s=a.walk_hold_s, need_ultrasound=a.walk_need_ultrasound, need_front=not (a.walk_no_front or a.walk_free), pose=a.walk_pose, limits=Limits(vx=a.walk_speed, vy=0.0, yaw=0.3)),
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m, approach_m=a.search_approach_m), search_camera=a.search_camera,
                          lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
                          allow_lead=a.allow_lead, lead_camera=a.lead_camera,

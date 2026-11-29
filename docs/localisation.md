@@ -112,7 +112,7 @@ est = loc.estimate()
 
 | Field | Meaning |
 |---|---|
-| `ok` | False until there is a start pose |
+| `ok` | False until there is a start pose (the operator's, see "No start pose" below) |
 | `x`, `y`, `yaw` | the robot on the map: metres, radians counter-clockwise from +x |
 | `cov`, `sigma_xy`, `sigma_yaw` | the uncertainty: 3x3 covariance, and 1 sigma in metres and radians |
 | `stamp` | the time the pose is for |
@@ -217,8 +217,15 @@ robot on map = tag on map  x  (tag in camera)^-1  x  (camera on robot)^-1
    rejected. A fix is applied at the time its picture was taken: the filter
    keeps 3 s of odometry, goes back, applies the fix, and walks forward
    again. This matters because the stream is late.
-5. **No start pose.** The first fix that carries the tag's turn sets the
-   pose. Until then, odometry is dropped and `ok` is False.
+5. **No start pose.** The operator gives it (`set_pose`). A tag alone does
+   not: anyone can print a tag of the map and hold it up, so a tag is no
+   proof of where the robot is. Until then, odometry is dropped, tag fixes
+   are refused with the reason "no start pose yet", and `ok` is False.
+   `Localizer(..., tag_may_start=True)` (or `PoseFilter(tag_may_start=True)`)
+   brings back the old rule: the first fix that carries the tag's turn sets
+   the pose. Use it only where nobody can move or add a tag. After the
+   start, a tag fix must agree with the pose (the 99.9 % limit); that check
+   is about consistency, not about who hung the tag.
 
 ## The tags
 

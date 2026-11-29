@@ -62,14 +62,22 @@ def test_what_is_not_ogg_is_refused():
 # --- the sender, against a server on this laptop -----------------------------------------------
 
 
-async def fake_mediamtx(refuse: str | None = None, leave_after: str | None = None):
+async def fake_mediamtx(refuse: str | None = None, leave_after: str | None = None, odd: int = 0):
     """A server that takes a sender as MediaMTX does. Returns (address, the packets it got, what it was asked, the server).
-    'refuse': the request it answers 400. 'leave_after': the request after which it closes the connection."""
+    'refuse': the request it answers 400. 'leave_after': the request after which it closes the connection.
+    'odd': that many of its first connections get an answer that is not RTSP. 'server.leave()' closes every connection."""
     got: list[tuple[int, int, bytes]] = []
     asked: list[tuple[str, str, str]] = []
+    writers: list[asyncio.StreamWriter] = []
 
     async def serve(reader, writer):
+        writers.append(writer)
         try:
+            if len(writers) <= odd:
+                await reader.readuntil(b"\r\n\r\n")
+                writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                await writer.drain()
+                return
             while True:
                 first = await reader.readexactly(1)
                 if first == b"$":
@@ -95,7 +103,15 @@ async def fake_mediamtx(refuse: str | None = None, leave_after: str | None = Non
             writer.close()
 
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
-    return f"rtsp://127.0.0.1:{server.sockets[0].getsockname()[1]}", got, asked, server
+    url = f"rtsp://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+
+    def leave() -> None:  # MediaMTX is gone, and stays gone
+        server.close()
+        for writer in writers:
+            writer.close()
+
+    server.leave = leave
+    return url, got, asked, server
 
 
 async def test_the_sender_announces_an_opus_path_and_sends_packets_in_order():
@@ -129,6 +145,18 @@ async def test_a_server_that_went_away_is_lost_and_not_written_to_for_ever():
     with pytest.raises(rtsp.Lost):
         out.send(SPEECH, 960)
     await out.close()
+    server.close()
+
+
+async def test_the_robots_mouth_asks_again_after_an_answer_that_is_not_rtsp(monkeypatch):
+    monkeypatch.setattr(robot, "RETRY_S", 0.01)
+    url, got, _, server = await fake_mediamtx(odd=2)
+    with pytest.raises(rtsp.Lost):  # how the sender says it; NotThere is what the mouth knew
+        await rtsp.Publisher.open(f"{url}/phone-robot")
+    mouth = robot.Mouth(f"{url}/phone-robot")
+    mouth.open()
+    await until(lambda: mouth.up_at is not None and got)  # the second odd answer did not end it for good
+    await mouth.close()
     server.close()
 
 
@@ -243,6 +271,22 @@ async def test_an_error_in_the_middle_of_a_sentence_ends_it_with_the_services_wo
     server.close()
 
 
+@pytest.mark.parametrize("odd", ["[]", '"ready"', "7", '{"type": "ready"}|[1, 2]', '{"type": "ready"}|{"type": "audio"}', '{"type": "ready"}|{"type": "text", "text": "x", "start_s": []}'])
+async def test_a_message_that_is_not_what_gradium_sends_ends_the_sentence_as_a_refusal(monkeypatch, odd):
+    """Not an error of another kind: the conversation knows what to do with a voice that fails, and with nothing else."""
+
+    async def script(ws, seen):
+        for message in odd.split("|"):
+            await ws.send(message)
+            if message == '{"type": "ready"}':
+                await ws.recv(), await ws.recv()
+
+    _, server = await fake_gradium_voice(monkeypatch, script)
+    with pytest.raises(stt.Refused, match="Gradium sent something this code does not know"):
+        [x async for x in tts.GradiumVoice(KEY).speak("x", "en")]
+    server.close()
+
+
 def test_with_no_key_there_is_no_voice_and_the_models_key_has_its_own_name(monkeypatch):
     monkeypatch.setattr(stt.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError()))
     monkeypatch.delenv(stt.KEY_ENV, raising=False)
@@ -289,6 +333,29 @@ async def test_the_list_is_the_firefighters_and_others_are_asked_about_only_when
         assert (await script.next(turns(*asked[:-1], (SCENE, last)))).say == then, last
     # The medic said something after the answer: what the person then says is no longer the answer to that question.
     assert (await script.next(turns(*asked[:-1], (SCENE, "my son is upstairs"), (MEDIC, "Is that all?"), (SCENE, "no")))).say == dialogue.OTHERS_MORE
+
+
+# What the person may answer to "Is anyone else here?", and whether it says that nobody is. The phone's own check
+# (phone/Offline/OfflineInterview.swift) is held to the same table.
+ALONE_ANSWERS = [
+    ("no", True), ("No.", True), ("nobody", True), ("just me", True), ("I'm on my own", True), ("No, I am alone.", True),
+    ("no one else", True), ("No one else", True), ("I\u2019m on my own here", True), ("Nope, it's only me.", True), ("No. Just me.", True),
+    ("I am all by myself", True), ("None, sir.", True), ("No, ma'am, nobody else is here.", True), ("It is just me here", True),
+    ("no no no", True), ("alone", True), ("noone", True),
+    ("yes", False), ("I don't know", False), ("", False), ("no idea", False), ("not sure", False), ("nobody but my dog", False),
+    ("I am not alone", False), ("No, two more are under the stairs", False), ("I have no idea where they are", False),
+    ("No, a man is upstairs", False), ("nobody knows where she is", False), ("yes, my brother", False),
+    ("no, but there is a man upstairs", False), ("there's someone next door", False), ("No, my wife is in the kitchen", False),
+    ("I do not know", False), ("I am here", False), ("else is here", False), ("one", False), ("just one", False), ("my", False),
+    ("No, my", False), ("me", False), ("just me and my son", False), ("only my daughter", False), ("no one knows", False),
+    ("No, I am", False), ("no, it is", False), ("?!", False),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("said", "alone"), ALONE_ANSWERS)
+def test_only_a_plain_no_says_that_nobody_else_is_there(said, alone):
+    """Wrong the one way, a question too many is asked. Wrong the other way, nobody asks where the others are."""
+    assert dialogue.says_alone(said) is alone
 
 
 async def test_a_question_that_was_cut_off_is_asked_again_and_silence_gets_a_nudge():
@@ -376,8 +443,12 @@ async def test_a_sentence_the_robot_has_said_is_not_said_again():
     # Still a repeat the second time: what is new in the line is said, and the repeat is left out.
     stuck = gemini(lambda r: answer("That sounds hard. The medic gets everything you say!"))
     assert (await stuck.next(history)).say == "That sounds hard."
-    # Nothing new in it at all: said as it is, rather than nothing.
-    assert (await gemini(lambda r: answer("the medic gets everything you say")).next(history)).say == "the medic gets everything you say"
+    # Nothing new in it at all, the second time too: it is not said. The fixed list's line is, and the operator is told why.
+    again = []
+    only = gemini(lambda r: again.append(1) or answer("the medic gets everything you say"))
+    line = await only.next(history)
+    assert (line.say, line.by) == (dialogue.QUESTIONS[0], "script") and again == [1, 1]
+    assert only.problem == "Gemini gave no line (only what Cerber has already said): Cerber asks from its fixed list."
     # Short words that come back in every conversation are not sentences of its own.
     calm = []
     ok = gemini(lambda r: calm.append(1) or answer("Thank you. Where does it hurt?"))
@@ -390,20 +461,67 @@ async def test_a_model_that_cannot_think_minimal_is_asked_again_with_low_and_fro
     def handler(request: httpx.Request) -> httpx.Response:
         level = json.loads(request.content)["generationConfig"]["thinkingConfig"]["thinkingLevel"]
         asked.append(level)
-        return answer("Go on.") if level == "low" else httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT"}})
+        return answer("Go on.") if level == "low" else no_such_thinking
 
+    no_such_thinking = httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "Thinking level MINIMAL is not supported by this model."}})
     model = gemini(handler)
     assert (await model.next([])).by == "gemini" and model.problem is None  # the operator is told nothing: nothing went wrong
     assert (await model.next([])).by == "gemini" and asked == ["minimal", "low", "low"]
-    refuses = gemini(lambda r: httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT"}}))
-    assert (await refuses.next([])).by == "script" and "it answered 400 INVALID_ARGUMENT" in refuses.problem  # a 400 for another reason
 
 
-async def test_a_line_is_never_longer_than_the_person_can_wait_and_flags_must_be_true_to_count():
+async def test_a_400_is_asked_about_again_only_when_it_is_about_thinking_and_only_once():
+    """Every request is paid for, and the person waits for it: a wrong key or a wrong request is not tried twice."""
+    for error in ({"code": 400, "status": "INVALID_ARGUMENT", "message": f"API key not valid: {KEY}"}, {"code": 400, "status": "INVALID_ARGUMENT"}, "thinking"):
+        asked = []
+        refuses = gemini(lambda r: asked.append(1) or httpx.Response(400, json={"error": error}))
+        assert (await refuses.next([])).by == "script" and asked == [1] and refuses._thinking == "minimal", error  # once, and nothing is changed for good
+        assert refuses.problem == f"Gemini gave no line (it answered 400{' INVALID_ARGUMENT' if isinstance(error, dict) else ''}): Cerber asks from its fixed list."  # the error's own words, which can hold the key, are not passed on
+    levels = []
+
+    def never(request: httpx.Request) -> httpx.Response:  # a model that takes neither level
+        levels.append(json.loads(request.content)["generationConfig"]["thinkingConfig"]["thinkingLevel"])
+        return httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "Invalid value at 'generation_config.thinking_config.thinking_level'"}})
+
+    model = gemini(never)
+    assert (await model.next([])).by == "script" and (await model.next([])).by == "script"
+    assert levels == ["minimal", "low", "low"]  # the second level is tried once for each Gemini, not once for each line
+
+
+async def test_the_wait_for_the_model_is_the_persons_wait_and_not_one_requests(monkeypatch):
+    """A line can take two requests (a repeat is asked for again) or more: all of them have ANSWER_S together."""
+    monkeypatch.setattr(dialogue, "ANSWER_S", 1.0)
+    history = turns((ROBOT, "The medic gets everything you say."), (SCENE, "I feel alone"))
+    asked = []
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        asked.append(1)
+        await asyncio.sleep(0.3 if len(asked) == 1 else 0.8)  # each answer in time by itself
+        return answer("The medic gets everything you say." if len(asked) == 1 else "You are not alone. I am here with you.")
+
+    model = gemini(slow)
+    line = await model.next(history)
+    assert (line.say, line.by) == (dialogue.QUESTIONS[0], "script") and asked == [1, 1]  # the second answer would have come after 1.1 s
+    assert model.problem == "Gemini gave no line (no answer within 1 s): Cerber asks from its fixed list."
+
+
+async def test_a_line_is_cut_to_its_most_letters_at_the_end_of_a_sentence_and_flags_must_be_true_to_count():
     long = "This is a sentence. " * 30
     line = await gemini(lambda r: answer(long, done="yes", wants_medic=1)).next([])
     assert len(line.say) <= dialogue.MAX_CHARS and line.say.endswith("sentence.") and line.done is False and line.wants_medic is False
     assert len((await gemini(lambda r: answer("x" * 1000)).next([])).say) == dialogue.MAX_CHARS  # no sentence to end on: cut where it is
+
+
+async def test_the_model_reads_the_last_turns_and_the_fixed_list_reads_all_the_robot_has_said():
+    history = turns((ROBOT, "Hello. Can you hear me?"), *[(SCENE, f"part {i}") for i in range(dialogue.HISTORY + 20)])
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        return httpx.Response(500, text="oops")
+
+    line = await gemini(handler).next(history)
+    assert seen[0].count("Person: part") == dialogue.HISTORY and "Cerber:" not in seen[0]  # a long conversation is not sent whole with every line
+    assert (line.say, line.by) == ("What is your name?", "script")  # the list finds its place in all of it
 
 
 def test_the_model_is_named_by_the_environment(monkeypatch):
@@ -423,24 +541,27 @@ class FakeVoice:
 
     def __init__(self, packets: int = 2, tail: int = 0):
         self.said: list[str] = []
-        self.packets, self.tail, self.fail, self.words = packets, tail, None, True
+        self.packets, self.tail, self.fail, self.words, self.times = packets, tail, None, True, True
+        self.ready: asyncio.Event | None = None  # a voice that takes its time to start (the real one: a second or two): it starts when this is set
 
     async def speak(self, text: str, language: str):
         self.said.append(text)
+        if self.ready is not None:
+            await self.ready.wait()
         if self.fail:
             raise stt.Refused(self.fail)
         long = self.packets * 0.02
         for i, word in enumerate(text.split()):
             if self.words:
-                yield ("word", word, i * long, (i + 1) * long)
+                yield ("word", word, i * long, (i + 1) * long) if self.times else ("word", word, 0.0, 0.0)  # tts.py: 0.0 for a time the service did not send
             yield ("sound", [SPEECH] * self.packets)
         if self.tail:
             yield ("sound", [SPEECH] * self.tail)  # the silence a voice puts after its last word
 
 
 class Stage:
-    def __init__(self, t: Transcripts, r: Robot, voice: FakeVoice, got: list, events: list):
-        self.t, self.r, self.voice, self.got, self.events = t, r, voice, got, events
+    def __init__(self, t: Transcripts, r: Robot, voice: FakeVoice, got: list, events: list, server=None):
+        self.t, self.r, self.voice, self.got, self.events, self.server = t, r, voice, got, events, server
 
     def person(self, text: str, close: bool = True) -> None:
         self.t.interview.word(SCENE, text, time.time())
@@ -462,6 +583,7 @@ async def stage(tmp_path, monkeypatch):
     url, got, _, server = await fake_mediamtx()
     for name, value in dict(LOOK_S=0.01, READY_S=0.05, TAKE_OVER_S=0.6, MEDIC_NOW_S=0.05, ECHO_S=0.1, WORD_END_S=0.0, ANSWER_S=0.5, AFTER_S=1.5, RETRY_S=0.01, REFUSED_S=0.01).items():
         monkeypatch.setattr(robot, name, value)
+    monkeypatch.setattr(iv, "SAME_QUESTION_S", 0.3)  # as in life: under the wait for an answer and under the wait for the medic
     monkeypatch.setattr(dialogue, "OPENING", "Hello.")
     voice = FakeVoice()
     monkeypatch.setattr(tts, "make_voice", lambda: voice)
@@ -476,7 +598,7 @@ async def stage(tmp_path, monkeypatch):
 
     monkeypatch.setattr(t, "start", start)
     r = Robot(t, lambda kind, data: events.append((kind, data)), rtsp=url)
-    yield Stage(t, r, voice, got, events)
+    yield Stage(t, r, voice, got, events, server)
     await r.stop()
     server.close()
 
@@ -558,7 +680,7 @@ async def test_nobody_answers_it_asks_twice_more_and_stops_and_silence_is_not_wr
     assert kind == "voice.robot_stopped" and data | {"seconds": 0} == {"interview_id": stage.t.interview.id, "reason": "no_answer", "lines": 3, "chars": sum(map(len, stage.voice.said)), "seconds": 0}
     assert "Hello" not in json.dumps(stage.events)  # the mission log gets counts, never words
     file = json.loads(stage.t.file.read_text())
-    assert file["qa"] == [] and len(file["unanswered"]) == 1  # no answer was heard: that is all that is known
+    assert file["qa"] == [] and file["unanswered"] == stage.voice.said  # no answer was heard, three times: that is all that is known
     await asyncio.sleep(0.05)
     count = len(stage.got)
     await asyncio.sleep(0.1)
@@ -567,6 +689,7 @@ async def test_nobody_answers_it_asks_twice_more_and_stops_and_silence_is_not_wr
 
 async def test_after_its_last_question_it_answers_and_then_stops_by_itself(stage, monkeypatch):
     monkeypatch.setattr(dialogue, "QUESTIONS", ("Can you hear me?",))
+    monkeypatch.setattr(robot, "AFTER_S", 2.0)  # well over the 0.8 s below
     await stage.r.start()
     await until(lambda: len(stage.robot_turns()) == 1)
     stage.person("yes")
@@ -581,14 +704,35 @@ async def test_after_its_last_question_it_answers_and_then_stops_by_itself(stage
     assert stage.r.ended == "Cerber has asked its questions and is silent now." and stage.events[-1][1]["reason"] == "finished"
 
 
+async def test_after_its_longest_time_it_stops_by_itself(stage, monkeypatch):
+    monkeypatch.setattr(robot, "LONGEST_S", 1.0)
+    monkeypatch.setattr(robot, "ANSWER_S", 5.0)  # not for want of an answer
+    await stage.r.start()
+    await until(lambda: len(stage.robot_turns()) == 1)
+    assert stage.r.on
+    await until(lambda: not stage.r.on)
+    assert stage.events[-1][1]["reason"] == "longest_time" and len(stage.voice.said) == 1
+    assert stage.r.ended == robot.ENDED["longest_time"] == "Cerber stopped: it has talked for 10 minutes."  # the sentence names the real time
+
+
+async def test_after_its_most_lines_it_stops_by_itself(stage, monkeypatch):
+    monkeypatch.setattr(robot, "MOST_LINES", 2)
+    await stage.r.start()
+    await until(lambda: len(stage.robot_turns()) == 1)
+    stage.person("yes")
+    await until(lambda: not stage.r.on)
+    assert stage.voice.said == ["Hello. Can you hear me?", "What is your name?"] and stage.events[-1][1] | {"seconds": 0, "chars": 0} == {"interview_id": stage.t.interview.id, "reason": "most_lines", "lines": 2, "chars": 0, "seconds": 0}
+    assert stage.r.ended == robot.ENDED["most_lines"] == "Cerber stopped: it has said 40 lines."
+
+
 async def test_while_the_robot_speaks_the_phone_is_not_listened_to_but_the_voices_last_silence_is(stage):
-    stage.voice.tail = 25  # half a second of silence after the last word, as the real voice has
+    stage.voice.packets, stage.voice.tail = 10, 60  # a line of 1 s, and silence after its last word, as the real voice has: 1.2 s here
     assert not stage.t.scene_deaf(time.time())
     await stage.r.start()
     await until(lambda: stage.r.state == "speaks" and stage.speech() > 2)
     assert stage.t.scene_deaf(time.time())  # the phone's microphone hears the phone's loudspeaker
-    words = 2 * len("Hello. Can you hear me?".split())
-    await until(lambda: stage.speech() >= words + 12)  # in the middle of that silence, more than ECHO_S after the last word
+    words = 10 * len("Hello. Can you hear me?".split())
+    await until(lambda: stage.speech() >= words + 30)  # in the middle of that silence: 0.6 s after the last word, and ECHO_S is 0.1
     assert stage.r.state == "speaks" and not stage.t.scene_deaf(time.time())  # a quick answer is heard from its first word
 
 
@@ -599,6 +743,47 @@ async def test_a_voice_that_gives_no_words_still_gets_its_line_written(stage):
     assert stage.robot_turns() == ["Hello. Can you hear me?"]
 
 
+async def test_a_voice_that_gives_words_with_no_times_still_keeps_the_phone_from_hearing_the_robot(stage):
+    stage.voice.packets, stage.voice.times = 10, False  # a line of 1 s, and every word "from 0.0 to 0.0"
+    await stage.r.start()
+    await until(lambda: stage.speech() > 20)  # in the middle of the line
+    assert stage.r.state == "speaks" and stage.t.scene_deaf(time.time())  # where the last word ends is not known: the whole line counts
+    await until(lambda: stage.robot_turns())
+    assert stage.robot_turns() == ["Hello. Can you hear me?"]
+    await until(lambda: not stage.t.scene_deaf(time.time()))  # and after the line the person is heard again
+
+
+async def test_a_line_the_operators_switch_stops_is_written_as_cut_off(stage, monkeypatch):
+    monkeypatch.setattr(dialogue, "OPENING", " ".join(f"word{i}" for i in range(40)))  # 1.6 s of speech
+    await stage.r.start()
+    await until(lambda: stage.r.state == "speaks" and stage.speech() > 10)
+    await stage.r.stop()
+    (cut,) = stage.robot_turns()
+    assert cut.endswith("…") and 3 < len(cut.split()) < 30  # as a line the medic spoke over is
+    assert json.loads(stage.t.file.read_text())["turns"][0]["text"] == cut
+
+
+async def test_an_error_in_the_conversation_stops_the_robot_and_the_operator_is_told(stage, monkeypatch, caplog):
+    class Breaks(Script):
+        async def next(self, history, *, silent=False):
+            raise RuntimeError("the words of the person")
+
+    monkeypatch.setattr(dialogue, "make_dialogue", lambda language: Breaks())
+    await stage.r.start()
+    await until(lambda: not stage.r.on)
+    assert stage.r.snapshot() | {"lines": 0} == {"on": False, "state": "off", "in_s": None, "problem": None, "ended": robot.ENDED["error"], "wants_medic": False, "dialogue": None, "lines": 0}
+    assert stage.r.ended == "Cerber stopped: something went wrong in its conversation. It can be started again."
+    assert stage.events[-1][0] == "voice.robot_stopped" and stage.events[-1][1]["reason"] == "error"
+    assert "RuntimeError" in caplog.text and "the words of the person" not in caplog.text  # the log says what kind of error, never what was said
+    await asyncio.sleep(0.05)
+    count = len(stage.got)
+    await asyncio.sleep(0.1)
+    assert len(stage.got) == count  # the path is closed: no silence goes on going out for a robot that is not there
+    await stage.r.start()  # and the switch works again
+    assert stage.r.on and stage.r.ended is None
+    await until(lambda: stage.kinds().count("voice.robot_stopped") == 2)
+
+
 async def test_a_voice_that_fails_is_said_and_after_three_times_the_robot_stops(stage):
     stage.voice.fail = "Gradium cannot be reached (OSError): is this laptop on the internet?"
     await stage.r.start()
@@ -606,6 +791,20 @@ async def test_a_voice_that_fails_is_said_and_after_three_times_the_robot_stops(
     assert len(stage.voice.said) == 3 and stage.speech() == 0 and stage.robot_turns() == []
     assert stage.r.problem == f"Cerber's voice does not work: {stage.voice.fail}." and stage.r.ended == "Cerber stopped: its voice does not work."
     assert stage.events[-1][1]["reason"] == "no_voice"
+
+
+async def test_a_voice_that_fails_in_the_middle_of_a_line_leaves_the_line_written_as_cut_off(stage, monkeypatch):
+    class Breaks(FakeVoice):
+        async def speak(self, text: str, language: str):
+            async for event in super().speak("Hello. Can you", language):
+                yield event
+            raise stt.Refused("the service closed the voice: 1011")
+
+    voice = Breaks()
+    monkeypatch.setattr(tts, "make_voice", lambda: voice)
+    await stage.r.start()
+    await until(lambda: stage.robot_turns())
+    assert stage.robot_turns()[0] == "Hello. Can you…" and stage.r.problem == "Cerber's voice does not work: the service closed the voice: 1011."
 
 
 async def test_with_no_phone_on_the_line_it_says_nothing(stage):
@@ -618,23 +817,44 @@ async def test_with_no_phone_on_the_line_it_says_nothing(stage):
 
 
 async def test_a_line_made_while_somebody_spoke_is_not_said(stage, monkeypatch):
-    asked = []
+    asked, made = [], asyncio.Event()
 
     class Slow(Script):
         async def next(self, history, *, silent=False):
             asked.append(len(history))
-            await asyncio.sleep(0.1)
+            if len(asked) == 1:
+                await made.wait()  # the first line takes its time
             return await super().next(history, silent=silent)
 
     monkeypatch.setattr(dialogue, "make_dialogue", lambda language: Slow())
     await stage.r.start()
     await until(lambda: len(asked) == 1)
     stage.person("hello? is", close=False)  # the person speaks while the first line is being made
-    await asyncio.sleep(0.3)
+    made.set()
+    await until(lambda: stage.r.state == "listens")
+    await asyncio.sleep(0.2)
     assert stage.voice.said == [] and stage.r.state == "listens"
     stage.person("somebody there")
     await until(lambda: stage.robot_turns())
     assert asked == [1, 2]  # made again: the greeting to come, and now what the person said
+
+
+async def test_a_person_who_begins_to_speak_while_the_voice_gets_ready_is_not_spoken_over(stage):
+    stage.voice.ready = asyncio.Event()
+    await stage.r.start()
+    await until(lambda: len(stage.voice.said) == 1)  # the line is made, and the voice is asked for it
+    stage.person("hello? is", close=False)
+    stage.voice.ready.set()  # the voice's first sound is in hand
+    await until(lambda: stage.r.state == "listens")
+    await asyncio.sleep(0.2)
+    assert stage.speech() == 0 and stage.t.interview.turns[1:] == [] and stage.r.snapshot()["lines"] == 0  # nothing of it went out, and nothing is written
+    stage.person("somebody there")
+    await until(lambda: stage.robot_turns())
+    assert stage.voice.said == ["Hello. Can you hear me?"] * 2 and stage.robot_turns() == ["Hello. Can you hear me?"]  # said when the person has finished
+    stage.voice.fail = "Gradium cannot be reached (OSError): is this laptop on the internet?"
+    stage.person("yes")
+    await until(lambda: stage.r.problem is not None)  # and a voice that fails before its first sound is a voice that fails, as before
+    assert stage.r.problem == f"Cerber's voice does not work: {stage.voice.fail}."
 
 
 async def test_the_model_can_call_the_medic_back_and_the_medics_voice_takes_the_call(stage, monkeypatch):
@@ -652,15 +872,30 @@ async def test_the_model_can_call_the_medic_back_and_the_medics_voice_takes_the_
     await until(lambda: not stage.r.wants_medic)  # the medic is talking: they have come
 
 
+async def test_a_call_for_the_medic_ends_with_the_conversation(stage, monkeypatch):
+    class Calls:
+        name, model = "fake", "m"
+
+        async def next(self, history, *, silent=False):
+            return Line("I am asking the medic to come to the line.", wants_medic=True, by="gemini")
+
+    monkeypatch.setattr(dialogue, "make_dialogue", lambda language: Calls())
+    await stage.r.start()
+    await until(lambda: stage.r.wants_medic)
+    await stage.r.stop()
+    assert stage.r.snapshot()["wants_medic"] is False  # the card of a robot that is off does not say "The person needs you"
+
+
 async def test_the_robot_keeps_the_interview_on_and_ends_with_it(stage):
     await stage.r.start()
     stage.t._operator_at = 0.0  # no operator at the card for a long time
     await until(lambda: stage.t._operator_at > 0)  # the robot is in the conversation: the idle rule does not end it
-    await until(lambda: stage.r.state == "speaks")
+    await until(lambda: stage.r.state == "speaks" and stage.speech() > 2)
     stage.t.on = False  # the operator ended the interview from another page
     await until(lambda: not stage.r.on)
     assert stage.events[-1][1]["reason"] == "interview_ended" and stage.r.ended is None
-    assert stage.t.interview.turns[-1]["final"]  # the line in hand was closed
+    last = stage.t.interview.turns[-1]
+    assert last["final"] and last["text"].endswith("…") and last["text"] != "Hello. Can you hear me?…"  # the line in hand ended there, and was closed
 
 
 async def test_stopping_and_starting_again_goes_on_where_it_was(stage):
@@ -674,6 +909,64 @@ async def test_stopping_and_starting_again_goes_on_where_it_was(stage):
     await stage.r.start()
     await until(lambda: len(stage.robot_turns()) == 2)
     assert stage.robot_turns()[1] == "What is your name?"  # no second greeting in the same interview
+
+
+async def test_what_the_person_said_before_a_line_is_not_the_answer_to_it(stage, monkeypatch):
+    """Seen with a person on 2026-11-28: "Where does it hurt, Jane?" twice, 4 s apart. A word said just before the
+    line came from the speech to text during it, and its turn was whole after it: one more turn, taken for an answer."""
+    monkeypatch.setattr(robot, "ANSWER_S", 2.0)
+    await stage.r.start()
+    await until(lambda: len(stage.robot_turns()) == 1)
+    stage.person("yes")
+    before = time.time()  # the person says one more word here; the speech to text is slow with it
+    await until(lambda: len(stage.voice.said) == 2 and stage.r.state == "speaks")
+    stage.t.interview.word(SCENE, "hello", before)
+    stage.t.interview.spoke_until(SCENE, before)
+    await until(lambda: len(stage.robot_turns()) == 2)
+    stage.t.interview.close(SCENE)  # whole, 2 s of stream after its last word: after the robot's line
+    await asyncio.sleep(0.6)
+    assert stage.voice.said[1:] == ["What is your name?"] and stage.r.state == "listens"  # asked once, and the answer is waited for
+    stage.person("Jane")  # said after the line began: this is the answer
+    await until(lambda: len(stage.robot_turns()) == 3)
+    assert stage.voice.said[2] == "What hurts, or what feels wrong?"
+
+
+async def test_the_fixed_list_keeps_its_place_however_long_the_conversation_gets(stage):
+    await stage.r.start()
+    await until(lambda: len(stage.robot_turns()) == 1)
+    for i in range(45):  # an answer said with pauses: more turns than the model is shown
+        stage.person(f"part {i}")
+    await until(lambda: len(stage.robot_turns()) == 2)
+    assert stage.robot_turns()[1] == "What is your name?"  # and not "Can you hear me?" from the top
+
+
+async def test_when_the_interview_ends_under_it_the_robot_stops_in_its_word_and_writes_nothing_more(stage, monkeypatch):
+    monkeypatch.setattr(dialogue, "OPENING", " ".join(f"word{i}" for i in range(60)))  # 2.4 s of speech
+    await stage.r.start()
+    await until(lambda: stage.r.state == "speaks" and stage.speech() > 10)
+    await stage.t.stop()  # what the idle rule does; the card's End stops the robot first
+    saved = stage.t.file.read_text()
+    await until(lambda: not stage.r.on, 1.0)  # and not when the line is over, 2 s later
+    assert stage.kinds()[-2:] == ["voice.interview_saved", "voice.robot_stopped"] and stage.events[-1][1]["reason"] == "interview_ended"
+    assert stage.speech() < 80  # of the line's 120 packets
+    assert stage.t.file.read_text() == saved and stage.events[-2][1]["robot_turns"] == 1  # the file is the one the log speaks of
+    (line,) = json.loads(saved)["turns"]
+    assert line["text"].endswith("…") and len(line["text"].split()) < 40 and json.loads(saved)["ended"] is not None
+    stage.t.interview.word(ROBOT, "more", time.time())
+    assert not stage.t.interview.speaking(ROBOT)  # an interview that has ended takes no more words
+
+
+async def test_when_the_sound_server_goes_away_in_the_middle_of_a_line_the_robot_does_not_hang_in_it(stage, monkeypatch):
+    monkeypatch.setattr(dialogue, "OPENING", " ".join(f"word{i}" for i in range(60)))  # 2.4 s of speech
+    await stage.r.start()
+    await until(lambda: stage.r.state == "speaks" and stage.speech() > 10)
+    stage.server.leave()
+    await until(lambda: stage.robot_turns(), 1.5)  # the line ends where the path was lost, not never
+    assert stage.robot_turns()[0].endswith("…") and stage.r.on
+    await until(lambda: stage.r.state == "starting")  # it waits for its path, as at the start
+    stage.t._operator_at = 0.0
+    await until(lambda: stage.t._operator_at > 0)  # and it is still in the conversation: the interview stays on, the longest time is looked at
+    assert len(stage.voice.said) == 1
 
 
 async def test_with_no_voice_key_or_no_transcript_the_robot_says_why_and_stays_off(stage, monkeypatch):
@@ -746,7 +1039,7 @@ def test_ending_the_interview_ends_the_robots_conversation(client):
     assert kinds(client)[-2:] == ["voice.robot_stopped", "voice.interview_saved"]
 
 
-@pytest.mark.parametrize("body", [b"", b"{}", b'{"on": "yes"}', b'{"on": 1}', b"not json"])
+@pytest.mark.parametrize("body", [b"", b"{}", b'{"on": "yes"}', b'{"on": 1}', b"not json", b"[" * 60000])
 def test_a_wrong_body_hands_nothing_over(client, body):
     assert client.post("/voice/operator/handover", content=body, headers=HOST).status_code == 422
     assert client.get("/voice/operator/transcript", headers=HOST).json()["robot"]["on"] is False

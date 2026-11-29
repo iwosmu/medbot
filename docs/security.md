@@ -22,8 +22,13 @@ Who can send the robot commands:
 - **medbot's page**, through medbot on the laptop.
 - **The watchdog** (`onboard/medbot_watchdog.py`, not installed yet). It
   passes on only known commands, clamps speed, and stops the robot 500 ms
-  after the last velocity. Its UDP has no authentication: a sender on the wifi
-  that spoofs the laptop's address is the laptop to it.
+  after the last velocity. By default its UDP has no authentication: a sender
+  on the wifi that spoofs the laptop's address is the laptop to it. Since
+  2026-11-29 it has three options, all off by default: `--listen` on one
+  address, `--allow-from` (a source address list), and `--key-file` (an
+  HMAC with a counter on every datagram and on every ack; medbot reads the
+  same key from `MEDBOT_RELAY_KEY_FILE`). With the key, a spoofed or copied
+  datagram is dropped (onboard/README.md, "Who may send").
 
 What listens on which address:
 
@@ -31,13 +36,13 @@ What listens on which address:
 |---|---|---|---|
 | medbot web server and drive WebSocket | `127.0.0.1:8000` (`--port`) | this laptop only | Without `--fleet`: no login; every route that can move the robot checks Host and Origin, so another web page in this browser cannot drive it. With `--fleet` (PR #38): the enrolled medic signs in with a password and a Vonage SMS code, a second code unlocks one robot, and the grant is checked again while driving; the stop routes still need only Host and Origin, a stop never waits for a sign-in. |
 | medbot hub: `/api/v1`, `/mcp/` (docs/ARCHITECTURE.md) | `127.0.0.1:8000` (`--port`), on medbot's server | this laptop only | A bearer token on every request (`medbot hub token create`; stored as SHA-256, file mode 0600), and the same Host/Origin check. Tools read the pose, the map and the log, and append notes; none reaches the driver or the robot link. Plugins run in medbot's process: installing one is a reviewed decision. |
-| medbot `--phone-pose` | UDP `0.0.0.0:<port>` unless `HOST:PORT` is given | anyone on the wifi | The phone is another device on the wifi; it must reach the laptop. Since `fb45acf` it sends one small ack a second back to at most 4 senders whose poses decode. A spoofed pose buys at most one ack a second to the spoofed address for 10 minutes: a low-rate reflector, not an amplifier. **A pose never reaches the driver**: it moves the marker on the map, nothing else. The walk by itself (bench only, not wired into the app) does steer on the placed pose: once it is wired, a spoofed pose could steer a walk. |
-| MediaMTX (started by medbot) | RTSP `:8554`, WebRTC `127.0.0.1:8889`, API `127.0.0.1:9997`; WebRTC media UDP `:8189` | WebRTC signalling and API on loopback; RTSP and media port on every interface | Loopback keeps every right (`publish`, `read`, `api`). Private networks (wifi, cable, link-local, tailnet) may only publish `phone-mic` and read `phone-speaker` and `phone-robot` (`mediamtx.yml`, no password: anyone on those networks can send on `phone-mic` or listen to the two speaker paths; camera and API stay refused). The media port needs a session's ICE credentials. |
-| Watchdog, on the robot | UDP `0.0.0.0:43990` | anyone on the wifi | medbot on the laptop sends to it. |
+| medbot `--phone-pose` | UDP `0.0.0.0:<port>` unless `HOST:PORT` is given | anyone on the wifi; with `--phone-pose-from ADDR[,ADDR]` only those addresses or networks (e.g. the phone's Tailscale `100.64.0.0/10` and its wifi address) | The phone is another device on the wifi; it must reach the laptop. Before any parsing the listener drops a datagram from a sender not in `--phone-pose-from`, one over 4096 bytes, and anything over 120 datagrams a second from one address or 400 a second in all (the app sends 30 a second on each path); `/api/pose` counts them in `dropped`. A new session from another address does not replace a live one (a pose in the last 0.5 s): it would drop the operator's "The phone is here". The phone's own next session comes from an address it already used, or after 0.5 s of silence. The poses have no authentication: a sender inside `--phone-pose-from` that copies the live session can still move the marker. Since `fb45acf` it sends one small ack a second back to at most 4 senders whose poses decode. A spoofed pose buys at most one ack a second to the spoofed address for 10 minutes: a low-rate reflector, not an amplifier. **A pose never reaches the driver**: it moves the marker on the map, nothing else. The walk by itself (bench only, not wired into the app) does steer on the placed pose: once it is wired, a spoofed pose could steer a walk. |
+| MediaMTX (started by medbot) | RTSP `:8554`, WebRTC `127.0.0.1:8889`, API `127.0.0.1:9997`; WebRTC media UDP `:8189` | WebRTC signalling and API on loopback; RTSP and media port on every interface | The API needs the user `medbot` and the password of this run, also on loopback: medbot makes it at start (or takes `MEDBOT_MEDIAMTX_PASS`) and gives it to MediaMTX in `MTX_AUTHINTERNALUSERS_0_PASS`. Loopback may read every path and publish on the publisher paths (`fake`, `phone-*`) with no password. No web page gets a CORS answer (`apiAllowOrigins`, `webrtcAllowOrigins` empty). Private networks (wifi, cable, link-local, tailnet) may only publish `phone-mic` and read `phone-speaker` and `phone-robot` (`mediamtx.yml`, no password: anyone on those networks can send on `phone-mic` or listen to the two speaker paths; camera and API stay refused). The media port needs a session's ICE credentials. |
+| Watchdog, on the robot | UDP `0.0.0.0:43990` (`--listen`) | anyone on the wifi; with `--allow-from`, those addresses; with `--key-file`, only a holder of the key | medbot on the laptop sends to it. |
 | Watchdog's phone port, on the robot (`--phone-link`, off by default) | UDP `<inner address>:43991` | the robot's inner network (the Jetson) | The phone bridge sends the phone's state. A sender can make the robot stay (at most `--interview-max-s`, 600 s, per lost link) or end a leg; it cannot start a movement. No authentication: bind it to the inner address and use `--phone-from`. Not forwarded by `medbot-remote-fw.sh`. |
 | The phone app's link port (not built yet) | TCP `127.0.0.1:47810` on the phone | the Jetson over the USB cable (usbmuxd), after "Trust" | docs/phone-robot-link.md. On loopback, so the wifi does not reach it. |
-| Report relay, on the robot | UDP `127.0.0.1:43897` in; subscribe on `0.0.0.0:43899` | anyone on the wifi can subscribe | The reports are not secret from the wifi. Since this pass, a subscribed laptop keeps them until it stops asking. |
-| Walking bench (`medbot.nav`) | UDP `0.0.0.0` for reports and phone poses | anyone on the wifi | Bench only; not started by medbot's page. |
+| Report relay, on the robot | UDP `127.0.0.1:43897` in; subscribe on `0.0.0.0:43899` | anyone on the wifi can subscribe; with `--subscribe-from`, those addresses only | The reports are not secret from the wifi. Since this pass, a subscribed laptop keeps them until it stops asking. |
+| Walking bench (`medbot.nav`) | UDP `127.0.0.1` for reports and phone poses | this laptop only | Bench only; not started by medbot's page. `ReportListener` binds to loopback by default and takes reports from one sender (`only_from`). A bind to another address without `only_from` or a relay to subscribe to is refused: the vendor's reports have no authentication. Its count of datagram kinds is bounded (32 kinds, the rest in one count). |
 | `assess/scripts/phone-bench.sh` | HTTPS `:8899` and WebRTC media UDP `:8199`, user `phone` with a random password, may publish to `phone` only; RTSP `127.0.0.1:8564` (all interfaces only with `PHONE_BENCH_APP=1`) | the wifi, with the password | A phone publishes its camera to it. |
 
 When the operator works from another place (#3, #12), medbot must listen
@@ -83,9 +88,65 @@ semgrep cannot parse it as YAML.
 | `/whep` and the alignment route read bodies of any size | 413 above 64 kB, before any route reads it; `/api/stop` is exempt, so a stop always goes out | `320e9b5` |
 | A WHEP session ID with a trailing newline passed the check | `\Z` instead of `$` | `421cdd3` |
 | A 400-digit integer (under 4096 bytes) raised OverflowError in both pose parsers, gave a 500 in the alignment route, and closed the driving tab's socket | Refused like any other bad value | `4ef4300`, `a052e7d`, `1f119c9` |
-| A camera or stream address with a password went into medbot's log and into assess's error message | Logged and raised without the user name and password | `829a5d2`, `af34ad2` |
+| A camera or stream address with a password went into medbot's log and into assess's error message | Logged and raised without the user name and password; `medbot.localize`'s two stream errors too (Aikido 1241658530) | `829a5d2`, `af34ad2`, `dde1437` |
+| MediaMTX's API had no password on loopback (Aikido 1241658529). The API can add a path with `runOnInit`, and MediaMTX runs that command: a `text/plain` POST to `127.0.0.1:9997`, which any web page can send with no preflight, ran a command (measured on v1.21.4) | The API needs medbot's password of this run; loopback publishes only on the publisher paths; no CORS answer to any web page. `tests/test_mediamtx_auth.py` runs the real binary when `.tools/mediamtx` is there | `34e2191` |
+| A drive socket that failed during its first message kept the robot taken: every later tab got 4409 until a restart (Aikido 1241658533) | The hello goes out inside the `try` whose `finally` lets go | `7719639` |
+| `/api/map/image` sent whatever file the loaded map named, also a file swapped after the start (Aikido 1241633922, file read) | Read through `files.checked` (a regular `.png` after links are resolved, map size) and the PNG signature, on each request | `4d0d71c` |
 
 Each fix from the manual review has a test that fails before the fix.
+
+### Aikido, second pass: assess and scripts (2026-11-29)
+
+| Finding | Fix |
+|---|---|
+| assess opened `https://` and `rtsps://` sources without checking the certificate (a local self-signed HTTPS server was read) | `tls_verify=1` for both; the certificate must be one the system trusts. `rtsp://` (the demo) is as before |
+| A token in a URL's query or fragment went into `report.json`, the report's folder name and errors | `public_source()` drops user info, query and fragment |
+| A transcript quote could join words from two turns ("Are you bleeding?" + another turn's "Yes") and still count as a source | A quote must be one unbroken run of whole words in one place: the free text, a question, an answer, or a question with its own answer |
+| Model text reached the terminal with its control characters (ESC, CR) | Printed with them made visible (`assess/src/assess/terminal.py`); `report.json` keeps the text |
+| Model weights could be named by a branch (`NAME@main`) | Only a full 40-character commit; the pinned commits were checked against the Hugging Face API |
+| `get-test-media.sh` wrote through a symlink before its checksum check | Refuses a symlinked folder or file; downloads to a `mktemp` file, checks it, then renames it into place |
+| `phone-bench.sh` told the user to accept a self-signed certificate warning | Prints the certificate's SHA-256 fingerprint; `assess/PHONE.md` says to compare it before accepting, on a network you control |
+| `capture-phone-pose.py`: a nested-JSON datagram ended it; a hello's text wrote control sequences to the terminal; a flood filled the disk | `RecursionError` caught and a per-datagram guard; text printed with control characters made visible; `--max-mb` and `--max-rate` |
+| `capture-reports.py`: a flood filled the disk and grew its tables | `--max-mb`, `--max-rate`, at most 64 kinds counted apart |
+| `scan-to-map.py`: a crafted PLY asked for billions of histogram bins; a file name with a new line added a YAML key; any path was opened | At most 100,000 bins (2 km of height); the image name written by `yaml.safe_dump`; a regular file only, at most 8 GB; a header's point count checked against the file size |
+
+Follow-up: `load_map` (`src/medbot/mapfile.py`) reads the map's picture only
+from the YAML file's folder (or, for a map inside `maps/`, from anywhere in
+`maps/`), with links followed, and only a regular file. Before, a YAML file
+could name any PNG on the machine (read at start, served by
+`/api/map/image`) or a device.
+
+The capture scripts still listen on every interface by default: the phone
+and the robot send from the wifi. `--bind` narrows it.
+
+### Aikido's motion findings (2026-11-29)
+
+| Aikido finding | Result | Fix |
+|---|---|---|
+| Unauthenticated UDP command paths permit unauthorized robot actuation (1241658527) | Fixed in code for the watchdog path; port 43893 needs a robot-side rule | Watchdog: `--allow-from` and `--key-file` (HMAC-SHA256, 16-byte tag, a counter that only goes up, a nonce per watchdog run), off by default. medbot: `MEDBOT_RELAY_KEY_FILE`. The firewall rule for 43893 is in onboard/README.md, "Close port 43893". Direct mode (no `--relay`) cannot be authenticated: the vendor's format has no room for it |
+| Unvalidated UDP traffic refreshes the movement watchdog liveness timer (1241658552) | Fixed | The stop timer counts only from a valid velocity (since `d9a848e`). Now junk also holds no client's place, makes no client, counts for no returning link and gets no ack |
+| Failed or partial UDP writes fail open and disable the motion safety guard (1241658555) | Fixed | `Driver`: a failed stop, or a failed write while walking or after some datagrams left, keeps `moving` True (`stop_due`). Stand/sit and autopilots are refused; the watch sends the stop every 100 ms until one leaves in full; shutdown tries 3 times |
+| Relay watchdog accepts replayed unauthenticated ACKs as fresh (1241658544) | Fixed with the key; reduced without it | With the key: an ack must carry a valid HMAC and the counter of a datagram we sent in the last 2 s, higher than the last one answered. Without the key: an ack must come from the relay's port, and an ack counter seen lately is refused, so a captured ack cannot be sent again. An attacker who can spoof the relay's address can still make new acks without the key |
+| Failed watchdog stop clears motion state and suppresses all retries (1241658558) | Fixed | The watchdog sends every frame of the stop also after one fails, keeps the stop due, and sends it again every 100 ms until it goes out in full. Meanwhile no velocity or stand/sit passes and no walk back starts. Shutdown tries 3 times |
+| Unbounded subscription UDP drain can starve controller report forwarding (1241658521) | Fixed before (`edbe449`), and more now | At most 64 subscribe datagrams per step (`tests/test_relay_hostile.py`). New: `--subscribe-from` |
+
+None of these were tried on the robot. The tests: `python3 -m unittest onboard/test_watchdog.py`
+(`StopRetryTest`, `LivenessTest`, `AllowFromTest`, `KeyTest`), `tests/test_drive_fail_closed.py`,
+`tests/test_relay_auth.py`, `tests/test_relay_hostile.py`.
+
+### Aikido, third pass (2026-11-29)
+
+| Aikido finding | Result | Fix |
+|---|---|---|
+| filelock 4.2.12 in `assess/uv.lock` (5 advisories) | Fixed | `uv lock --upgrade-package filelock`: 4.3.0 |
+| av 18.1.1 (AIKIDO-2026-381574, -409945) | Open | No fixed release on PyPI (19.0.2 is the newest). See "What is still open" |
+| Command injection via a shell (`nav/odom.py`, bandit B605) | Fixed | `--robot-odom "cmd:..."` runs with no shell: `shlex.split` and `create_subprocess_exec`. `cmd:sh odom.sh` works as before. A bare `\|`, `;`, `&&` or redirect is refused at the start with a sentence; say the shell yourself (`cmd:sh -c '...'`) |
+| `assert` as a check: `fleet_auth.py` (2), `links.py`, `recorder.py` (2) | Fixed | Real checks that also hold under `python -O`: a missing Verify provider is a 503 before the session changes; an unknown link state is a `ValueError`; no ffmpeg or no recording folder is a `RuntimeError`. The other two asserts of the same kind in `fleet_auth.py` and `recorder.py` went too |
+| SSRF via `fetch(address)`: `panel/drill/index.js`, `panel/scene/perf.js` | Fixed (a browser page: hardening) | Only a same-origin URL is fetched (`new URL(address, location.origin).origin === location.origin`); another host is refused |
+| File read: `fleet_scans.py` (the model's GLB) | Fixed | The GLB that `<map>.mesh.json` names, and the points file that `<map>.cloud.json` names, follow the map picture's rule (`mapfile.beside`): inside the map's folder (or `maps/`), links followed, a regular file. Both are served by routes |
+
+The other 12 file-read findings name no path that a request or the network
+chooses. They are listed under "False positives".
 
 ## False positives
 
@@ -93,17 +154,39 @@ Each fix from the manual review has a test that fails before the fix.
 - bandit B404, B603 (subprocess): `video.py`, `nav/bench.py`, `localize/bench.py`, `scripts/fake-robot.py` start fixed programs with argument lists, never a shell.
 - bandit B607 (partial path): `localize/bench.py` runs `ffmpeg` from `PATH`, a bench tool on the developer's own machine.
 - bandit B311 (`random`): `scripts/fake-robot.py` and `scripts/fake-phone.py` simulate noise and lost datagrams; nothing secret.
+- Aikido `AIK_py_LFI` (file read or write), 12 places, 2026-11-29. None of the paths comes from a request:
+  - `phonefind.py` `_write`: `finds_dir` / a find id that must parse as a UUID / fixed names (`p1.jpg`, `find.json`); the interview file name is `iv_` and a time.
+  - `onboard/medbot_watchdog.py` `read_key`: `--key-file`, the operator's option on the robot.
+  - `scripts/scan-to-map.py` `read_ply`: the operator's command line, a regular file only (second pass).
+  - `events.py`: `--events FILE`, the operator's option.
+  - `localize/camera.py`, `localize/frames.py`, `localize/tagmap.py` `save`: the `medbot.localize` command line or the bench's own folder, through `files.out_path` (a `.yaml` suffix, a regular file).
+  - `nav/explore.py` `save`: the bench's own output folder and the fixed name `explored`.
+  - `phonescan.py` `/api/scan/map/image`: the picture of a map medbot wrote itself, read through `load_map`, which keeps it in the map's folder.
+  - `incidents/folder.py`: `--data-dir` and the fixed name `medbot.lock`.
+  - `nav/draw.py` `save`: the bench's or the operator's output path, through `files.out_path`.
+  - `voice/interview.py` `save`: the interviews folder and an id made from the start time.
 - gitleaks `generic-api-key`, commit `1c15e42`, `assess/tests/test_gemini_provider.py`: `test-key-0123456789`, a placeholder in a test. History is not rewritten.
 
 ## What is still open
 
 - **The robot's wifi and SSH credentials, and UDP 43893 open on every interface of the robot.** See the threat model. Owner: #3, and a person at the robot.
 - **Anyone on the wifi can move the phone's marker.** A pose with a new session ID becomes the current session and clears the operator's "The phone is here". No spoofing is needed. Holding the current sender while it is fresh would stop the simple case; it was left out because it changes the phone protocol that another worker owns, and a spoofed source address gets around it. The marker never moves the robot.
-- **No authentication on our UDP protocols** (phone pose, watchdog, report relay). A sender on the wifi can spoof the phone or the laptop. The wifi password is the only gate, and today it is the vendor's. A shared key (an HMAC on each datagram) would close this; it changes the phone app and the watchdog together.
-- **av stays on 18.1.1** until PyAV releases a 19.x with the same fixes.
+- **No authentication on our UDP protocols by default** (phone pose, watchdog, report relay). A sender on the wifi can spoof the phone or the laptop. The wifi password is the only gate, and today it is the vendor's. The watchdog link has an HMAC since 2026-11-29 (`--key-file` and `MEDBOT_RELAY_KEY_FILE`), but it is off until a person puts the key on the robot and the laptop. The phone pose and the report relay have no key; the report relay has `--subscribe-from`.
+- **Direct mode** (medbot without `--relay`) sends the vendor's frames straight to port 43893. They cannot carry a key. Only the firewall rule on the robot closes that path.
+- **av stays on 18.1.1, and two FFmpeg bugs are still in it.** Aikido
+  AIKIDO-2026-381574 (`deband` filter) and AIKIDO-2026-409945
+  (`dynaudnorm` filter) cover av 8.0.3 to 19.0.2: heap writes out of
+  bounds when a running filter is sent a new option. FFmpeg 9.1 has the
+  fixes; no av release does (19.0.2 is the newest on PyPI, checked again
+  2026-11-29 for the third Aikido pass).
+  assess only decodes and builds no filter graph, so neither filter runs;
+  `assess/tests/test_av_filters.py` keeps it that way. Take the first av
+  release built on FFmpeg 9.1.
 - **assess's tests are not in the workflow.** Its `uv sync` installs torch, too large for a 5-minute check. Its lockfile is audited. The workflow runs on GitHub's Linux runner; its first runs on `main` failed on the panel's WebSocket URL (fixed, see above).
 - **A map whose `medbot_place` matrix holds a 400-digit integer** stops medbot at start with OverflowError (`place_frame`). The map is the operator's own file; it is a crash, not a way in.
 - **Framing is forbidden for every page.** An operator screen (#12) that embeds medbot's page needs its origin added to `frame-ancestors`.
+- **The robot's camera stream has no password** (Aikido 1241658518). The robot serves `rtsp://192.168.2.1:8554/test` (`scripts/watchdog-on-robot.sh`), so anyone on the robot's wifi can watch it, around medbot. medbot's MediaMTX cannot protect a stream it only reads. The fix is on the robot: a password on its RTSP server (then put it in `--camera`; medbot logs the address without it), or a firewall rule that lets only the laptop reach port 8554 (the steps: onboard/README.md, "Close the camera port 8554"; not tried on the robot). Owner: #3, with the wifi credentials.
+- **Programs on this laptop can read every MediaMTX path with no password.** They can read the robot's camera straight from the robot too (above), so a password on `cam` would add nothing until the robot's stream has one.
 - **MediaMTX's WebRTC media port (UDP 8189) listens on every interface.** Not changed: video was seen working this way on Cerber. To try at the robot: `webrtcLocalUDPAddress: 127.0.0.1:8189`.
 
 ## Continuous checks

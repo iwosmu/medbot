@@ -197,7 +197,9 @@ export function createTeller(labelOf = plain) {
       case "find.received": {
         const answers = d.scene_turns === 1 ? "1 answer" : (Number(d.scene_turns) || 0) + " answers";
         const pictures = d.pictures === 1 ? "1 picture" : (Number(d.pictures) || 0) + " pictures";
-        return "Person found with no connection: " + answers + ", " + pictures + (d.placed ? ", tagged on the map" : ". Not on the map: " + (d.no_place || "its place is not known"));
+        const where = !d.placed ? ". Not on the map: " + (d.no_place || "its place is not known")
+          : d.no_tag ? ". Its place is known, but no tag was made: " + d.no_tag : ", tagged on the map";
+        return "Person found with no connection: " + answers + ", " + pictures + where;
       }
       case "battery.low": return (sim ? "Simulated battery" : "Battery") + " under 20 %";
       case "signal.low": return (sim ? "Simulated signal" : "Signal") + " is weak";
@@ -347,4 +349,24 @@ export function nextName(label, incidents) {
     if (Number.isInteger(n) && n > last) last = n;
   }
   return label + " " + (last + 1);
+}
+
+// --- the menu's rows and lines (menu/search.js, lead.js, links.js) -----------------------------------
+
+// The header's links: "1 link up, 5 not set up" (GET /api/links' "links").
+export function linksWords(links) {
+  const n = (s) => (Array.isArray(links) ? links : []).filter((i) => i && i.state === s).length;
+  return n("up") + (n("up") === 1 ? " link up" : " links up") + (n("off") ? ", " + n("off") + " not set up" : "");
+}
+
+// The state at the right of a search row: the running (or last) mission's in its own row, "Ready" in the other.
+export function searchRowState(w, area, row) {
+  if (area !== row) return "Ready";
+  return w.title + (w.progress === null || w.progress === undefined ? "" : " " + Math.round(100 * w.progress) + " %");
+}
+
+// The state at the right of the Lead to safety row: short. Why it cannot start goes under the row.
+export function leadRowState(w) {
+  if (!w.off) return w.title;
+  return w.buttons.some(([what, , , off]) => what === "plan" && off) ? "No exit on the map" : "Off";
 }

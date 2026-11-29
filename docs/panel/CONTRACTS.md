@@ -23,7 +23,7 @@ and never moves the robot, and driving by hand from the panel
 (`record-drive.js`): the drive bar of the Focus view
 (`/panel?view=interview`), and the same keys on the plain panel with
 nothing shown (W forward, S back, A and D turn, Q and E sideways, `-` and
-`=` slower and faster, Space stops). That one file may open `/ws/drive`:
+`=` slower and faster, Space stops, P is Stand / Sit: the toggle of the Focus bar's button). That one file may open `/ws/drive`:
 while the Focus view is up, or at a drive key or the bar's button. Loading
 the page never does, so a panel nobody drives from still leaves the teleop
 page alone. Once taken the socket is kept, as the teleop page keeps it:
@@ -325,7 +325,7 @@ event      {"seq":41,"ts":"2026-11-28T15:02:11Z","kind":"incident.created","data
 - `GET /api/events?after=<seq>&limit=200` → `{"events":[…],"last":41}`. `GET /api/events/export` → the whole log as a JSON file to download.
 - Event kinds from here: `incident.created`, `incident.updated` (with the changed fields), `incident.deleted`, `mission.started` (at each server start).
 - `GET /api/wifi` → `{"wifi": {"rssi":-52,"noise":-90,"ssid_known":true,"on_robot_net":false,"age_s":3.1,"source":"measured"} | null}`. A thread asks macOS every 10 s (`system_profiler SPAirPortDataType -json` takes about 4.5 s); `null` on other systems, when wifi is off, or before the first answer. Never the network's name or password in the answer or the log.
-- `GET /api/links` → `{"at": <unix s>, "links": [{"id","name","end","state","word","number","detail","todo","since_s"}, …], "first": {"id","name","state","todo"} | null}`. `state` is `up`, `stale`, `down`, `off` or `unknown`; `first` is the first link that is down (else stale) and has a `todo`. The camera's link also has `"source"`: `"robot"`, `"stand-in"` (a camera address on the loopback, e.g. scripts/fake-robot.py's test picture) or `"none"` (`--no-video`). `Cache-Control: no-store`. Read only; the README's "Connections" section says what each link means (src/medbot/links.py).
+- `GET /api/links` → `{"at": <unix s>, "links": [{"id","name","end","state","word","number","detail","todo","since_s"}, …], "first": {"id","name","state","todo"} | null}`. `state` is `up`, `stale`, `down`, `off` or `unknown`; `first` is the first link that is down (else stale) and has a `todo`. The camera's link also has `"source"`: `"robot"`, `"stand-in"` (a camera address on the loopback, e.g. scripts/fake-robot.py's test picture) or `"none"` (`--no-video`). `Cache-Control: no-store`. Read only; the README's "Connections" section says what each link means (src/medbot/links.py). The panel's section for it is named "Links".
 
 ## 6. The page (T4, T5, T6, T7)
 
@@ -440,8 +440,8 @@ draws with fog the colour of its sky (`--eye-sky`) from 2.5 m to 18 m, so near
 walls stand dark against a grey distance and the horizon reads, and its near
 plane is 0.3 m, so a wall right at the eye is not cut open into a bright wedge.
 The ops look shows it in black and white (`filter: grayscale(1) contrast(1.15)`
-on `.call__sim`). The card's head in the ops look is one row of small mono
-words (Record, Focus, Larger, Hide), no underlines; "Simulated view" is a quiet
+on `.call__sim`). The card's head in the ops look is one row of small
+words (Record, Focus, Larger, Hide; sentence case, the interface face), no underlines; "Simulated view" is a quiet
 caption on the picture. The source comes from the
 Connections poller the menu runs anyway (`watchLinks`), so the view asks
 for nothing. With the robot's camera (`"source": "robot"`) the card is as
@@ -546,23 +546,54 @@ the drill's labels). A new rule that writes a colour by hand needs its line in
 `ops.css` too. It also lays the menu out wider (`--menu-width` 400 px, 340 px
 on a window under 1180 px) with battery and signal side by side.
 
-The menu's order is the same in both looks (`menu/index.js`): Stop and the
-time scale first (they stay in sight), the readings, what Cerber does (search,
-lead), what the operator marks and looks up (tags, incidents, places, rooms,
-layers), the system (connections, link loss, the fire drill), the log. The
-places' two groups are closed at the start, as the rooms are; a group opens
-for a place selected in it.
+The menu's structure is the same in both looks (`menu/index.js`, issue: the menu redesign):
 
-In the ops look the menu keeps one grid (the end block of `ops.css`): every section has
-the same padding and the same 12 px from its name to what it says; a section's name is
-white, a reading's name grey. Battery and signal show their figures at one size (28 px,
-the unit small and grey) and their lines on the same rows: "about N min left" over
-"used N Wh", "no walls crossed" over "Laptop −N dBm" with its framed "measured"; the
-space for a long signal line is kept, so nothing below moves. Pickers have a 120 px
-label column in both Search and Lead to safety, and every select and checkbox of the
-menu is drawn by the page, not the browser. "Simulated" is a quiet grey word on every
-section, the fire drill's too. Groups open and close the same way in Places and Rooms:
-the name on the grid line, the count and a chevron at the right. No line in the menu
+- **Header**, one block (`menu/cerber.js`): CERBER and one mode badge, an outlined chip that says
+  `Simulation`, `Real robot` (with `--robot-odom` or a real walk) or `Not connected`. Under it one
+  quiet line: the map's name and the links ("1 link up, 5 not set up", or the first problem); a click
+  on the links opens the Links section and scrolls to it. The page links (MedBot home, Hub, Light /
+  Dark) are a small footer at the very end of the menu (`.menu__foot.head__links`; `theme.js` adds
+  its link there).
+- **Stop** and the time scale: first, sticky, Stop the only filled control.
+- **Status**, one strip: battery, signal (bars and dBm), movement, each a label over a value, its
+  detail lines small under it, with room kept for two lines so nothing moves when a value changes.
+  The position and the laptop's own wifi are one line each under the strip.
+- **Mission**: one row for each thing Cerber does: Search this room, Explore the building, Lead to
+  safety (and Walk, with the real robot). The button at the left, the state at the right ("Ready",
+  "Exploring 12 %", "Side door, 5.0 m"; `words.js` `searchRowState`, `leadRowState`). The help is
+  the button's `title`. The options (Explore order, Until, Simulated person) are behind one small
+  "Options" per action, closed at the start. What a running mission says, Confirm / Cancel of a
+  planned lead and a refusal appear in place under that row. While a search runs both starts stay
+  in place, off, and Stop shows under the running row.
+- **Tags**: the chip grid.
+- **Everything after** (Incidents, Places, Rooms, Layers, Links, Link loss, Fire drill, Mission log)
+  is a section that opens and closes (`menu/fold.js`): one header, the name at the left, a count
+  or a state at the right, a chevron. A module builds its section with a `.sec__head` as before;
+  `fold()` turns the head into one button (counts and words go to its right, a link or button such
+  as Export or Add place goes to the top of the body). Closed at the start; the operator's choice is
+  kept in `localStorage` `medbot.menu.open.<key>`. A section opens by itself (`askOpen`, not saved)
+  when it needs the operator: Incidents when a new one arrives (the first answer too, so a mission
+  with incidents shows them) or one is selected, Places when a place is selected or a route picked
+  (`state.nearestShown`), Rooms when a room is selected, Link loss when the simulated link is lost
+  or cut. The places' two groups are closed at the start; a group opens for a place selected in it.
+
+**Simulated marks.** With only the simulation on the page (`#menu[data-sim-only]`, set by the
+header when `isReal()` is false) the badge says `Simulation` once and the per-reading "simulated"
+words (and the fire drill's) are not shown. A reading the page measured keeps its framed "measured"
+mark in both cases, and "real robot" stays. With the real robot on the page the per-reading marks
+show as before, so a simulated number next to a real one is always marked.
+
+In the ops look (the last two blocks of `ops.css`) the menu is one
+column on one grid: space on 4 / 8 / 12 / 16 / 24 px, one left edge, hairlines only between the
+top-level parts, no boxes inside boxes, square corners, outline buttons; the Mission buttons share one
+width so their states line up. The chrome is quiet, after the unslop rules (github.com/heydamir/unslop,
+CC BY 4.0, Damir Sokolovsky): labels are sentence case in the interface face (12 px, weight 500), section
+names 13 px; mono is for figures and counts only; three text roles and two weights; no filled badges:
+"simulated", "measured" and "real robot" are quiet words (the last line of each status column), and the
+mode is a word with a small square beside the name; a tag chip is a 16 px glyph and a name, and only fire,
+casualty and hazard have a hue. What Stop does is the button's title, not a paragraph. The map's switches
+and the camera card's head use the same sentence case; the rooms' names on the map keep their capitals.
+Every select and checkbox of the menu is drawn by the page, not the browser. No line in the menu
 ends with one word alone (`text-wrap: pretty`).
 
 The clean model's tones are worked out from the tokens (`scene/model.js`). A look
@@ -615,8 +646,9 @@ mix of kept and new modules.
 ```
 
 Green means the brand and "fine". It is never the colour of an incident.
-Every simulated number carries a small "simulated" mark; a measured one
-says "measured".
+Every simulated number is marked: by its own small "simulated" word, or, when
+everything on the page is the simulation, by the header's one `Simulation` badge.
+A measured one always says "measured".
 
 ## 7. Settled after the skeleton (T0)
 
@@ -661,8 +693,15 @@ text above differ, this section holds.
     another pin, a place's sign or a room's name is the camera's: past a click's 5 px
     `scene/index.js` gives the canvas the press. The label is the name; the selected
     pin's says the room too. `scene/declutter.js` sets `is-crowded` on a pin's label,
-    a route's label or a room's name that lies on a more important thing (discs and
-    signs never give way); `panel.css` hides it with `visibility`, so its box stays.
+    a place's sign (the `.place` element), a route's label or a room's name that lies on
+    a more important thing; `panel.css` hides it with `visibility`, so its box stays.
+    Discs never give way. Of two signs that meet, the kind that matters more stays (AED,
+    Stop the bleed kit, exit, entry, assembly point, first aid kit, fire extinguisher,
+    fire alarm, stretcher, stairs, elevator); the sign that is selected, under the
+    pointer, or the end of the shown route (`is-target`, set by `scene/places.js`) always
+    stays. A pin's name whose place is taken stands on another side of its dot first:
+    `data-side` = `left`, `above` or `below` on the `<span>` (none: right); it gives way
+    only when every side is taken. A route's label may lie over a sign.
     A route's label shows only while its path is the strong one, or warns.
 13. **Spacing tokens.** `--space-1` 4px, `--space-2` 8px, `--space-3` 12px,
     `--space-4` 16px, `--space-5` 24px, `--space-6` 32px. T4 adds them.

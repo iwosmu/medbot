@@ -194,3 +194,13 @@ def test_tags_survive_h264_and_the_video_file_reader(tmp_path):
     assert len(got) == 12 and got[3][0] == pytest.approx(0.3)
     for (stamp, (x, y, yaw)), pose in zip(got, poses):
         assert math.hypot(x - pose[0], y - pose[1]) < 0.04 and abs(wrap(yaw - pose[2])) < math.radians(1.5)
+
+
+def test_a_stream_error_does_not_carry_the_password():
+    """Review of PR #101: the camera URL's user name and password stay out of error messages."""
+    with pytest.raises(OSError) as live:
+        next(frames("rtsp://cerber:s3cret@127.0.0.1:1/cam?token=t0k", open_timeout=0.5, reconnect=False))
+    assert "127.0.0.1:1/cam" in str(live.value) and "s3cret" not in str(live.value) and "t0k" not in str(live.value)
+    with pytest.raises(OSError) as video:
+        next(frames("file://cerber:s3cret@nowhere/missing.mp4"))
+    assert "s3cret" not in str(video.value)

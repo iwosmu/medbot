@@ -31,7 +31,7 @@ it, too, ran only against the stand-in.
 | `src/medbot/nav/explore.py`, `explore_sim.py`, `explore_bench.py` | Explore an unknown space and find a human (issue #30): growing map, frontiers, mission, report (`explore.py`, no network); simulated world (`explore_sim.py`); stand-in robot bench (`explore_bench.py`). |
 | `src/medbot/drive.py` | New: `engage`, `auto_command`, `release`. Teleop kills the token. |
 | `scripts/fake-robot.py` | New options: a pose, reports in the vendor's format, phone poses, drift. Off by default. `--phone-place TURN,X,Y`: relocalized poses in fake-phone.py's saved place. |
-| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. |
+| `scripts/capture-reports.py`, `scripts/capture-phone-pose.py` | Listen-only. Save raw datagrams. Anyone on the wifi can send to them, so each has limits: the file stops at `--max-mb` (100 MB for poses, 500 MB for reports), at most `--max-rate` datagrams a second are saved (500 and 5000), a bad datagram is noted and skipped, and text from a datagram is printed with control characters made visible (`\x1b`). The report capture counts at most 64 kinds apart. Bind to one address with `--bind` to keep other networks out. |
 | `onboard/medbot_reports.py` | A relay for the robot's computer: copies the reports to the laptop. Not installed. |
 
 ### The pose-source interface
@@ -91,6 +91,13 @@ cost more, so a path keeps to the middle. The answer is a path in map
 metres, 0.10 m between points, or one of: "start blocked", "goal blocked",
 "no path", "start off the map", "goal off the map".
 
+Every point of a path passed the clearance check. A start that is too
+close to something, but within 0.30 m (`start_snap_m`) of allowed floor, is
+moved: the path starts at the nearest allowed cell's centre, not at the
+start as given. `Plan.moved_start_m` says how far, and `Plan.detail` says
+why. The follower brings the robot onto the path with its usual rules
+(at most 0.60 m off the path).
+
 On the real scan (`scan-13-19-42`): the hall, the east corridor and the
 south corridor are one piece at 0.46 m. Two goals were tried outside it,
 from the east corridor: (-2.5, 5.5) in the upper-left room and (14, 3) at
@@ -115,7 +122,9 @@ The app sends an "ahead" report about 10 times a second, inside the pose
 (phone/README.md, "ahead"). 9 sectors across the depth camera's whole view.
 Each holds the nearest distance along the floor to a point between the floor
 + 5 cm and the robot's height + margin (0.80 m), the share of trusted pixels,
-and the report's age. The report says when it cannot be trusted: tracking not
+and the report's age. A thing counts when it fills 2 % of its sector, or,
+since 2026-11-29, when it shows as many pixels as a small thing (about a drink
+can) would at that distance: a can on the floor 2 m ahead counts. The report says when it cannot be trusted: tracking not
 normal, no depth picture, the lens covered, the phone tilted down at the floor.
 The old `front` number stays in every pose.
 
@@ -179,7 +188,14 @@ The old `front` number stays in every pose.
   sees glass: the phone's depth sees through it (seen on 2026-11-29). Without
   `--robot-odom` there is no ultrasound: medbot says so at start, and the walk
   says "No ultrasound: the robot does not see glass." `--walk-need-ultrasound`
-  refuses a walk without a fresh reading. `--us-stop-m M` sets the ultrasound
+  refuses a walk without a fresh reading. `--walk-no-front` goes the other way:
+  it plans and walks with no depth reading from the phone at all, and
+  `--walk-free` drops the walk's other refusals with it (the odometry's turns,
+  the phone and the odometry disagreeing, a slow link, the extra room for
+  positions that read short; paths up to 50 m). Both are the operator's
+  choice to walk with nothing seen ahead: **what stays** is the planner's own
+  room from walls, the ultrasound's stop, the person check, Stop and the
+  watchdog. Not run on Cerber yet (2026-11-29). `--us-stop-m M` sets the ultrasound
   stop threshold (0 to 2 m, default 0.50; 0 turns the ultrasound stop off;
   refused with `--walk-need-ultrasound`). **Seen on Cerber (2026-11-29):** at
   a start corner (walls 0.72 m side, 0.62 m back) the wide beam reads 0.43 m
@@ -746,6 +762,9 @@ on Cerber**: look first.
    anywhere in its home). Start it first, in a terminal that stays open:
    `python3 medbot_reports.py`. It listens on 127.0.0.1:43897, sends every
    datagram on to 192.168.5.100:43897, and to a laptop that subscribes.
+   To let only the laptop subscribe, add `--subscribe-from <laptop address>`
+   (or the Jetson's `192.168.5.100` for the Tailscale path). Default: any
+   address, as before.
 4. The one-line change: the target address in `network.toml` becomes
    `127.0.0.1`. The port stays.
 5. Restart the controller so it reads the file. The vendor's notes use
@@ -753,7 +772,11 @@ on Cerber**: look first.
    no sudo so far. Switching the robot off and on does it too. The robot
    lies down for this: it must not stand when the controller restarts.
 6. Check: the relay prints "received" going up and "to old target" equal to
-   it. On the laptop: `ReportListener.start(subscribe=("192.168.2.1", 43899))`
+   it. On the laptop: `ReportListener().start("0.0.0.0", subscribe=("192.168.2.1", 43899))`.
+   The listener then takes reports from the relay's address only. It binds
+   to loopback by default, and a bind to another address needs one sender:
+   `subscribe` with an IP address, or `only_from`. Otherwise it refuses to
+   start. The reports have no authentication.
    or, with `--laptop <address>:43897` on the relay,
    `python3 scripts/capture-reports.py`.
 7. The relay does not start at boot. After a reboot, with nobody starting

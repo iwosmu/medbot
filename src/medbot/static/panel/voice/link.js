@@ -14,7 +14,7 @@
 // needs headphones here and an echo canceller on the phone.
 
 const RETRY_MS = 3000;
-const STALL_MS = 2500; // sound that is "on" but brings no packet for this long is dead: ask for it again
+const STALL_MS = 2500; // sound that is "on" but brings, or takes, no packet for this long is dead: ask for it again
 const TAIL_MS = 300;   // after Talk is let go, the phone's sound stays silent this long: the end of the echo
 
 export function gathered(conn) {
@@ -36,17 +36,19 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
   let sound = null;     // AudioContext, for the two levels
   let robot = !operator; // is the robot's voice asked for? The phone always asks; the operator's page while the robot talks
   let unmuteTimer = 0, ticker = 0;
+  let run = 0;          // counts every Start and every End: what comes back from an await after either is not this link's any more
   let numbers = "";     // the link in numbers, for the one who wants them
   const held = new Set(); // what holds Talk down: "button", "key"
   const links = {
     listen: { pc: null, session: null, retryAt: 0, state: "off", level: null, got: -1, gotAt: 0, player: null },
     robot: { pc: null, session: null, retryAt: 0, state: "off", level: null, got: -1, gotAt: 0, player: null },
-    talk: { pc: null, session: null, retryAt: 0, state: "off", level: null },
+    talk: { pc: null, session: null, retryAt: 0, state: "off", level: null, got: -1, gotAt: 0 },
   };
 
   // --- the two connections -------------------------------------------------------
 
-  async function connect(way) {
+  // `first()`: something to wait for once the offer is ready and before it is sent (take() ends the other page there).
+  async function connect(way, first = null) {
     const link = links[way];
     if (!on || link.pc || Date.now() < link.retryAt) return;
     if (way === "talk" && !mic) return;
@@ -54,9 +56,12 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
     link.retryAt = Date.now() + RETRY_MS;
     const conn = new RTCPeerConnection();
     link.pc = conn;
-    link.state = "starting";
+    // A way that was refused for a reason (nobody sends yet, another page has the line, no sound server) goes on
+    // saying so while it is asked for again. "Connecting…" every 3 s would be a blink, and End would not know
+    // for that moment that another page has the line.
+    if (!["waiting", "taken", "failed"].includes(link.state)) link.state = "starting";
+    link.got = -1; link.gotAt = Date.now();
     if (way !== "talk") {
-      link.got = -1; link.gotAt = Date.now();
       conn.addTransceiver("audio", { direction: "recvonly" });
       conn.addEventListener("track", (e) => play(link, e.streams[0] || new MediaStream([e.track])));
     } else {
@@ -71,13 +76,20 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
     try {
       await conn.setLocalDescription(await conn.createOffer());
       await gathered(conn);
+      if (link.pc === conn && first) await first();
+      if (link.pc !== conn) return; // closed before the offer was sent
       const r = await fetch(`/voice/${end}/${way}`, { method: "POST", headers: { "Content-Type": "application/sdp" }, body: conn.localDescription.sdp });
-      if (link.pc !== conn) return; // closed while the answer was on its way
+      if (link.pc !== conn) { // closed while the answer was on its way: the session MediaMTX made is let go at once
+        const late = r.status === 201 && r.headers.get("Location");
+        if (late) fetch(late, { method: "DELETE", keepalive: true }).catch(() => {});
+        return;
+      }
       // 404 on listen is the usual case: the other end does not send yet. On robot: the robot is not talking.
-      // 409 on talk: another page of the operator's is on the line already, and the line takes one.
+      // 409 on talk: another page is on this end's line already (a second panel, a second stand-in phone), and a line takes one.
       if (r.status !== 201) throw new Error(r.status === 404 ? "waiting" : r.status === 409 ? "taken" : "failed");
       link.session = r.headers.get("Location");
       await conn.setRemoteDescription({ type: "answer", sdp: await r.text() });
+      if (link.pc === conn && link.state !== "on") link.state = "starting"; // taken on: the old reason is no longer true
     } catch (e) {
       if (link.pc === conn) close(way, ["waiting", "taken"].includes(e.message) ? e.message : "failed");
     }
@@ -150,12 +162,20 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
       if (rtp && rtp.codecId) codec = stats.get(rtp.codecId);
       const bits = [label + ":"];
       if (codec) bits.push(`${codec.mimeType.replace("audio/", "")} ${codec.clockRate} Hz`);
-      if (way !== "talk" && rtp) {
-        // A sender that is there sends all the time, silence too. So no new packet means the other end is gone or
-        // was changed for another one, and the browser itself takes ten seconds and more to say so.
-        const got = rtp.packetsReceived || 0;
+      // A sender that is there sends all the time, silence too (a microphone that is switched off gives empty
+      // frames, and they are sent). So no new packet means the other end is gone or was changed for another one,
+      // and the browser itself takes ten seconds and more to say so. The same for what this end sends: when
+      // another page took the line, MediaMTX closed this one's transport and nothing leaves any more.
+      const shut = way === "talk" && ["closed", "failed"].includes(conn.getSenders()[0]?.transport?.state);
+      if (rtp) {
+        const got = (way === "talk" ? rtp.packetsSent : rtp.packetsReceived) || 0;
         if (got !== links[way].got) { links[way].got = got; links[way].gotAt = Date.now(); }
-        else if (Date.now() - links[way].gotAt > STALL_MS) { close(way, "lost"); links[way].retryAt = 0; changed(); continue; }
+      }
+      if (shut || (rtp && Date.now() - links[way].gotAt > STALL_MS)) {
+        if (links[way].pc === conn) { close(way, "lost"); links[way].retryAt = 0; changed(); } // asked for again at the next tick
+        continue;
+      }
+      if (way !== "talk" && rtp) {
         if (rtp.jitterBufferEmittedCount) bits.push(`held ${Math.round(1000 * rtp.jitterBufferDelay / rtp.jitterBufferEmittedCount)} ms`);
         bits.push(`lost ${rtp.packetsLost || 0} of ${(rtp.packetsReceived || 0) + (rtp.packetsLost || 0)}`);
       }
@@ -178,19 +198,26 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
   async function start() {
     if (on) return;
     on = true;
+    const mine = ++run;
     changed();
     sound = new (window.AudioContext || window.webkitAudioContext)();
+    let stream = null, why = "";
     try {
-      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) { why = e.message; }
+    // Ended while the browser was asking for the microphone, and perhaps started again: this microphone is
+    // nobody's. It is closed, and the Start that came after goes on with its own.
+    if (mine !== run) { if (stream) stream.getTracks().forEach((t) => t.stop()); return; }
+    if (stream) {
+      mic = stream;
       mic.getAudioTracks()[0].enabled = false; // nothing is sent until applyTalk says so
       links.talk.level = meterOf(mic);
       said("");
-    } catch (e) {
+    } else {
       mic = null;
       links.talk.state = "no microphone";
-      said(`No microphone: ${e.message}. You can listen, but ${other} will not hear you.`);
+      said(`No microphone: ${why}. You can listen, but ${other} will not hear you.`);
     }
-    if (!on) { stop(); return; } // ended while the browser was asking for the microphone
     applyTalk();
     ticker = setInterval(tick, 1000);
     tick();
@@ -198,6 +225,7 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
 
   function stop() {
     on = false;
+    run++;
     held.clear();
     clearInterval(ticker);
     clearTimeout(unmuteTimer);
@@ -213,10 +241,14 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
   }
 
   // The way out when another page has the line (an old tab, or one that died): end that one and talk from here.
+  // The other page is ended only when this page's offer is ready to go: that page asks for the line again as
+  // soon as it sees it is gone, and the one that pressed the button must be there first.
   async function take() {
-    await fetch("/voice/operator/take", { method: "POST" }).catch(() => {});
+    if (!on || !mic) return;
+    close("talk", "starting"); // an offer on its way would be answered "taken"; and the button goes: one press, one take
     links.talk.retryAt = 0;
-    connect("talk");
+    changed();
+    await connect("talk", () => fetch("/voice/operator/take", { method: "POST" }).catch(() => {}));
   }
 
   addEventListener("pagehide", () => { if (on) stop(); });
@@ -226,7 +258,7 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
     hold(what) { if (on && mic && links.talk.state !== "taken") { held.add(what); applyTalk(); } },
     release(what) { if (held.delete(what)) applyTalk(); },
     releaseAll() { if (held.size) { held.clear(); applyTalk(); } },
-    setOpen(value) { open = !!value; held.clear(); applyTalk(); },
+    setOpen(value) { open = !!value && !!mic; held.clear(); applyTalk(); }, // nothing to keep open without a microphone
     // Play the robot's own voice, or stop asking for it. The operator's page asks while the robot talks.
     hearRobot(value) {
       if (robot === !!value) return;
@@ -241,7 +273,7 @@ export function createLink(end, { changed = () => {}, said = () => {} } = {}) {
       out: links.talk.level && sending() ? links.talk.level() : 0,
     }),
     get on() { return on; },
-    get open() { return open; },
+    get open() { return open && !!mic; },
     get mic() { return !!mic; },
     get holding() { return held.size > 0; },
     get hears() { return links.listen.state; },  // off, starting, on, waiting, lost, failed

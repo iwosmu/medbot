@@ -51,9 +51,12 @@ export function createDrillCard() {
   const logNote = h("p", { class: "drill-note", text: "The panel cannot write to the mission log from the page, so the drill's log (drill.started, drill.event, drill.ended, each simulated) stays here. Nothing of it reaches the robot or the hub." });
   const logBox = h("details", { class: "drill-logbox", hidden: true }, h("summary", { text: "Drill log" }), logList, logNote);
 
+  // The state at the right of the section's header (fold.js): off, placing, running.
+  const phaseWord = h("span", { class: "sec__aside drill-state", text: "Off" });
   let shownEvents = null, shownLog = 0;
   function show() {
     const d = state.drill, phase = d.phase;
+    put(phaseWord, { off: "Off", placing: "Place the fire", working: "Working…", failed: "Failed" }[phase] || (phase === "ready" ? (d.playing ? "Running " : "Paused ") + clock(d.t) : phase));
     intro.hidden = startBtn.hidden = !(phase === "off" || phase === "failed");
     startBtn.textContent = phase === "failed" ? "Try again" : "Start a fire drill";
     askRow.hidden = !(phase === "placing" || phase === "working");
@@ -115,6 +118,6 @@ export function createDrillCard() {
   show();
 
   return h("section", { class: "sec drill-sec" },
-    h("div", { class: "sec__head" }, h("h2", { text: "Fire drill" }), mark()),
+    h("div", { class: "sec__head" }, h("h2", { text: "Fire drill" }), mark(), phaseWord),
     intro, startBtn, askRow, why, running, logBox);
 }

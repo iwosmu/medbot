@@ -22,6 +22,13 @@ decoder is strict: exactly 220 bytes, code 2305, finite numbers. Anything
 else is counted and ignored. Check it against a capture
 (scripts/capture-reports.py) before the robot walks on it.
 
+The vendor's format has no authentication: a datagram that decodes is a
+report. So the listener takes reports from one sender only. It binds to
+loopback by default; a bind to another address needs `only_from` (the robot,
+or the relay), or `subscribe` (then the relay's address is the one sender).
+The count of what came (`seen`) keeps at most MAX_SEEN kinds of datagram:
+a flood of rubbish cannot grow it.
+
 The listener only listens. With `subscribe` set it also asks medbot's own
 relay on the robot for the reports (onboard/medbot_reports.py); that
 datagram goes to the relay, never to the controller.
@@ -30,6 +37,7 @@ datagram goes to the relay, never to the controller.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import math
 import struct
 import time
@@ -49,6 +57,10 @@ IMU = struct.Struct("<3i I 9f")
 if (STATE.size, JOINT.size, HANDLE.size, IMU.size) != (220, 108, 60, 52):  # the vendor's sizes; checked under python -O too
     raise ImportError(f"report layouts do not match the vendor's sizes: {(STATE.size, JOINT.size, HANDLE.size, IMU.size)}")
 SUBSCRIBE = b"MBRPsub1"  # the same bytes as in onboard/medbot_reports.py
+LOOPBACK = "127.0.0.1"
+KNOWN = frozenset({(STATE.size, STATE_CODE), (JOINT.size, JOINT_CODE), (HANDLE.size, HANDLE_CODE), (IMU.size, IMU_CODE)})
+MAX_SEEN = 32  # kinds of datagram counted one by one in ReportListener.seen; the rest go under OTHER
+OTHER = ("other", None)
 
 
 @dataclass(frozen=True)
@@ -114,6 +126,18 @@ def encode(
     )  # fmt: skip
 
 
+def _ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _loopback(host: str) -> bool:
+    return host == "localhost" or (_ip(host) and ipaddress.ip_address(host).is_loopback)
+
+
 class ReportListener(asyncio.DatagramProtocol):
     """Keeps the newest state report and its age. A PoseSource."""
 
@@ -121,15 +145,22 @@ class ReportListener(asyncio.DatagramProtocol):
 
     def __init__(self, *, only_from: str | None = None, clock=time.monotonic):
         self.state: RobotReport | None = None
-        self.seen: Counter = Counter()  # (bytes, code) -> how many
+        self.seen: Counter = Counter()  # (bytes, code) -> how many; at most MAX_SEEN keys, then OTHER
         self.ignored = 0
         self.only_from = only_from
         self._clock = clock
         self._transport: asyncio.DatagramTransport | None = None
         self._subscribe: asyncio.Task | None = None
 
-    async def start(self, bind: str = "0.0.0.0", port: int = PORT, *, subscribe: tuple[str, int] | None = None) -> int:  # listen-only; the robot's reports come from the wifi  # nosec B104
-        """Open the socket. Returns the port it listens on."""
+    async def start(self, bind: str = LOOPBACK, port: int = PORT, *, subscribe: tuple[str, int] | None = None) -> int:
+        """Open the socket. Returns the port it listens on.
+
+        Loopback by default. Another address (e.g. "0.0.0.0" for the robot on the wifi) needs one sender:
+        only_from, or subscribe (then the relay's address is the sender). Raises ValueError without one."""
+        if subscribe is not None and self.only_from is None and _ip(subscribe[0]):
+            self.only_from = subscribe[0]  # the relay sends the reports: nobody else may
+        if not _loopback(bind) and self.only_from is None:
+            raise ValueError(f"reports on {bind}: give only_from (the robot's or the relay's address); the reports have no authentication")
         loop = asyncio.get_running_loop()
         self._transport, _ = await loop.create_datagram_endpoint(lambda: self, local_addr=(bind, port))
         if subscribe is not None:
@@ -153,11 +184,13 @@ class ReportListener(asyncio.DatagramProtocol):
             self.ignored += 1
             return
         code = struct.unpack_from("<i", data)[0] if len(data) >= 4 else None
-        self.seen[(len(data), code)] += 1
+        kind = (len(data), code)
+        # The sender chooses both numbers: a new key only while there is room, else one shared count.
+        self.seen[kind if kind in self.seen or kind in KNOWN or len(self.seen) < MAX_SEEN - 1 else OTHER] += 1
         report = decode(data, self._clock())
         if report is not None:
             self.state = report  # only a valid state report makes the pose fresh
-        elif (len(data), code) not in ((JOINT.size, JOINT_CODE), (HANDLE.size, HANDLE_CODE), (IMU.size, IMU_CODE)):
+        elif kind not in KNOWN or kind == (STATE.size, STATE_CODE):
             self.ignored += 1
 
     def error_received(self, exc) -> None:  # an ICMP error after a subscribe to a relay that is not there

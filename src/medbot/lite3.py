@@ -17,12 +17,19 @@ first tried on our robot in the robot-bridge repository, 2026-11-26.
   we drive, and its own pad has it back as soon as we stop.
 * Stand/sit is one toggle frame. It stands a lying robot up and sits a
   standing one down. Send it once: a second one undoes the first.
+
+With the watchdog relay and a shared key (MEDBOT_RELAY_KEY_FILE, and the
+watchdog's --key-file), every datagram carries an HMAC and a counter, and so
+does each ack. Without a key the bytes are as before.
 """
 
 from __future__ import annotations
 
 import collections
+import hashlib
+import hmac
 import ipaddress
+import os
 import socket
 import struct
 import time
@@ -64,6 +71,33 @@ RTT_MIN_SAMPLES = 3
 RELAY_RESUME = b"MBWDresu"
 RELAY_PROBE = struct.Struct("<8sdddd")  # magic, vx, vy, yaw (wire sign), seconds
 RELAY_PROBE_MAGIC = b"MBWDprob"
+
+# The relay's HMAC (onboard/medbot_watchdog.py, --key-file). Keep in step with the watchdog.
+# medbot -> watchdog: AUTH (magic, the watchdog's boot nonce as last heard, our counter), the datagram, the tag.
+# watchdog -> medbot: ACK, AUTH_ACK (its boot nonce, the counter of the datagram it answers), the tag.
+RELAY_KEY_ENV = "MEDBOT_RELAY_KEY_FILE"
+AUTH = struct.Struct("<8s8sQ")
+AUTH_MAGIC = b"MBWDauth"
+AUTH_ACK = struct.Struct("<8sQ")
+NO_BOOT = b"\0" * 8
+TAG_SIZE = 16
+KEY_MIN = 16
+TO_DOG, TO_MEDBOT = b"medbot->watchdog", b"watchdog->medbot"
+# Without a key: an ack whose counter came lately is a copy, not an answer.
+SEEN_ACKS = 256
+
+
+def mac(key: bytes, prefix: bytes, body: bytes) -> bytes:
+    return hmac.new(key, prefix + body, hashlib.sha256).digest()[:TAG_SIZE]
+
+
+def read_key(path: str) -> bytes:
+    """The shared key: the file's bytes, without the white space around them (as the watchdog reads it)."""
+    with open(path, "rb") as f:
+        key = f.read().strip()
+    if len(key) < KEY_MIN:
+        raise ValueError(f"the key in {path} is shorter than {KEY_MIN} bytes")
+    return key
 
 
 def velocity(code: int, value: float) -> bytes:
@@ -119,6 +153,7 @@ class Lite3Link:
         *,
         relay: bool = False,
         robot_net: str | None = None,
+        key: bytes | None = None,
     ):
         self.address = (host, port)
         self.full_stick = full_stick
@@ -130,6 +165,19 @@ class Lite3Link:
         self._beats = 0
         self._sock: socket.socket | None = None
         self.last_error: str | None = None
+        self.last_sent = 0  # datagrams of the last write that left this host: a failed write may have sent some
+        # The relay's HMAC: a key given, or read from MEDBOT_RELAY_KEY_FILE. Relay only.
+        if relay and key is None and os.environ.get(RELAY_KEY_ENV):
+            key = read_key(os.environ[RELAY_KEY_ENV])
+        if key is not None and len(key) < KEY_MIN:
+            raise ValueError(f"the relay key is shorter than {KEY_MIN} bytes")
+        self._key = key if relay else None
+        self._seq = 0  # our counter: it only goes up, also across restarts (it starts from the clock)
+        self._boot = NO_BOOT  # the watchdog's nonce, from its last good ack
+        self._seqs: collections.deque[tuple[float, int]] = collections.deque()  # (when, counter) sent lately
+        self._acked_seq = 0  # the counter of the last datagram an ack answered
+        self._seen: collections.deque[int] = collections.deque(maxlen=SEEN_ACKS)  # without a key: counters of recent acks
+        self.bad_acks = 0  # acks refused: a wrong tag, an old or unknown counter, a copy
         self.acked_at: float | None = None
         self.robot_moving: bool | None = None  # as the relay last said
         self.robot_state: int | None = None  # DRIVE, BACK, WAIT, PROBE or LISTEN, as the relay last said
@@ -227,6 +275,41 @@ class Lite3Link:
             self._sock.close()
             self._sock = None
 
+    @property
+    def signed(self) -> bool:
+        """The relay link carries an HMAC (a key is set)."""
+        return self._key is not None
+
+    def _seal(self, datagram: bytes) -> bytes:
+        self._seq = max(self._seq + 1, time.time_ns() // 1000)
+        body = AUTH.pack(AUTH_MAGIC, self._boot, self._seq) + datagram
+        return body + mac(self._key, TO_DOG, body)
+
+    def _fresh(self, data: bytes) -> bytes | None:
+        """The ack inside, when it is a real answer to one of our recent datagrams; else None."""
+        if self._key is not None:
+            if len(data) != ACK.size + AUTH_ACK.size + TAG_SIZE:
+                return None
+            body, tag = data[:-TAG_SIZE], data[-TAG_SIZE:]
+            if not hmac.compare_digest(tag, mac(self._key, TO_MEDBOT, body)):
+                return None
+            boot, echo = AUTH_ACK.unpack(body[ACK.size :])
+            now = time.monotonic()
+            while self._seqs and now - self._seqs[0][0] > RTT_LOST_S:
+                self._seqs.popleft()
+            if not self._seqs or not self._seqs[0][1] <= echo <= self._seq or echo <= self._acked_seq:
+                return None  # not ours, too old, or answered already: a replay
+            self._acked_seq = echo
+            self._boot = boot
+            return body[: ACK.size]
+        if len(data) != ACK.size or data[:4] != ACK_MAGIC:
+            return None
+        count = ACK.unpack(data)[4]
+        if count in self._seen:
+            return None  # the watchdog counts up: the same count again is a copy
+        self._seen.append(count)
+        return data
+
     def _read_acks(self) -> None:
         while self._sock is not None:
             try:
@@ -235,22 +318,28 @@ class Lite3Link:
                 return
             except OSError:
                 return  # e.g. ICMP port unreachable from an earlier send
-            if sender[0] == self.address[0] and len(data) == ACK.size:
-                magic, _, moving, state, _ = ACK.unpack(data)
-                if magic == ACK_MAGIC:
-                    self.acked_at = time.monotonic()
-                    self.robot_moving = bool(moving)
-                    self.robot_state = state & 0xFF  # the high byte is the leg of a walk back
-                    self.robot_leg = state >> 8
-                    self._acks_at.append(self.acked_at)
-                    self._trim(self._acks_at, self.acked_at)
-                    self._acked_n += 1
-                    if self._ping_at is not None:
-                        self._rtts.append((self.acked_at, self.acked_at - self._ping_at))
-                        self._ping_at = None
+            if tuple(sender[:2]) != self.address:
+                continue  # the watchdog answers from the port we send to
+            ack = self._fresh(data)
+            if ack is None:
+                self.bad_acks += 1
+                continue
+            magic, _, moving, state, _ = ACK.unpack(ack)
+            if magic == ACK_MAGIC:
+                self.acked_at = time.monotonic()
+                self.robot_moving = bool(moving)
+                self.robot_state = state & 0xFF  # the high byte is the leg of a walk back
+                self.robot_leg = state >> 8
+                self._acks_at.append(self.acked_at)
+                self._trim(self._acks_at, self.acked_at)
+                self._acked_n += 1
+                if self._ping_at is not None:
+                    self._rtts.append((self.acked_at, self.acked_at - self._ping_at))
+                    self._ping_at = None
 
     def _write(self, datagrams: list[bytes], *, ping_at: float | None = None) -> bool:
         self._ping_at = None
+        self.last_sent = 0
         try:
             source = source_for(*self.address)
             if ipaddress.ip_address(source) not in self.robot_net:
@@ -260,7 +349,14 @@ class Lite3Link:
                 self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 self._sock.setblocking(False)
             for d in datagrams:
+                if self._key is not None:
+                    d = self._seal(d)
+                    now = time.monotonic()
+                    self._seqs.append((now, self._seq))
+                    while now - self._seqs[0][0] > RTT_LOST_S:
+                        self._seqs.popleft()
                 self._sock.sendto(d, self.address)
+                self.last_sent += 1
         except OSError as e:
             # No route at all: the laptop has no network.
             self.last_error = str(e)

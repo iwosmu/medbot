@@ -87,8 +87,15 @@ async function begin(x, y) {
   worker.postMessage({ t: "start", map: { width: m.width, height: m.height, resolution: m.resolution, origin: m.origin }, cells, walkable, fire: { x, y }, seed: SEED, places }, [cells, ...(walkable ? [walkable] : [])]);
 }
 
+// Only this page's own server: a path such as /api/map/cells. Anything else is refused, never fetched.
+function sameOrigin(address) {
+  const url = new URL(address, location.origin);
+  if (url.origin !== location.origin) throw new Error(address + " is not on this page's server");
+  return url;
+}
+
 async function bytes(address) {
-  const r = await fetch(address);
+  const r = await fetch(sameOrigin(address));
   if (!r.ok) throw new Error(address + " answered " + r.status);
   return r.arrayBuffer();
 }
