@@ -7,6 +7,7 @@
 import { state, on, isReal } from "../state.js";
 import * as api from "../api.js";
 import { h, put } from "./dom.js";
+import { askOpen } from "./fold.js";
 import { num } from "./words.js";
 
 // "Walk back in legs (1 m · 5 s listen)", from the watchdog's own numbers.
@@ -27,9 +28,11 @@ function labelOf(r) {
   return r.state;
 }
 
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
 export function createRecovery() {
-  const status = h("p", { class: "mode", text: "Off (stop only)" });
-  const detail = h("p", { class: "reading__more", text: "Switch on the robot's watchdog with its walk back, or cut the simulated link anywhere." });
+  const status = h("span", { class: "sec__aside recovery__state", text: "Off (stop only)" });
+  const detail = h("p", { class: "task__line", text: "Switch on the robot's watchdog with its walk back, or cut the simulated link anywhere." });
   const switchText = document.createTextNode(switchWords(null));
 
   const enabled = h("input", {
@@ -51,18 +54,19 @@ export function createRecovery() {
   const probeLeft = h("button", { class: "button", type: "button", text: "Look left", onclick: () => api.probeRecovery(0, 0.3, 3) });
   const probeRight = h("button", { class: "button", type: "button", text: "Look right", onclick: () => api.probeRecovery(0, -0.3, 3) });
   const waitBox = h("div", { class: "sim-wait", hidden: true },
-    h("p", { class: "reading__more", text: "Choose what Cerber does next:" }),
+    h("p", { class: "task__line", text: "Choose what Cerber does next:" }),
     h("div", { class: "sim-actions" }, stayBtn, probeFwd, probeBack, probeLeft, probeRight));
 
-  const card = h("section", { class: "readings sim-card", "aria-label": "Link-loss walk-back" },
-    h("div", { class: "reading" },
-      h("p", { class: "reading__name" }, "Link-loss walk-back", h("span", { class: "mark", text: "simulated" })),
-      status,
-      detail,
-      h("div", { class: "sim-checks" },
-        h("label", { class: "sim-check" }, enabled, switchText)),
-      h("div", { class: "sim-actions" }, cutBtn),
-      waitBox));
+  // A section that opens and closes (fold.js): its state at the right of the header. It opens by itself when the
+  // simulated link is lost, since the operator answers here.
+  const card = h("section", { class: "sec recovery", "aria-label": "Link-loss walk-back" },
+    h("div", { class: "sec__head" }, h("h2", { text: "Link loss" }), h("span", { class: "mark", text: "simulated" }), status),
+    detail,
+    h("div", { class: "sim-checks" },
+      h("label", { class: "sim-check" }, enabled, switchText)),
+    h("div", { class: "sim-actions" }, cutBtn),
+    waitBox);
+  let wasLost = false;
 
   function show() {
     card.hidden = isReal() || !state.map;
@@ -70,10 +74,15 @@ export function createRecovery() {
     const r = state.recovery;
     enabled.checked = !!(r && r.enabled);
     put(switchText, switchWords(r));
-    put(status, labelOf(r));
+    // The header says the state in a few words; the rest of the sentence goes under it.
+    const [head, ...rest] = labelOf(r).split(" · ");
+    put(status, head);
+    const lost = !!(r && (r.cut || (r.state && r.state !== "drive")));
+    if (lost && !wasLost) askOpen(card);
+    wasLost = lost;
     const recText = r && r.record_s > 0 ? `Record: ${num(r.record_s, 1)} s` : "Record: empty";
     const why = r && r.reason ? ` · ${r.reason}` : "";
-    put(detail, recText + why);
+    put(detail, (rest.length ? capital(rest.join(" · ")) + ". " : "") + recText + why);
     const isCut = !!(r && r.cut);
     put(cutBtn, isCut ? "Restore link" : "Cut link");
     cutBtn.classList.toggle("button--stop", isCut);
