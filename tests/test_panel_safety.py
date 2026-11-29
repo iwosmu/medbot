@@ -7,11 +7,13 @@ things must hold whatever is built on it later:
      Its way to move the real robot is /ws/walk, a walk to a clicked point,
      and medbot takes it only when started with --allow-walk (docs/autonomy.md;
      tests/test_nav_walk.py holds that walk's rules).
-     The one file is panel/record-drive.js, the drive bar of the Focus view
-     (/panel?view=interview): the operator asked to drive from the page that shows the
-     camera and the interview. It takes the drive socket only while that view is up, so
-     the plain panel still leaves the drive page alone (3.), and the server's rules for
-     the socket are the drive page's: one owner, the dead-man, the watchdog;
+     The one file is panel/record-drive.js: the drive bar of the Focus view
+     (/panel?view=interview), and the same keys on the plain panel (W A S D, Q E), with nothing
+     shown: the operator asked to drive from the page that shows the map, the camera and the
+     interview. It takes the drive socket while the Focus view is up, or at a drive key or the
+     bar's button, never by loading the page: a panel nobody drives from still leaves the
+     drive page alone (3.). The server's rules for the socket are the drive page's: one owner,
+     the dead-man, the watchdog;
   2. a whole session of twin commands sends the robot no datagram;
   3. the drive page (/) still drives with the panel open in another tab;
   4. every route that changes anything refuses a wrong Origin, and a wrong Host;
@@ -172,9 +174,16 @@ def test_the_page_never_opens_the_drive_socket(made):
         # Every address of this server the page names is one of the panel's own (the drive bar: its own few).
         for named in re.findall(r"""["'`](/(?:api|ws|whep)\b[^"'`?]*)""", code):
             assert named.startswith(DRIVE_BAR_ADDRESSES if bar else PANEL_ADDRESSES), f"{address} asks for {named}"
-        if bar:  # it takes the drive socket in the Focus view only, and names no other socket and no walk
+        if bar:  # it names no other socket and no walk, and takes the drive socket in three places only
             assert code.count("new WebSocket") == 1 and "/ws/drive" in code and "/ws/walk" not in code and "/whep" not in code
-            assert re.search(r"if \(inFocus\(\)[^\n]*\) ensureWs\(\)", code) and "if (!inFocus()) return;" in code
+            # 1, 2: while the Focus view is up. 3: in pressMove, at a drive key or the bar's button. Not at load.
+            assert re.search(r"if \(inFocus\(\)[^\n]*\) ensureWs\(\)", code) and len(re.findall(r"(?<!function )ensureWs\(\);", code)) == 3
+            assert re.search(r"function pressMove\(move\) \{\s+ensureWs\(\);", code)
+            # On the plain panel only the letters drive: the arrows are the page's own there. Space lets the keys go.
+            assert "if (!inFocus() && !PLAIN_KEYS.has(e.code)) return;" in code and "if (inFocus() || ws) stopDrive();" in code
+            assert re.search(r'PLAIN_KEYS = new Set\(\["KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE"\]\)', code)
+            # No key both records and moves the robot: R records, and R is no drive key.
+            assert 'e.code === "KeyR"' in code and "KeyR:" not in code and 'e.code === "KeyS"' not in code
         # Other ways out of a page: none is used.
         for way in ("EventSource", "sendBeacon", "RTCPeerConnection", "XMLHttpRequest"):
             if way == "RTCPeerConnection" and address.startswith(VOICE_FILES):
@@ -189,7 +198,7 @@ def test_the_page_never_opens_the_drive_socket(made):
             assert not voice_named, f"{address} names {voice_named}: the voice routes are the card's"
         sockets += [(address, line.strip()) for line in code.splitlines() if "new WebSocket" in line]
     # Three sockets in the whole page. Two in api.js: the twin's, and the real walk's (refused without --allow-walk).
-    # One in the drive bar: the drive socket, in the Focus view only.
+    # One in the drive bar: the drive socket, in the Focus view or at a drive key.
     assert sorted(a for a, _ in sockets) == ["/static/panel/api.js"] * 2 + [DRIVE_BAR], sockets
     assert sorted(re.search(r'"(/ws/\w+)"', line).group(1) for a, line in sockets if a != DRIVE_BAR) == ["/ws/twin", "/ws/walk"], sockets
 

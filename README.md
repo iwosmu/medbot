@@ -946,7 +946,7 @@ walked back.
 
 ### Record the camera and the voices to a file
 
-- **S**, or **Record** in the card's head, starts a recording. **F** (or Esc, or the same button)
+- **R**, or **Record** in the card's head, starts a recording. **F** (or Esc, or the same button)
   stops it and writes one file: `<data-dir>/recordings/cerber-<date>-<time>.mp4`.
 - The picture is Cerber's camera stream as it comes (copied, not coded again). The sound is the
   person's microphone (`phone-mic`) and Cerber's own voice (`phone-robot`), mixed. The operator's
@@ -956,10 +956,17 @@ walked back.
   microphone, plays no sound and puts no tag on the map. It shows what Cerber is doing and what is
   said. With the voice link on, X is the **Let Cerber talk** switch.
 - In the Focus view (`/panel?view=interview`) a bar under the camera drives the robot by hand:
-  W goes forward, A and D turn, Q and E go sideways, Space or **STOP** stops. The arrow keys do
-  the same, and the Down arrow goes back. S does not go back here as it does on the Drive page:
-  S starts the recording, so that no key both records and moves the robot. It uses
-  the Drive page's socket (`/ws/drive`): one page drives at a time, and the same dead-man rule holds.
+  W goes forward, S back, A and D turn, Q and E go sideways, Space or **STOP** stops. The arrow
+  keys do the same. No key both records and moves the robot: R records, S goes back, as on the
+  Drive page. It uses the Drive page's socket (`/ws/drive`): one page drives at a time, and the
+  same dead-man rule holds.
+- The same letters drive from the plain panel too, with nothing shown for them: hold W, S, A, D,
+  Q or E; let go and the robot stops; `-` and `=` make it slower and faster (30 % of the full
+  stick at the start); Space stops. The arrow keys do not drive there, and no key drives while
+  you type in a field or when the window is not in front. The panel takes the drive socket at
+  the first of these keys, not when it loads: after that the Drive page in another tab says
+  that another tab drives, until the panel is closed or loaded again. A drive key ends a walk,
+  search or lead that is under way, as any teleop command does.
 - Limits. It needs `ffmpeg` on the laptop. A recording with no camera picture is not saved, and
   the card says so. Each sound stream is joined when it appears, so its place in time is right
   within about a second. A recording that still runs when medbot stops is closed and saved.

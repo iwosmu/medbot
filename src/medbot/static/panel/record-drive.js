@@ -1,5 +1,7 @@
-// Camera recording (S to start, F or Esc to stop) + Focus-mode manual drive controls (W A D or the arrow keys,
-// Q/E sideways, Space = STOP). S starts the recording here, so "back" is the Down arrow only: S never moves the robot.
+// Camera recording (R to start, F or Esc to stop) + manual drive by keys: W forward, S back, A and D turn, Q and E
+// sideways, Space = STOP. In the Focus view a bar shows the same as buttons, with the arrow keys too. On the plain
+// panel there is no bar: the letters drive all the same (the operator asked for that), the arrows stay the page's
+// own, and the drive socket is taken at the first drive key, not before. No key both records and moves the robot.
 // Kept separate from voice/ so voice/ stays strictly isolated from drive routes (tests/test_voice.py).
 
 import { h, put, typing } from "./menu/dom.js";
@@ -84,6 +86,7 @@ const MOVES = {
 };
 const KEY_TO_MOVE = {
   KeyW: "forward",
+  KeyS: "back",
   KeyA: "turn-left",
   KeyD: "turn-right",
   ArrowUp: "forward",
@@ -93,6 +96,9 @@ const KEY_TO_MOVE = {
   KeyQ: "left",
   KeyE: "right",
 };
+
+// The keys that drive on the plain panel too. The arrows do not: there they scroll, and move in lists and choices.
+const PLAIN_KEYS = new Set(["KeyW", "KeyS", "KeyA", "KeyD", "KeyQ", "KeyE"]);
 
 function fmtTime(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -107,7 +113,7 @@ export function createRecordDrive() {
 
   card.append(h("style", { text: STYLE }));
 
-  // --- Camera + voice audio recorder (S = start, F or Esc = stop) ------------------------
+  // --- Camera + voice audio recorder (R = start, F or Esc = stop) ------------------------
   let recState = { recording: false, seconds: 0, file: null, last_file: null, folder: "" };
   let busy = false;
   let pollId = 0;
@@ -116,10 +122,10 @@ export function createRecordDrive() {
   const recWord = h("span", { class: "rec-word", text: "Record" });
   const recTime = h("span", { class: "rec-time" });
   const recLabel = h("span", { class: "rec-label" }, recWord, recTime);
-  const recKey = h("kbd", { text: "S" });
+  const recKey = h("kbd", { text: "R" });
   const recBtn = h("button", {
     class: "rec-btn", id: "rec-toggle", type: "button",
-    title: "Record raw camera + voice audio to folder (S to start, F to stop)",
+    title: "Record raw camera + voice audio to folder (R to start, F to stop)",
     onclick: (e) => { e.currentTarget.blur(); recState.recording ? stopRec() : startRec(); },
   }, recDot, recLabel, recKey);
   const recNote = h("span", { class: "rec-note", id: "rec-note" });
@@ -138,7 +144,7 @@ export function createRecordDrive() {
       put(recWord, "Record");
       put(recTime, "");
       recBtn.removeAttribute("aria-label");
-      put(recKey, "S");
+      put(recKey, "R");
       put(recNote, recState.error ? recState.error : recState.last_file ? `Saved ${recState.last_file}` : "");
     }
   }
@@ -193,7 +199,7 @@ export function createRecordDrive() {
     }
   }
 
-  // --- Manual driving in Focus view (W A D or arrows, Q/E, Space = STOP) -----------------
+  // --- Manual driving (W A S D, Q/E, Space = STOP; in the Focus view the arrows and the bar too) -----
   let ws = null;
   let tick = 0;
   let idle = 0;
@@ -206,6 +212,8 @@ export function createRecordDrive() {
   function say(text, bad) {
     put(driveSay, text);
     driveSay.classList.toggle("is-bad", !!bad);
+    // Out of the Focus view the bar is not shown: a key that did not drive must still be told.
+    if (bad && !inFocus()) emit("say", { text, kind: "warn" });
   }
 
   function ensureWs() {
@@ -316,12 +324,20 @@ export function createRecordDrive() {
     type: "range", min: "10", max: "100", step: "10", value: "30", "aria-label": "Drive speed",
     oninput: (e) => { speedScale = Number(e.target.value) / 100; put(speedOut, `${e.target.value}%`); },
   });
+  // - and = : slower and faster, a tenth of the full stick at a time. Told as a line, since the slider may be hidden.
+  function stepSpeed(by) {
+    const next = Math.min(100, Math.max(10, Number(speedIn.value) + by));
+    speedIn.value = String(next);
+    speedScale = next / 100;
+    put(speedOut, `${next}%`);
+    emit("say", { text: `Drive speed ${next}%`, kind: "info" });
+  }
   const stopBtn = h("button", { class: "fdrive__stop", type: "button", text: "STOP", onclick: (e) => { e.currentTarget.blur(); stopDrive(); } });
   const driveBar = h("div", { class: "fdrive", "aria-label": "Manual drive and shortcuts" },
     h("div", { class: "fdrive__pad" },
       makePadBtn("left", "Left", "Q"),
       makePadBtn("forward", "Fwd", "W"),
-      makePadBtn("back", "Back", "↓"),
+      makePadBtn("back", "Back", "S"),
       makePadBtn("right", "Right", "E"),
       makePadBtn("turn-left", "Turn L", "A"),
       makePadBtn("turn-right", "Turn R", "D"),
@@ -332,7 +348,7 @@ export function createRecordDrive() {
       h("label", { class: "fdrive__speed" }, "Speed", speedIn, speedOut),
       h("span", { class: "fdrive__hints" },
         h("span", {}, h("kbd", { text: "X" }), " Cerber"),
-        h("span", {}, h("kbd", { text: "S" }), " Rec"),
+        h("span", {}, h("kbd", { text: "R" }), " Rec"),
         h("span", {}, h("kbd", { text: "F" }), " Stop rec"),
       ),
     ),
@@ -342,7 +358,7 @@ export function createRecordDrive() {
 
   document.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
-    if (e.code === "KeyS" && !e.repeat) {
+    if (e.code === "KeyR" && !e.repeat) {
       e.preventDefault();
       startRec();
       return;
@@ -352,17 +368,22 @@ export function createRecordDrive() {
       stopRec();
       return;
     }
-    if (!inFocus()) return;
     if (e.code === "Space") {
-      e.preventDefault();
-      stopDrive();
+      // In the Focus view Space is this bar's STOP. On the plain panel it is the menu's Stop (menu/cerber.js);
+      // a page that has driven by keys lets its own keys go and sends the drive page's stop as well.
+      if (inFocus()) e.preventDefault();
+      if (inFocus() || ws) stopDrive();
+      return;
+    }
+    if (e.code === "Minus" || e.code === "Equal") {
+      if (!e.repeat) stepSpeed(e.code === "Equal" ? 10 : -10);
       return;
     }
     const move = KEY_TO_MOVE[e.code];
-    if (move && !e.repeat) {
-      e.preventDefault();
-      pressMove(move);
-    }
+    if (!move || e.repeat) return;
+    if (!inFocus() && !PLAIN_KEYS.has(e.code)) return;
+    e.preventDefault();
+    pressMove(move);
   });
 
   document.addEventListener("keyup", (e) => {
