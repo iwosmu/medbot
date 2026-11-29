@@ -14,6 +14,7 @@
 //   search.js  the simulated search: viewpoints, the camera's view, error radii, the report point
 //   explore.js the simulated search's map layers: Explore the building's growing map, the hidden people, the walk back's trail
 //   lead.js    Lead to safety: the path to the exit, the legs, the exit, the simulated person
+//   fx/        what lies over the floor on its own: the routes to the nearest (paths.js), the fire drill (drill.js), Ways out (evac.js)
 //   camera.js  the camera and its moves         style.js   the scene's own CSS
 //
 // setEye(canvas) also draws what the simulated Cerber would see, into a small 2D canvas: the call
@@ -42,6 +43,7 @@ import { createPins } from "./pins.js";
 import { createPlaceSigns } from "./places.js";
 import { createPathFx } from "./fx/paths.js";
 import { createDrillFx } from "./fx/drill.js";
+import { createEvacFx } from "./fx/evac.js";
 import { createRig, FOV } from "./camera.js";
 import { createFloorStack } from "./floors.js";
 import { createDeclutter } from "./declutter.js";
@@ -209,7 +211,8 @@ export function createScene(container, { viewOnly = false } = {}) {
   const areas = createAreaLabels({ placeLabels, requestRender }); // the rooms: outlines on the floor, names
   // What moves on its own (scene/fx/): the routes to the nearest, alive; the fire drill (a simulation). Each update() says when it wants its next
   // picture (0 at once, ms, or -1 at rest), so the scene still rests when nothing moves.
-  const fx = [createPathFx({ placeLabels, requestRender })];
+  // "Ways out" first: its arrows lie under the routes on the floor (fx/evac.js; static, it never asks for a picture).
+  const fx = [createEvacFx({ requestRender }), createPathFx({ placeLabels, requestRender })];
   if (state.drill) fx.push(createDrillFx({ placeLabels, requestRender, container, model }));
   let fxWait = -1, fxTimer = 0;
   // `here`: the current floor, all of it. At rest it is the scene's frame; in the Stack view and a floor switch it rides its plate (floors.js).

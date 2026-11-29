@@ -101,6 +101,35 @@ margin. The 5 places nearest in a straight line are tried.
 
 The drive page's small map shows the signs too, read only, with "Hide places".
 
+### Ways out
+
+The **Ways out** layer draws arrows on the floor, as on a building's
+evacuation plan: from everywhere on the floor toward the nearest exit by
+walking. The switch is there while the map has at least one place of kind
+`exit`, and is on at the start. A way in for rescuers, stairs and elevators
+do not count. A picture only: it plans no walk and moves nothing.
+
+- Worked out in the page, in a worker (`static/panel/evac/`): the map's cells
+  on a grid of 0.4 m, plus the floor from the plan when there is one. A grid
+  cell with any wall in it is not floor; with a plan floor, any cell that is
+  not floor is a wall. Doors of 0.8 m or more pass. This is floor for people,
+  not the robot's area with its radius.
+- One Dijkstra from all exits at once (8 ways, never across a corner). An
+  exit sits on a wall: it starts from the floor cell nearest to it, 2 m at
+  most. An arrow about every 3 m: corridors' middle lines first, a regular
+  pattern in large rooms, about 1 m from the walls where the floor is wide
+  enough. Each points at the farthest cell of its way out that it can see,
+  3.2 m down the way at most, so it points at the door across a room and
+  turns at a corner. No arrow within 1 m of an exit, none on floor no exit
+  can be reached from.
+- Worked out again when an exit is added, moved or removed, and for each
+  floor. With more than one floor only the current floor has arrows; the
+  Stack view's other plates have none.
+- Green (#00A651) in the light look, a grey in the ops look. Static: nothing
+  moves, so reduced motion changes nothing.
+- On the made-up demo floor (about 2,700 m² of floor on its grid, three
+  exits): about 280 arrows, worked out in about 25 ms in the worker.
+
 ## The floor from the plan, not scanned
 
 A scan seldom covers a whole building. A space (`spaces/<name>/`, see
