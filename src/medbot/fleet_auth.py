@@ -123,6 +123,8 @@ class VonageVerify:
                 trust_env=False,
             ) as client:
                 response = await client.post(path, json=body)
+                if response.status_code == 429:
+                    raise HTTPException(429, "Wait before trying verification again.")
                 if response.status_code == 401:
                     raise HTTPException(
                         503,
@@ -151,8 +153,6 @@ class VonageVerify:
         )
         if status == 409:
             raise HTTPException(409, "An SMS verification is already in progress.")
-        if status == 429:
-            raise HTTPException(429, "Wait before requesting another code.")
         if status == 202:
             try:
                 return str(UUID(str(body.get("request_id", ""))))

@@ -38,9 +38,9 @@ function mark(source = "sim") {
 export function createHeader() {
   const lamp = h("i", { class: "lamp" });
   const line = h("span");
-  // The way back to the drive page and the capability hub. The panel itself never drives.
+  // Home is the fleet workspace when sign-in is enabled and the drive page otherwise.
   const away = h("span", { class: "head__away head__links" },
-    h("a", { class: "link", href: "/", text: "Drive", title: "Cerber's camera and teleop keys" }),
+    h("a", { class: "link", href: "/", text: "MedBot home" }),
     " · ",
     h("a", { class: "link", href: "/hub", text: "Hub", title: "Capability hub & plugins" }));
   const head = h("header", { class: "head" },

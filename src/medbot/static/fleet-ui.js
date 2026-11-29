@@ -457,7 +457,6 @@ async function selectSite(next, initialAuth) {
     notice("global-status");
     notice("access-status");
     $("role").selectedIndex = 0;
-    $("planning-link").href = "/panel?site=" + encodeURIComponent(site.robot_id);
     $("site-title").textContent = site.location;
     $("mission-id").textContent = site.mission_id || "";
     $("scene-type").textContent = [site.city, site.location_source || "Venue coordinates", site.public_address].filter(Boolean).join(" · ");
@@ -968,7 +967,7 @@ async function applyIntent() {
     return;
   }
   if (item.type === "planning") {
-    $("planning-link").click();
+    window.location.assign($("planning-link").href);
     return;
   }
   if (item.type === "search") {

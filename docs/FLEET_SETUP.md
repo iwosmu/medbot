@@ -71,7 +71,7 @@ Not merged from PR #43, and why:
 - **The panel's site selector** (`fleet-panel.js`, `main.js`, `menu/index.js`), as in PR #38's round.
 - **The search bench through the sign-in** (`nav/bench_walk.py`): main's bench is kept.
 
-The Mac preview runs three simulated robots. Each starts at its assigned place in the processed LiDAR map and has its own mission, movement history and robot-access check. The three Berlin pins identify public venues for research. The fleet workspace supports click-to-walk.
+The Mac preview runs three simulated robots. Each starts at its assigned place in the processed LiDAR map and has its own mission, movement history and robot-access check. The three Berlin pins identify public venues for research. The fleet workspace supports click-to-walk. **Station planning panel** opens a separate tab with a private copy of the example floor, 45 rooms and simulated exits. In the panel, open **Places** to inspect a route. This example represents a fictional station floor. Use **Control** in the fleet workspace to walk on a selected robot’s scan.
 
 ## Try the app on a Mac
 

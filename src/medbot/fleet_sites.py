@@ -106,6 +106,7 @@ class SimulatedLink:
     full_stick = FullStick(0.3, 0.15, 0.5)
     relay = False
     heard = None
+    quality = None  # no watchdog acknowledgements on an in-process link
     auto_mode = False
     last_error = None
     address = ("simulation", 0)

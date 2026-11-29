@@ -208,7 +208,7 @@ function buildProposal(context, intent) {
       type: intent,
       label: {
         search: "Search the selected venue with Tavily.",
-        planning: "Open this site's 3D planning map.",
+        planning: "Open the station planning map.",
         review: "Open the after-action review.",
       }[intent],
     };

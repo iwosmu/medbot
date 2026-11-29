@@ -494,6 +494,34 @@ async def test_gradium_wav_uses_returned_audio_and_hides_provider_error(monkeypa
     assert error.value.status_code == 502 and "secret" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "first_reply,code,status", [(True, 1008, 502), (False, 1011, 503)]
+)
+async def test_gradium_status_identifies_failure_without_exposing_speech(
+    monkeypatch, first_reply, code, status
+):
+    monkeypatch.setenv("GRADIUM_API_KEY", "test-key")
+    failure = {"type": "error", "code": code, "message": "private exercise text"}
+    socket = _SpeechSocket([failure] if first_reply else [{"type": "ready"}, failure])
+    monkeypatch.setattr(partners, "connect", lambda *args, **kwargs: socket)
+    with pytest.raises(partners.PartnerError) as caught:
+        await partners.speak_drill("Open the calendar.")
+    assert caught.value.status_code == status
+    assert str(code) in caught.value.detail and "private" not in caught.value.detail
+
+
+async def test_gradium_timeout_is_reported_separately(monkeypatch):
+    monkeypatch.setenv("GRADIUM_API_KEY", "test-key")
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("private details")
+
+    monkeypatch.setattr(partners, "connect", timeout)
+    with pytest.raises(partners.PartnerError) as caught:
+        await partners.speak_drill("Open the calendar.")
+    assert caught.value.status_code == 504 and "private" not in caught.value.detail
+
+
 async def test_unconfigured_provider_fails_without_external_request(monkeypatch):
     monkeypatch.delenv("GRADIUM_API_KEY", raising=False)
     with pytest.raises(partners.PartnerError) as error:

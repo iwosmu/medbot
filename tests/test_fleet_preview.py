@@ -77,6 +77,20 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             assert client.post("/api/auth/robots/cerber-02/disconnect").is_success
             assert client.get("/api/auth/status").json()["robot_ids"] == ["cerber"]
             assert client.get("/console").status_code == 200
+            status = client.get("/api/status").json()
+            assert status["recovery"]["quality"] is None and not status["camera"]["ok"]
+            assert client.post("/whep").status_code == 503
+            assert client.get("/api/voice").json()["ok"] is False
+            for action in ("listen", "talk", "take", "transcript", "handover"):
+                assert client.post(f"/voice/operator/{action}", json={"on": True}).status_code == 503
+            assert client.get("/panel").status_code == 200
+            assert len(client.get("/api/areas").json()["areas"]) == 45
+            nearest = client.get(
+                "/api/places/nearest", params={"kinds": "exit", "x": 11.144, "y": -6.335}
+            ).json()
+            assert nearest["by"] == "path" and len(nearest["path"]) > 1
+            assert nearest["place"]["name"] == "Exit, centre"
+            assert (tmp_path / "station-floor" / "demo-floor.yaml").is_file()
             assert client.post("/api/fleet/cerber/research").status_code == 503
             now[0] = SESSION_SECONDS
             assert client.get("/api/auth/status").json()["robot_ids"] == []

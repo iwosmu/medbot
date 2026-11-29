@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from starlette.requests import HTTPConnection
 
 from medbot.fleet_auth import (
@@ -49,6 +49,17 @@ class VerifyTransport:
             self.checks.pop(rid)
             return httpx.Response(200, json={"status": "completed", "request_id": rid})
         return httpx.Response(400, json={"type": "invalid-code"})
+
+
+async def test_verify_provider_rate_limit_is_reported_for_delivery_and_code_check():
+    provider = VonageVerify(
+        "test", "test", transport=httpx.MockTransport(lambda _: httpx.Response(429))
+    )
+    with pytest.raises(HTTPException) as delivery:
+        await provider.start("12025550126")
+    with pytest.raises(HTTPException) as check:
+        await provider.check(str(uuid4()), "123456")
+    assert delivery.value.status_code == check.value.status_code == 429
 
 
 @pytest.fixture

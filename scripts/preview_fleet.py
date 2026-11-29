@@ -34,6 +34,7 @@ HOST = "127.0.0.1"
 PREFERRED_PORT = 8766
 SMS_PORT = 8767
 LOCAL_ENV = Path(__file__).resolve().parents[1] / ".env"
+DEMO_FLOOR = Path(__file__).resolve().parents[1] / "examples" / "demo-floor"
 SERVICE_SETTINGS = (
     "GEMINI_API_KEY",
     "TAVILY_API_KEY",
@@ -187,6 +188,11 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False):
         TerminalInbox(),
         cookie_name="medbot_preview_session",
     )
+    # Place edits in the station panel are written beside its map. Give each
+    # rehearsal a writable copy and keep the selected fleet sites on their own scans.
+    panel_dir = state_dir / "station-floor"
+    if not panel_dir.is_dir():
+        shutil.copytree(DEMO_FLOOR, panel_dir)
     app = create_app(
         SimulatedLink(),
         "",
@@ -195,6 +201,7 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False):
         auth=auth,
         data_dir=state_dir / "missions",
         maps_dir=LOCAL_ENV.parent / "maps",
+        simulation_floor=panel_dir / "demo-floor.yaml",
         recorder=recorder,
     )
 

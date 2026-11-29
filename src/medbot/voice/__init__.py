@@ -70,6 +70,7 @@ def mount(
     *,
     data_dir: Path,
     emit: Callable[[str, dict], None] = _nowhere,
+    media_enabled: bool = True,
 ) -> None:
     """Add the voice pages and routes. 'guard' raises 403 for a request that is not from medbot's own page.
     'data_dir': the mission folder; interviews go into its "interviews". 'emit' appends to the mission log."""
@@ -81,6 +82,11 @@ def mount(
     shutdown.append(transcripts.stop)  # the interview in hand is saved when medbot stops
     app.state.transcripts = transcripts
     app.state.robot = robot
+
+    def guard_media(request: Request) -> None:
+        guard(request)
+        if not media_enabled:
+            raise HTTPException(503, "The station audio link is off in this simulation.")
 
     def said() -> dict:
         return transcripts.snapshot() | {"robot": robot.snapshot()}
@@ -109,7 +115,7 @@ def mount(
 
     async def signal(request: Request, method: str, end: str, way: str, session: str | None) -> Response:
         """Pass one WHEP or WHIP request on to MediaMTX. 'session' is None for the first offer."""
-        guard(request)
+        guard_media(request)
         url = target(end, way)
         # One operator at a time. MediaMTX would take a second page's offer and drop it a moment later
         # (overridePublisher: no), and that page would come and go for ever: it is told so here, plainly.
@@ -144,7 +150,7 @@ def mount(
         Only a person's press on the operator's page asks for this. It is the way out when the first
         page died without ending its link: MediaMTX keeps such a session for about half a minute.
         """
-        guard(request)
+        guard_media(request)
         try:
             r = await http.get(f"{API}/v3/paths/get/{SPEAKER}", timeout=1.0)
             source = r.json().get("source") if r.status_code == 200 else None
@@ -168,7 +174,7 @@ def mount(
     @app.post("/voice/operator/transcript")
     async def transcript_on_off(request: Request) -> dict:
         """{"on": true} starts an interview with the operator's link, {"on": false} ends and saves it."""
-        guard(request)
+        guard_media(request)
         if await on_or_off(request):
             await transcripts.start()
         else:
@@ -180,7 +186,7 @@ def mount(
     async def handover(request: Request) -> dict:
         """{"on": true}: the robot talks with the person whenever the medic is silent. {"on": false}: it stops,
         in the middle of its word. Only a person's press on the operator's page asks for this."""
-        guard(request)
+        guard_media(request)
         await (robot.start() if await on_or_off(request) else robot.stop())
         return said()
 
@@ -200,6 +206,8 @@ def mount(
     async def status(request: Request) -> dict:
         """What MediaMTX has on the sound paths: is anyone sending, in which format, and how many listen."""
         guard(request)
+        if not media_enabled:
+            return {"ok": False, "detail": "The station audio link is off in this simulation."}
         out: dict = {"ok": True}
         for name in (MIC, SPEAKER, ROBOT):
             try:

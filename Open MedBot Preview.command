@@ -4,8 +4,8 @@ set -eu
 cd -- "${0:A:h}"
 export PYTHONPATH="$PWD/src"
 
-for python in .tools/preview-runtime/bin/python .venv/bin/python; do
-  if [[ -x "$python" ]] && "$python" -c 'import medbot.app, uvicorn' >/dev/null 2>&1; then
+for python in .venv/bin/python .tools/preview-runtime/bin/python; do
+  if [[ -x "$python" ]] && "$python" -c 'import medbot.app, uvicorn; from PIL import Image' >/dev/null 2>&1; then
     exec "$python" scripts/preview_fleet.py "$@"
   fi
 done
