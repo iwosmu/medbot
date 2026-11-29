@@ -18,7 +18,7 @@ import Foundation
 
 nonisolated enum OfflineWords {
   static let opening =
-    "Hello. I am Cerber, a rescue robot. This is an automatic voice. I have no connection to the rescue team right now, so I am writing down what you tell me, and I will take it to them."
+    "Hello. I am Cerber, a rescue robot. This is an automatic voice. I have no connection to the rescue team right now, so I am writing down what you tell me, to pass it on to them."
   /// What to ask, from a firefighter (2026-11-29): the SAMPLE interview, then whether the person was alone, and if
   /// not, where the others are, how many, and in what state. Before it, the two that tell whether the person
   /// answers at all and who they are. The words are in src/medbot/voice/questions.json, the one list the laptop
@@ -67,12 +67,11 @@ nonisolated enum OfflineWords {
   /// The link to the laptop is back while the phone asks: the medic takes over. No promise of who hears what.
   static let back = "The connection to the rescue team is back."
   static func closing(placeKnown: Bool) -> String {
-    "Okay. I have that. I am going back to where I have a connection, to pass on what you told me"
-      + (placeKnown ? " and where I found you." : ".")
+    // The robot does not walk back after the interview (the watchdog since 2026-11-29): it waits where it is.
+    "Okay. I have that. I will pass on what you told me" + (placeKnown ? " and where I found you" : "") + " as soon as I have a connection."
   }
   static func noAnswer(placeKnown: Bool) -> String {
-    "I did not hear an answer. I am going back to where I have a connection, to tell the rescue team"
-      + (placeKnown ? " where I found you." : " that I found you.")
+    "I did not hear an answer. I will tell the rescue team" + (placeKnown ? " where I found you" : " that I found you") + " as soon as I have a connection."
   }
 }
 

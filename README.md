@@ -848,7 +848,7 @@ the robot stays for it (`docs/phone-robot-link.md`).
  link lost ─► the robot stands ─► the phone: "an interview runs" ─► the robot stays
                                    pictures, its place, the questions aloud,
                                    the answers as text, all kept on the phone
- the robot walks back ◄── the phone: "ended" ◄── the last answer, or nobody answers
+ the robot waits      ◄── the phone: "ended" ◄── the last answer, or nobody answers
  link back ─► the phone sends the find ─► medbot: a tag on the map, the interview file, the pictures
 ```
 
@@ -860,8 +860,8 @@ the robot stays for it (`docs/phone-robot-link.md`).
   side; an answer is over 2 s after the last thing understood; two "can you
   hear me?" after 15 s of silence each, then it gives up), and the find
   kept on the phone's disk until the laptop has it. It says what is true
-  for it: that it has no connection, writes the answers down, and goes back
-  to where it had one. The questions are `src/medbot/voice/questions.json`,
+  for it: that it has no connection, writes the answers down, and passes
+  them on as soon as it has one. The questions are `src/medbot/voice/questions.json`,
   one file for the laptop and the app. The app's switch **Talk to the person
   when the link is lost** (the call card can set it too), the button **Talk
   to me**, a yellow band while it runs, and a list of saved interviews with

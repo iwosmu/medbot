@@ -333,7 +333,9 @@ Seen (`tests/test_phone_find.py`, all on 127.0.0.1): with the app's own
 bridge and medbot, the link cut by freezing medbot, the routine said
 "running" 0.1 to 0.2 s after it saw `back`, leg 0 (three runs); the
 watchdog held for the whole interview (12 s) and walked back 0.11 to
-0.13 s after it ended.
+0.13 s after it ended. That was the watchdog before 2026-11-29; since then
+the robot waits after a hold, and the same test checks that it waits and
+takes no step back.
 
 `person` is still `null`: nothing sees a person. So an interview starts at
 every lost link when the switch **Talk to the person when the link is lost**

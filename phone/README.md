@@ -966,12 +966,12 @@ its model is not installed." There is no sound-only fallback.
 
 **What it says.** First the opening: "Hello. I am Cerber, a rescue robot.
 This is an automatic voice. I have no connection to the rescue team right
-now, so I am writing down what you tell me, and I will take it to them." Then
+now, so I am writing down what you tell me, to pass it on to them." Then
 a firefighter's questions (2026-11-29), one at a time: can you hear me, the
 name, the SAMPLE interview, whether anyone else is there, and only when there
 are others, where they are, how many, and in what state. Each answer gets a
-short "Okay." or "Got it." At the end it says it goes back to where it has a
-connection. When the link comes back while it asks, it says "The connection
+short "Okay." or "Got it." At the end it says it passes on what it heard as
+soon as it has a connection. When the link comes back while it asks, it says "The connection
 to the rescue team is back." and ends (reason `operator`). The questions are
 in `src/medbot/voice/questions.json`, the one list the laptop's robot asks
 too (`voice/dialogue.py`); the app bundles that file (`project.yml`).
@@ -1012,8 +1012,10 @@ interview into the mission folder (`interviews/<id>.json`, the format
 without connection: N answers", with the questions and answers as text, how
 it ended, and the picture count.
 
-**The robot.** The robot **stays** until the interview ends, **then** walks
-back to where the link worked. The app does its part on the cable
+**The robot.** The robot **stays** until the interview ends, then waits
+where it is for the person's answer on the page: no walk back after the
+interview (the watchdog since 2026-11-29). The phone's last line says it
+passes on what it heard as soon as it has a connection. The app does its part on the cable
 (`docs/phone-robot-link.md`): `interview` is `running` in every frame from
 the start, then `ended` with its reason: `done`, `no_answer`, `operator`
 (the link came back, or Stop), `person_left` or `error`. The same state goes
