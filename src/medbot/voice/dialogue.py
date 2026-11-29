@@ -87,7 +87,7 @@ LANGUAGE_NAMES = {"en": "English", "fr": "French", "de": "German", "es": "Spanis
 KEY_ENV = "GEMINI_API_KEY"
 KEYCHAIN_ITEM = "gemini-api-key"  # macOS: security add-generic-password -s gemini-api-key -a "$USER" -w
 MODEL_ENV = "MEDBOT_VOICE_MODEL"
-# Google's documentation of 2026-11-28 names this one for "sub-second latency targets". See the README for what was measured.
+# Google's documentation of 2026-11-28 names this one for "sub-second latency targets". See docs/voice.md for what was measured.
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 GEMINI = "https://generativelanguage.googleapis.com/v1beta"
 ANSWER_S = 6.0  # no line from the model within this, however many requests the line takes: the script's line is said instead

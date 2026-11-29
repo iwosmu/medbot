@@ -13,7 +13,7 @@ What it starts together on spaces/space-v1:
   3. Fault-injecting UDP proxies     press [c] to cut/restore watchdog link, [p] to freeze/resume phone poses
   4. medbot                          serves /panel, /, /voice/phone, /hub, /api/links, /api/twin/*
 
-On /panel (all of it the simulated Cerber, the twin inside medbot; README.md "Run the simulation"):
+On /panel (all of it the simulated Cerber, the twin inside medbot; docs/panel.md "Run the simulation"):
   Search card    "Explore the building" or "Search this room": one simulated mission, two starts.
                  It looks for the space's hidden people (space.json) and any Person (simulation)
                  tag, and reports a find as an Injured person marked simulated.
