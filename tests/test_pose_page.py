@@ -46,7 +46,7 @@ def phone():
 
 def test_without_the_option_the_page_is_as_before():
     with TestClient(app(), base_url=BASE) as client:
-        assert client.get("/api/pose").json() == {"phone": None, "robot": None}
+        assert client.get("/api/pose").json() == {"phone": None, "robot": None, "fused": None}
         assert client.post("/api/pose/alignment", json={"x": 0, "y": 0, "heading": 0}).status_code == 404
         assert client.delete("/api/pose/alignment").status_code == 404
         page = client.get("/").text

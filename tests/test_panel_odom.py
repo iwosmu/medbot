@@ -126,3 +126,24 @@ def test_a_turn_on_the_spot_says_turning_and_turned_not_walking_0_m():
     a, b = run([["walkWords", turning, None], ["walkWords", turned, None]])
     assert a["title"] == "Turning on the spot" and a["kind"] == "live" and a["progress"] is None
     assert b["title"] == "Turned on the spot" and b["kind"] == "done"
+
+
+def test_fused_pose_and_words_in_panel_odom():
+    f_phone = {"ok": True, "source": "phone", "why": None, "x": 1.2, "y": 2.3, "yaw": 0.5, "sigma_xy": 0.05}
+    f_bridge = {"ok": True, "source": "odometry", "why": "no pose from the phone for 0.8 s", "x": 1.4, "y": 2.3, "yaw": 0.5,
+                "sigma_xy": 0.09, "since_phone_s": 0.8, "dead_m": 0.24, "gap_s": 2.0, "gap_m": 1.0, "bridge_speed": 0.5}
+    f_none = {"ok": False, "source": "none", "why": "no phone fix yet", "x": None, "y": None, "yaw": None}
+    robot = {"state": "fresh", "age": 0.05, "stale_after": 1.0, "standing": True, "walked_m": 1.0,
+             "pose": {"x": 0.0, "y": 0.0, "heading": 0.0}, "placed_by": "phone", "heard_at": 1000.0, "fused": f_phone}
+    p_fused, p_raw, w_phone, w_bridge, w_none = run([
+        ["robotPose", robot],
+        ["robotPose", robot | {"fused": None}],
+        ["fusedWords", f_phone],
+        ["fusedWords", f_bridge],
+        ["fusedWords", f_none],
+    ])
+    assert p_fused == {"x": 1.2, "y": 2.3, "heading": 0.5, "fused": True, "source": "phone"}
+    assert p_raw == {"x": 0.0, "y": 0.0, "heading": 0.0, "fused": False, "source": None}
+    assert "Pose: the phone" in w_phone and "±10 cm" in w_phone
+    assert "Pose: the odometry alone" in w_bridge and "50 %" in w_bridge
+    assert "No fused pose: no phone fix yet." == w_none

@@ -247,7 +247,7 @@ class FusedSource:
             ahead = phone.ahead
             if ahead is not None and f.at > phone.at:
                 ahead = replace(ahead, age=ahead.age + (f.at - phone.at))  # the guard adds now - at: the age from the phone's sending
-            front = phone.front_m if f.at == phone.at else None  # the old app's single number: only as fresh as said
+            front = phone.front_m if now - phone.at <= PHONE_STALE_S else None  # the old app's single number: only while the phone pose itself is fresh
         quality = "phone" if source == "phone" else f"odometry since the last phone fix ({why})" if source == "odometry" else why
         return PoseSample(Pose2D(e.x, e.y, e.yaw), f.at, ok=source != "none", quality=quality,
                           frame=f"{f.frame}; fused, start {f.resets}", sigma_m=e.sigma_xy, front_m=front, ahead=ahead,
