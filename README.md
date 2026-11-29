@@ -406,7 +406,9 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   selected pin to move it; a drag that starts on any other pin, a sign or a room's name turns
   the view, as a drag on the floor does. On the map a pin says its name, and the selected one
   its room too. Where labels would lie on one another the less important one gives way: a
-  room's name to everything, a pin's name to another incident's disc. Of the three paths to
+  room's name to everything, a pin's name to another incident's disc or a place's sign (the name
+  first moves to another side of its dot), and of two signs that meet, the one that matters more
+  in an emergency stays (an AED before an elevator). Zoom in to see them all. Of the three paths to
   the nearest AED, kit and exit only the one clicked in the Places list is drawn (all three when
   a person tag is selected), and none while Cerber walks, leads or searches. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
