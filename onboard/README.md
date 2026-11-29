@@ -321,9 +321,9 @@ UDP 43893, TCP 8554 and UDP 43990 take datagrams and connections only from
 `lo` and `192.168.5.100` (the Jetson); everything else is dropped. **The
 rules are not saved: a reboot removes them.** On the Jetson,
 `medbot-remote-fw.sh` forwards no 43893, and forwards 8554 and 43990 only
-from the laptop's Tailscale address. The copy of that script in this repo
-(`onboard/remote/`) still forwards all three from the whole tailnet. The
-steps below are how to add the rules again.
+from the laptop's Tailscale address. The repo's
+`onboard/remote/medbot-remote-fw.sh` is the same (`LAPTOP` at its top). The
+steps below are how to add the motion computer's rules again.
 
 The controller (`jy_exe`) takes commands on UDP 43893 from every interface,
 with no authentication. These rules keep only loopback (the watchdog) and
@@ -347,10 +347,8 @@ the Jetson. A person at the pad for all of it; the robot on the stand.
    wifi does nothing.
 4. Remove: the same three lines with `-D` in place of `-I <n>`.
 
-With the repo's `onboard/remote/medbot-remote-fw.sh`, medbot without
-`--relay` over the Tailscale path still reaches the controller (the Jetson
-masquerades it). To force the watchdog for remote driving, remove its 43893
-line, as on Cerber since 2026-11-29.
+`onboard/remote/medbot-remote-fw.sh` forwards no 43893 since 2026-11-29, so
+over the Tailscale path only the watchdog reaches the controller.
 
 ### Close the camera port 8554 (robot side)
 
