@@ -124,10 +124,10 @@ uv run scripts/sim-live.py                                          # space-v1, 
 uv run medbot --host 127.0.0.1 --no-video --map maps/your-map.yaml   # or any map; then http://127.0.0.1:8000/panel
 ```
 
-1. Optional: drag **Person (simulation)** onto the map, one or more. A map
+1. Optional: click **Person (simulation)** under Tags, then the map, one or more. A map
    with a space beside it (docs/mapping.md, section 8) has its own hidden
    test people too; the layer **Hidden people** shows them.
-2. Optional: drag **Access point** away from the robot, so that some of the
+2. Optional: put an **Access point** tag away from the robot, so that some of the
    floor has a weak simulated signal.
 3. Press **Search this room** or **Explore the building** on the Search
    card. Stop, Space and a click on the floor end it. Starting one ends the

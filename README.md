@@ -336,7 +336,7 @@ The numbers of the real Lite3 are not measured yet.
 ![The panel on the first real scan: the space in 3D, four tags, the menu](docs/panel/img/panel-real-map.jpg)
 
 A second page of medbot (issue #1): a menu on the left, the scanned space in
-3D on the right. The operator sees the LiDAR map, drags incident tags onto
+3D on the right. The operator sees the LiDAR map, places incident tags on
 it (fire, injured person, hazard, blocked path, access point, note), names
 and edits them, and walks a Cerber through the space by clicking on the
 floor. The page shows battery use and signal strength and keeps a mission
@@ -391,8 +391,10 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   goes, as the next bullet says. `uv run scripts/sim-live.py` starts all of
   it on space-v1 next to a stand-in robot behind the real watchdog, for the
   drive page ("Run the simulation", below).
-- **Tags.** Drag one from the menu onto the map and name it. A click on its
-  pin opens it in the list: name, type, status, outcome, note. Drag the pin
+- **Tags.** Click one in the menu, then click the map, and name it. The chip
+  stays pressed until that click; a second click on it, or Esc, cancels, and
+  that click on the floor walks nothing. Dragging a chip onto the map works
+  too. A click on its pin opens it in the list: name, type, status, outcome, note. Drag the pin
   to move it. The Access point tag is where the signal comes from. A tag
   does not change where the twin may walk.
 - **The simulated search**, one card with two starts. **Search this room**
@@ -437,8 +439,8 @@ drive page. On the panel, press **Explore the building** on the Search card: the
 the space as it goes, turns once at each frontier, and when its simulated camera has seen a person three
 times it turns to them, walks to a place with a good simulated signal, and reports an Injured person
 marked "(simulated)"; **Search this room** does the same along the viewpoints of the map it already knows.
-Switch on **Hidden people** under Layers to see who it looks for, or drag a **Person (simulation)** tag
-anywhere. On the **Link-loss walk-back** card, tick **Walk back in legs** and press **Cut link** during a
+Switch on **Hidden people** under Layers to see who it looks for, or click a **Person (simulation)** tag
+and then the map. On the **Link-loss walk-back** card, tick **Walk back in legs** and press **Cut link** during a
 mission: the robot's own watchdog stops it and walks it back, the mission pauses, and after **Stay here**
 it goes back to report. **Until reachable floor is searched** is the default for building exploration.
 You can set a time limit for a shorter run. The Search card shows how much reachable floor the camera
@@ -540,7 +542,7 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
   dead and asked for again; the browser itself needs ten seconds to say so.
 - **A conversation tags the person on the map.** When the operator's page
   gets the line to the phone, an "Injured person" tag goes where the robot
-  stands, made the way a dragged tag is made (`static/panel/voice/pin.js`).
+  stands, made the way a tag from the menu is made (`static/panel/voice/pin.js`).
   The robot is the one the panel shows: the real one on its place on the map
   (`--robot-odom`), else the simulated one, and the panel's line says which.
   A real robot that is not on the map gets no tag, and never the simulated

@@ -8,7 +8,7 @@
 // The others carry what happened, as their data:
 //   floor-click {x, y}                    scene: a click on the floor, not a drag, not on a pin
 //   pin-click   {id}                      scene
-//   tag-drag    {type, clientX, clientY, phase: "start" | "move" | "end" | "cancel"}   menu
+//   tag-drag    {type, clientX, clientY, phase: "start" | "move" | "end" | "cancel" | "hover"}   menu ("hover": a chip is armed, no drag)
 //   tag-drop    {type, x, y, clientX, clientY}   scene: a chip let go over the floor
 //   pin-move    {id, x, y}                scene: a pin dragged to a new place
 //   rejected    the twin's "rejected" message      api

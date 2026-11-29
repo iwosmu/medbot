@@ -1,37 +1,86 @@
-// The palette: one chip for each incident type, to drag onto the map.
+// The palette: one chip for each incident type. Click a chip, then the map.
 //
-// A drag is made of pointer events and told to the scene as `tag-drag`
-// (CONTRACTS.md §6): the menu does not know the floor, the scene does. The
-// chip follows the pointer as a ghost until it is over the stage; there the
-// scene shows its own mark on the floor. When the scene answers with
-// `tag-drop`, a small box opens at that point with a name ready to accept:
-// Enter saves, Esc cancels.
+// A click on a chip arms it (aria-pressed): the next click on the floor is the tag's, the way "Add place"
+// works (places.js). main.js asks `tagTakesClick` first on every `floor-click`, so that click walks
+// nothing and places nothing else. A small box opens at that point with a name ready to accept: Enter
+// saves, Esc cancels. A second click on the armed chip, or Esc, disarms it. While a chip is armed the
+// scene shows the tag's mark under the pointer (`tag-drag` with phase "hover", CONTRACTS.md §6).
+//
+// A drag still works: pointer events told to the scene as `tag-drag`. The chip follows the pointer as a
+// ghost until it is over the stage; there the scene shows its own mark, and answers with `tag-drop`.
 
 import { state, on, emit } from "../state.js";
 import * as api from "../api.js";
-import { h } from "./dom.js";
+import { setAdding } from "../places.js";
+import { h, put } from "./dom.js";
 import { icon, slug } from "./icons.js";
 import { nextName } from "./words.js";
 
 const DRAG_PX = 4; // a press that moves less is a click, not a drag
+const IDLE_HINT = "Click a tag, then the map";
+const ARMED_HINT = "Click the map to place it · Esc cancels";
+
+// The armed chip's type, or null. One at a time, and never with "Add place" at the same time.
+let armed = null;
+let showArmed = () => {};
+const stageBox = () => document.getElementById("stage").getBoundingClientRect();
+const overStage = (e) => {
+  const box = stageBox();
+  return e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+};
+
+// While a chip is armed the pointer over the stage carries the tag's mark. Phase "hover": the scene
+// draws its ghost pin; the call card does not fade, as it does for a drag (voice/index.js).
+let hover = null;
+function arm(type) {
+  if (hover) { hover.abort(); hover = null; }
+  if (armed) emit("tag-drag", { type: armed, clientX: 0, clientY: 0, phase: "cancel" });
+  armed = type || null;
+  document.documentElement.toggleAttribute("data-placing-tag", !!armed);
+  showArmed();
+  if (!armed) return;
+  if (state.placeAdding) setAdding(null); // one thing waits for the click on the floor, not two
+  hover = new AbortController();
+  addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "mouse") return;
+    emit("tag-drag", { type: armed, clientX: e.clientX, clientY: e.clientY, phase: overStage(e) && !e.buttons ? "hover" : "cancel" });
+  }, { signal: hover.signal });
+}
+export const disarmTag = () => { if (armed) arm(null); };
+
+// main.js asks this first on every click on the floor. True: the click was the tag's, nothing walks.
+export function tagTakesClick(x, y) {
+  if (!armed) return false;
+  const type = armed;
+  arm(null);
+  openNameBox({ type, x, y, clientX: lastPointer.x, clientY: lastPointer.y });
+  return true;
+}
+// Where the pointer was let go last: the name box opens there.
+const lastPointer = { x: innerWidth / 2, y: innerHeight / 2 };
+addEventListener("pointerup", (e) => { lastPointer.x = e.clientX; lastPointer.y = e.clientY; }, { capture: true });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && armed) arm(null); });
 
 export function createTags() {
   const palette = h("div", { class: "chips" });
+  const aside = h("p", { class: "sec__aside tags__hint", role: "status", text: IDLE_HINT });
   const part = h("section", { class: "sec tags" },
-    h("div", { class: "sec__head" }, h("h2", { text: "Tags" }), h("p", { class: "sec__aside", text: "Drag onto the map" })),
+    h("div", { class: "sec__head" }, h("h2", { text: "Tags" }), aside),
     palette);
 
-  const stage = () => document.getElementById("stage").getBoundingClientRect();
-  const overStage = (e) => {
-    const box = stage();
-    return e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+  showArmed = () => {
+    put(aside, armed ? ARMED_HINT : IDLE_HINT);
+    aside.classList.toggle("is-armed", !!armed);
+    for (const chip of palette.children) chip.setAttribute("aria-pressed", String(chip.dataset.type === armed));
   };
 
   function makeChip({ type, label }) {
-    const chip = h("button", { class: "chip", type: "button", "data-type": type, title: "Drag onto the map" }, icon(type), h("span", { text: label }));
+    const chip = h("button", { class: "chip", type: "button", "data-type": type, "aria-pressed": "false", title: "Click, then click the map" }, icon(type), h("span", { text: label }));
+    let dragged = false; // the click that ends a drag is not a wish to arm the chip
 
     chip.addEventListener("pointerdown", (down) => {
       if (down.button !== 0) return;
+      dragged = false;
       chip.setPointerCapture(down.pointerId); // the chip keeps hearing the pointer over the scene
       const box = chip.getBoundingClientRect();
       const hold = { x: down.clientX - box.left, y: down.clientY - box.top }; // where on the chip it was taken
@@ -43,6 +92,7 @@ export function createTags() {
         last = e;
         if (!ghost) {
           if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < DRAG_PX) return;
+          disarmTag(); // a drag is its own way to place a tag
           ghost = chip.cloneNode(true);
           ghost.className = "chip chip--ghost";
           ghost.removeAttribute("title");
@@ -61,6 +111,7 @@ export function createTags() {
         if (chip.hasPointerCapture(down.pointerId)) chip.releasePointerCapture(down.pointerId);
         chip.classList.remove("is-held");
         if (!ghost) return;
+        dragged = true;
         ghost.remove();
         send(phase, e);
       }
@@ -72,20 +123,23 @@ export function createTags() {
       document.addEventListener("keydown", (e) => { if (e.key === "Escape") finish("cancel", last); }, { signal: drag.signal });
     });
 
-    // No pointer: Enter puts the tag where Cerber stands, which is what a
-    // tag most often marks. The box opens in the middle of the stage.
-    chip.addEventListener("click", (e) => {
-      if (e.detail !== 0) return; // a mouse click is the end of a press, not a wish for a tag
-      const t = state.twin;
-      if (!t) return emit("say", { text: "Drag the tag onto the map.", kind: "info" });
-      const box = stage();
-      openNameBox({ type, x: t.pose.x, y: t.pose.y, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, hint: "At Cerber's place" });
+    // A click (or Enter, or Space) arms the chip; a second click disarms it.
+    chip.addEventListener("click", () => {
+      if (dragged) { dragged = false; return; }
+      arm(armed === type ? null : type);
     });
     return chip;
   }
 
-  on("types", () => palette.replaceChildren(...state.types.map(makeChip)));
-  palette.replaceChildren(...state.types.map(makeChip));
+  function showTypes() {
+    if (armed && !state.types.some((t) => t.type === armed)) arm(null);
+    palette.replaceChildren(...state.types.map(makeChip));
+    showArmed();
+  }
+  on("types", showTypes);
+  showTypes();
+  // "Add place" waits for the click on the floor now: the tag gives way.
+  on("placeAdding", (a) => { if (a) disarmTag(); });
 
   // CONTRACTS.md §7.3: the scene says where the chip fell, the menu asks for the name and makes the incident.
   on("tag-drop", openNameBox);

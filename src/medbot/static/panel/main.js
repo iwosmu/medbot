@@ -11,7 +11,7 @@
 import { state, on, emit, isReal } from "./state.js";
 import * as api from "./api.js";
 import { createMenu } from "./menu/index.js";
-import { pressClosedNameBox } from "./menu/tags.js";
+import { pressClosedNameBox, tagTakesClick } from "./menu/tags.js";
 import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
 import { createVoice } from "./voice/index.js";
@@ -35,6 +35,7 @@ createRecordDrive();
 
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {
+  if (tagTakesClick(x, y)) return; // a tag chip is armed: the click is where the tag goes, nothing walks or is placed
   if (pressClosedNameBox() || pressClosedPlaceBox()) return; // that press said "never mind" to the name box: it is not a wish to walk there
   if (drillTakesClick(x, y)) return; // the fire drill (a simulation): the click is where its fire starts, nothing walks
   if (placeTakesClick(x, y)) return; // "Add place" or "Move": the click is the place's, nothing walks

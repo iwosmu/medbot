@@ -374,7 +374,7 @@ and these, which carry what happened:
 |---|---|---|
 | `floor-click` | scene | `{x, y}`: a click on the floor, not a drag, not on a pin |
 | `pin-click` | scene | `{id}` |
-| `tag-drag` | menu | `{type, clientX, clientY, phase: "start" \| "move" \| "end" \| "cancel"}` while a chip from the palette is dragged |
+| `tag-drag` | menu | `{type, clientX, clientY, phase: "start" \| "move" \| "end" \| "cancel" \| "hover"}` while a chip from the palette is dragged; `"hover"` while a chip is armed for a click and the pointer is over the stage (the scene shows its ghost pin, the call card does not fade) |
 | `tag-drop` | scene | `{type, x, y, clientX, clientY}` when a chip is let go over the floor |
 | `pin-move` | scene | `{id, x, y}` when a pin is dragged to a new place |
 | `rejected` | api | the `rejected` message |
@@ -543,7 +543,10 @@ text above differ, this section holds.
    changes (a teleport). The scene fetches `state.map.walkable` again when
    the number it sees in a `twin` event differs from the one it drew.
 3. **`tag-drop`.** The scene sends it; the menu listens, shows the name box
-   at `clientX, clientY` and calls `createIncident`.
+   at `clientX, clientY` and calls `createIncident`. The usual way is a click:
+   a click on a chip arms it, and `main.js` asks `tagTakesClick(x, y)`
+   (menu/tags.js) first on every `floor-click`; with a chip armed that click
+   opens the same name box and walks nothing.
 4. **The robot.** The scene owns the motion: it calls `setPose`,
    `setMotion` and `update(dt)` on what `setRobot` gave it.
 5. **`state.robot`** is set at `hello`, before the first `twin` event. No event of its own.
@@ -564,7 +567,7 @@ text above differ, this section holds.
     element is as large as its dot `<i>` only, and the label `<span>` is
     placed beside it with `position: absolute`: the dot's centre is the
     place. Classes the scene sets: `is-selected`, `is-dragging`, and
-    `pin--ghost` for the pin shown while a chip is dragged. In class and
+    `pin--ghost` for the pin shown while a chip is dragged or armed. In class and
     token names the type's `_` becomes `-` (`access_point` → `pin--access-point`, `--access-point`).
 13. **Spacing tokens.** `--space-1` 4px, `--space-2` 8px, `--space-3` 12px,
     `--space-4` 16px, `--space-5` 24px, `--space-6` 32px. T4 adds them.

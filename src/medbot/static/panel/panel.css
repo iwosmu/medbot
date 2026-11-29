@@ -398,7 +398,7 @@ button { cursor: pointer; }
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  cursor: grab;
+  cursor: pointer;
   touch-action: none; /* a finger's drag is the chip's, not the page's */
   user-select: none;
   -webkit-user-select: none;
@@ -406,6 +406,10 @@ button { cursor: pointer; }
 }
 .chip:hover { border-color: transparent; box-shadow: 0 0 0 .5px rgb(0 0 0 / .08), 0 2px 8px rgb(0 0 0 / .1); }
 .chip.is-held { opacity: .35; cursor: grabbing; }
+/* Armed: the next click on the map is this tag's (menu/tags.js). The pressed look of "Add place"'s kinds. */
+.chip[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+.tags__hint.is-armed { color: var(--text); font-weight: 600; }
+:root[data-placing-tag] #scene canvas { cursor: crosshair !important; }
 
 /* The chip in the hand. Over the stage it gives way to the scene's own mark on the floor. */
 .chip--ghost {
