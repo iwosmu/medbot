@@ -290,8 +290,17 @@ minutes, and the status line says "The source ended (exit N)".
   not placed. The placement is dropped when the robot lies down, stands up
   again or restarts. ASSUMED: only one stand-up was recorded.
 - **Scale.** The odometry read 10 to 20 % shorter than the ultrasound on
-  the one leg recorded, with no tape measure. `--robot-odom-scale K`
-  multiplies x and y (default 1.0).
+  the one leg recorded, with no tape measure, and about 30 % shorter than
+  the phone on 2026-11-29 (docs/autonomy.md). `--robot-odom-scale K`
+  multiplies x and y (default 1.0, never measured). After a straight real
+  walk of over 1.5 m the mission log offers a number: "the odometry reads
+  N % of the phone" (`walk.odom_scale`, with the K that would match). It is
+  never applied by itself.
+- **Placed again after each real walk.** When a real walk ends and the
+  robot stands, medbot places the odometry from the phone again
+  (`walk.odom_placed`), as "From the phone" does. Not after a walk that the
+  check against the phone stopped (`walk.odom_kept`). During a walk the
+  check counts from the walk's start (docs/autonomy.md).
 - **`/api/pose`** has a `robot` block (null without `--robot-odom`):
   `state` (`none`, `fresh`, `stale`), `age`, `stale_after`, `rate` (odometry
   messages a second on the robot), `standing`, `stand_ups`, `x`, `y`, `z`,
@@ -331,7 +340,7 @@ minutes, and the status line says "The source ended (exit N)".
 - **On the bench**, play the real recording at its own pace:
   `--robot-odom "cmd:uv run python scripts/replay-odom.py REC.jsonl --from 380"`
   (the robot stands up about 20 s later).
-- **The walk does not use it.** `nav.odom.PlacedOdom` is a pose source in
+- **The walk does not follow it.** `nav.odom.PlacedOdom` is a pose source in
   the same pattern as `PlacedPhone`, but it is not a fallback behind the
   phone: the follower ends a walk when its source's frame changes, so a
   switch mid-walk would end the walk anyway.

@@ -53,7 +53,9 @@ CASES = {
     "stop": ([], 1.0, "stop", "Stop in the panel 4 s into the walk"),
     "closed": ([], 1.0, "close", "the page that started the walk closes 4 s into the walk"),
     "stale": (["--phone-cut-after", "4"], 1.0, None, "the phone goes silent 4 s into the walk"),
-    "diverge": ([], 1.35, None, "the odometry reads 35 % long: the two positions grow apart"),
+    "diverge": (["--phone-drift-yaw", "60"], 1.0, None, "the phone's heading drifts 60 deg a metre: the two positions drift apart from the walk's start"),
+    "short": ([], 0.7, None, "the odometry reads 30 % short (as on Cerber, 2026-11-29): the walk arrives, and says the odometry's scale"),
+    "jump": (["--phone-jump-at", "3,0,0.25"], 1.0, None, "the phone's position jumps 0.25 m sideways 3 s into the walk (a relocalisation)"),
     "depth": (["--phone-front-cut-after", "4"], 1.0, None, "the phone's depth reading becomes null 4 s into the walk"),
     "passer": (["--phone-obstacle", "4,1.3,3"], 1.0, None, "something 1.3 m ahead for 3 s, then the way is free"),
     "far": ([], 1.0, None, "a goal near the far corner: the margin for the positions' scale refuses it"),
@@ -214,7 +216,7 @@ async def run_case(name: str, yaml_file: Path, to_map, out: Path, picture: Path 
         "true_top_speed": [round(max((abs(r[k]) for r in rows), default=0.0), 3) for k in ("vx", "vy", "w")],
         "stand_sit_frames": int(rows[-1]["stand_sit"]) if rows else None,
         "largest_gap_m": max((s["check"]["gap_m"] for s in states if s["check"]), default=None),
-        "mission_log": [[e["kind"], {k: v for k, v in e["data"].items() if k in ("outcome", "reason", "source", "length_m")}] for e in walk_log],
+        "mission_log": [[e["kind"], {k: v for k, v in e["data"].items() if k in ("outcome", "reason", "source", "length_m", "percent", "suggest", "gap_m")}] for e in walk_log],
     })  # fmt: skip
     floor = FloorMap.load(yaml_file)
     picture = draw.render(floor, allowed=GridPlanner().allowed(floor)[0],

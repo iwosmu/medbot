@@ -1,7 +1,7 @@
 """Real walks from the panel (nav/walk.py): the rules, the check against the odometry, the routes.
 
 The end-to-end runs (medbot itself, the stand-in robot, the routes and the socket) are at the end:
-nav.bench_walk's cases arrive, diverge and off.
+nav.bench_walk's cases arrive, diverge, short, jump and off.
 """
 
 import asyncio
@@ -100,12 +100,66 @@ def plan(w, x, y):
 # --- the check against the odometry -----------------------------------------------
 
 
-def test_the_check_stops_when_the_two_are_apart():
+def test_the_check_counts_from_the_walks_start_not_from_the_placement():
+    """Changed 2026-11-29. The gap used to be absolute, since the placement: on Cerber the drift of earlier walks,
+    turns and teleop had used the whole 0.5 m, and a walk ended after 0.22 m ("disagree by 0.50 m"). Now how far
+    apart the two are at the first check is the zero."""
     c = wk.CrossCheck(wk.WalkRules())
-    for i in range(10):  # 0.1 m apart and walking together
-        assert c.add((i * 0.1, 0.0), (i * 0.1, 0.1)) is None
-    why = c.add((1.0, 0.0), (1.0, 0.55))
-    assert why == "the phone and the odometry disagree by 0.55 m (limit 0.50 m)"
+    for i in range(10):  # 0.45 m apart from the start (drift since the placement), walking together
+        assert c.add((i * 0.1, 0.0), (i * 0.1, 0.45), i * 0.33) is None
+    r = c.report()
+    assert r["start_gap_m"] == 0.45 and r["gap_m"] == 0.0 and r["phone_m"] == pytest.approx(0.9) and r["odom_m"] == pytest.approx(0.9)
+
+
+def test_the_allowed_gap_grows_with_the_walk_and_a_drift_beyond_it_stops():
+    """A heading that drifts apart: the gap grows faster than 0.5 m + 35 % of the distance walked, and stops the walk."""
+    c = wk.CrossCheck(wk.WalkRules())
+    why, t = None, 0.0
+    for i in range(1, 200):  # 2 cm steps; the odometry walks 40 deg off the phone's line
+        s = i * 0.02
+        t += 0.067  # 0.3 m/s
+        why = c.add((s, 0.0), (s * math.cos(math.radians(40)), s * math.sin(math.radians(40))), t)
+        if why:
+            break
+    # gap = 2 sin(20 deg) s = 0.684 s, limit = 0.5 + 0.35 s: they meet at s = 1.50 m
+    assert why.startswith("since the walk's start the phone and the odometry drifted ") and "0.50 m and 35% of the 1.5" in why
+    assert 1.48 <= c.phone_m <= 1.52 and c.gap_m > c.limit_m
+
+
+def test_a_scale_of_30_percent_short_is_no_drift():
+    """On Cerber (2026-11-29) the odometry read about 30 % short of the phone. The same walk, read at two scales:
+    over 5 m the gap reaches 1.5 m, under its limit (0.5 m + 35 % of 5 m = 2.25 m); the ratio rule (half) stays quiet too."""
+    c = wk.CrossCheck(wk.WalkRules())
+    for i in range(1, 251):
+        assert c.add((i * 0.02, 0.0), (i * 0.014, 0.0), i * 0.067) is None
+    r = c.report()
+    assert r["gap_m"] == pytest.approx(1.5, abs=0.02) and r["limit_m"] == pytest.approx(2.25, abs=0.01) and r["odom_of_phone"] == pytest.approx(0.7, abs=0.01)
+    assert r["straight"] == {"phone_m": pytest.approx(4.98), "odom_m": pytest.approx(3.49)}  # from the first check, 2 cm in
+
+
+def test_a_jump_of_the_phones_position_stops_the_walk():
+    """What the absolute gap was really for: a relocalisation moves the phone's position at once, the odometry does not."""
+    c = wk.CrossCheck(wk.WalkRules())
+    for i in range(10):
+        assert c.add((i * 0.03, 0.0), (i * 0.03, 0.0), i * 0.1) is None
+    why = c.add((0.30, 0.25), (0.30, 0.0), 1.0)  # 0.25 m sideways in 0.1 s: 0.15 + 0.6 x 0.1 = 0.21 m is all a walk explains
+    assert why.startswith("the phone's position jumped: the phone and the odometry moved 0.25 m apart in 0.1 s") and "(0.21 m)" in why
+
+
+def test_the_same_change_slowly_or_from_a_late_phone_is_no_jump():
+    """The phone's poses come 0.2-0.3 s late through a relay, sometimes in bursts: the odometry walks on, then the phone
+    catches up at once. That changes the gap by at most what the robot walked meanwhile: no jump."""
+    c = wk.CrossCheck(wk.WalkRules())
+    t, phone, odom = 0.0, 0.0, 0.0
+    for i in range(30):
+        t += 0.1
+        odom += 0.03  # 0.3 m/s
+        if i % 4 == 3:
+            phone = odom  # a burst: 0.4 s of poses at once
+        assert c.add((phone, 0.0), (odom, 0.0), t) is None
+    c = wk.CrossCheck(wk.WalkRules())
+    for i in range(30):  # the same 0.25 m sideways, over 3 s: a drift, not a jump (and under the drift limit)
+        assert c.add((i * 0.02, i * 0.25 / 29), (i * 0.02, 0.0), i * 0.1) is None
 
 
 def test_the_check_stops_when_one_walks_less_than_half_of_the_other_over_a_metre():
@@ -120,24 +174,39 @@ def test_the_check_stops_when_one_walks_less_than_half_of_the_other_over_a_metre
     assert c.gap_m < 5.0
 
 
-def test_on_the_real_walk_of_2026_11_28_the_check_stops_when_the_two_drift_apart():
-    """The walk out and back with the phone on the robot, both placed: the gap grew to 0.55 m on the way out."""
-    rows = [json.loads(line) for line in RECORDING.read_text().splitlines()]
+def replay(path, rules):
+    """CrossCheck over a recording of a real walk: (when it stopped, why) or (None, None), and the largest gap."""
+    c, worst = wk.CrossCheck(rules), 0.0
+    for r in (json.loads(line) for line in path.read_text().splitlines()):
+        p, o = r["phone"]["pose"], r["robot"]["pose"]
+        if p and o and r["phone"]["state"] == "ok" and r["robot"]["state"] == "fresh":
+            why = c.add((p["x"], p["y"]), (o["x"], o["y"]), r["t"])
+            worst = max(worst, c.gap_m)
+            if why:
+                return r["t"], why, worst, c
+    return None, None, worst, c
+
+
+def test_on_the_real_walk_of_2026_11_28_the_scale_gap_no_longer_stops_it():
+    """Changed 2026-11-29. The walk out and back with the phone on the robot, both placed: the gap reached 0.55 m on the
+    way out and the fixed 0.5 m stopped it at about 23 s. That gap was the two scales (the phone 16 % short of the
+    odometry there), not a fault: with the limit that grows with the walk (0.5 m + 35 % of the distance walked) it passes.
+    With no growing part it still stops where it did."""
     assert "192.168" not in RECORDING.read_text()  # no address in the fixture
+    t, why, worst, c = replay(RECORDING, wk.WalkRules())
+    assert why is None and 0.55 < worst < 0.6 and c.report()["odom_of_phone"] == pytest.approx(1.24, abs=0.01)
+    t, why, worst, _ = replay(RECORDING, wk.WalkRules(gap_per_m=0.0))
+    assert 20 < t < 26 and why.startswith("since the walk's start the phone and the odometry drifted 0.5")
 
-    def stops_at(rules):
-        c = wk.CrossCheck(rules)
-        for r in rows:
-            p, o = r["phone"]["pose"], r["robot"]["pose"]
-            if p and o and r["phone"]["state"] == "ok" and r["robot"]["state"] == "fresh":
-                why = c.add((p["x"], p["y"]), (o["x"], o["y"]))
-                if why:
-                    return r["t"], why
-        return None, None
 
-    t, why = stops_at(wk.WalkRules())
-    assert 20 < t < 26 and why.startswith("the phone and the odometry disagree by 0.5")
-    assert stops_at(wk.WalkRules(gap_m=0.7)) == (None, None)  # with more room the walk out and back passes: the ratio rule stays quiet
+def test_on_the_real_walk_of_2026_11_29_the_check_from_the_start_stays_quiet():
+    """Cerber, 2026-11-29, a walk of about 0.9 m, 4 lines a second from the panel's state (numbers only, from the session
+    log). The gap from the start reached 0.29 m with 0.96 m walked by the phone and 0.56 m by the odometry; no jump."""
+    fixture = ROOT / "tests" / "fixtures" / "walk-2026-11-29-cerber.jsonl"
+    text = fixture.read_text()
+    assert "100." not in text and "192.168" not in text and "session" not in text  # numbers only, no address
+    t, why, worst, c = replay(fixture, wk.WalkRules())
+    assert why is None and 0.25 < worst < 0.32 and c.report()["limit_m"] > 0.8
 
 
 # --- the margin that grows with the walk -----------------------------------------------
@@ -302,6 +371,123 @@ def test_the_odometry_stopping_mid_walk_stops_the_walk():
     assert why.startswith("the odometry stopped (no odometry for 2.0 s)") and outcome == Outcome.LOST_POSE
 
 
+class PlacedOdom(Odom):
+    """Stands in for nav.odom.RobotOdom with a placement: place_from_phone() puts it where the phone is."""
+
+    def __init__(self, clock, xy=(1.0, 1.0), scale=1.0):
+        super().__init__(clock, xy)
+        self.alignment, self.scale, self.placed, self.standing = "placed", scale, [], True
+
+    def place_from_phone(self, tracker, now):
+        if not self.standing:
+            raise RuntimeError("the robot is lying: its odometry starts again when it stands up, so place it after that")
+        self.xy = (tracker.pose.x, tracker.pose.y)
+        self.placed.append(now)
+
+
+class Done:
+    """Stands in for the follower: the walk has already ended."""
+
+    def __init__(self, pose, outcome="arrived", reason="arrived"):
+        self.pose, self.outcome, self.reason = pose, outcome, reason
+
+    async def run(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(outcome=Outcome(self.outcome), reason=self.reason, seconds=7.0, believed_m=2.0)
+
+    def halt(self, why, outcome):
+        pass
+
+
+def a_walk_that_went(w, clock, phone_to, odom_to, steps=100):
+    """The walk from (1, 1): the phone and the odometry each walk straight to their end, checked as they go."""
+    me = object()
+    walking(w, clock, me)
+    w.cross = wk.CrossCheck(w.rules)
+    (px, py), (ox, oy) = (w.source.pose.x, w.source.pose.y), w.odom.xy
+    for i in range(steps + 1):
+        f = i / steps
+        w.source.pose = Pose2D(px + (phone_to[0] - px) * f, py + (phone_to[1] - py) * f, 0.0)
+        w.odom.xy = (ox + (odom_to[0] - ox) * f, oy + (odom_to[1] - oy) * f)
+        clock.now += 0.067
+        w.owner_heard = w._front_at = clock.now
+        why = w.check()
+        if why:
+            return why
+    return None
+
+
+def end(w, plan_id=1, outcome="arrived", reason="arrived"):
+    from types import SimpleNamespace
+
+    w.follower = Done(w.source.pose, outcome, reason)
+    w.owner_heard = 1e9
+    asyncio.run(w._run({"id": plan_id, "goal": {"x": w.source.pose.x, "y": w.source.pose.y}}))
+    return SimpleNamespace(result=w.result)
+
+
+def a_walk_with_placed_odometry():
+    w, clock, log = a_walk()
+    w.odom = PlacedOdom(clock)
+    w.phone = type("P", (), {"tracker": w.source})()  # place_from_phone reads tracker.pose
+    return w, clock, log
+
+
+def test_after_a_walk_the_odometry_is_placed_from_the_phone_again_and_the_scale_is_said():
+    """The odometry read 30 % short: 0.6 m apart at the end. Placed again from the phone, the next plan is not refused.
+    A straight walk over 1.5 m says the odometry's scale against the phone's, and does not apply it."""
+    w, clock, log = a_walk_with_placed_odometry()
+    assert a_walk_that_went(w, clock, (3.0, 1.0), (2.4, 1.0)) is None
+    with pytest.raises(wk.Refused, match="disagree by 0.60 m"):
+        w._gap(w.source.pose)  # without the new placement the next plan would be refused
+    end(w)
+    kinds = [k for k, _ in log]
+    assert kinds[-3:] == ["walk.ended", "walk.odom_scale", "walk.odom_placed"]
+    check = dict(log)["walk.ended"]["check"]
+    assert check["phone_m"] == pytest.approx(2.0, abs=0.02) and check["odom_m"] == pytest.approx(1.4, abs=0.02) and check["gap_m"] == pytest.approx(0.6, abs=0.01)
+    scale = dict(log)["walk.odom_scale"]
+    assert scale["percent"] == 70 and scale["suggest"] == pytest.approx(1.43, abs=0.01) and scale["scale"] == 1.0
+    assert dict(log)["walk.odom_placed"]["gap_m"] == 0.6 and w.odom.xy == (3.0, 1.0)
+    assert plan(w, 4.5, 2.0)["length_m"] > 0  # the next plan is not refused
+
+
+def test_a_jump_while_standing_is_seen_at_the_next_plan_against_the_new_placement():
+    w, clock, log = a_walk_with_placed_odometry()
+    a_walk_that_went(w, clock, (3.0, 1.0), (2.4, 1.0))
+    end(w)
+    w.source.pose = Pose2D(3.0, 1.6, 0.0)  # the phone relocalises while the robot stands
+    with pytest.raises(wk.Refused, match="disagree by 0.60 m"):
+        plan(w, 4.5, 2.0)
+
+
+def test_after_the_check_stopped_a_walk_the_odometry_is_kept_where_it_was():
+    """A drift, a jump or the ratio: the operator decides which one to believe, so nothing is placed by itself."""
+    w, clock, log = a_walk_with_placed_odometry()
+    why, outcome = a_walk_that_went(w, clock, (2.0, 2.0), (1.0, 1.0), steps=10)  # the phone moves, the odometry stands
+    assert outcome == Outcome.LOST_POSE
+    end(w, outcome="lost pose", reason=why)
+    assert [k for k, _ in log][-1] == "walk.odom_kept" and w.odom.placed == [] and w.odom.xy == (1.0, 1.0)
+    assert "place the robot again" in dict(log)["walk.odom_kept"]["reason"]
+
+
+def test_a_robot_lying_after_the_walk_keeps_its_odometry_and_says_why():
+    w, clock, log = a_walk_with_placed_odometry()
+    a_walk_that_went(w, clock, (2.0, 1.0), (1.8, 1.0))
+    w.odom.standing = False
+    end(w)
+    assert dict(log)["walk.odom_kept"]["reason"].startswith("the robot is lying") and w.odom.placed == []
+
+
+def test_the_walks_check_block_says_what_each_walked_the_gap_and_its_limit():
+    w, clock, log = a_walk_with_placed_odometry()
+    a_walk_that_went(w, clock, (2.0, 1.0), (1.8, 1.0))
+    c = w.snapshot()["check"]
+    assert c["phone_m"] == pytest.approx(1.0, abs=0.02) and c["odom_m"] == pytest.approx(0.8, abs=0.02) and c["gap_m"] == pytest.approx(0.2, abs=0.01)
+    assert c["limit_m"] == pytest.approx(0.85, abs=0.01) and c["start_gap_m"] == 0.0 and c["odom_of_phone"] == pytest.approx(0.8, abs=0.02)
+    assert w.snapshot()["rules"]["gap_per_m"] == 0.35
+
+
 # --- the routes --------------------------------------------------------------------------
 
 
@@ -350,13 +536,19 @@ def test_the_bench_walks_the_stand_in_through_the_routes(tmp_path):
     """python -m medbot.nav.bench_walk: the robot arrives; the odometry reading long stops it; off by default."""
     from medbot.nav import bench_walk
 
-    results = {r["case"]: r for r in asyncio.run(bench_walk.run(["arrive", "diverge", "off"], tmp_path))}
+    results = {r["case"]: r for r in asyncio.run(bench_walk.run(["arrive", "diverge", "short", "jump", "off"], tmp_path))}
     a = results["arrive"]
     assert a["outcome"] == "arrived" and a["true_to_goal_m"] < 0.2 and a["moved_after_the_end_m"] < 0.02
     assert a["true_top_speed"][0] <= 0.31 and a["true_top_speed"][1] == 0.0 and a["stand_sit_frames"] == 0
-    assert [k for k, _ in a["mission_log"]] == ["walk.planned", "walk.started", "walk.ended"] and all(d["source"] == "real" for _, d in a["mission_log"])
-    d = results["diverge"]
-    assert d["outcome"] == "lost pose" and d["reason"].startswith("the phone and the odometry disagree by") and d["moved_after_the_end_m"] < 0.02
+    assert [k for k, _ in a["mission_log"]] == ["walk.planned", "walk.started", "walk.ended", "walk.odom_scale", "walk.odom_placed"]
+    assert all(d["source"] == "real" for _, d in a["mission_log"])
+    d = results["diverge"]  # the phone's heading drifts: the two drift apart from the walk's start
+    assert d["outcome"] == "lost pose" and d["reason"].startswith("since the walk's start the phone and the odometry drifted") and d["moved_after_the_end_m"] < 0.02
+    assert [k for k, _ in d["mission_log"]][-1] == "walk.odom_kept"  # the check stopped it: the odometry is not placed again
+    s = results["short"]  # the odometry 30 % short, as on Cerber: no longer a reason to stop; the scale is said
+    assert s["outcome"] == "arrived" and dict(s["mission_log"])["walk.odom_scale"]["percent"] in (69, 70, 71)
+    j = results["jump"]
+    assert j["outcome"] == "lost pose" and j["reason"].startswith("the phone's position jumped") and j["moved_after_the_end_m"] < 0.02
     assert results["off"]["outcome"] == "refused" and "--allow-walk" in results["off"]["reason"]
 
 

@@ -313,10 +313,38 @@ and `api.js`.
 - **Slow.** 0.3 m/s forward, 0.3 rad/s turning (the follower's own default
   is 0.5), no sideways.
 - **The phone is the position source.** The odometry is a cross-check only,
-  never fused. The walk stops when the two are more than 0.5 m apart
-  (`--walk-gap-m`), or when one moves less than half of the other over the
-  last metre. A walk without odometry runs without this check, and the
-  panel says so.
+  never fused. Everything counts **from the walk's start**: how far apart
+  the two are at the first check is the zero (`nav/walk.py` `CrossCheck`).
+  The walk stops:
+  - when the two **drift** apart by more than 0.5 m (`--walk-gap-m`, the
+    fixed part) plus 35 % of the distance walked (`--walk-gap-per-m`, the
+    longer of the two distances). ASSUMED: the odometry read 30 % short of
+    the phone on Cerber (2026-11-29), 10 to 25 % before (below). So a scale
+    difference alone does not stop a walk; a heading that drifts does;
+  - when the **phone's position jumps** (a relocalisation): the gap changes
+    between two checks by more than 0.15 m plus 0.6 m/s (ASSUMED: the
+    robot's top speed) times the time between them. "the phone's position
+    jumped". The follower's own check (0.30 m between two phone samples)
+    still holds;
+  - when one moves less than half of the other over the last metre.
+
+  A plan and a start are still refused when the two are more than 0.5 m
+  apart (absolute). So that the next plan is not refused for the walk
+  before, **the odometry is placed from the phone again when a walk ends**
+  (`walk.odom_placed`), with the robot standing. A jump while the robot
+  stands is then seen at the next plan or start, against the new
+  placement. **Not** after a walk this check stopped (a drift, a jump, the
+  ratio): then the operator decides which one to believe
+  (`walk.odom_kept`). Drift from teleop is not cleared by itself: press
+  "From the phone".
+  The walk's `check` block (in `GET /api/walk` while it walks, and in
+  the result) says what each source walked (`phone_m`, `odom_m`), the gap
+  and its limit (`gap_m`, `limit_m`), the gap at the start
+  (`start_gap_m`) and `odom_of_phone`. After a straight walk of over
+  1.5 m the log says "the odometry reads N % of the phone"
+  (`walk.odom_scale`, with the `--robot-odom-scale` that would match). It
+  is never applied by itself.
+  A walk without odometry runs without this check, and the panel says so.
 - **The phone's sectors ahead** (or the old `front`) go through the corridor
   check ("Do not hit things"): slower below 1.0 m along the way, held below
   0.5 m; held for 3 s ends the walk. **A missing reading is not "nothing
@@ -334,7 +362,8 @@ and `api.js`.
 - **No hidden scale correction for the phone.** `--robot-odom-scale`
   exists for the odometry; the phone's distances are used as they come.
 - **The mission log** writes `walk.planned`, `walk.refused`,
-  `walk.started` and `walk.ended`, each with `"source": "real"`. The panel
+  `walk.started`, `walk.ended`, `walk.odom_scale`, `walk.odom_placed`
+  and `walk.odom_kept`, each with `"source": "real"`. The panel
   reads them as "Real Cerber …".
 
 ### Measured on 2026-11-28 (one walk each, shoe lengths, not a tape)
@@ -348,7 +377,28 @@ In the first walk the phone read 27 % short against the odometry. Both
 sources read short, so the robot is farther along than either says. This is
 why the margin grows with the walk. On the recording of that walk
 (`tests/fixtures/walk-2026-11-28-pose-cut.jsonl`) the gap between the two
-reached 0.55 m at about 25 s; the 0.5 m check stops it there.
+reached 0.55 m at about 23 s. The old fixed 0.5 m stopped it there; the
+check that grows with the walk lets it pass (limit 1.17 m at that point):
+the gap was the two scales, not a fault.
+
+### Measured on 2026-11-29 (Cerber, the dog session)
+
+- A walk ended after 0.22 m with "the phone and the odometry disagree by
+  0.50 m (limit 0.50 m)". Between the placement and that stop the phone
+  (ARKit, tracking normal, 21–30 poses a second, through a relay, so
+  0.2–0.3 s late) said the robot moved 1.22 m and turned 47°; the
+  odometry said 0.85 m and 37°. The odometry read about 30 % short
+  (`--robot-odom-scale` 1.0, never measured), and `--phone-mount` was
+  0,0,0 (not measured). The gap was absolute since the placement, so
+  earlier drift used the whole 0.5 m before the walk started. This is why
+  the check now counts from the walk's start.
+- Another walk, from the session log (4 lines a second, in
+  `tests/fixtures/walk-2026-11-29-cerber.jsonl`, numbers only): the phone
+  walked 0.96 m and the odometry 0.56 m in 8 s; the gap from the start
+  reached 0.29 m. The ratio rule stopped it ("over the last 1.0 m the
+  phone says 1.01 m and the odometry 0.48 m"). In its last 0.75 s the
+  odometry stood still while the phone moved about 0.3 m back toward the
+  start. Not explained: a phone that slid back, or odometry that stopped.
 
 **For a first real walk:** 1–2 m, in open floor, a person at the robot with
 the drive page open. Keep the 5 m cap.
@@ -368,7 +418,9 @@ a browser.
 | `stop`: Stop in the panel at 4 s | cancelled | 1.14 m | |
 | `closed`: the page closes at 4 s | cancelled | 1.14 m | "the page that started the walk closed" |
 | `stale`: the phone stops sending | lost pose | 1.29 m | pose 0.55 s old |
-| `diverge`: odometry reads 35 % long | lost pose | 1.59 m | disagree by 0.50 m |
+| `diverge`: the phone's heading drifts 60° a metre | lost pose | 1.45 m | drifted 1.03 m apart, limit 1.01 m (2026-11-29) |
+| `short`: odometry reads 30 % short | arrived | 2.09 m (phone) | "the odometry reads 69 % of the phone", then placed again (2026-11-29) |
+| `jump`: the phone's position jumps 0.25 m at 3 s | lost pose | | "the phone's position jumped" (2026-11-29) |
 | `depth`: the depth reading stops | blocked | 1.13 m | "no reading ahead from the phone, for 1 s" |
 | `passer`: something 1.3 m ahead for 3 s | arrived | 2.14 m, 9.2 s | slowed, waited, walked on |
 | `far`: goal (4.6, 2.9) | refused | | the growing margin: 1.30 m of room, 1.32 m needed |
