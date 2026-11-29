@@ -72,7 +72,7 @@ class BodyLimit:
             return await self.app(scope, receive, send)
         parts = scope["path"].strip("/").split("/")
         if scope.get("method") == "POST" and parts[:2] == ["api", "fleet"]:  # the medic fleet (--fleet, PR #38)
-            if (len(parts) == 4 and parts[3] in {"clips", "brief", "notes"}) or (len(parts) == 5 and parts[3] == "voice" and parts[4] in {"transcribe", "workspace-transcribe"}):
+            if len(parts) == 4 and parts[3] in {"clips", "brief", "notes"}:
                 return await self.app(scope, receive, send)
         declared = dict(scope.get("headers") or []).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > self.limit):

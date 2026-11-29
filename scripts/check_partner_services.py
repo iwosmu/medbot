@@ -17,7 +17,7 @@ from starlette.config import Config
 from medbot import fleet_partners as partners
 from medbot.fleet_calendar import EXAMPLE_CAMPUS, EVENT_DAYS
 from medbot.fleet_sites import PUBLIC_PLACES
-PHRASE = "Open the venue calendar."
+PHRASE = "I can hear the medic."
 SETTINGS = (
     "TAVILY_API_KEY",
     "TAVILY_ALLOWED_DOMAINS",

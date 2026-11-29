@@ -354,10 +354,9 @@ class ReasonProvider(Protocol):
 
 | Tool | Input | Output | Scope | Event |
 |---|---|---|---|---|
-| `reason.draft` | `{turn_id, frame_ids?, event_ids?, claim_ids?}` | `{reply, draft_intent?, observations, source_ids, unknowns, requested_observation?, model, prompt_version, source}` | `reason:ask` | `reason.drafted` |
+| `reason.draft` | `{turn_id, frame_ids?, event_ids?, claim_ids?}` | `{reply, observations, source_ids, unknowns, requested_observation?, model, prompt_version, source}` | `reason:ask` | `reason.drafted` |
 | `reason.handoff` | `{mission_id}` | `{brief, source_ids, unknowns, approved: false}` | `reason:ask` | `reason.handoff_drafted` |
 
-- `draft_intent` is text for the drive gate as a proposal. It never moves anything.
 - The server checks every id in `source_ids` against the record.
 - Stand-in: a fixed, labelled draft ("model unavailable: here are the source records"). The manual handoff is the source records themselves.
 - Terms: Google's Gemini API terms restrict clinical practice and medical advice. The drill is fictional and staged. A draft is never a diagnosis or a treatment.
@@ -371,7 +370,7 @@ Three channels with different trust. Each transcript carries its channel.
 | `voice.transcribe` | `{channel: station\|scene\|medic, audio_ref, final: bool}` | `{turn_id, text, final, channel}` | `voice:listen` | `voice.turn_finalized` (text id only, no audio) |
 | `voice.speak` | `{channel, text, notice: "AI voice"}` | `{played: bool, caption}` | `voice:speak` | `voice.spoken` |
 
-- Only a final turn from the `station` channel, with the physical enable held, can become a proposal. A `scene` turn never can. A partial turn never can.
+- Finalized turns carry speaker attribution into the interview transcript and the mission handoff.
 - Stand-in: text in and out (typed transcript, on-screen captions).
 - Terms: Gradium's terms (§3.4) restrict emergency healthcare and emergency services. Staged, non-emergency role-play only. Check the provider's retention settings before any privacy claim.
 
@@ -570,9 +569,9 @@ Example values in code, tests and docs are placeholders (`<token>`, `<token id>`
 | #16 Aikido | `medbot-security` | scopes `security:read`; tool `security.scan_state`; secrets `AIKIDO_CLIENT_ID`, `AIKIDO_CLIENT_SECRET`; no events | The Aikido API client (scan state per SHA), the stand-in from `security.yml`'s result. The CI side (per-SHA scans, release gate) stays in GitHub, outside the hub. | The read face for agents and the page, the "unavailable" state. |
 | #17 Vonage | `medbot-access` | scopes `access:connect`; HTTP routes `login/start`, `login/check`, `connect/start`, `connect/check`; tool `access.whoami`; events `access.login_*`, `access.granted`, `access.revoked`; secrets `VONAGE_API_KEY`, `VONAGE_API_SECRET` | Verify v2 calls, challenge binding (medic, session, robot, purpose, expiry), rate limits. Built-in privilege: it may issue grants, so it ships inside medbot or is reviewed like the hub. | Tokens, roles, scopes, robot grants, revocation, the events. Guarding `/ws/drive` and media with a grant is a change to `app.py` that follows. |
 | #18 ClickHouse | inside the built-in `record` (an uploader) | setting `clickhouse_url`; secrets `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`; event `record.uploaded` | The uploader loop, the table, the latest-state and timeline queries, the review table. | The envelope, the local log, `event_id`s for de-duplication, `record.events` for agents. |
-| #19 Gradium | `medbot-voice` | scopes `voice:listen`, `voice:speak`; tools `voice.transcribe`, `voice.speak`; events `voice.turn_finalized`, `voice.spoken`; secret `GRADIUM_API_KEY` | Streaming STT and TTS, turn-taking, the AI-voice notice, the channel tag. The audio path from the phone on the robot (`phone/`) is separate work. | The channel rule into the drive gate (only station, final, enable held), events, scopes. |
+| #19 Gradium | `medbot-voice` | scopes `voice:listen`, `voice:speak`; tools `voice.transcribe`, `voice.speak`; events `voice.turn_finalized`, `voice.spoken`; secret `GRADIUM_API_KEY` | Streaming STT and TTS, turn-taking, the AI-voice notice, the channel tag. The audio path from the phone on the robot (`phone/`) is separate work. | Speaker attribution, interview events and access scopes. |
 | #20 Tavily | `medbot-research` (in this repo, stand-in) | scope `research:query`; tool `research.venue`; event `research.brief_made`; secret `TAVILY_API_KEY` | The Tavily client (Search, Map, Extract), claim status, caching with times. | The package, the stand-in, the faces, the event. |
-| #21 Gemini | `medbot-reason` | scope `reason:ask`; tools `reason.draft`, `reason.handoff`; events `reason.drafted`, `reason.handoff_drafted`; secret `GEMINI_API_KEY` | Structured output, id checks, the case card, the handoff. Reuse `assess/`'s Gemini provider for the call. | Events and claims to cite, `drive.propose` for `draft_intent`, the labelled stand-in. |
+| #21 Gemini | `medbot-reason` | scope `reason:ask`; tools `reason.draft`, `reason.handoff`; events `reason.drafted`, `reason.handoff_drafted`; secret `GEMINI_API_KEY` | Structured output, id checks, the case card, the handoff. Reuse `assess/`'s Gemini provider for the call. | Events and claims to cite, the labelled stand-in. |
 
 ## 13. Build order, and what is real
 
@@ -616,7 +615,6 @@ Where this design differs from SIDE_CHALLENGES.md, an issue, or the coordinator'
 - **ClickHouse is a copy, not a replacement.** The guide says ClickHouse can take `Store`'s place by giving its six methods. Here the JSONL log stays the local source of truth and ClickHouse gets an upload. Why: the robot's wifi has no internet, so the laptop must keep working with the cloud gone.
 - **IDs come before Vonage.** The guide orders ClickHouse after Vonage, for the robot, mission and actor ids. The hub fixes those ids now (`hub.toml`, token ids), so #18 can start before #17.
 - **Outside agents are a role.** The guide has volunteers, medics and staff, and #18 mentions "authorized agents". Here `agent` is a role with read-only defaults and no way to confirm a movement.
-- **Voice steering is a proposal.** #19 applies a volunteer's spoken intent under local ownership. Here it goes through the same drive gate, with the held physical enable as the confirmation. Same effect, one gate.
 - **`access` is two things.** The brief lists it as a capability. The grant model is the hub's core (it guards every call). The Vonage part is a plugin that issues grants. That plugin has power no other plugin has, so it is reviewed like the hub.
 - **`security` is for staff, not missions.** Aikido scans the repo. Its plugin only reads scan state; the per-commit checks of #16 stay in CI.
 - **Plugins are trusted code.** The brief asks for isolation. In-process Python cannot be sandboxed: the hub enforces its rules on honest plugins, and review decides what gets installed.

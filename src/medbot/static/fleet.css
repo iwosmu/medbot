@@ -511,20 +511,6 @@
     font-size: 0.82rem;
   }
 }
-.fleet-app .voice-actions {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-.fleet-app #candidate {
-  background: #e9f0e8;
-  border: 1px solid #c2d6c1;
-  border-radius: 0.55rem;
-  padding: 0.7rem;
-}
-.fleet-app #candidate p {
-  margin: 0 0 0.5rem;
-}
 .fleet-app .trials-title {
   margin: 1.45rem 0 0.5rem;
 }
