@@ -425,7 +425,10 @@ class RealSearch:
         except Refused:
             return
         self._seen_link(pose)
-        front = self.walk._front  # the phone's depth reading that came with this pose
+        raw_front = getattr(self.walk, "front_m", None)
+        if raw_front is None and isinstance(getattr(self.walk, "_front", None), (int, float)):
+            raw_front = self.walk._front
+        front = float(raw_front) if isinstance(raw_front, (int, float)) else None
         boxes = await asyncio.to_thread(self.detector.detect, frame)
         if self.halted or (self._verified is not None and not self._verified()):
             return

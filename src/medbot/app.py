@@ -47,6 +47,7 @@ from .nav.guard import GuardRules
 from .nav.watch import AheadWatch, PeopleWatch, add_routes as add_ahead_routes
 from .nav.phone import PhoneMount
 from .phonepose import PhonePose, add_routes as add_pose_routes, read_place_frame
+from .recorder import CameraRecorder, mount as mount_recorder
 from .video import SESSION_ID, Video
 from .voice import mount as mount_voice
 
@@ -532,6 +533,7 @@ def create_app(
         app, guard, ctx.shutdown, data_dir=ctx.data_dir,
         emit=lambda kind, data: ctx.emit(kind, data), phone=phone, media_enabled=station_media,
     )
+    mount_recorder(app, guard, ctx.shutdown, CameraRecorder(Path(ctx.data_dir) / "recordings"))
     mount_panel(app, ctx, simulated_fleet=fleet is not None and simulation)
     mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     if fleet is not None:

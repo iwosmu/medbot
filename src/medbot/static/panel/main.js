@@ -15,6 +15,7 @@ import { pressClosedNameBox } from "./menu/tags.js";
 import { createScene } from "./scene/index.js";
 import { createRobot } from "./robot/index.js";
 import { createVoice } from "./voice/index.js";
+import { createRecordDrive } from "./record-drive.js";
 import { startPlaces, placeTakesClick } from "./places.js";
 import { startPlanFloor } from "./planfloor.js";
 import { startAreas } from "./areas.js";
@@ -30,6 +31,7 @@ scene.setRobot(createRobot({ breathe: false }));
 // The call card in the corner of the stage: Cerber's camera, and the voice link to the person it has found (issue #6).
 // On the simulated twin the card's picture is the scene seen from the twin's place: the scene draws it (setEye).
 createVoice(document.getElementById("stage"), { eye: scene.setEye });
+createRecordDrive();
 
 let asked = null; // the last click on the floor: { x, y, at }
 on("floor-click", ({ x, y }) => {

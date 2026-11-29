@@ -123,8 +123,9 @@ body.is-interview-focus #stage {
 .call.is-focus .call__view { aspect-ratio: auto; height: 100%; min-height: 0; border-block: 0; border-right: 1px solid var(--line); background: #0E0F12; }
 .call.is-focus .call__view video { background: #0E0F12; object-fit: contain; }
 .call.is-focus .call__body { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: var(--space-4) var(--space-5); gap: var(--space-3); }
-.call.is-focus .call__live { flex: 1; display: flex; flex-direction: column; min-height: 0; gap: var(--space-3); }
-.call.is-focus .call__said { flex: 1; min-height: 200px; max-height: none; padding: var(--space-3); font-size: 14px; }
+.call.is-focus .call__live { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; gap: var(--space-3); }
+.call.is-focus .call__live:not([hidden]) ~ .call__offline { display: none; }
+.call.is-focus .call__said { flex: 1 1 auto; min-height: 260px; max-height: none; padding: var(--space-3); font-size: 14px; }
 .call.is-focus .call__offline { display: flex; flex-direction: column; min-height: 0; }
 .call.is-focus .call__offline-list { max-height: none; overflow-y: auto; }
 @media (max-width: 900px) {
