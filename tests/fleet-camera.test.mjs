@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { openCameraReceiver } from "../src/medbot/static/camera-receiver.js";
 import { mountFleetCamera } from "../src/medbot/static/fleet-camera.js";
@@ -52,39 +53,60 @@ class Element extends EventTarget {
   pause() {}
 }
 
-test("local recordings preview without a network request and selected frames clear when robot access ends", async (t) => {
+test("simulators offer photo upload and verified station video can supply a handoff frame", async (t) => {
+  const html = readFileSync(new URL("../src/medbot/static/fleet.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /accept="video\/\*"|Open local video/);
   const nodes = new Map();
   const node = (id) => {
     if (!nodes.has(id)) nodes.set(id, new Element());
     return nodes.get(id);
   };
-  const previous = {window: globalThis.window, document: globalThis.document};
-  let video;
+  const previous = {window: globalThis.window, document: globalThis.document, RTCPeerConnection: globalThis.RTCPeerConnection};
+  let video, peer;
   const frameBlob = new Blob(["jpeg fixture"], {type: "image/jpeg"});
+  globalThis.RTCPeerConnection = class extends Connection {
+    constructor() { super(); peer = this; }
+  };
   globalThis.window = new EventTarget();
   globalThis.document = {
     getElementById: node,
     createElement(tag) {
       if (tag === "video") return video = Object.assign(new Element(), {
-        readyState: 2, videoWidth: 800, videoHeight: 600, currentTime: 18,
+        readyState: 2, videoWidth: 800, videoHeight: 600, play: async () => {},
       });
       assert.equal(tag, "canvas");
       return {getContext: () => ({drawImage() {}}), toBlob: (done) => done(frameBlob)};
     },
   };
   t.after(() => Object.assign(globalThis, previous));
-  t.mock.method(globalThis, "fetch", assert.fail);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path, {method}) => {
+    calls.push([path, method]);
+    if (method === "POST") return new Response("answer", {status: 201, headers: {Location: "/whep/test"}});
+    return new Response(null, {status: 204});
+  });
   const camera = mountFleetCamera();
   camera.setSite({robot_id: "cerber", simulated: true});
+  assert.equal(node("camera-dock").hidden, true);
   assert.equal(node("camera-open").hidden, true);
-  node("camera-recording").files = [new Blob(["local recording"], {type: "video/mp4"})];
-  node("camera-recording").onchange();
-  assert.match(video.src, /^blob:/);
+  assert.equal(node("frame").disabled, false);
+  node("camera-open").onclick();
+  assert.equal(video, undefined);
+  assert.deepEqual(calls, []);
+  camera.setSite({robot_id: "cerber", simulated: false});
+  assert.equal(node("camera-open").hidden, false);
+  node("camera-open").onclick();
+  await next();
+  assert.deepEqual(calls, [["/whep", "POST"]]);
+  const stream = {};
+  peer.dispatchEvent(Object.assign(new Event("track"), {streams: [stream], track: {kind: "video"}}));
+  assert.equal(video.srcObject, stream);
   video.dispatchEvent(new Event("loadeddata"));
   assert.equal(node("capture-frame").hidden, false);
   await node("capture-frame").onclick();
   assert.equal(camera.selectedFrame().blob, frameBlob);
-  assert.equal(node("frame-origin").textContent, "Local recording at 18.0 s");
+  assert.equal(camera.selectedFrame().source, "station_camera");
+  assert.match(node("frame-origin").textContent, /^Station camera · /);
   assert.equal(node("brief-consent").checked, false);
   node("brief-consent").checked = true;
   camera.setSite(null);
@@ -92,5 +114,7 @@ test("local recordings preview without a network request and selected frames cle
   assert.equal(node("brief-consent").checked, false);
   assert.equal(node("frame-selection").hidden, true);
   assert.equal(node("camera-dock").hidden, true);
+  assert.equal(node("frame").disabled, true);
   assert.equal(video.removed, true);
+  assert.deepEqual(calls, [["/whep", "POST"], ["/whep/test", "DELETE"]]);
 });
