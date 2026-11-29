@@ -4,9 +4,9 @@ When the link to the laptop is lost and the robot stands, the phone on the
 robot interviews the person by itself (phone/MedbotPhone/Offline/): it
 takes pictures, notes where it is, asks the questions aloud and writes the
 answers down with its own speech recognition. The robot stays for that
-(docs/phone-robot-link.md), then walks back to where the link worked. There
-the phone sends the find here, and medbot makes of it what the operator
-already has for a conversation with a connection:
+(docs/phone-robot-link.md), and then waits where it is. When the laptop
+hears the phone again, the phone sends the find here, and medbot makes of it
+what the operator already has for a conversation with a connection:
 
 - an "Injured person" tag on the map, when the phone knew where it was;
 - the interview as a file in <data dir>/interviews, in the format
@@ -24,7 +24,10 @@ reachable from the network, so it trusts nothing it reads:
   first and last bytes, and is never opened here. The record is JSON and
   every field is checked; text is kept as text.
 - A find the laptop already has is not taken twice: the phone is told
-  "have" (an upload whose last answer was lost is sent again).
+  "have" (an upload whose last answer was lost is sent again). The phone
+  marks a find sent on that word, so it is said only for a find that is
+  whole here: its record, its pictures and its interview file. The find's
+  folder is put in place last, after everything else is written.
 
 The wire, "medbot phone find v1", JSON lines then the bytes:
 
@@ -69,6 +72,7 @@ MAX_PICTURES = 8
 MAX_PICTURE = 2 * 1024 * 1024
 MAX_TURNS = 200
 MAX_TEXT = 2000  # letters of one turn
+MAX_TIME = 4e9  # seconds since 1970: the year 2096. A time above it is not one (milliseconds by mistake), and no date can be made of it
 LIVE_S = 5.0  # the sender's newest pose may be this old
 HEADER_S = 10.0
 READ_S = 20.0
@@ -96,8 +100,17 @@ def _uuid(text) -> str | None:
 def _number(v, low: float | None = None) -> float | None:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
-    f = float(v)
+    try:
+        f = float(v)
+    except OverflowError:  # a whole number of hundreds of digits
+        return None
     return f if math.isfinite(f) and (low is None or f >= low) else None
+
+
+def _time(v) -> float | None:
+    """A time of the phone's clock, seconds since 1970. None: not one. Every time that reaches a date goes through here."""
+    f = _number(v, 0.0)
+    return f if f is not None and f <= MAX_TIME else None
 
 
 def _words(v, most: int) -> str | None:
@@ -138,8 +151,8 @@ def check_record(raw: bytes, find_id: str, pictures: int) -> dict:
         raise Refused(f'the record must be {{"v":{VERSION},...}}')
     if _uuid(msg.get("id")) != find_id:
         raise Refused("the record's id is not the header's")
-    started, ended = _number(msg.get("started"), 0.0), _number(msg.get("ended"), 0.0)
-    if started is None or ended is None or ended < started or started > 4e9:
+    started, ended = _time(msg.get("started")), _time(msg.get("ended"))
+    if started is None or ended is None or ended < started:
         raise Refused('"started" and "ended" must be times, seconds since 1970')
     turns_in = msg.get("turns")
     if not isinstance(turns_in, list) or len(turns_in) > MAX_TURNS:
@@ -148,14 +161,14 @@ def check_record(raw: bytes, find_id: str, pictures: int) -> dict:
     for turn in turns_in:
         if not isinstance(turn, dict) or turn.get("channel") not in (ROBOT, SCENE):
             raise Refused('a turn\'s "channel" must be "robot" or "scene"')
-        text, at, until = _words(turn.get("text"), MAX_TEXT), _number(turn.get("started"), 0.0), _number(turn.get("ended"), 0.0)
+        text, at, until = _words(turn.get("text"), MAX_TEXT), _time(turn.get("started")), _time(turn.get("ended"))
         if text is None or at is None or until is None:
-            raise Refused('a turn needs "text", "started" and "ended"')
+            raise Refused('a turn needs "text", and "started" and "ended" as times, seconds since 1970')
         turns.append({"channel": turn["channel"], "text": text, "started": at, "ended": max(at, until)})
     pics = msg.get("pictures")
     if not isinstance(pics, list) or len(pics) != pictures:
         raise Refused("the record names another number of pictures than the header")
-    taken = [_number(p.get("wall"), 0.0) if isinstance(p, dict) else None for p in pics]
+    taken = [_time(p.get("wall")) if isinstance(p, dict) else None for p in pics]  # not a time: not known, and the picture is kept
     place = None
     raw_place = msg.get("place")
     if raw_place is not None:
@@ -164,7 +177,7 @@ def check_record(raw: bytes, find_id: str, pictures: int) -> dict:
         p, q = raw_place.get("p"), raw_place.get("q")
         if not (isinstance(p, list) and len(p) == 3 and isinstance(q, list) and len(q) == 4) or any(_number(v) is None for v in p + q):
             raise Refused('"place" needs "p" (3 numbers) and "q" (4 numbers)')
-        if not 0.9 < math.sqrt(sum(float(v) ** 2 for v in q)) < 1.1 or any(abs(float(v)) > 1000 for v in p):
+        if not 0.9 < math.hypot(*(float(v) for v in q)) < 1.1 or any(abs(float(v)) > 1000 for v in p):  # hypot: a huge number is no error, it is too long
             raise Refused('"place": "q" must be a unit quaternion and "p" within a kilometre')
         place = {
             "p": [float(v) for v in p],
@@ -259,6 +272,21 @@ class PhoneFind:
         x, y, _ = frame.alignment.apply(floor)
         return (x, y), None
 
+    def whole(self, find_id: str) -> bool:
+        """Does the laptop have this find, all of it: the record, each picture it names, and its interview file?
+
+        The phone marks a find sent when it is told "have". A folder that is there with a part missing (a
+        laptop that stopped in the middle, a file taken away) is not that: the find is taken again.
+        """
+        home = self.finds_dir / find_id
+        try:
+            find = json.loads((home / "find.json").read_text())
+            if find["id"] != find_id or not all((home / picture["name"]).is_file() for picture in find["pictures"]):
+                return False
+            return not find["turns"] or (self.interviews_dir / f"{find['interview']}.json").is_file()
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
     # --- one connection ------------------------------------------------------------------
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -291,8 +319,7 @@ class PhoneFind:
             except (asyncio.LimitOverrunError, asyncio.IncompleteReadError, asyncio.TimeoutError):
                 raise Refused("no header line") from None
             find_id, size, sizes = self._header(line)
-            home = self.finds_dir / find_id
-            if (home / "find.json").is_file():
+            if self.whole(find_id):
                 self.had += 1
                 return {"t": "have", "id": find_id}
             await _say(writer, {"t": "go"})
@@ -330,28 +357,46 @@ class PhoneFind:
     # --- what medbot makes of it -----------------------------------------------------------
 
     def _keep(self, find: dict, pictures: list[bytes]) -> dict:
-        """Write the find, its interview and its tag. Returns the answer for the phone."""
-        interview = as_interview(find)
+        """Write the find, its interview and its tag. Returns the answer for the phone.
+
+        The order is what makes "have" true: everything that can fail on what the phone sent is made first,
+        in memory; then the files are written; the find's folder is put in place last. So a folder in its
+        place is a whole find, and a find that could not be kept leaves no folder and is sent again.
+        """
         scene = sum(turn["channel"] == SCENE for turn in find["turns"])
         where, why = self.on_map(find)
+        try:
+            interview = as_interview(find)
+            words = json.dumps(interview.as_file() | {"note": NOTE, "find": find["id"]}, ensure_ascii=False, indent=2) + "\n" if find["turns"] else None
+            kept = find | {"interview": interview.id, "on_map": {"x": round(where[0], 3), "y": round(where[1], 3)} if where else None, "no_place": why}
+            record = json.dumps(kept, ensure_ascii=False, indent=2) + "\n"
+        except Exception as e:  # noqa: BLE001 - whatever it is, nothing is written yet and the phone is told
+            log.exception("no interview could be made of the find")
+            raise Refused(f"the laptop could not make the interview of this find ({type(e).__name__})") from None
         home, part = self.finds_dir / find["id"], self.finds_dir / (find["id"] + ".part")
+        file = self.interviews_dir / f"{interview.id}.json"
         try:
             shutil.rmtree(part, ignore_errors=True)
             part.mkdir(parents=True, mode=0o700)
             for picture, data in zip(find["pictures"], pictures):
                 _write(part / picture["name"], data)
-            kept = find | {"interview": interview.id, "on_map": {"x": round(where[0], 3), "y": round(where[1], 3)} if where else None, "no_place": why}
-            _write(part / "find.json", (json.dumps(kept, ensure_ascii=False, indent=2) + "\n").encode())
-            os.replace(part, home)  # the find is whole or it is not there
-            if find["turns"]:
+            _write(part / "find.json", record.encode())
+            if words is not None:
                 self.interviews_dir.mkdir(parents=True, exist_ok=True)
-                file = interview.as_file() | {"note": NOTE, "find": find["id"]}
-                _write(self.interviews_dir / f"{interview.id}.json", (json.dumps(file, ensure_ascii=False, indent=2) + "\n").encode())
+                _write(file.with_suffix(".part"), words.encode())
+                os.replace(file.with_suffix(".part"), file)
+            if home.exists():
+                shutil.rmtree(home)  # there, and not whole (_receive looked): this one takes its place
+            os.replace(part, home)  # last: the find is whole or it is not there
         except OSError as e:
             shutil.rmtree(part, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                file.with_suffix(".part").unlink()
             log.error("the find could not be kept: %s", e)
             raise Refused("the laptop could not write the find to its disk") from None
-        tag = None
+        # From here the find is kept, and the phone is told so whatever happens: a tag that cannot be made,
+        # or a mission log that cannot be written, must not make the phone send it again, or lose it.
+        tag, no_tag = None, None
         if where is not None:
             at = time.strftime("%H:%M:%S", time.gmtime(find["started"]))
             note = (
@@ -359,21 +404,33 @@ class PhoneFind:
                 f"Voice interview {interview.id}: {scene} {'answer' if scene == 1 else 'answers'}, ended: {find['reason']}. "
                 f"{len(pictures)} {'picture' if len(pictures) == 1 else 'pictures'}: finds/{find['id']}."
             )
-            tag = self.tag({"x": where[0], "y": where[1], "radius": NEAR_M, "note": note})
+            try:
+                tag = self.tag({"x": where[0], "y": where[1], "radius": NEAR_M, "note": note})
+                if tag is None:
+                    no_tag = "the panel made no tag"
+                else:
+                    tag = {"id": tag["id"], "name": tag["name"]}
+            except Exception as e:  # noqa: BLE001 - the find is kept: say why it has no tag, and go on
+                log.exception("the find is kept, but its tag could not be made")
+                tag, no_tag = None, f"the tag could not be made: {type(e).__name__}: {e}"[:200]
         self.received += 1
         self.last = {"t": "received", "id": find["id"], "at": round(time.time(), 3)}
-        self.emit("find.received", {
-            "find_id": find["id"],
-            "interview_id": interview.id if find["turns"] else None,
-            "turns": len(find["turns"]),
-            "scene_turns": scene,
-            "chars": sum(len(turn["text"]) for turn in find["turns"]),  # how much was said, never what
-            "pictures": len(pictures),
-            "reason": find["reason"],
-            "placed": where is not None,
-            "no_place": why,
-            "incident": tag["id"] if tag else None,
-        })  # fmt: skip
+        try:
+            self.emit("find.received", {
+                "find_id": find["id"],
+                "interview_id": interview.id if find["turns"] else None,
+                "turns": len(find["turns"]),
+                "scene_turns": scene,
+                "chars": sum(len(turn["text"]) for turn in find["turns"]),  # how much was said, never what
+                "pictures": len(pictures),
+                "reason": find["reason"],
+                "placed": where is not None,
+                "no_place": why,
+                "incident": tag["id"] if tag else None,
+                "no_tag": no_tag,  # the place was known and there is no tag all the same: why
+            })  # fmt: skip
+        except Exception:  # noqa: BLE001
+            log.exception("the find is kept, but the mission log did not take it")
         log.info("a find from the phone: %d turns, %d pictures, %s", len(find["turns"]), len(pictures), "on the map" if where else f"no place ({why})")
         return {"t": "received", "id": find["id"], "tag": tag["name"] if tag else None, "pictures": len(pictures), "turns": len(find["turns"])}
 
@@ -381,6 +438,8 @@ class PhoneFind:
         """The finds on this laptop, newest first: what the page may show. No words."""
         out = []
         for path in sorted(self.finds_dir.glob("*/find.json")) if self.finds_dir.is_dir() else []:
+            if _uuid(path.parent.name) is None:
+                continue  # a find being written ("<id>.part"), or anything else that is not one
             try:
                 find = json.loads(path.read_text())
                 out.append({

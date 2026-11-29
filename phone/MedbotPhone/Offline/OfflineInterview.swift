@@ -13,8 +13,9 @@ import Foundation
 //
 // The manner is the one the laptop's side has (src/medbot/voice/dialogue.py):
 // a rescuer's, short and factual. And only what is true: the robot does not
-// know when help comes. It does know that it goes back to where it had a
-// connection, and it says so, because it is about to leave the person.
+// know when help comes. It does know that what it wrote down goes out as soon
+// as it has a connection again, and it says so. (What the robot does after
+// the interview is the watchdog's, onboard/README.md: it waits where it is.)
 
 nonisolated enum OfflineWords {
   static let opening =
@@ -54,14 +55,48 @@ nonisolated enum OfflineWords {
     return ([], "", "")
   }()
 
+  // Did the person say that nobody else is there? The same rule, word for word, as the laptop's (`says_alone` in
+  // src/medbot/voice/dialogue.py, with ALONE_PHRASES, ALONE_SAYS, ALONE_BESIDE and ALONE_OPEN): the two must agree,
+  // and tests/test_phone_find.py runs the same answers through both.
+
+  /// Words that say it only together are made one word first, so that "one", "my" and "me" never count alone.
+  static let alonePhrases: [(said: [String], means: String)] = [
+    (["no", "one"], "nobody"), (["on", "my", "own"], "alone"), (["by", "myself"], "alone"), (["just", "me"], "alone"), (["only", "me"], "alone"),
+  ]
+  /// One of these has to be there.
+  static let aloneSays: Set<String> = ["no", "nope", "nobody", "noone", "none", "alone"]
+  /// And nothing but these beside it.
+  static let aloneBeside: Set<String> = ["i", "im", "am", "it", "its", "is", "all", "here", "else", "sir", "maam"]
+  /// An answer that ends on one of these is half a sentence: "No, I am".
+  static let aloneOpen: Set<String> = ["i", "im", "am", "it", "its", "is", "all"]
+
   /// Did the person say that nobody else is there? Only a plain no counts: when in doubt, the next question is asked.
+  ///
+  /// A wrong yes here is the dangerous mistake: the question about the others is then never asked, and "No, a
+  /// man is upstairs" begins with no. So an answer is not searched for a no. It counts only when EVERY word of
+  /// it is one of a few that can only make up "nobody else is here", and one of them says it. One other word
+  /// (a man, upstairs, not, idea, knows, we) and it does not; nor does an empty answer, or one that stops in
+  /// the middle of a sentence.
   static func saysAlone(_ answer: String) -> Bool {
-    let letters = answer.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " }
-    let words = " " + String(letters).split(separator: " ").joined(separator: " ").replacingOccurrences(of: "on my own", with: "alone") + " "
-    for others in [" yes ", " yeah ", " but ", " there is ", " there are ", " there s ", " my ", " with me "] where words.contains(others) { return false }
-    for alone in ["no", "nobody", "no one", "noone", "alone", "just me", "only me", "by myself"] where words.contains(" \(alone) ") { return true }
-    return false
+    // Small letters; an apostrophe goes ("I'm" is "im"); whatever else is not a letter or a digit parts two words.
+    let letters = answer.lowercased().filter { $0 != "'" && $0 != "\u{2019}" }.map { $0.isLetter || $0.isNumber ? $0 : " " }
+    let heard = String(letters).split(separator: " ").map(String.init)
+    var words: [String] = []
+    var at = 0
+    while at < heard.count {
+      if let phrase = alonePhrases.first(where: { heard[at...].starts(with: $0.said) }) {
+        words.append(phrase.means)
+        at += phrase.said.count
+      } else {
+        words.append(heard[at])
+        at += 1
+      }
+    }
+    guard let last = words.last, !aloneOpen.contains(last) else { return false }
+    return words.allSatisfy { aloneSays.contains($0) || aloneBeside.contains($0) } && words.contains(where: aloneSays.contains)
   }
+  /// Ends a line that was cut off while it was spoken, in the turns: the laptop's mark (CUT in src/medbot/voice/robot.py).
+  static let cut = "…"
   static let got = ["Okay.", "Got it.", "Understood."]
   static let nudge = "I am still here. Can you hear me? Say something if you can."
   /// The link to the laptop is back while the phone asks: the medic takes over. No promise of who hears what.
@@ -121,8 +156,8 @@ nonisolated struct OfflineInterview: Sendable {
     var answerWaitS = 15.0
     /// That many times; then the interview ends with "no answer".
     var nudges = 2
-    /// Under the watchdog's own limit for a hold (600 s): after this, the next line is the last. Ten questions
-    /// at about half a minute each fit.
+    /// Under the watchdog's own limit for a hold (600 s): after this, the next line is the last, whether the
+    /// person answers or is silent. Ten questions at about half a minute each fit.
     var longestS = 420.0
     /// A voice that never says it has finished a line is broken.
     var longestLineS = 60.0
@@ -173,11 +208,19 @@ nonisolated struct OfflineInterview: Sendable {
     return [.picture]
   }
 
+  /// A turn, with times the laptop takes: it refuses a record that ends before it starts, and the caller's clock
+  /// may be the wall clock, which can be set back in the middle of an interview.
+  private mutating func turn(_ channel: String, _ text: String, from started: Double, to ended: Double) {
+    turns.append(InterviewTurn(channel: channel, text: text, started: started, ended: max(started, ended)))
+  }
+
   private mutating func end(_ reason: EndReason, now: Double) -> [Action] {
     phase = .ended(reason)
-    endedAt = now
+    endedAt = max(now, startedAt ?? now)  // never before it started, whatever the clock did
     return [.finish(reason)]
   }
+
+  private func outOfTime(_ now: Double) -> Bool { now - (startedAt ?? now) >= timing.longestS }
 
   mutating func start(now: Double) -> [Action] {
     guard phase == .idle, OfflineWords.ready else { return [] }
@@ -188,7 +231,7 @@ nonisolated struct OfflineInterview: Sendable {
   /// The voice has finished the line.
   mutating func spoken(now: Double) -> [Action] {
     guard phase == .speaking else { return [] }
-    turns.append(InterviewTurn(channel: "robot", text: line, started: lineAt, ended: now))
+    turn("robot", line, from: lineAt, to: now)
     if let reason = lastLine { return end(reason, now: now) }
     phase = .listening
     listenAt = now
@@ -210,11 +253,13 @@ nonisolated struct OfflineInterview: Sendable {
   mutating func tick(now: Double) -> [Action] {
     switch phase {
     case .speaking:
-      return now - lineAt > timing.longestLineS ? [.stopListening] + end(.error, now: now) : []
+      guard now - lineAt > timing.longestLineS else { return [] }
+      turn("robot", line + OfflineWords.cut, from: lineAt, to: now)  // how much of it was said is not known
+      return [.stopListening] + end(.error, now: now)
     case .listening:
       if !heardText.isEmpty {
         guard now - heardChangedAt >= timing.answerGapS || now - heardFirstAt >= timing.longestAnswerS else { return [] }
-        turns.append(InterviewTurn(channel: "scene", text: heardText, started: heardFirstAt, ended: heardChangedAt))
+        turn("scene", heardText, from: heardFirstAt, to: heardChangedAt)
         unanswered = 0
         // An answer to "can you hear me?" after a silence is not the answer to the question that met the silence.
         if !(nudged && question > 0) {
@@ -228,8 +273,7 @@ nonisolated struct OfflineInterview: Sendable {
           }
         }
         nudged = false
-        let outOfTime = now - (startedAt ?? now) >= timing.longestS
-        if question >= OfflineWords.questions.count || outOfTime {
+        if question >= OfflineWords.questions.count || outOfTime(now) {
           lastLine = .done
           return [.stopListening, say(OfflineWords.closing(placeKnown: placeKnown), now: now)]
         }
@@ -237,7 +281,13 @@ nonisolated struct OfflineInterview: Sendable {
         return [.stopListening, say("\(got) \(OfflineWords.questions[question])", now: now)]
       }
       guard now - listenAt >= timing.answerWaitS else { return [] }
-      if unanswered >= timing.nudges {
+      if outOfTime(now), turns.contains(where: { $0.channel == "scene" }) {
+        // Out of time in a silence, after answers: no more "can you hear me?". The robot has to leave, and says
+        // what it does with what it was told.
+        lastLine = .done
+        return [.stopListening, say(OfflineWords.closing(placeKnown: placeKnown), now: now)]
+      }
+      if unanswered >= timing.nudges || outOfTime(now) {
         lastLine = .noAnswer
         return [.stopListening, say(OfflineWords.noAnswer(placeKnown: placeKnown), now: now)]
       }
@@ -250,21 +300,28 @@ nonisolated struct OfflineInterview: Sendable {
   }
 
   /// The link to the laptop came back: one last line (OfflineWords.back), then the end (reason: operator).
-  /// What was heard of an answer so far is kept.
+  /// What was heard of an answer so far is kept, and so is a line this one cuts off, marked as cut (as in `stop`).
+  /// Once only, and only while it runs: a second call, or one during the last line, does nothing.
   mutating func linkBack(now: Double) -> [Action] {
     guard running, lastLine == nil else { return [] }
     if phase == .listening, !heardText.isEmpty {
-      turns.append(InterviewTurn(channel: "scene", text: heardText, started: heardFirstAt, ended: heardChangedAt))
+      turn("scene", heardText, from: heardFirstAt, to: heardChangedAt)
+    } else if phase == .speaking {
+      turn("robot", line + OfflineWords.cut, from: lineAt, to: now)
     }
     lastLine = .byOperator
     return [.stopListening, say(OfflineWords.back, now: now)]
   }
 
-  /// Ended from outside: the operator, the person gone, or the phone's ears or voice failing.
+  /// Ended from outside: the operator, the person gone, or the phone's ears or voice failing. What was being
+  /// said or heard at that moment is kept: an answer as far as it was understood, and a line that was cut off
+  /// with the laptop's mark for one. The phone does not know how far the voice got, so the line is as written.
   mutating func stop(_ reason: EndReason, now: Double) -> [Action] {
     guard running else { return [] }
     if phase == .listening, !heardText.isEmpty {
-      turns.append(InterviewTurn(channel: "scene", text: heardText, started: heardFirstAt, ended: heardChangedAt))
+      turn("scene", heardText, from: heardFirstAt, to: heardChangedAt)
+    } else if phase == .speaking {
+      turn("robot", line + OfflineWords.cut, from: lineAt, to: now)
     }
     return [.stopListening] + end(reason, now: now)
   }
@@ -284,8 +341,10 @@ nonisolated enum OfflineStart {
   /// A robot's answer older than this says nothing about the robot now.
   static let answerFreshS = 1.5
 
-  /// The link to the laptop is lost, the robot has stood still, and it walks back in 2 s unless an interview
-  /// runs (the robot link's answer: state "back", leg 0). That is the moment.
+  /// The link to the laptop is lost, the robot has stopped, and it walks back after the watchdog's pause
+  /// (--pause-ms) unless an interview runs (the robot link's answer: state "back", leg 0). That is the moment.
+  /// The watchdog says "back" only for a link lost while the robot walked: with the robot already standing
+  /// when the link goes, its answer stays "drive", and no interview starts by this rule.
   static func stands(_ answer: PhoneLinkWire.Answer) -> Bool { answer.watchdogHears && answer.state == "back" && answer.leg == 0 }
 
   /// The robot's last answer and its age, what the phone sees ahead, and whether this lost link has had its
@@ -295,7 +354,9 @@ nonisolated enum OfflineStart {
     return rule == .everyLoss || person == true
   }
 
-  /// The lost link is over when the operator drives again: the next loss may have an interview of its own.
+  /// The lost link is over when the operator drives again: the next loss may have an interview of its own,
+  /// and an interview this rule started for this one is ended, as when the laptop's answers come back
+  /// (OfflineRoutine.look, OfflineInterview.linkBack).
   static func lossIsOver(answer: PhoneLinkWire.Answer?) -> Bool {
     guard let answer else { return false }
     return answer.watchdogHears && answer.state == "drive"

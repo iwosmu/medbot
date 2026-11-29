@@ -11,6 +11,8 @@
 
 export const TYPE = "casualty"; // the panel's "Injured person" (src/medbot/incidents/store.py)
 export const NEAR_M = 1.5;
+export const NOTE_MAX = 2000; // the longest note the server takes (MAX_TEXT in src/medbot/incidents/api.py)
+export const KEPT = 5;        // how many interviews a tag's note names: the newest ones
 const GONE = new Set(["resolved", "false_alarm"]); // a tag in one of these no longer says "a person is here"
 
 // what:
@@ -59,9 +61,18 @@ export function pinOrigin(pin) {
 }
 
 // The line a tag's note gets for an interview: its id, never its words (a tag goes whole into the mission log).
+// Each conversation at a tag adds a line, and the server refuses a note over NOTE_MAX characters: so only the
+// newest KEPT interviews are named, the oldest line goes first, and a note the operator has filled with their
+// own words is left as it is.
 export function noteWith(note, interviewId) {
   const line = "Voice interview " + interviewId;
   const had = String(note || "");
-  if (had.includes(line)) return had;
-  return had ? had.replace(/\s+$/, "") + "\n" + line : line;
+  const body = had.replace(/\s+$/, "");
+  const out = body ? body.split("\n") : [];
+  if (out.some((l) => l.trim() === line)) return had;
+  out.push(line);
+  const older = () => out.findIndex((l, i) => i < out.length - 1 && /^Voice interview \S+$/.test(l.trim()));
+  const named = () => out.filter((l) => /^Voice interview \S+$/.test(l.trim())).length;
+  while ((named() > KEPT || out.join("\n").length > NOTE_MAX) && older() >= 0) out.splice(older(), 1);
+  return out.join("\n").length > NOTE_MAX ? had : out.join("\n");
 }

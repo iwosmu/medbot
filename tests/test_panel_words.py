@@ -353,10 +353,12 @@ def test_a_find_from_the_phone_is_said_with_counts_and_whether_it_is_on_the_map(
         {"kind": "find.received", "data": {"find_id": "f2", "turns": 4, "scene_turns": 0, "pictures": 1, "reason": "no_answer", "placed": False,
                                            "no_place": "the phone had not found its saved place"}},
         {"kind": "find.received", "data": {"find_id": "f3", "scene_turns": 1, "placed": False}},
+        {"kind": "find.received", "data": {"find_id": "f4", "scene_turns": 2, "pictures": 2, "placed": True, "incident": None, "no_tag": "the panel made no tag"}},
     ])  # fmt: skip
     assert [line["text"] for line in lines] == [
         "Person found with no connection: 5 answers, 3 pictures, tagged on the map",
         "Person found with no connection: 0 answers, 1 picture. Not on the map: the phone had not found its saved place",
         "Person found with no connection: 1 answer, 0 pictures. Not on the map: its place is not known",
+        "Person found with no connection: 2 answers, 2 pictures. Its place is known, but no tag was made: the panel made no tag",
     ]
     assert all(line["warn"] and not line["sim"] for line in lines)  # a person: the operator must not miss it, and it is not the simulation's

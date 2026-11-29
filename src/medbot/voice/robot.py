@@ -27,9 +27,11 @@ lines are short for that reason.
 
 It ends by itself: when nobody answers three prompts in a row (which is
 written down as no answer heard, never as "no"), a minute after its last
-question was answered, after LONGEST_S, after MOST_LINES, and with the
-interview. Nothing here imports medbot.drive or
-medbot.lite3, and the model has no tools: a conversation never moves the robot.
+question was answered, after LONGEST_S, after MOST_LINES, when its voice
+fails VOICE_FAILS times in a row, with the interview, and on an error of
+its own (the operator is told, and can start it again). Nothing here
+imports medbot.drive or medbot.lite3, and the model has no tools: a
+conversation never moves the robot.
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ from collections import deque
 from typing import AsyncIterator, Callable
 
 from . import dialogue, tts
-from .interview import RATE, ROBOT, RTSP, SCENE, SILENCE, SILENCE_SAMPLES, Transcripts
+from .interview import CUT, RATE, ROBOT, RTSP, SCENE, SILENCE, SILENCE_SAMPLES, Transcripts
 from .ogg import samples
 from .rtsp import Lost, NotThere, Publisher
 from .stt import Refused
@@ -64,10 +66,8 @@ AFTER_S = 60.0  # this long with nothing said after the robot's last question wa
 LONGEST_S = 600.0
 MOST_LINES = 40
 VOICE_FAILS = 3  # the voice failed this many times in a row: the robot stops
-RETRY_S = 1.0
+RETRY_S = 1.0  # how soon a sound path that is not there is asked for again; down for longer in the middle of a line, and the line is over
 REFUSED_S = 5.0
-HISTORY = 40  # the model reads this many of the last turns
-CUT = "…"  # ends a line the medic spoke over
 
 ENDED = {  # why the robot stopped by itself, as a sentence for the operator
     "no_answer": "Cerber stopped asking: the person did not answer three times.",
@@ -75,7 +75,37 @@ ENDED = {  # why the robot stopped by itself, as a sentence for the operator
     "longest_time": f"Cerber stopped: it has talked for {LONGEST_S / 60:g} minutes.",
     "most_lines": f"Cerber stopped: it has said {MOST_LINES} lines.",
     "no_voice": "Cerber stopped: its voice does not work.",
+    "error": "Cerber stopped: something went wrong in its conversation. It can be started again.",
 }
+
+
+class NotBegun(Exception):
+    """The person began to speak while the voice was getting ready: the line is not begun."""
+
+
+async def when_clear(sound: AsyncIterator[tuple], clear: Callable[[], bool]) -> AsyncIterator[tuple]:
+    """What tts gives for a line, held back until its first sound is in hand. Then 'clear()' is asked, once: when
+    it says no, NotBegun is raised and nothing of the line has come out, no sound and no word.
+
+    The voice takes a second or two to start (its WebSocket, the service's first packet). Somebody who began to
+    speak in that time would be spoken over, and not heard: while the robot's sound goes out the phone is not
+    listened to.
+    """
+    held: list[tuple] | None = []
+    async with contextlib.aclosing(sound):
+        async for event in sound:
+            if held is None:
+                yield event
+                continue
+            held.append(event)
+            if event[0] == "sound":
+                if not clear():
+                    raise NotBegun()
+                for one in held:
+                    yield one
+                held = None
+        for one in held or []:  # a voice that gave no sound at all: its words, as they are
+            yield one
 
 
 class Mouth:
@@ -107,7 +137,7 @@ class Mouth:
         while True:
             try:
                 out = await Publisher.open(self._url)
-            except NotThere as e:
+            except (NotThere, Lost) as e:  # Lost: an answer that is not RTSP. Whatever is there may be MediaMTX a moment later
                 log.debug("the robot's sound path: %s", e)
                 await asyncio.sleep(RETRY_S)
                 continue
@@ -138,12 +168,15 @@ class Mouth:
 
     async def say(self, sound: AsyncIterator[tuple], heard: Callable[[str], None], stop: Callable[[], bool]) -> bool:
         """Play one line: 'sound' is what tts gives for it. 'heard(text)' is called with each word when its sound
-        goes out. When 'stop()' says so, the line ends there and then. True when the line was played whole.
+        goes out. When 'stop()' says so, the line ends there and then; so it does when the path has been down
+        for longer than RETRY_S (the sound server is gone: nobody hears the rest, and whoever waits for the line
+        must not wait for ever). True when the line was played whole.
         Raises Refused when the voice fails; what was played until then was played."""
         self._packets.clear()
         self._played = 0
         self._speech_end = math.inf
         words: deque[tuple[float, str]] = deque()
+        down: float | None = None  # since when the path has been down
 
         async def fill() -> None:
             last = None
@@ -152,7 +185,9 @@ class Mouth:
                     self._packets.extend(event[1])
                 elif event[0] == "word":
                     words.append((event[2], event[1]))
-                    last = event[3]
+                    # A word with no end (tts.py gives 0.0 for a time the service did not send): where the speech
+                    # ends is not known, and the phone is then not listened to for the whole of the line's sound.
+                    last = event[3] if event[3] > 0 else None
             if last is not None:
                 self._speech_end = (last + WORD_END_S) * RATE
 
@@ -161,6 +196,12 @@ class Mouth:
             while True:
                 if stop() or self._task is None:
                     return False
+                if self.up_at is not None:
+                    down = None
+                else:
+                    down = time.monotonic() if down is None else down
+                    if time.monotonic() - down > RETRY_S:
+                        return False
                 while words and words[0][0] <= self._played / RATE:
                     heard(words.popleft()[1])
                 if filler.done() and not self._packets:
@@ -199,8 +240,9 @@ class Robot:
         self._task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
         self._opened = self._finished = False
-        self._lines = self._chars = self._unanswered = self._scene_seen = self._voice_failed = 0
+        self._lines = self._chars = self._unanswered = self._voice_failed = 0
         self._began = self._quiet_since = 0.0
+        self._said_at = 0.0  # when the robot's last line began to go out: what the person said until then is no answer to it
         transcripts.scene_deaf = lambda at: at < self._mouth.deaf_until
 
     # --- on and off -------------------------------------------------------------------
@@ -228,7 +270,7 @@ class Robot:
                 self._for = t.interview.id
                 self._opened = self._finished = False
                 self._lines = self._chars = self._unanswered = self._voice_failed = 0
-                self._scene_seen = self._heard()
+                self._said_at = self._now()
             self._began = self._quiet_since = self._now()
             self.wants_medic = False
             self.on = True
@@ -251,7 +293,9 @@ class Robot:
         if not self.on:
             return
         interview = self._t.interview
-        if interview is not None and interview.close(ROBOT, self._now()):
+        turn = interview.close(ROBOT, self._now()) if interview is not None else None
+        if turn is not None:  # the line in hand ends here (the operator's switch): written as far as it was said
+            turn["text"] += CUT
             self._t.save()
         self._emit("voice.robot_stopped", {
             "interview_id": self._for,
@@ -263,6 +307,7 @@ class Robot:
         self.on = False
         self.state = "off"
         self.in_s = None
+        self.wants_medic = False  # a robot that is off asks nobody to come
         self.ended = ENDED.get(reason)
         await self._mouth.close()
 
@@ -273,8 +318,31 @@ class Robot:
         interview = self._t.interview
         return sum(1 for turn in interview.turns if turn["final"] and turn["channel"] == SCENE) if interview else 0
 
+    def _answered(self) -> bool:
+        """Has the person said something to the robot's last line? A whole turn of theirs that ended after that line
+        began to go out.
+
+        Not "one more whole turn than before the line": a turn is whole 2 s after its last word, and the words come
+        from the service late. So what the person said just before a line was counted after it, and the robot
+        answered it with the next line at once (seen with a person, 2026-11-28: the same question twice, 4 s
+        apart). By its end and not by its start: in that conversation the stray turn ended 1.06 s before the line
+        and every answer at least 2.3 s after it began, where the starts were only 0.22 s apart.
+        """
+        interview = self._t.interview
+        return interview is not None and any(turn["final"] and turn["channel"] == SCENE and turn["ended"] > self._said_at for turn in interview.turns)
+
     async def _run(self) -> None:
-        reason = await self._converse()
+        try:
+            reason = await self._converse()
+        except Exception as e:
+            # Whatever it is, the robot must not stay "on" with nobody behind it. The log gets the kind of error and
+            # the place in the code, and not its words: they can hold what was said.
+            at = e.__traceback__
+            while at is not None and at.tb_next is not None:
+                at = at.tb_next
+            where = f"{at.tb_frame.f_code.co_filename.rsplit('/', 1)[-1]}:{at.tb_lineno}" if at is not None else "?"
+            log.error("the robot's conversation ended with an error: %s at %s", type(e).__name__, where)
+            reason = "error"
         async with self._lock:  # stop() holds it while it ends this task: then this line is never reached
             self._task = None
             await self._finish(reason)
@@ -314,7 +382,7 @@ class Robot:
             silent = False
             if not self._opened:
                 pass  # the first line needs no reason
-            elif heard > self._scene_seen:
+            elif self._answered():
                 self._unanswered = 0
             elif not self._finished and now - max(self._quiet_since, t.medic_at) >= ANSWER_S:
                 if self._unanswered >= NUDGES:
@@ -327,7 +395,8 @@ class Robot:
                 continue
 
             self.state = "thinks"
-            turns = [{"channel": turn["channel"], "text": turn["text"]} for turn in interview.turns if turn["final"]][-HISTORY:]
+            # All of it: the fixed list reads its place from what the robot has said. The model is shown the last turns (dialogue.HISTORY).
+            turns = [{"channel": turn["channel"], "text": turn["text"]} for turn in interview.turns if turn["final"]]
             if not self._opened:  # the line goes out behind the greeting: who words it must know the greeting is said
                 turns.append({"channel": ROBOT, "text": dialogue.OPENING})
             line = await self._dialogue.next(turns, silent=silent)
@@ -339,15 +408,21 @@ class Robot:
             self.state = "speaks"
             try:
                 whole = await mouth.say(
-                    self._voice.speak(text, t.language),
+                    when_clear(self._voice.speak(text, t.language), lambda: not interview.speaking(SCENE) and self._heard() == heard),
                     lambda word: interview.word(ROBOT, word, self._now()),
-                    lambda: self._now() - t.medic_at < MEDIC_NOW_S,
+                    # The medic's sound, or the interview has ended under the line (its idle rule): nobody is to hear the rest.
+                    lambda: self._now() - t.medic_at < MEDIC_NOW_S or not t.on or t.interview is not interview,
                 )
+            except NotBegun:
+                continue  # somebody spoke while the voice got ready: nothing went out, and the next look decides again
             except Refused as e:
                 log.warning("the robot's voice: %s", e)
                 self.problem = f"Cerber's voice does not work: {e}."
                 self._voice_failed += 1
-                if interview.close(ROBOT, self._now()):
+                turn = interview.close(ROBOT, self._now())
+                if turn is not None:  # the voice failed in the middle of the line: written as far as it was said
+                    turn["text"] += CUT
+                    self._said_at = turn["started"]
                     t.save()
                 if self._voice_failed >= VOICE_FAILS:
                     return "no_voice"
@@ -360,11 +435,11 @@ class Robot:
             if turn is not None:
                 # Said in whole: the line as it was written, not as the voice spelled it back. Cut off: as far as it got.
                 turn["text"] = text if whole else turn["text"] + CUT
+                self._said_at = turn["started"]
                 t.save()
             self._voice_failed = 0
             self._lines += 1
             self._chars += len(text)
-            self._scene_seen = heard
             self._quiet_since = self._now()
             if silent:
                 self._unanswered += 1

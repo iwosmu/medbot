@@ -1,0 +1,61 @@
+# MediaMTX for medbot: it takes the robot's H.264 over RTSP and hands it to
+# the browser over WebRTC. medbot starts it and sets paths.cam.source to the
+# camera's address (env MTX_PATHS_CAM_SOURCE). Everything listens on loopback
+# except the WebRTC media itself, UDP 8189.
+
+logLevel: warn
+
+rtsp: yes
+rtspTransports: [tcp]
+rtspAddress: 127.0.0.1:59923
+
+webrtc: yes
+webrtcAddress: 127.0.0.1:59924
+webrtcLocalUDPAddress: 127.0.0.1:59926
+webrtcLocalTCPAddress: ""
+webrtcIPsFromInterfaces: yes
+
+api: yes
+apiAddress: 127.0.0.1:59925
+
+rtmp: no
+hls: no
+srt: no
+moq: no
+metrics: no
+pprof: no
+playback: no
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: publish
+      - action: read
+      - action: api
+
+paths:
+  # The robot's camera. Opened when the first viewer comes, closed after the last.
+  cam:
+    source: rtsp://127.0.0.1:1/none
+    sourceOnDemand: yes
+    rtspTransport: tcp
+  # For scripts/fake-robot.py: a test picture published here stands in for the camera.
+  fake:
+    source: publisher
+  # The voice link (issue #6, src/medbot/voice/). Sound only.
+  # The phone's microphone: the phone sends, the operator's page listens.
+  phone-mic:
+    source: publisher
+  # The operator's microphone: the operator's page sends, the phone plays it.
+  # One operator at a time: a second page is refused, it does not push the first one off the line.
+  phone-speaker:
+    source: publisher
+    overridePublisher: no
+  # Cerber's own voice (src/medbot/voice/robot.py): medbot sends, the phone plays it beside the operator's.
+  # A path of its own, so the operator's page keeps its line and can speak over the robot at any moment.
+  phone-robot:
+    source: publisher
+    overridePublisher: no

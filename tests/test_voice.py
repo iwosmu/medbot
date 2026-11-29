@@ -94,8 +94,26 @@ def test_a_second_operator_page_is_told_the_line_is_taken(client, mtx):
     # It can still listen, and the first page's own session is not held up by the check.
     assert client.post("/voice/operator/listen", content=b"v=0", headers=SDP).status_code == 201
     assert client.delete("/voice/operator/talk/0f3a-session", headers=HOST).status_code == 200
-    # The phone's own path is not guarded: the phone that comes back takes it again.
+    # A sender on the phone's own path does not hold the operator up.
+    mtx.paths["phone-speaker"] = {"name": "phone-speaker", "ready": False, "source": None, "readers": []}
     mtx.paths["phone-mic"] = {"name": "phone-mic", "ready": True, "source": {"type": "rtspSession", "id": "b"}}
+    assert client.post("/voice/operator/talk", content=b"v=0", headers=SDP).status_code == 201
+
+
+@pytest.mark.parametrize("sender", ["webRTCSession", "rtspSession"])  # another stand-in tab, or the phone itself
+def test_a_second_stand_in_phone_is_told_the_phone_is_there_already(client, mtx, sender):
+    """Two stand-in tabs took phone-mic from each other every few seconds, and both said "sending"."""
+    mtx.paths["phone-mic"] = {"name": "phone-mic", "ready": True, "source": {"type": sender, "id": "a"}, "readers": []}
+    r = client.post("/voice/phone/talk", content=b"v=0\r\noffer", headers=SDP)
+    assert r.status_code == 409 and "already sending as the phone" in r.json()["detail"]
+    assert [(s.method, s.url.port, s.url.path) for s in mtx.seen] == [("GET", 9997, "/v3/paths/get/phone-mic")]  # no offer was passed on: the first one keeps the path
+    # It still hears the operator and Cerber, and the first tab's own session is not held up by the check.
+    assert client.post("/voice/phone/listen", content=b"v=0", headers=SDP).status_code == 201
+    assert client.post("/voice/phone/robot", content=b"v=0", headers=SDP).status_code == 201
+    assert client.delete("/voice/phone/talk/0f3a-session", headers=HOST).status_code == 200
+    # With nobody on the path the tab is the phone. An operator talking is on the other path, and is no reason to refuse.
+    mtx.paths["phone-mic"] = {"name": "phone-mic", "ready": False, "source": None, "readers": []}
+    mtx.paths["phone-speaker"] = {"name": "phone-speaker", "ready": True, "source": {"type": "webRTCSession", "id": "c"}}
     assert client.post("/voice/phone/talk", content=b"v=0", headers=SDP).status_code == 201
 
 

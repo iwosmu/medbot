@@ -32,6 +32,7 @@ that "this is an automatic voice" is said every time.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -61,11 +62,24 @@ AGENDA = "\n".join(
     + [f"  {label}: {question}" for label, question in zip(_SAMPLE, QUESTIONS[2:8])]
     + [f"- {OTHERS}", f"- Only when there are others: {OTHERS_MORE} Ask these one at a time when the person is slow or unclear."]
 )
-ALONE = ("no", "nobody", "no one", "noone", "alone", "just me", "only me", "by myself")
+# What says "nobody else is here" (says_alone). Wrong the one way, a question too many is asked; wrong the other
+# way, nobody asks where the others are. So the lists are short, and whatever is not in them is not a no.
+# The phone has the same lists (phone/MedbotPhone/Offline/OfflineInterview.swift).
+ALONE_PHRASES = (  # words that say it only together are made one word first, so that "one", "my" and "me" never count alone
+    (("no", "one"), "nobody"),
+    (("on", "my", "own"), "alone"),
+    (("by", "myself"), "alone"),
+    (("just", "me"), "alone"),
+    (("only", "me"), "alone"),
+)
+ALONE_SAYS = frozenset({"no", "nope", "nobody", "noone", "none", "alone"})  # one of these has to be there
+ALONE_BESIDE = frozenset({"i", "im", "am", "it", "its", "is", "all", "here", "else", "sir", "maam"})  # and nothing but these beside it
+ALONE_OPEN = frozenset({"i", "im", "am", "it", "its", "is", "all"})  # an answer that ends on one of these is half a sentence: "No, I am"
 NUDGE = "I am still here. Can you hear me? Say something if you can."
 CLOSING = "Okay. The medic has what you told me. I am here. Keep talking to me if you need to."
 AFTER = "Got it. The medic gets that too. I am here."
 
+HISTORY = 40  # the model reads this many of the last turns; the fixed list reads all the robot has said, to know its place
 MAX_CHARS = 320  # of one line: about twenty seconds of speech, and the person cannot speak over the robot
 OWN_SENTENCE = 12  # letters: a sentence at least this long is not said twice in one conversation
 LANGUAGE_NAMES = {"en": "English", "fr": "French", "de": "German", "es": "Spanish", "pt": "Portuguese"}
@@ -76,7 +90,7 @@ MODEL_ENV = "MEDBOT_VOICE_MODEL"
 # Google's documentation of 2026-11-28 names this one for "sub-second latency targets". See the README for what was measured.
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 GEMINI = "https://generativelanguage.googleapis.com/v1beta"
-ANSWER_S = 6.0  # no answer within this: the script's line is said instead
+ANSWER_S = 6.0  # no line from the model within this, however many requests the line takes: the script's line is said instead
 
 
 @dataclass
@@ -91,16 +105,37 @@ class NoLine(Exception):
     """The model gave no line that can be said. The words are for the log, and never hold the key."""
 
 
+class NoSuchThinking(NoLine):
+    """The model answered 400, and its own words for it are about thinking: it does not have the level it was asked for."""
+
+
 def _plain(text: str) -> str:
     return "".join(c for c in text.lower() if c.isalnum())
 
 
 def says_alone(answer: str) -> bool:
-    """Did the person say that nobody else is there? Only a plain no counts: when in doubt, the next question is asked."""
-    words = " ".join("".join(c if c.isalnum() else " " for c in answer.lower()).split()).replace("on my own", "alone")
-    if any(word in f" {words} " for word in (" yes ", " yeah ", " but ", " there is ", " there are ", " there s ", " my ", " with me ")):
+    """Did the person say that nobody else is there? Only a plain no counts: when in doubt, the next question is asked.
+
+    A plain no is an answer in which every word is one of a few that can only make up "nobody else is here".
+    One other word ("no idea", "not alone", "no, two more", "nobody knows") and it is not: also an empty answer,
+    and one that stops in the middle of a sentence.
+    """
+    # Small letters; an apostrophe goes ("I'm" is "im"); whatever else is not a letter or a digit parts two words.
+    heard = "".join(c if c.isalnum() else " " for c in answer.lower().replace("'", "").replace("\u2019", "")).split()
+    words: list[str] = []
+    at = 0
+    while at < len(heard):
+        for phrase, one in ALONE_PHRASES:
+            if tuple(heard[at : at + len(phrase)]) == phrase:
+                words.append(one)
+                at += len(phrase)
+                break
+        else:
+            words.append(heard[at])
+            at += 1
+    if not words or words[-1] in ALONE_OPEN:
         return False
-    return any(f" {word} " in f" {words} " for word in ALONE)
+    return all(word in ALONE_SAYS or word in ALONE_BESIDE for word in words) and any(word in ALONE_SAYS for word in words)
 
 
 class Script:
@@ -231,7 +266,12 @@ class Gemini:
 
     async def next(self, history: list[dict], *, silent: bool = False) -> Line:
         try:
-            line = await self._ask(history, silent)
+            try:
+                # One wait for the whole line. A line can take up to four requests (a repeat is asked for again,
+                # a thinking level is tried again), and the person hears nothing until the last has answered.
+                line = await asyncio.wait_for(self._ask(history, silent), ANSWER_S)
+            except asyncio.TimeoutError:
+                raise NoLine(f"no answer within {ANSWER_S:g} s") from None
             self.problem = None
             return line
         except NoLine as e:
@@ -241,22 +281,27 @@ class Gemini:
 
     async def _ask(self, history: list[dict], silent: bool) -> Line:
         """A line from the model. One that repeats what the robot has said is asked for once more, and what is
-        still a repeat after that is left out: a person who hears the same sentence again hears a machine."""
+        still a repeat after that is left out: a person who hears the same sentence again hears a machine.
+        When nothing is left then, there is no line (NoLine), and the script's is said."""
         line = await self._ask_model(history, silent)
         again = said_before(line.say, history)
         if again:
             line = await self._ask_model(history, silent, again)
             again = said_before(line.say, history)
             fresh = " ".join(sentence for sentence in sentences(line.say) if sentence not in again)
-            if again and fresh:
+            if again and not fresh:
+                raise NoLine("only what Cerber has already said")
+            if again:
                 line.say = fresh
         return line
 
     async def _ask_model(self, history: list[dict], silent: bool, not_again: list[str] = ()) -> Line:
         try:
             return await self._ask_once(history, silent, not_again)
-        except NoLine as e:
-            if self._thinking != "minimal" or "400" not in str(e):
+        except NoSuchThinking:
+            # Only for this, and once for each Gemini: any other 400 (a wrong key, a wrong request) would only be
+            # paid for and waited for a second time, and would leave the model thinking more for good.
+            if self._thinking != "minimal":
                 raise
             self._thinking = "low"  # for this model from now on
             return await self._ask_once(history, silent, not_again)
@@ -264,7 +309,7 @@ class Gemini:
     async def _ask_once(self, history: list[dict], silent: bool, not_again: list[str] = ()) -> Line:
         body = {
             "systemInstruction": {"parts": [{"text": SYSTEM.format(agenda=AGENDA, language=self._language)}]},
-            "contents": [{"role": "user", "parts": [{"text": as_prompt(history, silent, not_again)}]}],
+            "contents": [{"role": "user", "parts": [{"text": as_prompt(history[-HISTORY:], silent, not_again)}]}],
             # No temperature: Gemini 3.6 and newer ignore it.
             "generationConfig": {
                 "responseMimeType": "application/json",
@@ -281,11 +326,18 @@ class Gemini:
         except httpx.HTTPError as e:
             raise NoLine(f"no connection, {type(e).__name__}") from None
         if r.status_code != 200:
+            status = about = ""
             try:
-                status = str(r.json()["error"]["status"])[:40]
-            except (ValueError, KeyError, TypeError):
-                status = ""
-            raise NoLine(f"it answered {r.status_code} {status}".strip())
+                error = r.json()["error"]
+                about = str(error.get("message") or "")
+                status = str(error["status"])[:40]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+            # The error's own words are looked at and not passed on: they can hold the key ("API key not valid: ...").
+            # Which words Google uses for a thinking level a model does not have was not written down when it was
+            # seen (2026-11-28), so any that name thinking count.
+            refused = NoSuchThinking if r.status_code == 400 and "thinking" in about.lower() else NoLine
+            raise refused(f"it answered {r.status_code} {status}".strip())
         reason = ""  # why Google stopped, when it says so: SAFETY, MAX_TOKENS, ...
         try:
             answer = r.json()

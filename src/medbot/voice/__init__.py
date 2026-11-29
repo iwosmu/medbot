@@ -103,7 +103,7 @@ def mount(
     async def on_or_off(request: Request) -> bool:
         try:
             on = json.loads(await request.body())["on"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):  # RecursionError: JSON nested thousands deep
             raise HTTPException(422, 'the body must be {"on": true} or {"on": false}') from None
         if not isinstance(on, bool):
             raise HTTPException(422, '"on" must be true or false')
@@ -130,6 +130,11 @@ def mount(
         # (overridePublisher: no), and that page would come and go for ever: it is told so here, plainly.
         if session is None and (end, way) == ("operator", "talk") and await taken(SPEAKER):
             raise HTTPException(409, "another page is already talking to the phone")
+        # One phone at a time, for the stand-in tab. MediaMTX lets a new sender take phone-mic (the phone that
+        # comes back must get its path again, over RTSP): two tabs would take it from each other for ever, and
+        # a tab would take it from the phone itself.
+        if session is None and (end, way) == ("phone", "talk") and await taken(MIC):
+            raise HTTPException(409, "another tab, or the phone, is already sending as the phone")
         if session is not None:
             if not SESSION_ID.match(session):
                 raise HTTPException(404, "no such voice session")
@@ -182,7 +187,7 @@ def mount(
             raise HTTPException(404, "not listening for the phone: start medbot with --phone-pose")
         try:
             armed = json.loads(await request.body())["armed"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):  # RecursionError: JSON nested thousands deep
             raise HTTPException(422, 'the body must be {"armed": true} or {"armed": false}') from None
         if not isinstance(armed, bool):
             raise HTTPException(422, '"armed" must be true or false')

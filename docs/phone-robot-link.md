@@ -176,7 +176,7 @@ when this answer says `back` with leg 0 and the laptop's acks stopped for
 1.5 s, or when the acks stopped for 10 s (both ASSUMED). It sends `running`
 from the first line it says, in every frame, then `ended` with `done`,
 `no_answer` or `operator` (the medic came back, or Stop on the phone). It
-never sends `person_left` or `error`.
+never sends `person_left`. It sends `error` when its ears cannot start at all (no permission, no speech model on the phone).
 
 ```
 4d42504c 01 02 4700 {"seq":42,"heard":10,"bad":0,"watchdog":"hears","state":"hold","leg":0} de4d46b5
