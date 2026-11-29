@@ -139,7 +139,7 @@ noise. The person's sound comes back 300 ms after Talk is let go; that
 number was only run on this laptop, and a real link's echo returns later.
 The door for the real phone is built since PR #74 and not tried with it:
 `mediamtx.yml` lets a private network send on `phone-mic` and listen to
-`phone-speaker` and `phone-robot`, with no password
+`phone-speaker`, `phone-robot` and `phone-robot-ahead`, with no password
 ([security.md](security.md)).
 
 ## The interview as text
@@ -261,7 +261,26 @@ is said, hears it, and takes the conversation back by holding Talk.
   answers with Opus in an Ogg stream, in packets of 20 ms; they are taken
   out as they are (`voice/ogg.py`) and sent at their own pace: no decoder,
   no ffmpeg. Between lines the path carries silence, so a listener's stream
-  never stops. **For the phone app this is a third path to play.**
+  never stops. The operator's card and the recorder play this path.
+- **The phone gets each line ahead of its time** (`phone-robot-ahead`,
+  since 2026-11-29). On the hall's wifi the phone had no direct way to the
+  laptop: every packet went through a Tailscale relay, with stalls of one
+  second and more, and the app, which held 60 ms of sound and dropped what
+  came later than 200 ms, played the voice in pieces. So medbot sends the
+  same voice a second time, each line as soon as Gradium has made it (ten
+  times the sound's own pace, `AHEAD_BURST`, `AHEAD_GAP_S`). The app holds
+  the line, up to 30 s, and plays it evenly: a network that stalls in the
+  middle of a line is not heard. Between lines that path carries silence
+  only to stay open; the app does not play it, so the next line starts
+  100 ms after it comes. When a line is cut (the medic speaks, the
+  interview ends) the path's RTP clock jumps forward by 10 s
+  (`FLUSH_SAMPLES`): the app sees the jump and drops what it still holds
+  (`Audio/OpusRTP.swift`, `FlushWatch`). `phone-robot` keeps the sound's
+  own pace, and so do the words on the card and the rule of when the phone
+  is listened to. An app from before this change plays `phone-robot` as it
+  did. Limits: a line starts as late as the network delivers its first
+  100 ms, and a cut reaches the phone as late as the network delivers it.
+  Not heard on the real phone yet.
 - **The medic comes first.** The moment the operator's page sends sound
   (Talk held, or the microphone kept open) Cerber stops in the middle of
   its word, and says nothing until the medic has been silent for 8 s again.

@@ -25,13 +25,14 @@ import yaml
 from medbot import voice
 from medbot.video import MEDIAMTX, MEDIAMTX_CONFIG
 from medbot.voice.ogg import OggPackets, samples
+from medbot.voice.robot import FLUSH_SAMPLES
 from medbot.voice.rtsp import NotThere, Publisher, opus_packets
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "phone" / "MedbotPhone"
 SOURCES = [*sorted((APP / "Audio").glob("*.swift")), APP / "Video" / "RTP.swift", *sorted((APP / "Wire").glob("*.swift")),
            ROOT / "phone" / "Tests" / "VoiceSample" / "main.swift"]  # fmt: skip
-PHONE_PATHS = (voice.MIC, voice.SPEAKER, voice.ROBOT)
+PHONE_PATHS = (voice.MIC, voice.SPEAKER, voice.ROBOT, voice.ROBOT_AHEAD)
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or shutil.which("swiftc") is None,
@@ -209,6 +210,21 @@ def test_playout_waits_after_a_gap_and_drops_what_is_too_late(sample):
     assert playout["queued"] == 3
 
 
+def test_a_late_voice_catches_up_in_its_pauses_and_silence_never_starts_the_playing(sample):
+    lines = subprocess.run([str(sample), "units"], check=True, capture_output=True, text=True).stdout.splitlines()
+    calm = next(line for line in map(json.loads, lines) if line["case"] == "playout_keep")
+    # 1 is quiet with nothing to play: left out. 3 is quiet inside a start: kept. 5 is quiet with 3 waiting: left out.
+    assert calm["given"] == [[], [], [2, 3], [4], [], [6]]
+    assert (calm["skipped"], calm["dropped"], calm["queued"]) == (2, 0, 3)
+
+
+def test_the_phone_sees_the_cut_of_a_line_sent_ahead(sample):
+    lines = subprocess.run([str(sample), "units"], check=True, capture_output=True, text=True).stdout.splitlines()
+    flush = next(line for line in map(json.loads, lines) if line["case"] == "flush")
+    assert flush["cuts"] == [False, False, False, True, False, False]  # 10 s forward is a cut; 2 s forward is not
+    assert flush["back"] is False and flush["after_reset"] is False  # a clock that goes back, a new sender: not a cut
+
+
 def test_apples_opus_coder_keeps_a_tone(sample):
     lines = subprocess.run([str(sample), "units"], check=True, capture_output=True, text=True).stdout.splitlines()
     coder = next(line for line in map(json.loads, lines) if line["case"] == "coder")
@@ -285,7 +301,52 @@ def test_the_robots_voice_from_medbots_sender_reaches_the_phone(sample, server):
 
 
 @needs_mediamtx
-def test_from_the_network_the_phone_gets_its_three_sound_paths_and_nothing_else(sample, phone_server):
+def test_a_line_sent_ahead_of_its_time_passes_mediamtx_whole_with_the_senders_clock(server):
+    url = f"{server}/{voice.ROBOT_AHEAD}"
+    speech, silence = bytes([0x78]) + b"\x02" * 40, b"\xfc\xff\xfe"
+
+    async def go() -> list[tuple[int, bytes]]:
+        got: list[tuple[int, bytes]] = []
+
+        async def read() -> None:
+            while True:
+                try:
+                    async for _, timestamp, payload in opus_packets(url):
+                        got.append((timestamp, payload))
+                except NotThere:
+                    await asyncio.sleep(0.1)
+
+        reader = asyncio.create_task(read())
+        out = await Publisher.open(url)
+        for _ in range(250):  # silence at its own pace until the listener is there
+            out.send(silence, 960)
+            await asyncio.sleep(0.02)
+            if got:
+                break
+        for at in range(0, 500, 25):  # 10 s of sound in 1 s, as voice/robot.py sends a line (AHEAD_BURST, AHEAD_GAP_S)
+            for _ in range(25):
+                out.send(speech, 960)
+            await asyncio.sleep(0.05)
+        out.skip(FLUSH_SAMPLES)  # the line is cut
+        out.send(silence, 960)
+        for _ in range(300):
+            if got and got[-1][1] == silence and sum(1 for _, p in got if p == speech) == 500:
+                break
+            await asyncio.sleep(0.02)
+        reader.cancel()
+        await out.close()
+        return got
+
+    got = asyncio.run(go())
+    first = next(i for i, (_, payload) in enumerate(got) if payload == speech)
+    line = got[first - 1 :]
+    assert [p for _, p in line] == [silence] + [speech] * 500 + [silence]  # none lost, none added, in order
+    steps = [(b[0] - a[0]) & 0xFFFFFFFF for a, b in zip(line, line[1:])]
+    assert steps == [960] * 500 + [FLUSH_SAMPLES + 960]  # the clock is the sender's own: the phone sees the cut
+
+
+@needs_mediamtx
+def test_from_the_network_the_phone_gets_its_sound_paths_and_nothing_else(sample, phone_server):
     # 127.0.0.1 has here what the phone has from the wifi, the cable or the tailnet.
     sent = run(sample, "send", f"{phone_server}/{voice.MIC}", "1.5", "660")
     assert sent["live"] and sent["packets"] > 0
@@ -305,14 +366,15 @@ def test_from_the_network_the_phone_gets_its_three_sound_paths_and_nothing_else(
         return [
             await refused(Publisher.open(f"{phone_server}/{voice.SPEAKER}")),  # the operator's line is the operator's
             await refused(Publisher.open(f"{phone_server}/{voice.ROBOT}")),
+            await refused(Publisher.open(f"{phone_server}/{voice.ROBOT_AHEAD}")),
             await refused(Publisher.open(f"{phone_server}/fake")),  # a picture in place of the camera's
             await refused(first(f"{phone_server}/{voice.MIC}")),  # what the person says is the laptop's to hear
             await refused(first(f"{phone_server}/fake")),
         ]
 
-    assert asyncio.run(checks()) == ["ANNOUNCE answered 401"] * 3 + ["DESCRIBE answered 401"] * 2
+    assert asyncio.run(checks()) == ["ANNOUNCE answered 401"] * 4 + ["DESCRIBE answered 401"] * 2
     # Listening to the operator and the robot is let in: nobody speaks there, so 404 and not 401.
-    for path in (voice.SPEAKER, voice.ROBOT):
+    for path in (voice.SPEAKER, voice.ROBOT, voice.ROBOT_AHEAD):
         got = run(sample, "listen", f"{phone_server}/{path}", "0.5")
         assert got["states"] == [f'not connected: Nobody speaks on "{path}" now. Trying again.']
     # A sender the server refuses is told why.
@@ -325,7 +387,7 @@ def test_the_config_lets_the_network_in_to_the_phones_paths_only():
     api_user, laptop, phone = config["authInternalUsers"]  # the API user first: tests/test_mediamtx_auth.py
     assert laptop["ips"] == ["127.0.0.1", "::1"]
     assert sorted((p["action"], p.get("path")) for p in phone["permissions"]) == [
-        ("publish", voice.MIC), ("read", voice.ROBOT), ("read", voice.SPEAKER),
+        ("publish", voice.MIC), ("read", voice.ROBOT), ("read", voice.ROBOT_AHEAD), ("read", voice.SPEAKER),
     ]  # fmt: skip
     assert all(ip.startswith(("10.", "172.16.", "192.168.", "169.254.", "100.64.", "fd00:", "fe80:")) for ip in phone["ips"])
     assert set(PHONE_PATHS) <= set(config["paths"])

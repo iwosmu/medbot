@@ -186,23 +186,35 @@ nonisolated struct RTSPInbox: Sendable {
 /// After a gap (nothing left to play) it waits for `start` frames, then plays
 /// them all at once; more than `most` frames waiting to play are too late,
 /// and the new ones are dropped until the store is short again.
+///
+/// With `keep` set, a quiet frame (a pause, silence) never starts the playing,
+/// and is dropped while more than `keep` frames wait: a voice that came late
+/// catches up in its own pauses, and no word is lost for it.
 nonisolated struct Playout<Frame> {
   /// 3 frames: 60 ms.
   var start = 3
   /// 10 frames: 200 ms.
   var most = 10
+  var keep: Int?
   /// Frames given to the player and not yet played.
   private(set) var queued = 0
   private(set) var dropped = 0
+  /// Quiet frames left out (`keep`).
+  private(set) var skipped = 0
   private var waiting: [Frame] = []
 
-  init(start: Int = 3, most: Int = 10) {
+  init(start: Int = 3, most: Int = 10, keep: Int? = nil) {
     self.start = start
     self.most = most
+    self.keep = keep
   }
 
   /// A frame came. What to give the player now, in order.
-  mutating func arrived(_ frame: Frame) -> [Frame] {
+  mutating func arrived(_ frame: Frame, quiet: Bool = false) -> [Frame] {
+    if quiet, let keep, queued > keep || (queued == 0 && waiting.isEmpty) {
+      skipped += 1
+      return []
+    }
     if queued > 0 {
       guard queued < most else {
         dropped += 1
@@ -229,3 +241,25 @@ nonisolated struct Playout<Frame> {
 }
 
 extension Playout: Sendable where Frame: Sendable {}
+
+/// The robot's voice comes a whole line ahead of its time ("phone-robot-ahead",
+/// src/medbot/voice/robot.py): the phone holds the line and plays it evenly,
+/// whatever the network does meanwhile. When the line is cut (the medic
+/// speaks, the interview ends) the sender's clock jumps forward by 10 s, and
+/// what the phone still holds must not be played. This sees the jump.
+nonisolated struct FlushWatch: Sendable {
+  /// More than this ahead of where the clock should be is a cut: 5 s.
+  static let jump: UInt32 = 5 * 48_000
+  private var next: UInt32?
+
+  /// One packet's timestamp, in order. true: the sender cut its line before this packet.
+  mutating func isFlush(_ timestamp: UInt32, samples: Int = OpusRTP.frameSamples) -> Bool {
+    defer { next = timestamp &+ UInt32(samples) }
+    guard let next else { return false }
+    let ahead = timestamp &- next
+    return ahead > Self.jump && ahead < 0x8000_0000
+  }
+
+  /// A new sender: its clock starts anywhere.
+  mutating func reset() { next = nil }
+}

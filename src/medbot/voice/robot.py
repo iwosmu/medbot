@@ -53,6 +53,12 @@ from .stt import Refused
 log = logging.getLogger("medbot.voice")
 
 PATH = "phone-robot"
+# The same voice a second time, for a listener behind a slow or bursty link (the phone on the robot, over a relay): each
+# line goes out as soon as the voice has made it, not at its own pace, so the listener holds the line and plays it evenly
+# whatever the link does next. PATH keeps the sound's own pace: the operator's page and the recorder play as it comes.
+AHEAD = "phone-robot-ahead"
+FLUSH_SAMPLES = 10 * RATE  # a line was cut: the clock of AHEAD jumps by this, and the listener drops what it still holds
+AHEAD_BURST, AHEAD_GAP_S = 25, 0.05  # on AHEAD: half a second of sound, then this pause; ten times the sound's own pace
 LOOK_S = 0.1  # how often the conversation looks at what to do next
 PACKET_S = 0.02
 READY_S = 3.5  # the path is up this long before the first word: a phone that waits for it asks again every 3 s
@@ -112,9 +118,13 @@ class Mouth:
     """The robot's sound path. While it is open a packet goes out every 20 ms: the line being said, or silence,
     so that who listens has a stream that never stops."""
 
-    def __init__(self, url: str, now: Callable[[], float] = time.time) -> None:
+    def __init__(self, url: str, now: Callable[[], float] = time.time, ahead: str | None = None) -> None:
         self._url = url
+        self._ahead_url = ahead  # the second path (AHEAD), or None for the one path only
         self._now = now
+        self._early: deque[bytes] = deque()  # the line in hand, for the second path: not yet sent there
+        self._cut = False  # a line was cut: the second path's listener is told to drop what it holds
+        self._early_task: asyncio.Task | None = None
         self.up_at: float | None = None  # since when the path is up
         self.deaf_until = 0.0  # the phone's microphone hears this mouth until then
         self._packets: deque[bytes] = deque()
@@ -124,14 +134,53 @@ class Mouth:
 
     def open(self) -> None:
         self._task = asyncio.create_task(self._run())
+        if self._ahead_url:
+            self._early_task = asyncio.create_task(self._run_ahead())
 
     async def close(self) -> None:
         task, self._task = self._task, None
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        early, self._early_task = self._early_task, None
+        for one in (task, early):
+            if one is not None:
+                one.cancel()
+        await asyncio.gather(*(one for one in (task, early) if one is not None), return_exceptions=True)
         self._packets.clear()
+        self._early.clear()
         self.up_at = None
+
+    async def _run_ahead(self) -> None:
+        """The second path. A line's packets go out as soon as the voice has made them, AHEAD_BURST at a time: the
+        listener holds the line and plays it at its own pace. Between lines silence goes out, to keep the path open;
+        the phone does not play it. After a line that was cut the clock jumps (FLUSH_SAMPLES): the listener drops
+        what it holds, as the first path stops in the middle of the word."""
+        while True:
+            try:
+                out = await Publisher.open(self._ahead_url)
+            except (NotThere, Lost) as e:
+                log.debug("the robot's early sound path: %s", e)
+                self._early.clear()  # nobody holds a line that never went out: it is not sent late
+                await asyncio.sleep(RETRY_S)
+                continue
+            self._early.clear()
+            self._cut = False
+            try:
+                while True:
+                    if self._cut:
+                        self._cut = False
+                        out.skip(FLUSH_SAMPLES)
+                    if self._early:
+                        for _ in range(min(len(self._early), AHEAD_BURST)):
+                            packet = self._early.popleft()
+                            out.send(packet, samples(packet) or SILENCE_SAMPLES)
+                        await asyncio.sleep(AHEAD_GAP_S)
+                    else:
+                        out.send(SILENCE, SILENCE_SAMPLES)
+                        await asyncio.sleep(PACKET_S)
+            except Lost as e:
+                log.info("the robot's early sound path was lost: %s", e)
+            finally:
+                await out.close()
+            await asyncio.sleep(RETRY_S)
 
     async def _run(self) -> None:
         while True:
@@ -173,8 +222,10 @@ class Mouth:
         must not wait for ever). True when the line was played whole.
         Raises Refused when the voice fails; what was played until then was played."""
         self._packets.clear()
+        self._early.clear()
         self._played = 0
         self._speech_end = math.inf
+        whole = False
         words: deque[tuple[float, str]] = deque()
         down: float | None = None  # since when the path has been down
 
@@ -183,6 +234,8 @@ class Mouth:
             async for event in sound:
                 if event[0] == "sound":
                     self._packets.extend(event[1])
+                    if self._early_task is not None:
+                        self._early.extend(event[1])
                 elif event[0] == "word":
                     words.append((event[2], event[1]))
                     # A word with no end (tts.py gives 0.0 for a time the service did not send): where the speech
@@ -208,10 +261,14 @@ class Mouth:
                     filler.result()  # Refused, when the voice failed
                     while words:
                         heard(words.popleft()[1])
+                    whole = True
                     return True
                 await asyncio.sleep(PACKET_S)
         finally:
             self._packets.clear()
+            if not whole and self._early_task is not None:  # cut, or the voice failed: the early listener holds more than was said
+                self._early.clear()
+                self._cut = True
             if not filler.done():
                 filler.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -227,7 +284,7 @@ class Robot:
         self._t = transcripts
         self._emit = emit
         self._now = now
-        self._mouth = Mouth(f"{rtsp or RTSP}/{PATH}", now)
+        self._mouth = Mouth(f"{rtsp or RTSP}/{PATH}", now, ahead=f"{rtsp or RTSP}/{AHEAD}")
         self.on = False
         self.state = "off"  # off, starting, no phone, waits (for the medic to be silent), listens, thinks, speaks
         self.in_s: int | None = None  # with "waits": the seconds until the robot may speak

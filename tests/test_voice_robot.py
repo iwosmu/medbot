@@ -65,13 +65,16 @@ def test_what_is_not_ogg_is_refused():
 async def fake_mediamtx(refuse: str | None = None, leave_after: str | None = None, odd: int = 0):
     """A server that takes a sender as MediaMTX does. Returns (address, the packets it got, what it was asked, the server).
     'refuse': the request it answers 400. 'leave_after': the request after which it closes the connection.
-    'odd': that many of its first connections get an answer that is not RTSP. 'server.leave()' closes every connection."""
+    'odd': that many of its first connections get an answer that is not RTSP. 'server.leave()' closes every connection.
+    What comes on the early path (robot.AHEAD) is kept apart, in 'server.ahead'."""
     got: list[tuple[int, int, bytes]] = []
+    early: list[tuple[int, int, bytes]] = []
     asked: list[tuple[str, str, str]] = []
     writers: list[asyncio.StreamWriter] = []
 
     async def serve(reader, writer):
         writers.append(writer)
+        mine = got
         try:
             if len(writers) <= odd:
                 await reader.readuntil(b"\r\n\r\n")
@@ -84,13 +87,15 @@ async def fake_mediamtx(refuse: str | None = None, leave_after: str | None = Non
                     channel, size = struct.unpack(">BH", await reader.readexactly(3))
                     data = await reader.readexactly(size)
                     assert channel == 0 and data[1] == 111  # the track's own channel, and the payload type the path was told
-                    got.append(rtsp.rtp_payload(data))
+                    mine.append(rtsp.rtp_payload(data))
                     continue
                 head = (first + await reader.readuntil(b"\r\n\r\n")).decode()
                 lines = head.split("\r\n")
                 method, target = lines[0].split(" ")[:2]
                 named = {line.split(":")[0].lower(): line.split(":", 1)[1].strip() for line in lines[1:] if ":" in line}
                 body = (await reader.readexactly(int(named.get("content-length", 0)))).decode()
+                if method == "ANNOUNCE" and target.endswith("/" + robot.AHEAD):
+                    mine = early
                 asked.append((method, target, head + body))
                 status = 400 if method == refuse else 200
                 writer.write(f"RTSP/1.0 {status} X\r\nCSeq: {named['cseq']}\r\nSession: s1;timeout=60\r\n\r\n".encode())
@@ -111,7 +116,56 @@ async def fake_mediamtx(refuse: str | None = None, leave_after: str | None = Non
             writer.close()
 
     server.leave = leave
+    server.ahead = early
     return url, got, asked, server
+
+
+def steps(packets: list) -> list[int]:
+    """How far the sound's clock moves from each packet to the next."""
+    return [(b[1] - a[1]) & 0xFFFFFFFF for a, b in zip(packets, packets[1:])]
+
+
+async def test_a_line_goes_out_on_the_early_path_ahead_of_its_own_pace():
+    url, got, _, server = await fake_mediamtx()
+    mouth = robot.Mouth(f"{url}/{robot.PATH}", ahead=f"{url}/{robot.AHEAD}")
+    mouth.open()
+    await until(lambda: mouth.up_at is not None and server.ahead)
+
+    async def line():
+        yield ("sound", [SPEECH] * 60)  # 1.2 s of sound, made at once, as the real voice makes it
+
+    said = asyncio.create_task(mouth.say(line(), lambda word: None, lambda: False))
+    await until(lambda: sum(1 for g in server.ahead if g[2] == SPEECH) == 60, 0.6)  # the whole line, in half its own time
+    assert sum(1 for g in got if g[2] == SPEECH) < 40  # the first path keeps the sound's own pace
+    assert await said is True
+    count = len(server.ahead)
+    await until(lambda: len(server.ahead) > count + 3)  # silence goes on after the line: the path stays open
+    await mouth.close()
+    server.close()
+    assert set(steps(server.ahead)) == {960} and set(steps(got)) == {960}  # a line said whole: no jump of the clock
+    assert [g[2] for g in got if g[2] == SPEECH] == [SPEECH] * 60  # and the first path has all of it too
+
+
+async def test_a_line_that_is_cut_makes_the_early_paths_clock_jump():
+    url, got, _, server = await fake_mediamtx()
+    mouth = robot.Mouth(f"{url}/{robot.PATH}", ahead=f"{url}/{robot.AHEAD}")
+    mouth.open()
+    await until(lambda: mouth.up_at is not None and server.ahead)
+    medic = []
+
+    async def line():
+        yield ("sound", [SPEECH] * 100)  # 2 s of sound: the phone holds nearly all of it when the medic speaks
+
+    said = asyncio.create_task(mouth.say(line(), lambda word: None, lambda: bool(medic)))
+    await until(lambda: sum(1 for g in server.ahead if g[2] == SPEECH) == 100)
+    medic.append("speaks")
+    assert await said is False
+    await until(lambda: robot.FLUSH_SAMPLES + 960 in steps(server.ahead))
+    await mouth.close()
+    server.close()
+    # One jump, after the last packet of the line: who listens there drops what it holds. The first path has none.
+    assert sorted(set(steps(server.ahead))) == [960, robot.FLUSH_SAMPLES + 960] and steps(server.ahead).count(robot.FLUSH_SAMPLES + 960) == 1
+    assert set(steps(got)) == {960} and sum(1 for g in got if g[2] == SPEECH) < 60
 
 
 async def test_the_sender_announces_an_opus_path_and_sends_packets_in_order():
