@@ -172,7 +172,10 @@ is seen with a person at the pad.
   (`--walk-hold-s`), and the walk ends after that. A start is refused when the measured
   round trip to the robot's watchdog is too slow for the stop distance (`--walk-speed`
   lowers the top speed). Without `--robot-odom` there is no ultrasound, and nothing sees
-  glass (`--walk-need-ultrasound` refuses such a walk). `--walk-pose odom` walks on the
+  glass (`--walk-need-ultrasound` refuses such a walk). `--walk-free` is the operator's switch
+  for a walk with none of these refusals and no depth reading from the phone (`--walk-no-front`
+  drops only the depth reading): the ultrasound's stop, the person check, Stop and the watchdog
+  stay, and a person stands by the robot ([docs/autonomy.md](autonomy.md)). `--walk-pose odom` walks on the
   robot's odometry instead of the phone's position (the phone still gives the view ahead):
   in a turn on the spot the phone's position ran up to 10.9 m off on Cerber. Every walk passes a
   corridor check (`nav/guard.py`): the phone's 9 sectors ahead, the body swept along the

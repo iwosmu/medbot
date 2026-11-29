@@ -235,6 +235,14 @@ def test_a_turn_on_the_spot_has_the_refusals_of_a_start():
     w.source.front = None
     with pytest.raises(wk.Refused, match="without a depth reading"):
         w.turn(0.0, "page")
+    blind, _, _ = a_walk(wk.WalkRules(allowed=True, need_front=False))  # --walk-no-front: the operator's choice
+    blind.source.front = None
+    blind._depth()  # not refused
+    free, _, _ = a_walk(wk.WalkRules(allowed=True, need_front=False, free=True, margin_per_m=0.0))  # --walk-free
+    free._stop_distance(5.0)  # a slow link is not a refusal
+    free._turned_too_much()
+    assert free.snapshot()["rules"]["free"] is True and blind.snapshot()["rules"]["free"] is False
+    assert blind.snapshot()["rules"]["need_front"] is False and blind.watch.guard(require=False).require is False
     w.source.front = 5.0
     w.driver.moving = True
     with pytest.raises(wk.Refused, match="Drive page"):
