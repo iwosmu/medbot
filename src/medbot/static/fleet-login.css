@@ -1,163 +1,170 @@
-/* The sign-in screen loads before the workspace's protected styles. */
+/* The medic sign-in. It loads before the workspace's protected styles, so it carries its own.
+
+   The look is the operator panel's "ops" (static/panel/ops.css): a black page, greys with no tint,
+   hairlines, square corners. White is the brand and the one action. Red is for an error and nothing
+   else. The word at the foot is the landing page's (site/florian.css, .foot__word).
+
+   Text has three roles: the title, the fields, the small lines. Two weights: 400 and 600.
+   Spaces are multiples of 4 px.
+
+   Contrast against --surface #0A0A0A: --text 17.7, --text-2 8.1, --text-3 5.0, --bad 7.1,
+   the field's line 3.1. */
+
 .fleet-login {
-  --ink: #1d1d1f;
-  --muted: #5b5b60;
-  --line: #d5d5d9;
-  --green: #1e9e52;
+  --surface: #0A0A0A;
+  --field: #141414;
+  --line: #262626;
+  --edge: #5F5F5F;      /* a field's line: 3 to 1, so the field is found */
+  --text: #F2F2F2;
+  --text-2: #A6A6A6;
+  --text-3: #808080;
+  --bad: #FF6B61;
+  --pad: clamp(20px, 2.8vw, 40px);
+  --ease: cubic-bezier(.2, .8, .2, 1);
+
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 100svh;
   margin: 0;
-  color: var(--ink);
-  background: #fff;
-  font: 16px/1.5 -apple-system, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  overflow-x: hidden;
+  background: var(--surface);
+  color: var(--text);
+  color-scheme: dark;
+  font: 400 16px/1.5 -apple-system, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
 }
 
 .fleet-login *, .fleet-login *::before, .fleet-login *::after { box-sizing: border-box; }
 .fleet-login [hidden] { display: none !important; }
+.fleet-login ::selection { background: var(--text); color: var(--surface); }
 
-.login-main {
-  display: grid;
-  grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr);
-  min-height: 100svh;
-  padding: clamp(.75rem, 1.25vw, 1.5rem);
-}
+/* --- the bar: the mark and the name, as on the landing page ------------------------------ */
 
-.identity {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 2rem;
-  padding: clamp(2rem, 4.3vw, 5.5rem);
-  background: var(--ink);
-  color: #fff;
-}
-
-.field-drawing {
-  display: block;
-  flex: 1 1 auto;
-  width: 100%;
-  max-width: 46rem;
-  height: clamp(14rem, 44vh, 36rem);
-  align-self: center;
-}
-
-.wordmark strong {
-  display: block;
-  font-size: clamp(4.2rem, 8.8vw, 10.5rem);
-  font-weight: 550;
-  letter-spacing: -.08em;
-  line-height: .97;
-}
-
-.wordmark span {
-  display: block;
-  margin-top: 1.4rem;
-  padding-top: .85rem;
-  border-top: 1px solid #58585c;
-  color: #dddde0;
-  font-size: .97rem;
-}
-
-.login-card {
-  align-self: center;
-  justify-self: center;
-  width: min(26.5rem, calc(100% - 5rem));
-  margin: 3rem 0;
-}
-
-.login-progress {
-  display: flex;
-  list-style: none;
-  gap: .8rem;
-  margin: 0 0 clamp(2.25rem, 4.5vh, 3.5rem);
-  padding: 0;
-}
-
-.login-progress li {
+.bar {
   display: flex;
   align-items: center;
-  flex: 1;
-  gap: .5rem;
-  padding-top: .65rem;
-  border-top: 2px solid var(--line);
-  color: var(--muted);
-  font-size: .8rem;
+  gap: 12px;
+  height: 56px;
+  padding: 0 var(--pad);
+  border-bottom: 1px solid var(--line);
 }
+.bar__mark { width: 16px; height: 16px; }
+.bar__name { font-size: 20px; font-weight: 600; line-height: 1; letter-spacing: -0.03em; }
 
-.login-progress [aria-current="step"] {
-  border-color: var(--ink);
-  color: var(--ink);
-  font-weight: 600;
-}
+/* --- the form ---------------------------------------------------------------------------- */
 
-.login-progress [aria-current="step"]::before {
-  content: "";
-  width: .45rem;
-  height: .45rem;
-  border-radius: 50%;
-  background: var(--green);
+.login {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  align-content: start; /* from a set height, not from the middle: the title stays put when a line comes or goes */
+  justify-items: center;
+  padding: clamp(48px, 22svh, 240px) var(--pad) 48px;
 }
+.login__in { width: min(360px, 100%); }
 
 #login-title {
-  margin: 0;
-  font-size: clamp(2.75rem, 4.3vw, 4.75rem);
-  line-height: 1.04;
-  font-weight: 500;
-  letter-spacing: -.055em;
+  margin: 0 0 24px;
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.125;
+  letter-spacing: -0.03em;
 }
 
-#login-hint { margin: .75rem 0 2rem; color: var(--muted); }
+/* The two steps: the one in hand is white under a white line, the other grey under a grey one. */
+.steps {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0 0 32px;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.steps li {
+  counter-increment: step;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 20px;
+  transition: color .2s var(--ease), border-color .2s var(--ease);
+}
+.steps li::before { content: counter(step); margin-right: 8px; font-variant-numeric: tabular-nums; }
+.steps [aria-current="step"] { border-color: var(--text); color: var(--text); font-weight: 600; }
+
+#login-hint { margin: -16px 0 24px; color: var(--text-2); font-size: 13px; line-height: 20px; }
+#login-hint:empty { display: none; }
+
 .fleet-login fieldset { display: grid; min-width: 0; margin: 0; padding: 0; border: 0; }
-.fleet-login label { font-size: .875rem; font-weight: 600; }
-.fleet-login input, .fleet-login button { font: inherit; border-radius: 0; }
+.fleet-login label { color: var(--text-2); font-size: 13px; line-height: 20px; }
+.fleet-login input, .fleet-login button { font: inherit; border-radius: 0; appearance: none; }
 
 .fleet-login input {
   width: 100%;
-  min-height: 3.1rem;
-  margin: .4rem 0 1.15rem;
-  padding: .65rem .85rem;
-  border: 1px solid #929297;
-  background: white;
-  color: var(--ink);
+  height: 44px;
+  margin: 4px 0 16px;
+  padding: 0 12px;
+  border: 1px solid var(--edge);
+  background: var(--field);
+  color: var(--text);
+  caret-color: var(--text);
+  transition: border-color .15s var(--ease);
 }
-
-#code { letter-spacing: .3em; font-variant-numeric: tabular-nums; }
+.fleet-login input:hover:enabled { border-color: var(--text-2); }
+.fleet-login input:focus-visible { border-color: var(--text); outline: 1px solid var(--text); outline-offset: 0; }
+/* What the browser fills in keeps the page's colours, not the browser's yellow or blue. */
+.fleet-login input:-webkit-autofill {
+  -webkit-text-fill-color: var(--text);
+  box-shadow: 0 0 0 100px var(--field) inset;
+  caret-color: var(--text);
+}
+#code { font-size: 20px; letter-spacing: .3em; font-variant-numeric: tabular-nums; }
 
 .fleet-login button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  min-height: 3.15rem;
-  margin-top: .35rem;
-  padding: .7rem 1.1rem;
-  border: 1px solid var(--ink);
-  background: var(--ink);
-  color: white;
+  height: 44px;
+  margin-top: 8px;
+  padding: 0 16px;
+  border: 1px solid var(--text);
+  background: var(--text);
+  color: var(--surface);
+  font-weight: 600;
   cursor: pointer;
-  font-weight: 550;
+  transition: background-color .15s var(--ease), border-color .15s var(--ease);
 }
+.fleet-login button:hover:enabled { border-color: #FFFFFF; background: #FFFFFF; }
+.fleet-login button:active:enabled { border-color: #D9D9D9; background: #D9D9D9; }
+.fleet-login button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+.fleet-login input:disabled { border-color: var(--line); color: var(--text-3); cursor: default; }
+.fleet-login button:disabled { border-color: var(--line); background: var(--line); color: var(--text-3); cursor: default; }
 
-.fleet-login button span { font-size: 1.3rem; line-height: 1; }
-.fleet-login button:hover:enabled { background: #38383b; }
-.fleet-login :is(button, input):focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
-.fleet-login :is(button, input):disabled { opacity: .6; cursor: default; }
-.login-state { margin: 1rem 0 0; color: var(--muted); font-size: .9rem; }
-.login-state:empty { margin: 0; }
-.login-state[data-error="true"], .fleet-login noscript { color: #9a2b23; }
+.login-state, .fleet-login noscript { display: block; margin: 16px 0 0; color: var(--text-2); font-size: 13px; line-height: 20px; }
+.login-state:empty { display: none; }
+.login-state[data-error="true"], .fleet-login noscript { color: var(--bad); }
+
+/* --- the word at the foot: the landing page's, a step off the black ----------------------- */
+
+.word {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  margin: 0 0 0 -0.055em;
+  padding: 0 var(--pad);
+  color: #161616;
+  font-size: max(15vw, 60px);
+  font-weight: 600;
+  line-height: .78;
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
 
 @media (max-width: 720px) {
-  .login-main { display: block; padding: .6rem; }
-  .identity {
-    flex-direction: row-reverse;
-    align-items: center;
-    min-height: 5.5rem;
-    gap: 1rem;
-    padding: .8rem 1.25rem;
-  }
-  .field-drawing { flex: 0 1 auto; width: 6rem; height: 4rem; }
-  .wordmark strong { font-size: 2.55rem; }
-  .wordmark span { margin-top: .2rem; padding: 0; border: 0; font-size: .75rem; }
-  .login-card { width: min(26.5rem, calc(100% - 2.25rem)); margin: clamp(2rem, 7svh, 4rem) auto; }
-  .login-progress { margin-bottom: 2rem; }
-  #login-hint { margin-bottom: 1.6rem; }
+  .login { padding-top: 40px; }
+  .word { font-size: 18vw; }
 }
+/* A short window (a phone on its side, a keyboard up): the word would sit under the form. */
+@media (max-height: 640px) { .word { display: none; } .login { padding-top: 32px; padding-bottom: 32px; } }
+@media (prefers-reduced-motion: reduce) { .fleet-login * { transition: none !important; } }
