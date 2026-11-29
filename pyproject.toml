@@ -50,7 +50,7 @@ localize = [
 # medbot.detect.person's trained detector (yolo26x_spotter) only: OpenCV's DNN is too slow for it on a CPU.
 # Without it, or without the model's file, the detector is YOLOX-s on OpenCV as before.
 detect = [
-    "onnxruntime>=1.20",
+    "onnxruntime>=1.32",  # the version it was tried with; it passes CoreML's ModelCacheDirectory
 ]
 
 [tool.uv]

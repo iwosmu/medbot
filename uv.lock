@@ -7,7 +7,7 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-11-22T09:10:30.17259Z"
+exclude-newer = "2026-11-22T09:28:09.796581Z"
 exclude-newer-span = "P7D"
 
 [[package]]
@@ -543,7 +543,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-detect = [{ name = "onnxruntime", specifier = ">=1.20" }]
+detect = [{ name = "onnxruntime", specifier = ">=1.32" }]
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24" },

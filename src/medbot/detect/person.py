@@ -180,8 +180,10 @@ class PersonDetector:
                 if "CoreMLExecutionProvider" in ways:
                     COREML_CACHE.mkdir(parents=True, exist_ok=True)
                     ways[ways.index("CoreMLExecutionProvider")] = ("CoreMLExecutionProvider", {"ModelCacheDirectory": str(COREML_CACHE)})
+                quiet = onnxruntime.SessionOptions()
+                quiet.log_severity_level = 3  # errors only: CoreML's note on how it split the model is not for medbot's log
                 try:
-                    session = onnxruntime.InferenceSession(str(path), providers=ways)
+                    session = onnxruntime.InferenceSession(str(path), sess_options=quiet, providers=ways)
                 except Exception as e:  # noqa: BLE001 (onnxruntime's own error classes: a broken file, a way that cannot start)
                     raise OSError(f"onnxruntime cannot load {path.name}: {type(e).__name__}") from None
                 _SESSIONS[key] = (session, session.get_inputs()[0].name, session.get_providers()[0])
