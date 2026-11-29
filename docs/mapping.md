@@ -242,6 +242,10 @@ holds is refused before any memory is set aside. A cloud more than 2 km
 tall is refused before the floor search: check `--units`, or give
 `--floor`. The PNG's file name goes into the YAML through the YAML
 library, quoted when it needs to be, so a name cannot add a key.
+medbot reads the picture only from the YAML file's folder or a folder
+below it; a map inside `maps/` may also name a picture elsewhere in
+`maps/`. An absolute path, `..` out of that folder, or a link that
+points out is refused, and so is anything but a regular file.
 
 For the first scan:
 

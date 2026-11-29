@@ -105,6 +105,12 @@ Each fix from the manual review has a test that fails before the fix.
 | `capture-reports.py`: a flood filled the disk and grew its tables | `--max-mb`, `--max-rate`, at most 64 kinds counted apart |
 | `scan-to-map.py`: a crafted PLY asked for billions of histogram bins; a file name with a new line added a YAML key; any path was opened | At most 100,000 bins (2 km of height); the image name written by `yaml.safe_dump`; a regular file only, at most 8 GB; a header's point count checked against the file size |
 
+Follow-up: `load_map` (`src/medbot/mapfile.py`) reads the map's picture only
+from the YAML file's folder (or, for a map inside `maps/`, from anywhere in
+`maps/`), with links followed, and only a regular file. Before, a YAML file
+could name any PNG on the machine (read at start, served by
+`/api/map/image`) or a device.
+
 The capture scripts still listen on every interface by default: the phone
 and the robot send from the wifi. `--bind` narrows it.
 

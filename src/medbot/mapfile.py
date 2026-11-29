@@ -19,6 +19,9 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 NOT_SEEN, FLOOR, IN_THE_WAY = 0, 1, 2
 # A map picture larger than this is refused (the 25 x 23 m scan is far below it).
 MAP_PICTURE_MAX_BYTES = 64 * MB
+# The maps folder medbot uses (relative to where it runs, as __main__ and app.py name it). A map in it may name
+# a picture anywhere in it (maps/<robot>/space.yaml with ../shared.png); a map elsewhere, only in its own folder.
+MAPS_DIR = Path("maps")
 
 
 def read_png(data: bytes) -> tuple[int, int, int, bytes | None, bytes | None, list[bytes]]:
@@ -157,6 +160,12 @@ def load_map(path: Path) -> dict:
         raise ValueError(f"{path}: 'image' must name the picture")
     negate, occupied, free = int(number("negate", 0)), number("occupied_thresh", 0.65), number("free_thresh", 0.196)
     image = (path.parent / meta["image"]).resolve()  # map_server's rule: relative to the YAML file
+    # The name comes from the YAML file: it must not reach outside the map's folder (an absolute path, "..",
+    # or a link out), because the picture is read at start and served by /api/map/image.
+    folder, maps = path.parent.resolve(), MAPS_DIR.resolve()
+    allowed = [folder, maps] if folder.is_relative_to(maps) else [folder]
+    if not any(image.is_relative_to(a) for a in allowed):
+        raise ValueError(f"{path}: the picture {meta['image']!r} is outside the map's folder; put it beside the YAML file")
     if image.suffix.lower() != ".png":
         raise ValueError(f"{path}: {image.name} is not a PNG; the page shows PNG maps only")
     try:
