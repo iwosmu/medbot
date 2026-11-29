@@ -424,10 +424,13 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
 - **Mock mode.** `/panel?mock=1` asks the server for nothing: a small
   built-in room, a twin that walks a straight line to each click, incidents
   kept in the page. For work on the page with no map.
-- **The dark "ops" look.** `/panel?theme=ops` turns the whole page dark: the
-  menu, the cards, and the 3D map with its labels, in the manner of Palantir's
-  Blueprint (hairlines, square corners, small uppercase mono labels, mono
-  numbers, a faint grid over the stage). This browser keeps it until
+- **The dark "ops" look.** `/panel?theme=ops` turns the whole page black and
+  white: the menu, the cards, and the 3D map with its labels (a black stage,
+  white plan lines, hairlines, square corners, small uppercase mono names,
+  mono numbers, a faint grid over the stage). White is Cerber and "fine";
+  colour is kept for what needs the operator: red for a fire and a fault,
+  amber for a casualty and a warning, yellow for a hazard. The menu is wider
+  there (400 px), with battery and signal side by side. This browser keeps it until
   `/panel?theme=light`; the "Dark" / "Light" link beside "Hub" switches too
   (it loads the page again). The light look stays the default. The colours are
   in `static/panel/ops.css`; the scene reads them once, when it is built, so
@@ -532,7 +535,8 @@ corner of the panel (`/panel`): Cerber's camera, and under it the voice link.
   stand-in's test picture on this laptop, or there is no video) the card
   shows the **Simulated view**: the 3D space seen from the twin's place, at
   about the camera's height (0.38 m) and width (70°), both guesses until the
-  lens and mount are measured. It says "Simulated view" on the picture.
+  lens and mount are measured. It says "Simulated view" on the picture. It
+  shows the floor, the walls and the paths, not the exploration's map cells.
 - **It is made of the panel's own parts:** the tokens, a section's head, the
   menu's switch, links and lamp, the battery's bar. Talk is as tall as Stop
   and light where Stop is dark; it is green while it is held.
