@@ -10,6 +10,7 @@ import { h, put } from "./dom.js";
 import { askOpen } from "./fold.js";
 import { sign } from "../../places-icons.js";
 import { num, place as at } from "./words.js";
+import { svgElement } from "../../svg.js";
 
 // "Main entrance (Hall)": the room a place is in, in brackets, when the Rooms layer is on.
 const roomOf = (p) => { const a = state.layers.areas !== false && areaAt(p.x, p.y); return a ? " (" + a.name + ")" : ""; };
@@ -304,7 +305,7 @@ function openNameBox({ kind, x, y, clientX, clientY }) {
   const suggested = label + " " + n;
   const input = h("input", { class: "namebox__name", type: "text", value: suggested, maxlength: "80", "aria-label": "Name of the new " + label.toLowerCase(), autocomplete: "off", spellcheck: "false" });
   const save = h("button", { class: "namebox__save", type: "button", "aria-label": "Save", title: "Save" });
-  save.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  save.append(svgElement("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, [["path", { d: "M3.5 8.5l3 3 6-7", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }]]));
   const card = h("div", { class: "namebox__card" }, h("div", { class: "namebox__row" }, input, save), h("p", { class: "namebox__hint", text: label + " · Enter saves · Esc cancels" }));
   const mark = sign(kind, groupOf(kind));
   mark.classList.add("namebox__sign");

@@ -74,7 +74,7 @@ medbot from `main` works with an older watchdog (it never sends
 
 ```bash
 uv run scripts/fake-robot.py --floor                                                          # terminal 1
-uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
+uv run medbot --relay-insecure --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
 ```
 
 Open http://127.0.0.1:8000 and, next to it, http://127.0.0.1:8001: a picture

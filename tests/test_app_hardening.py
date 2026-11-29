@@ -15,7 +15,7 @@ HOST = {"host": "127.0.0.1:8000"}
 def client(monkeypatch):
     # Nothing may reach a real MediaMTX: port 9 refuses.
     monkeypatch.setattr("medbot.video.WHEP", "http://127.0.0.1:9/cam/whep")
-    link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False, insecure=True)
     with TestClient(create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False), base_url="http://127.0.0.1:8000") as c:
         yield c
 

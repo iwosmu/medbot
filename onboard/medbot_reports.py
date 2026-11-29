@@ -15,6 +15,12 @@ every datagram on, unchanged:
     python3 medbot_reports.py --laptop 192.168.2.50:43897     # a fixed laptop
     python3 medbot_reports.py                                 # the laptop subscribes
 
+The relay listens on loopback by default: the controller sends from this
+computer. It passes on a datagram only from --listen-from (default: the
+loopback addresses). A --listen another host can reach needs --listen-from
+with the controller's address: the reports have no authentication, so the
+sender's address is the one gate (Aikido 1241658539).
+
 Without --laptop, the laptop is whoever sent the 8 bytes "MBRPsub1" to the
 subscribe port (default 43899) when nobody else was subscribed. With
 --subscribe-from, only those addresses may subscribe. Each step reads at most
@@ -57,8 +63,25 @@ def address(text):
     return (host, int(port))
 
 
+LOOPBACK = (ipaddress.IPv4Network("127.0.0.0/8"),)
+
+
+def loopback(host):
+    try:
+        return ipaddress.IPv4Address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class Relay:
-    def __init__(self, listen, forward, laptop=None, subscribe=None, subscribe_timeout=5.0, subscribe_from=None):
+    def __init__(self, listen, forward, laptop=None, subscribe=None, subscribe_timeout=5.0, subscribe_from=None, listen_from=None):
+        if listen_from is None:
+            if not loopback(listen[0]):
+                raise ValueError("--listen %s: other hosts can reach it, and the reports have no authentication: "
+                                 "give --listen-from with the controller's address" % listen[0])
+            listen_from = LOOPBACK  # on loopback: only this computer's own senders
+        self.listen_from = tuple(listen_from)
+        self.foreign = 0  # report datagrams from outside --listen-from: not passed on
         self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.rx.bind(listen)
@@ -96,11 +119,14 @@ class Relay:
         if self.rx in ready:
             for _ in range(256):  # then look at the subscribe socket again
                 try:
-                    data = self.rx.recv(4096)
+                    data, sender = self.rx.recvfrom(4096)
                 except (BlockingIOError, InterruptedError):
                     break
                 except OSError:
                     break
+                if not self._from(sender, self.listen_from):
+                    self.foreign += 1  # not the controller: passed on to nobody
+                    continue
                 self.received += 1
                 try:  # the vendor's copy first, whatever happens to the laptop's
                     self.to_old.sendto(data, self.forward)
@@ -133,11 +159,15 @@ class Relay:
             self.laptop, self.laptop_at = sender, now
 
     def _allowed(self, sender):
+        return self._from(sender, self.subscribe_from)
+
+    @staticmethod
+    def _from(sender, nets):
         try:
             ip = ipaddress.IPv4Address(sender[0])
         except ValueError:
             return False
-        return any(ip in net for net in self.subscribe_from)
+        return any(ip in net for net in nets)
 
     def close(self):
         for s in {self.rx, self.to_old, self.to_laptop}:
@@ -147,6 +177,9 @@ class Relay:
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--listen", default="127.0.0.1:43897", help="where the controller sends its reports now")
+    p.add_argument("--listen-from", default=None, metavar="ADDRESSES",
+                   help="pass on reports only from these IPv4 addresses or networks (the controller's); default: loopback. "
+                        "Required when --listen is not a loopback address")
     p.add_argument("--forward", default="192.168.5.100:43897", help="the old target: gets every datagram, always")
     p.add_argument("--laptop", default=None, help="HOST:PORT of the laptop; without it the laptop subscribes")
     p.add_argument("--subscribe", default="0.0.0.0:43899", help="where a laptop asks for the reports")
@@ -164,8 +197,19 @@ def main():
             p.error("--subscribe-from takes IPv4 addresses or networks: %r" % a.subscribe_from)
         if not allowed:
             p.error("--subscribe-from is empty: leave it out to allow any address")
-    relay = Relay(address(a.listen), address(a.forward), address(a.laptop) if a.laptop else None,
-                  address(a.subscribe), a.subscribe_timeout, allowed)
+    listen_from = None
+    if a.listen_from is not None:
+        try:
+            listen_from = networks(a.listen_from)
+        except ValueError:
+            p.error("--listen-from takes IPv4 addresses or networks: %r" % a.listen_from)
+        if not listen_from:
+            p.error("--listen-from is empty")
+    try:
+        relay = Relay(address(a.listen), address(a.forward), address(a.laptop) if a.laptop else None,
+                      address(a.subscribe), a.subscribe_timeout, allowed, listen_from)
+    except ValueError as e:
+        p.error(str(e))
     print("medbot_reports: {} -> {} and {}".format(
         a.listen, a.forward, a.laptop or "whoever subscribes on udp {}".format(a.subscribe)), flush=True)
     next_stats = time.monotonic() + a.stats_every

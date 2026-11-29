@@ -186,7 +186,7 @@ uv sync
 **The operator panel on a made-up building:**
 
 ```sh
-uv run medbot --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml
 ```
 
 Open <http://127.0.0.1:8130/panel>. Click the floor to walk the simulated Cerber, drop tags, start a search, a lead to safety or the fire drill, and switch the floor.
@@ -194,7 +194,7 @@ Open <http://127.0.0.1:8130/panel>. Click the floor to walk the simulated Cerber
 **The drive page with a stand-in robot** (the test picture needs `ffmpeg`):
 
 ```sh
-uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
+uv run medbot --direct-insecure --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
 uv run scripts/fake-robot.py                                         # terminal 2
 ```
 
@@ -204,8 +204,18 @@ Open <http://127.0.0.1:8000> and hold W. `fake-robot.py` prints every command it
 
 ```sh
 uv run scripts/fake-robot.py --floor                                                          # terminal 1
-uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
+uv run medbot --relay-insecure --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
 ```
+
+**On Cerber**, through the watchdog with the relay key (onboard/README.md, "Who may send"). medbot refuses `--relay` without a key, and `--phone-pose` beyond loopback without `--phone-pose-from`:
+
+```sh
+MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key uv run medbot --port 8010 --host <robot address> \
+  --relay <robot address>:43990 --robot-net 100.64.0.0/10 --camera rtsp://<robot address>:8554/test \
+  --phone-pose 47850 --phone-pose-from 100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 --phone-scan 47851 --phone-find 47852 --announce
+```
+
+`--direct-insecure` (no watchdog, no key) and `--relay-insecure` (a watchdog with `--insecure-no-key`) are for a bench on this laptop.
 
 **The medic console** with three simulated robots: on a Mac, double-click `Open MedBot Preview.command`. The password and the SMS codes appear in the terminal.
 

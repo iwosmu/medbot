@@ -149,7 +149,7 @@ def test_the_poses_interview_is_read_leniently(raw, want):
 
 
 def make_app(phone, tmp: Path, find: pf.PhoneFind | None = None):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.6, 0.3, 1.0), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.6, 0.3, 1.0), auto_mode=False, insecure=True)
     app = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, phone=phone, data_dir=tmp)
     if find is not None:
         pf.mount(app, app.state.panel, find)  # as medbot --phone-find does

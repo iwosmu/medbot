@@ -21,7 +21,7 @@ def test_simple_frames_match_robot_bridge():
 
 class Recorder(Lite3Link):
     def __init__(self, **kw):
-        super().__init__("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), **kw)
+        super().__init__("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), insecure=True, **kw)
         self.sent: list[bytes] = []
 
     def _write(self, datagrams):
@@ -41,13 +41,13 @@ def test_send_scales_sticks_and_wraps_in_auto_mode():
 
 def test_refuses_to_send_off_the_robots_network():
     # 192.0.2.0/24 is TEST-NET-1: this laptop never sends from it.
-    link = Lite3Link("192.0.2.1", 43893)
+    link = Lite3Link("192.0.2.1", 43893, insecure=True)
     assert link.send(1, 0, 0) is False
     assert "not on the robot's network" in link.last_error
 
 
 def test_loopback_robot_is_on_its_network():
-    assert Lite3Link("127.0.0.1", 9).stop() is True
+    assert Lite3Link("127.0.0.1", 9, insecure=True).stop() is True
 
 
 def test_stop_is_three_zeros_then_manual():
@@ -104,7 +104,7 @@ def _wait_acks(link, seconds):
 def test_the_round_trip_comes_from_clean_pings():
     s, stop = _watchdog(0.08)
     try:
-        link = Lite3Link("127.0.0.1", s.getsockname()[1], relay=True)
+        link = Lite3Link("127.0.0.1", s.getsockname()[1], relay=True, insecure=True)
         assert link.round_trip() is None  # nothing measured yet
         for _ in range(3):
             assert link.ping()
@@ -120,7 +120,7 @@ def test_a_ping_after_a_command_still_in_flight_measures_nothing():
     """The first ack after the ping could be the command's: no synced clock, so such a ping is not counted."""
     s, stop = _watchdog(0.08)
     try:
-        link = Lite3Link("127.0.0.1", s.getsockname()[1], relay=True)
+        link = Lite3Link("127.0.0.1", s.getsockname()[1], relay=True, insecure=True)
         link.send(0.0, 0.0, 0.0)  # three datagrams, not acked yet
         link.ping()
         _wait_acks(link, 0.6)
@@ -134,5 +134,5 @@ def test_a_ping_after_a_command_still_in_flight_measures_nothing():
 
 
 def test_without_the_relay_there_is_no_round_trip():
-    link = Lite3Link("127.0.0.1", 9, relay=False)
+    link = Lite3Link("127.0.0.1", 9, relay=False, insecure=True)
     assert link.ping() and link.round_trip() is None

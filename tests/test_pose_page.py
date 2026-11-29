@@ -35,7 +35,7 @@ class Clock:
 
 
 def app(phone=None, map_file=None):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
     return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, phone=phone, map_file=map_file)
 
 
@@ -145,8 +145,27 @@ def test_medbot_refuses_to_start_when_the_port_is_taken():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as taken:
         taken.bind(("127.0.0.1", 0))
         spec = "127.0.0.1:%d" % taken.getsockname()[1]
-        r = subprocess.run([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--phone-pose", spec], capture_output=True, text=True, timeout=30, cwd=ROOT)
+        r = subprocess.run([sys.executable, "-m", "medbot", "--direct-insecure", "--host", "127.0.0.1", "--phone-pose", spec], capture_output=True, text=True, timeout=30, cwd=ROOT)
     assert r.returncode == 2 and f"cannot listen on UDP {spec}" in r.stderr
+
+
+def test_a_phone_pose_listener_others_can_reach_needs_phone_pose_from():
+    """Aikido 1241658539: off loopback, poses only from the senders --phone-pose-from names."""
+    with pytest.raises(ValueError, match="give --phone-pose-from"):
+        pp.PhonePose(pp.listen("0.0.0.0:0"))
+    open_one = pp.PhonePose(pp.listen("0.0.0.0:0"), allow=pp.senders("100.64.0.0/10"))
+    open_one.sock.close()
+    assert open_one.allow and not open_one._allowed("192.0.2.66") and open_one._allowed("100.98.155.99")
+    pp.PhonePose(pp.listen("127.0.0.1:0")).sock.close()  # loopback: only this laptop can send
+
+
+def test_medbot_with_a_port_only_phone_pose_refuses_without_phone_pose_from(tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    r = subprocess.run([sys.executable, "-m", "medbot", "--direct-insecure", "--host", "127.0.0.1", "--no-video", "--data-dir", str(tmp_path),
+                        "--phone-pose", str(port)], capture_output=True, text=True, timeout=30, cwd=ROOT)  # fmt: skip
+    assert r.returncode == 2 and "give --phone-pose-from" in r.stderr
 
 
 @pytest.fixture(scope="module")

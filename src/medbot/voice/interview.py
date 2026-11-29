@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from ..video import rtsp_base
 from . import stt
 from .ogg import RATE, OggOpus, samples
 from .rtsp import Lost, NotThere, opus_packets
@@ -45,7 +46,7 @@ SCENE, MEDIC, ROBOT = "scene", "medic", "robot"
 ASKS = (MEDIC, ROBOT)  # whose turns are the questions, in the file assess/ reads
 CUT = "…"  # ends a line of the robot's that was not said in whole: the medic spoke over it, or the conversation ended in it
 PATHS = {SCENE: "phone-mic", MEDIC: "phone-speaker"}
-RTSP = "rtsp://127.0.0.1:8554"  # medbot's own MediaMTX, see mediamtx.yml
+RTSP = rtsp_base()  # medbot's own MediaMTX with medbot's user (mediamtx.yml); rtsp.py sends it as a header
 SCHEMA = "medbot.interview/1"
 LANGUAGES = ("en", "fr", "de", "es", "pt", "any")  # what Gradium's speech to text takes; "any": it finds out itself
 LANGUAGE_ENV = "MEDBOT_VOICE_LANGUAGE"

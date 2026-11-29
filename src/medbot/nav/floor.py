@@ -86,6 +86,24 @@ class FloorMap:
         blocked = np.pad(~self.floor, 1, constant_values=True)  # the map's edge is a wall
         return clearance(blocked, self.resolution, up_to_m)[1:-1, 1:-1]
 
+    def room(self, x: float, y: float, up_to_m: float) -> float:
+        """Metres from the point (x, y) to the nearest centre of a cell that is not floor (in the way, not seen, or
+        off the map), as clearance() measures from a cell's centre. up_to_m or more: up_to_m."""
+        res, (h, w) = self.resolution, self.shape
+        row, col = self.cell(x, y)
+        reach = int(math.ceil(up_to_m / res)) + 1
+        rows, cols = np.arange(row - reach, row + reach + 1), np.arange(col - reach, col + reach + 1)
+        inside_r, inside_c = (rows >= 0) & (rows < h), (cols >= 0) & (cols < w)
+        blocked = np.ones((rows.size, cols.size), dtype=bool)  # off the map counts as a wall
+        sub = ~self.floor[np.clip(rows, 0, h - 1)][:, np.clip(cols, 0, w - 1)]
+        blocked[np.ix_(inside_r, inside_c)] = sub[np.ix_(inside_r, inside_c)]
+        if not blocked.any():
+            return up_to_m
+        cx = self.origin[0] + (cols + 0.5) * res
+        cy = self.origin[1] + (h - 1 - rows + 0.5) * res
+        d = np.hypot(cx[None, :] - x, cy[:, None] - y)
+        return min(float(d[blocked].min()), up_to_m)
+
     def body_hits(self, x: float, y: float, yaw: float, *, what: str = "occupied") -> bool:
         """Does the robot's rectangle at this pose cover a cell that is in the way (or, with what="blocked", not floor)?"""
         grid = self.occupied if what == "occupied" else ~self.floor

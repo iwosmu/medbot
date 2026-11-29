@@ -6,8 +6,9 @@ machines of our tailnet reach the robot; other guests on the wifi do not.
 
     laptop (Tailscale) <-- guest wifi, internet --> Jetson (Tailscale, the rules of medbot-remote-fw)
                                                       |-- Ethernet --> motion computer 192.168.5.1
-                                                                        controller UDP 43893, camera TCP 8554,
-                                                                        watchdog UDP 43990
+                                                                        camera TCP 8554, watchdog UDP 43990,
+                                                                        from the laptop only (LAPTOP);
+                                                                        controller UDP 43893 not forwarded
     phone on the robot: sends its pose to the laptop as before (same wifi as the laptop, or its cable)
     phone on the robot, USB cable to the Jetson (not set up yet): onboard/phone_bridge.py -> watchdog UDP 43991
       on the inner network only; medbot-remote-fw.sh does not forward 43991 (docs/phone-robot-link.md)
@@ -37,7 +38,7 @@ run, start medbot with `--no-auto-mode` and without `--allow-walk`, and do not p
 | `guest-wifi.sh` | Brings the guest wifi profile up and accepts its sign-in page (UniFi, no password) |
 | `medbot-guest-wifi.service`, `.timer` | Run `guest-wifi.sh` after boot and every 2 minutes |
 | `medbot-guest-wifi-watch.service` | Checks every 3 s that the internet is open and accepts the sign-in page again (it never brings the wifi up itself) |
-| `medbot-remote-fw.sh`, `.service` | The forwarding rules: from `tailscale0` only, to the controller's port, the camera and the watchdog's port |
+| `medbot-remote-fw.sh`, `.service` | The forwarding rules: from `tailscale0` and the laptop's Tailscale address (`LAPTOP`) only, to the camera and the watchdog's port. Not the controller's port 43893. `stop` also removes the wider rules of earlier versions |
 | `9-uninstall.sh` | Removes all of it |
 
 The tarball is not in the repo. Get `tailscale_1.104.7_arm64.tgz` from pkgs.tailscale.com/stable.
@@ -52,12 +53,18 @@ The tarball is not in the repo. Get `tailscale_1.104.7_arm64.tgz` from pkgs.tail
 3. `sh guest-wifi.sh medbot-guest`. The Jetson's hotspot goes down: the card does one thing at a time.
 4. Copy this folder and the tarball to the Jetson. `sh 1-install-on-jetson.sh`, then `sh 2-join.sh`
    and open the link it prints.
-5. `sudo install -m 755 medbot-remote-fw.sh /usr/local/sbin/`, `sudo install -m 644 medbot-remote-fw.service /etc/systemd/system/`,
-   `sudo systemctl daemon-reload && sudo systemctl enable --now medbot-remote-fw`.
+5. Set `LAPTOP` at the top of `medbot-remote-fw.sh` to the laptop's Tailscale address
+   (`tailscale ip -4` on the laptop; the default is the laptop of 2026-11-29). Then
+   `sudo install -m 755 medbot-remote-fw.sh /usr/local/sbin/`, `sudo install -m 644 medbot-remote-fw.service /etc/systemd/system/`,
+   `sudo systemctl daemon-reload && sudo systemctl enable --now medbot-remote-fw`. Over an older
+   version: `sudo systemctl restart medbot-remote-fw`; its start removes the old, wider rules
+   first. Check: `sudo iptables -t nat -S PREROUTING | grep tailscale0` shows 8554 and 43990
+   with `-s <LAPTOP>/32`, and no 43893.
 6. On the laptop, Tailscale on, with J = the Jetson's Tailscale address:
-   `medbot --host J --robot-net 100.64.0.0/10 --camera rtsp://J:8554/test --no-auto-mode ...`
-   and the odometry reader over SSH straight to J (`docs/position.md`). To drive: the watchdog
-   running on the motion computer, and `--relay J:43990` in place of `--no-auto-mode`.
+   `MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key medbot --host J --relay J:43990 --robot-net 100.64.0.0/10 --camera rtsp://J:8554/test ...`
+   and the odometry reader over SSH straight to J (`docs/position.md`). The watchdog runs on the
+   motion computer with the same key (`onboard/README.md`, "Who may send"). Direct mode
+   (`--direct-insecure`) does not reach the controller this way: 43893 is not forwarded.
 
 7. To join by itself after every boot (optional; it changes what the Jetson's wifi does at boot):
    `sudo install -m 755 guest-wifi.sh /usr/local/sbin/medbot-guest-wifi.sh`,
@@ -77,7 +84,7 @@ The tarball is not in the repo. Get `tailscale_1.104.7_arm64.tgz` from pkgs.tail
 
 Tailscale runs with `--netfilter-mode=off`. The owner's NetBird VPN on the Jetson uses addresses
 in 100.64.0.0/10, the range Tailscale's own rules guard: they would drop NetBird's traffic. So
-`medbot-remote-fw.sh` adds the few rules needed and no more. Docker keeps the forward policy at
+`medbot-remote-fw.sh` adds the few rules needed and no more, for one source: the laptop. Docker keeps the forward policy at
 DROP, so nothing from the wifi side is passed on to the robot.
 
 ## Range (one walk, 2026-11-28)

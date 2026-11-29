@@ -100,7 +100,7 @@ a second one is told that the phone is there already. Wear headphones, or
 the two tabs howl.
 
 ```bash
-uv run medbot --host 127.0.0.1 --map maps/room.yaml   # open /panel and /voice/phone; start the link in both
+uv run medbot --direct-insecure --host 127.0.0.1 --map maps/room.yaml   # open /panel and /voice/phone; start the link in both
 ```
 
 That shows no picture: there is no camera. For one, start medbot with

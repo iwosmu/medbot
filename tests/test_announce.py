@@ -116,7 +116,7 @@ def test_the_service_type_is_the_one_the_app_may_look_for():
 
 
 def test_announce_needs_the_pose_port():
-    out = subprocess.run([sys.executable, "-m", "medbot", "--announce", "--no-video"], capture_output=True, text=True, timeout=60)
+    out = subprocess.run([sys.executable, "-m", "medbot", "--direct-insecure", "--announce", "--no-video"], capture_output=True, text=True, timeout=60)
     assert out.returncode == 2 and "--announce needs --phone-pose" in out.stderr
 
 

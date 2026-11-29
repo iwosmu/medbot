@@ -281,7 +281,7 @@ lead's.
 To run it:
 
 ```sh
-uv run medbot --host 127.0.0.1 --port 8011 --no-video --map <map>.yaml   # the twin: /panel
+uv run medbot --direct-insecure --host 127.0.0.1 --port 8011 --no-video --map <map>.yaml   # the twin: /panel
 uv run python -m medbot.nav.bench_walk --case lead lead-alone lead-stop    # the real lead, stand-in robot
 uv run python -m medbot.nav.bench_walk --serve 8012 --lead                 # the same, left open for the browser
 ```

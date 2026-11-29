@@ -258,7 +258,7 @@ def test_the_cli_refuses_fleet_without_the_enrolled_medic(tmp_path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    r = subprocess.run([sys.executable, "-m", "medbot", "--fleet", "--host", "127.0.0.1", "--no-video", "--port", str(port),
+    r = subprocess.run([sys.executable, "-m", "medbot", "--direct-insecure", "--fleet", "--host", "127.0.0.1", "--no-video", "--port", str(port),
                         "--data-dir", str(tmp_path)], env=env, capture_output=True, text=True, timeout=30)  # fmt: skip
     assert r.returncode == 2 and "--fleet needs the enrolled medic" in r.stderr
 

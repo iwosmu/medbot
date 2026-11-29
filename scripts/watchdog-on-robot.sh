@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 # Run medbot's watchdog on Cerber's motion computer, by hand, over SSH.
 #
-#   scripts/watchdog-on-robot.sh start               # stop-only: stops the robot when medbot goes silent
-#   scripts/watchdog-on-robot.sh start --walk-back   # also walks back after a lost link (issue #11)
+#   scripts/watchdog-on-robot.sh start --key-file relay.key --allow-from 192.168.5.100
+#                                                    # stop-only: stops the robot when medbot goes silent
+#   scripts/watchdog-on-robot.sh start --key-file relay.key --allow-from 192.168.5.100 --walk-back
+#                                                    # also walks back after a lost link (issue #11)
 #   scripts/watchdog-on-robot.sh status
 #   scripts/watchdog-on-robot.sh log                 # copy the watchdog's log to this laptop
 #   scripts/watchdog-on-robot.sh stop
 #   scripts/watchdog-on-robot.sh camera              # the robot's camera answers 404: start its sender again
 #
-# Then, on this laptop:   uv run medbot --relay 192.168.2.1:43990
+# Then, on this laptop:   MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key uv run medbot --relay 192.168.2.1:43990
 #
 # It needs a key login to the robot (ssh-copy-id, once) and this laptop on the
 # robot's wifi. It needs no internet. Nothing is installed: two files go to
 # ~/medbot on the robot, and one process runs there until `stop` or until the
-# robot is switched off. It does not start at boot.
+# robot is switched off. It does not start at boot. The watchdog refuses to
+# start without --key-file (relay.key in ~/medbot on the robot, mode 600).
+# On Cerber it runs as the user systemd unit medbot-watchdog.service since
+# 2026-11-29: there, use systemctl --user stop/start, not this script.
 #
 # `start` copies the watchdog from this checkout, runs its tests on the robot's
 # own Python, and starts it only if they pass. The watchdog keeps running when
@@ -40,7 +45,7 @@ RUNS="[m]edbot_watchdog.py --controller"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=6 "$ROBOT_SSH")
 
-usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 reach() {
   if ! "${SSH[@]}" true 2>/dev/null; then
@@ -91,7 +96,7 @@ case "$cmd" in
       exit 1
     fi
     echo
-    echo "Now on this laptop:  uv run medbot --relay ${ROBOT_SSH#*@}:43990"
+    echo "Now on this laptop:  MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key uv run medbot --relay ${ROBOT_SSH#*@}:43990"
     case " $* " in *" --walk-back "*) echo "WALK BACK IS ON: after a lost link the robot walks by itself. A person at the robot.";; esac
     ;;
   stop)

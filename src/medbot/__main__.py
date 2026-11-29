@@ -14,7 +14,7 @@ import uvicorn
 from .app import create_app, load_map
 from .events import Events
 from .incidents import InUse
-from .lite3 import FullStick, Lite3Link
+from .lite3 import RELAY_KEY_ENV, FullStick, Lite3Link, read_key
 from .panel import load_cloud
 from .nav.odom import RobotOdom
 from .nav.phone import PhoneMount
@@ -30,6 +30,39 @@ from . import phonefind, phonescan
 from .announce import SERVICE, Announcer
 
 
+def command_link(a: argparse.Namespace, env: dict | None = None) -> Lite3Link:
+    """The robot's command link the options ask for. Secure by default (Aikido 1241658527, 1241658544):
+
+    --relay needs the watchdog's key (--relay-key-file, else MEDBOT_RELAY_KEY_FILE) or --relay-insecure.
+    Without --relay the commands go straight to the motion controller, which authenticates nothing:
+    that needs --direct-insecure. Raises ValueError with what to do."""
+    env = os.environ if env is None else env
+    if a.relay:
+        if a.direct_insecure:
+            raise ValueError("--direct-insecure is for commands straight to the controller: with --relay use the watchdog's key")
+        relay_host, _, relay_port = a.relay.rpartition(":")
+        target = (relay_host, int(relay_port))
+        key_file = a.relay_key_file or env.get(RELAY_KEY_ENV)
+        if key_file and a.relay_insecure:
+            raise ValueError(f"a relay key ({'--relay-key-file' if a.relay_key_file else RELAY_KEY_ENV}) and --relay-insecure: choose one")
+        if not key_file and not a.relay_insecure:
+            raise ValueError(f"--relay needs the watchdog's shared key: --relay-key-file FILE or {RELAY_KEY_ENV}=FILE "
+                             "(onboard/README.md, \"The shared key\"); or --relay-insecure, for a watchdog started with --insecure-no-key")
+        try:
+            key = read_key(str(Path(key_file).expanduser())) if key_file else None
+        except OSError as e:
+            raise ValueError(f"the relay key: {e}") from None
+        return Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=True, robot_net=a.robot_net,
+                         key=key, insecure=key is None)  # fmt: skip
+    if a.relay_insecure or a.relay_key_file:
+        raise ValueError("--relay-insecure and --relay-key-file need --relay")
+    if not a.direct_insecure:
+        raise ValueError("without --relay medbot sends straight to the motion controller, and nothing there is authenticated: "
+                         "any host on the robot's network can do the same. Use the watchdog: --relay HOST:43990 with its key; "
+                         "or, on a bench or a closed network, --direct-insecure")  # fmt: skip
+    return Lite3Link(a.host, a.cmd_port, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=False, robot_net=a.robot_net, insecure=True)
+
+
 def main() -> None:
     if sys.argv[1:2] == ["hub"]:  # medbot hub ...: the capability hub's plugins and tokens (docs/ARCHITECTURE.md)
         from .hub.cli import main as hub_main
@@ -39,6 +72,9 @@ def main() -> None:
     p.add_argument("--host", default="192.168.2.1", help="the robot: 192.168.2.1 on its wifi, 192.168.1.120 on its Ethernet port")
     p.add_argument("--cmd-port", type=int, default=43893, help="the motion controller's UDP port")
     p.add_argument("--relay", metavar="HOST:PORT", help="send commands through the watchdog on the robot (onboard/medbot_watchdog.py), e.g. 192.168.2.1:43990")
+    p.add_argument("--relay-key-file", metavar="FILE", help=f"with --relay: the watchdog's shared key (the file given to its --key-file); default: ${RELAY_KEY_ENV}")
+    p.add_argument("--relay-insecure", action="store_true", help="with --relay: no key, for a watchdog started with --insecure-no-key. Any host on the network can then drive the robot and fake its acks")
+    p.add_argument("--direct-insecure", action="store_true", help="without --relay: send straight to the motion controller, which authenticates nothing. A bench or a closed network only")
     p.add_argument("--robot-net", help="the robot's network; medbot refuses to send from elsewhere (default: --host's /24)")
     p.add_argument("--camera", default="rtsp://{host}:8554/test", help="the camera's RTSP address")
     p.add_argument("--port", type=int, default=8000, help="this page, on 127.0.0.1")
@@ -57,7 +93,7 @@ def main() -> None:
     p.add_argument("--robot-odom-scale", type=float, default=1.0, metavar="K", help="multiply the odometry's x and y by this (default 1.0: the scale is not measured yet)")
     p.add_argument("--phone-mount", default="0,0,0", metavar="FWD,LEFT,DEG", help='where the phone sits on the robot, for "From the phone": metres forward and left of the robot\'s centre, and its look in degrees (default 0,0,0)')
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
-    p.add_argument("--phone-pose-from", metavar="ADDR[,ADDR]", help="take the phone's pose only from these addresses or networks, comma-separated, e.g. 100.64.0.0/10,192.168.1.23 (the phone's Tailscale and wifi addresses); default: any sender (see docs/security.md)")
+    p.add_argument("--phone-pose-from", metavar="ADDR[,ADDR]", help="take the phone's pose only from these addresses or networks, comma-separated, e.g. 100.64.0.0/10,192.168.1.23 (the phone's Tailscale and wifi addresses). Required when --phone-pose listens beyond loopback: the pose has no authentication (see docs/security.md)")
     p.add_argument("--announce", action="store_true", help="say on the local network (Bonjour, _medbot-laptop._udp) where the phone's pose and scan ports are, so the app finds the laptop with no address typed, over the wifi or the USB cable; needs --phone-pose (see phone/README.md)")
     p.add_argument("--phone-scan", metavar="[HOST:]PORT", help="listen on this TCP port for a scan from the phone app (Send scan to laptop), make it into a map in maps/ and show it on the page, e.g. 47801; needs --phone-pose (see docs/mapping.md)")
     p.add_argument("--phone-find", metavar="[HOST:]PORT", help="listen on this TCP port for what the phone gathered about a person while there was no connection (pictures, its place, the interview as text): it becomes an Injured person tag, an interview file and pictures in the data folder, e.g. 47802; needs --phone-pose (see phone/README.md)")
@@ -138,6 +174,11 @@ def main() -> None:
         p.error("--us-stop-m must be 0 to 2 m (0 turns the ultrasound stop off)")
     if a.walk_need_ultrasound and a.us_stop_m == 0.0:
         p.error("--walk-need-ultrasound cannot be used with --us-stop-m 0")
+    try:  # before any port is bound: a link the options do not allow stops medbot here
+        link = command_link(a)
+    except ValueError as e:
+        p.error(str(e))
+    target = link.address
     if a.map:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
@@ -189,12 +230,6 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # the status poll, once a second
-    if a.relay:
-        relay_host, _, relay_port = a.relay.rpartition(":")
-        target = (relay_host, int(relay_port))
-    else:
-        target = (a.host, a.cmd_port)
-    link = Lite3Link(*target, FullStick(a.vx, a.vy, a.yaw), auto_mode=not a.no_auto_mode, relay=bool(a.relay), robot_net=a.robot_net)
     try:
         app = create_app(link, a.camera.format(host=a.host), a.port, deadman_s=a.deadman_ms / 1000, spawn_video=not a.no_video, map_file=a.map, data_dir=a.data_dir.expanduser(), phone=phone, robot=robot,
                          walk_rules=WalkRules(allowed=a.allow_walk, max_plan_m=50.0 if a.walk_free else a.walk_max_m, gap_m=a.walk_gap_m, gap_per_m=a.walk_gap_per_m,
@@ -210,7 +245,7 @@ def main() -> None:
     phonefind.mount(app, app.state.panel, find)  # /api/finds, and the listener in the app's lifespan
     if scan is not None:  # a real walk plans on --map: after a scan it refuses, and stops, until a restart with the new map
         app.state.walk.map_now = lambda: scan.current.file
-    via = f"via the watchdog at {target[0]}:{target[1]}" if a.relay else f"direct to {target[0]}:{target[1]}"
+    via = (f"via the watchdog at {target[0]}:{target[1]}" + (", HMAC on" if link.signed else ", NO KEY (--relay-insecure)")) if a.relay else f"direct to {target[0]}:{target[1]}, NOT AUTHENTICATED (--direct-insecure)"
     print(f"medbot: robot {a.host}, commands {via}, page http://127.0.0.1:{a.port}", flush=True)
     if a.map:
         print(f"medbot: map {m.get('display_name', m['name'])}, {m['width']} x {m['height']} cells of {m['resolution']} m", flush=True)

@@ -10,7 +10,7 @@ HOST = {"host": "127.0.0.1:8000"}
 
 
 def test_a_failed_hello_lets_the_next_tab_drive(monkeypatch):
-    link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False, insecure=True)
     app = create_app(link, "rtsp://127.0.0.1:1/none", 8000, spawn_video=False)
     real_send = WebSocket.send_json
     failed = []

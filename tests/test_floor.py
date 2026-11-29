@@ -34,7 +34,7 @@ def started():
 
 
 def link_to(relay: FloorRelay) -> Lite3Link:
-    return Lite3Link("127.0.0.1", relay.address[1], FullStick(0.6, 0.3, 1.0), relay=True)
+    return Lite3Link("127.0.0.1", relay.address[1], FullStick(0.6, 0.3, 1.0), relay=True, insecure=True)
 
 
 def test_coverage_is_an_edge_or_a_dead_strip():

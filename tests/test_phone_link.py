@@ -44,7 +44,7 @@ class FakeRelay:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.sock.settimeout(0.05)
-        self.link = Lite3Link("127.0.0.1", self.sock.getsockname()[1], FullStick(0.3, 0.15, 0.5), auto_mode=True, relay=True)
+        self.link = Lite3Link("127.0.0.1", self.sock.getsockname()[1], FullStick(0.3, 0.15, 0.5), auto_mode=True, relay=True, insecure=True)
         self.count = 0
 
     def answer(self, state):
@@ -164,7 +164,7 @@ class Bench:
         relay, phone_link, app_port, self.page = free_port(), free_port(), free_port(socket.SOCK_STREAM), free_port(socket.SOCK_STREAM)
         env = {**os.environ, "PYTHONUNBUFFERED": "1"}
         self.procs = []
-        self.dog = self._start([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"), "--listen", f"127.0.0.1:{relay}",
+        self.dog = self._start([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"), "--insecure-no-key", "--listen", f"127.0.0.1:{relay}",
                                 "--controller", f"127.0.0.1:{self.controller.getsockname()[1]}", "--walk-back", "--pause-ms", "1000",
                                 "--phone-link", f"127.0.0.1:{phone_link}", *watchdog_args], env, stderr=subprocess.PIPE)  # fmt: skip
         self.dog_lines = []
@@ -174,7 +174,7 @@ class Bench:
         threading.Thread(target=self._read_phone, daemon=True).start()
         self.bridge = self._start([sys.executable, str(ROOT / "onboard" / "phone_bridge.py"), "--phone", f"tcp:127.0.0.1:{app_port}",
                                    "--watchdog", f"127.0.0.1:{phone_link}", "--retry-s", "0.2"], env)  # fmt: skip
-        self.bot = self._start([sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay}",
+        self.bot = self._start([sys.executable, "-m", "medbot", "--relay-insecure", "--host", "127.0.0.1", "--relay", f"127.0.0.1:{relay}",
                                 "--port", str(self.page), "--no-video", "--data-dir", str(tmp_path)], env)  # fmt: skip
         self.ws = None
 

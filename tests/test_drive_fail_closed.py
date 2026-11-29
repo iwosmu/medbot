@@ -19,7 +19,7 @@ class FlakyLink(Lite3Link):
     """Every datagram is recorded. While `down`, a write fails after `leaks` of its datagrams left."""
 
     def __init__(self):
-        super().__init__("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+        super().__init__("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
         self.sent: list[bytes] = []
         self.down = False
         self.leaks = 0

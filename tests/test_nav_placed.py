@@ -53,7 +53,7 @@ async def rig(place, **robot_options):
     r.robot = fake.StandIn(start=(START[0], START[1], math.radians(START[2])), response_s=0.05, **options)
     r.runner = fake.Runner(r.robot, phone_to=("127.0.0.1", r.listener.sock.getsockname()[1]), phone_hz=60.0)
     r.runner.start()
-    r.driver = Driver(Lite3Link("127.0.0.1", r.runner.port, auto_mode=True))
+    r.driver = Driver(Lite3Link("127.0.0.1", r.runner.port, auto_mode=True, insecure=True))
     r.driver.start()
     r.tab = object()
     assert r.driver.take(r.tab)

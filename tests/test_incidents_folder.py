@@ -26,7 +26,7 @@ BASE = "http://127.0.0.1:8000"
 
 
 def app(data_dir, map_file=None):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)  # the discard port: nothing is sent anyway
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)  # the discard port: nothing is sent anyway
     return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, data_dir=data_dir, map_file=map_file)
 
 
@@ -38,7 +38,7 @@ def free_port() -> int:
 
 def medbot(data_dir: Path, port: int) -> subprocess.Popen:
     """A real medbot on this laptop only: the robot is 127.0.0.1, and nothing is sent until somebody drives."""
-    cmd = [sys.executable, "-m", "medbot", "--host", "127.0.0.1", "--no-auto-mode", "--no-video", "--port", str(port), "--data-dir", str(data_dir)]
+    cmd = [sys.executable, "-m", "medbot", "--direct-insecure", "--host", "127.0.0.1", "--no-auto-mode", "--no-video", "--port", str(port), "--data-dir", str(data_dir)]
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT)
 
 
@@ -207,7 +207,7 @@ def test_the_old_file_is_never_put_over_another_log(tmp_path):
 def test_medbot_with_no_data_dir_in_a_test_does_not_use_the_real_folder(monkeypatch):
     """tests/conftest.py: the default is a scratch folder for the whole run, also in a process a test starts."""
     served = []
-    monkeypatch.setattr(sys, "argv", ["medbot", "--host", "127.0.0.1", "--no-video"])
+    monkeypatch.setattr(sys, "argv", ["medbot", "--direct-insecure", "--host", "127.0.0.1", "--no-video"])
     monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kw: served.append(app))
     cli.main()
     data_dir = served[0].state.panel.data_dir

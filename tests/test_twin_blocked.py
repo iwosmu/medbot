@@ -252,7 +252,7 @@ def test_tags_that_cannot_be_read_leave_the_known_ones_in_force():
 
 
 def test_through_the_server_a_blocked_path_tag_closes_the_door_until_it_is_resolved(tmp_path):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
     made = create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=write_map(tmp_path, house()), data_dir=tmp_path / "data")
 
     def soon(done):

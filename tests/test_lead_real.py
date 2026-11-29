@@ -446,7 +446,7 @@ def test_the_buttons_are_refused_when_not_now():
 
 
 def test_medbot_has_the_routes_off_by_default_and_guarded():
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.6, 0.3, 1.0), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.6, 0.3, 1.0), auto_mode=False, insecure=True)
     with TestClient(create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False), base_url=BASE) as c:
         r = c.get("/api/lead", headers=HOST).json()["lead"]
         assert r["state"] == "idle" and "--allow-lead" in r["why_off"] and r["allowed"] is False
@@ -463,11 +463,11 @@ def test_medbot_has_the_routes_off_by_default_and_guarded():
 def test_allow_lead_needs_allow_walk(monkeypatch, capsys):
     from medbot import __main__
 
-    monkeypatch.setattr(sys, "argv", ["medbot", "--allow-lead"])
+    monkeypatch.setattr(sys, "argv", ["medbot", "--direct-insecure", "--allow-lead"])
     with pytest.raises(SystemExit):
         __main__.main()
     assert "--allow-lead needs --allow-walk" in capsys.readouterr().err
-    monkeypatch.setattr(sys, "argv", ["medbot", "--allow-walk", "--lead-mps", "0.5"])
+    monkeypatch.setattr(sys, "argv", ["medbot", "--direct-insecure", "--allow-walk", "--lead-mps", "0.5"])
     with pytest.raises(SystemExit):
         __main__.main()
     assert "--lead-mps 0.05 to 0.3" in capsys.readouterr().err

@@ -86,6 +86,24 @@ def test_only_the_named_senders_reach_the_parser():
         pp.senders("the phone")
 
 
+RECOMMENDED = "100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"  # docs/position.md: Tailscale, the USB cable, the wifi
+
+
+def test_the_recommended_list_takes_the_live_phones_three_paths_and_nothing_else():
+    allow = pp.senders(RECOMMENDED)
+    assert [str(n) for n in allow] == RECOMMENDED.split(",")
+    phone, clock = quiet_listener(allow=allow)
+    for n, sender in enumerate(["100.101.102.103", "169.254.12.34", "10.1.2.3", "172.20.0.5", "192.168.97.10"]):
+        phone.received(pose(n + 1), (sender, 5000))  # Tailscale, the cable (link-local), three kinds of wifi
+    assert phone.dropped["sender"] == 0
+    for sender in ["8.8.8.8", "172.32.0.1", "100.128.0.1"]:  # the internet, and just outside 172.16/12 and 100.64/10
+        phone.received(pose(9), (sender, 5000))
+    assert phone.dropped["sender"] == 3
+    phone.close()
+    reachable = pp.PhonePose(pp.listen("0.0.0.0:0"), allow=allow)  # beyond loopback: the list is what lets it start
+    reachable.close()
+
+
 def test_a_large_datagram_is_dropped_before_the_parser():
     phone, _ = quiet_listener()
     phone.received(b"{" + b" " * pp.MAX_DATAGRAM + b"}", ("10.0.0.66", 5000))

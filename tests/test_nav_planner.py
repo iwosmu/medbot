@@ -110,6 +110,34 @@ def test_every_point_of_a_path_passed_the_clearance_check(tmp_path):
     assert plain.path[0] == (1.0, 1.0) and plain.moved_start_m == 0.0 and plain.detail == ""
 
 
+def test_raw_ends_that_fail_the_exact_check_become_the_cells_centres(tmp_path):
+    """Aikido 1241658537: the path's ends are the start and goal as given only when those exact points pass the check.
+    Both cells here are allowed (their centres are 0.5 m from a wall), but the points as given are 0.455 m from it."""
+    f = FloorMap.load(write_map(tmp_path, two_rooms(door_cells=14)))
+    p = GridPlanner()
+    ok, _ = p.allowed(f)
+    start, goal = (0.505, 1.05), (5.05, 3.495)
+    assert ok[f.cell(*start)] and ok[f.cell(*goal)]
+    assert f.room(*start, 1.0) < p.inflate_m and f.room(*goal, 1.0) < p.inflate_m
+    plan = p.plan(f, start, goal)
+    assert plan.ok
+    assert plan.path[0] == pytest.approx((0.55, 1.05)) and plan.path[-1] == pytest.approx((5.05, 3.45))
+    assert plan.moved_start_m == pytest.approx(0.045) and "starts" in plan.detail
+    assert p.fits(f, plan.path[0], plan.path[1]) and p.fits(f, plan.path[-2], plan.path[-1])
+
+
+def test_the_ends_and_their_segments_keep_the_clearance(tmp_path):
+    f = FloorMap.load(write_map(tmp_path, two_rooms(door_cells=14)))
+    p = GridPlanner()
+    for start in ((0.35, 1.0), (0.505, 1.05), (1.0, 1.0), (2.55, 3.4), (1.5, 0.52)):
+        for goal in ((5.0, 3.0), (5.05, 3.495), (3.6, 0.6), (5.45, 1.0)):
+            plan = p.plan(f, start, goal)
+            if not plan.ok:
+                continue
+            assert f.room(*plan.path[0], 1.0) >= p.inflate_m and f.room(*plan.path[-1], 1.0) >= p.inflate_m, (start, goal)
+            assert p.fits(f, plan.path[0], plan.path[1]) and p.fits(f, plan.path[-2], plan.path[-1]), (start, goal)
+
+
 def test_start_equals_goal(tmp_path):
     f = FloorMap.load(write_map(tmp_path, open_floor(3.0, 3.0)))
     plan = GridPlanner().plan(f, (1.5, 1.5), (1.5, 1.5))

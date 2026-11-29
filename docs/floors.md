@@ -37,7 +37,7 @@ drives the real robot (see "When the floor stays").
 4. Start medbot with the first floor's map, as before:
 
    ```sh
-   uv run medbot --host 127.0.0.1 --port 8052 --no-video --map maps/hall.yaml --data-dir <a folder>
+   uv run medbot --direct-insecure --host 127.0.0.1 --port 8052 --no-video --map maps/hall.yaml --data-dir <a folder>
    ```
 
    Open `/panel`, press **Stack**, click the other floor.
@@ -120,5 +120,5 @@ a frame of its own, turned a quarter and moved, as a second scan would; its offs
 back. Its three elevators lie over Level 0's, so the Stack view joins them.
 
 ```sh
-uv run medbot --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml --data-dir <a folder>
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml --data-dir <a folder>
 ```

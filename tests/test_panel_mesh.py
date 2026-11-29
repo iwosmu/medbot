@@ -41,7 +41,7 @@ s2map = script("scan-to-map")
 
 
 def app(map_file=None, **more):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
     return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file, **more)
 
 
@@ -205,7 +205,7 @@ def test_medbot_refuses_to_start_with_a_wrong_model(map_file, tmp_path):
     write_mesh(map_file, bytes=5)  # the facts are of another run
     # Should the check ever miss, what starts here speaks to this laptop only, on a port of its own.
     harmless = ["--host", "127.0.0.1", "--no-auto-mode", "--no-video", "--port", "18474"]
-    cmd = [sys.executable, "-m", "medbot", "--map", str(map_file), "--data-dir", str(tmp_path / "missions"), *harmless]
+    cmd = [sys.executable, "-m", "medbot", "--direct-insecure", "--map", str(map_file), "--data-dir", str(tmp_path / "missions"), *harmless]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, cwd=ROOT)
     # One plain line after the usage, as for a wrong map and a wrong cloud: no traceback.
     assert r.returncode == 2 and "Traceback" not in r.stderr and r.stderr.count("room.mesh.json") == 1

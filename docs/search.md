@@ -122,7 +122,7 @@ Run it:
 
 ```bash
 uv run scripts/sim-live.py                                          # space-v1, its hidden people, the stand-in robot; then /panel
-uv run medbot --host 127.0.0.1 --no-video --map maps/your-map.yaml   # or any map; then http://127.0.0.1:8000/panel
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --map maps/your-map.yaml   # or any map; then http://127.0.0.1:8000/panel
 ```
 
 1. Optional: click **Person (simulation)** under Tags, then the map, one or more. A map
@@ -358,7 +358,7 @@ ASSUMED until measured on Cerber (`locate.Camera`):
 ## 6. The real robot: wired, off, not run
 
 ```bash
-uv run medbot … --allow-walk --allow-search [--search-leg-m 2] [--search-camera SOURCE] [--search-approach-m 1.5]
+uv run medbot --direct-insecure … --allow-walk --allow-search [--search-leg-m 2] [--search-camera SOURCE] [--search-approach-m 1.5]
 ```
 
 - `--allow-search` needs `--allow-walk`; medbot refuses to start

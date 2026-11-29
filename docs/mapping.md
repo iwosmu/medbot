@@ -4,7 +4,7 @@ The space is scanned with an iPhone. A script turns the scan into a 2D floor
 map. medbot shows the map next to the camera.
 
 ```
- iPhone LiDAR ──► point cloud (.ply) ──► scripts/scan-to-map.py ──► map.png + map.yaml ──► uv run medbot --map map.yaml
+ iPhone LiDAR ──► point cloud (.ply) ──► scripts/scan-to-map.py ──► map.png + map.yaml ──► uv run medbot --direct-insecure --map map.yaml
 ```
 
 ## 1. Scan
@@ -19,7 +19,7 @@ and, when something is wrong, what to do.
 1. **Connect.** The app tries, at the same time, the address in the box, the
    addresses that answered before, the laptop's addresses over the cable
    (the phone's Personal Hotspot, `172.20.10.2` to `.14`), and a medbot
-   that announces itself (`medbot ... --phone-pose 47800 --phone-scan 47801
+   that announces itself (`medbot ... --phone-pose 47800 --phone-pose-from 100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 --phone-scan 47801
    --announce`, which also works over the bare USB cable). The first that
    answers wins. With a saved place it starts in it.
 2. **Place.** Wait until it has found the saved place, or press **Save this
@@ -396,7 +396,7 @@ medbot_place:
 ## 4. The map on the page
 
 ```bash
-uv run medbot --map maps/room.yaml
+uv run medbot --direct-insecure --map maps/room.yaml
 ```
 
 The map is under the controls, beside the camera. On a phone it is under
@@ -427,7 +427,7 @@ place in metres.
 ### One button: the scan from the app to the page
 
 ```bash
-uv run medbot --map maps/old.yaml --phone-pose 47800 --phone-scan 47801   # --map is optional
+uv run medbot --direct-insecure --map maps/old.yaml --phone-pose 47800 --phone-pose-from 100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 --phone-scan 47801   # --map is optional
 ```
 
 In the app: **Stop scan**, then **Send scan to laptop**. The app sends the
@@ -570,7 +570,7 @@ coloured points, 10 MB, in the map's frame.
 
 ```bash
 uv run scripts/scan-to-map.py scans/room.ply --cloud    # also maps/room.cloud.json and maps/room.points.bin
-uv run medbot --map maps/room.yaml                      # medbot finds the two files beside room.yaml
+uv run medbot --direct-insecure --map maps/room.yaml                      # medbot finds the two files beside room.yaml
 ```
 
 Without `--cloud` nothing changes: the same two files, byte for byte, and
@@ -667,7 +667,7 @@ top right of the 3D view).
 ```bash
 uv run scripts/scan-to-map.py scans/room.ply --cloud               # first the map (and the cloud)
 uv run scripts/scan-to-mesh.py scans/room.ply --map maps/room.yaml # then maps/room.mesh.glb and maps/room.mesh.json
-uv run medbot --map maps/room.yaml                                 # medbot finds the two files beside room.yaml
+uv run medbot --direct-insecure --map maps/room.yaml                                 # medbot finds the two files beside room.yaml
 ```
 
 The script's tools (`open3d`, `scipy`, `trimesh`) are named at its own top,
@@ -821,7 +821,7 @@ first. The scan itself stays one click away, as a surface and as points
 ```bash
 uv run scripts/scan-to-map.py scans/room.ply --cloud                # first the map
 uv run scripts/scan-to-model.py scans/room.ply --map maps/room.yaml # then maps/room.model.json
-uv run medbot --map maps/room.yaml                                  # medbot finds it beside room.yaml
+uv run medbot --direct-insecure --map maps/room.yaml                                  # medbot finds it beside room.yaml
 ```
 
 The script needs `numpy` and `opencv-python-headless`, named at its own
@@ -1139,7 +1139,7 @@ scan by one command.
 
 ```bash
 uv run scripts/make-space.py scans/scan.ply --out spaces/space-v1   # about 1.5 min with the mesh; --no-mesh: 20 s
-uv run medbot --host 127.0.0.1 --no-video --map spaces/space-v1/space-v1.yaml   # the panel shows it; the twin walks in it
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --map spaces/space-v1/space-v1.yaml   # the panel shows it; the twin walks in it
 ```
 
 The folder, every file named after it:
@@ -1285,7 +1285,7 @@ phone").
 ```bash
 uv run python tests/room.py scans/room.ply      # a generated room, as a phone would give it
 uv run scripts/scan-to-map.py scans/room.ply
-uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake --map maps/room.yaml
+uv run medbot --direct-insecure --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake --map maps/room.yaml
 ```
 
 The tests (`tests/test_scan_to_map.py`, `tests/test_map_page.py`) run the

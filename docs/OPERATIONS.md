@@ -112,7 +112,7 @@ Everything here stays on 127.0.0.1. Nothing can reach Cerber.
 **The operator panel on a made-up floor.** Works from a clean clone:
 
 ```bash
-uv run medbot --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml
 ```
 
 Open http://127.0.0.1:8130/panel. Click the floor to walk the simulated
@@ -123,7 +123,7 @@ each card does: [panel.md](panel.md).
 **The drive page with a stand-in robot:**
 
 ```bash
-uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
+uv run medbot --direct-insecure --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
 uv run scripts/fake-robot.py                                         # terminal 2
 ```
 
@@ -140,7 +140,7 @@ second toggle within 8 s is refused.
 
 ```bash
 uv run scripts/fake-robot.py --floor                                                          # terminal 1
-uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
+uv run medbot --relay-insecure --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
 ```
 
 Open http://127.0.0.1:8000 and, next to it, http://127.0.0.1:8001: a picture
@@ -168,11 +168,12 @@ space. The first time, put the robot on a stand with its legs free.
    use `--host 192.168.1.120`. The camera may then be at another address:
    set it with `--camera`.
 2. Check the camera without medbot: open `rtsp://192.168.2.1:8554/test` in VLC.
-   The robot serves this stream with no password: anyone on its wifi can open
-   it the same way (docs/security.md, "What is still open").
+   The robot serves this stream with no password. On Cerber a firewall rule
+   (not saved) lets only loopback and the Jetson reach it, so from the wifi
+   this check works only where the rule is gone (docs/security.md).
 3. Start medbot:
    ```bash
-   uv run medbot                  # robot at 192.168.2.1
+   uv run medbot --direct-insecure                  # robot at 192.168.2.1
    ```
    Open http://127.0.0.1:8000. The picture appears in a few seconds.
 4. Stand the robot up: the vendor's app, or **Stand / Sit** on the page.
@@ -235,9 +236,12 @@ To take the robot back by hand, switch the vendor's app to manual mode.
   computer, medbot sends through it. It stops the robot when medbot goes
   silent, also when the laptop dies or loses wifi
   ([link-loss.md](link-loss.md), [onboard/README.md](../onboard/README.md)).
-  Optional, off by default: a shared key on the relay link
-  (`MEDBOT_RELAY_KEY_FILE` here, `--key-file` on the watchdog) and a sender
-  list (`--allow-from`). See "Who may send" in `onboard/README.md`.
+  A shared key on the relay link is required (`MEDBOT_RELAY_KEY_FILE` or
+  `--relay-key-file` here, `--key-file` on the watchdog); `--relay-insecure`
+  and the watchdog's `--insecure-no-key` are for a bench. A sender list
+  (`--allow-from`) is optional. See "Who may send" in `onboard/README.md`.
+  Direct mode (no `--relay`) needs `--direct-insecure`: the vendor's frames
+  carry no key.
 - **A stop that fails stays due.** When a stop, or a write while the robot
   walks, does not leave the laptop in full, medbot counts the robot as
   walking. It refuses stand/sit and sends the stop again every 100 ms until
@@ -280,7 +284,9 @@ All three, and how to see them on the laptop: [link-loss.md](link-loss.md).
   sets it once. `--phone-scan 47801` takes a scan from the app and makes it
   the map with no restart; `--announce` lets the app find the laptop;
   `--phone-pose-from ADDR[,ADDR]` takes poses only from the phone's
-  addresses (e.g. `100.64.0.0/10` for Tailscale)
+  addresses or networks (recommended: `100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`,
+  i.e. Tailscale, the USB cable and the wifi); it is required unless
+  `--phone-pose` listens on `127.0.0.1`
   ([position.md](position.md), [phone/README.md](../phone/README.md)).
 - **The robot's own odometry (`--robot-odom SOURCE`).**
   `onboard/jetson_odom_reader.py` reads the leg odometry on the robot's
@@ -393,7 +399,7 @@ services and medical advice, and the sound and the words leave the laptop.
 ## Partner technologies
 
 Each does one job. The keys go in the environment or a private `.env`
-(`.env.example` lists them; `uv run --env-file .env medbot ...`); the voice
+(`.env.example` lists them; `uv run --env-file .env medbot --direct-insecure ...`); the voice
 link also reads the macOS keychain. None is needed to drive the robot.
 
 | Partner | Its job | Where | Key | Seen live |

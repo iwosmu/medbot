@@ -36,7 +36,7 @@ CHANGES = [
 
 
 def app(map_file=None, **more):
-    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    link = Lite3Link("127.0.0.1", 9, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
     return create_app(link, "rtsp://127.0.0.1:1/x", 8000, spawn_video=False, map_file=map_file, **more)
 
 
@@ -156,7 +156,7 @@ def test_medbot_refuses_to_start_with_a_wrong_cloud(map_file, tmp_path):
     write_cloud(map_file, count=6)  # the facts say 6 points, the file has 5
     # Should the check ever miss, what starts here speaks to this laptop only, on a port of its own.
     harmless = ["--host", "127.0.0.1", "--no-auto-mode", "--no-video", "--port", "18473"]
-    cmd = [sys.executable, "-m", "medbot", "--map", str(map_file), "--data-dir", str(tmp_path / "missions"), *harmless]
+    cmd = [sys.executable, "-m", "medbot", "--direct-insecure", "--map", str(map_file), "--data-dir", str(tmp_path / "missions"), *harmless]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, cwd=ROOT)
     assert r.returncode == 2 and "room.points.bin has 45 bytes; 6 points take 54" in r.stderr
 

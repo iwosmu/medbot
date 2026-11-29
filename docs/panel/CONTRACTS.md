@@ -62,7 +62,7 @@ saw yourself and what you only assume.
 
 ## 2. The map
 
-The map is the one medbot already loads: `uv run medbot --map maps/room.yaml`,
+The map is the one medbot already loads: `uv run medbot --direct-insecure --map maps/room.yaml`,
 a ROS `map_server` YAML and PNG made by `scripts/scan-to-map.py`
 (`docs/mapping.md`). Any other source that writes these two files works.
 

@@ -43,7 +43,7 @@ def cerber():
 
 
 def link_to(c: FakeCerber) -> Lite3Link:
-    return Lite3Link("127.0.0.1", c.port, FullStick(0.3, 0.15, 0.5), auto_mode=False)
+    return Lite3Link("127.0.0.1", c.port, FullStick(0.3, 0.15, 0.5), auto_mode=False, insecure=True)
 
 
 async def test_deadman_stops_the_robot(cerber):

@@ -100,7 +100,7 @@ class Recovery:
         self._steps = 0
         self.bumped = False
         self._heard: list[str] = []
-        self.dog = wd.Watchdog(None, CONTROLLER, clock=lambda: self.t, sock=self, walk_back=True)
+        self.dog = wd.Watchdog(None, CONTROLLER, clock=lambda: self.t, sock=self, walk_back=True, insecure=True)  # in memory: no network
 
     def _call_dog(self, fn):
         global _sink

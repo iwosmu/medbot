@@ -347,7 +347,7 @@ laptop. Nothing reached Cerber: no SSH, no robot address.
 ### The route
 
 1. Start medbot with the phone, the robot's odometry and the option:
-   `uv run medbot --phone-pose ... --robot-odom ... --allow-walk`. medbot
+   `uv run medbot --direct-insecure --phone-pose ... --robot-odom ... --allow-walk`. medbot
    prints a notice that the panel can walk the REAL robot. Without
    `--allow-walk` every walk route refuses and says how to switch it on.
 2. Place the robot on the map (part 1: "The robot is here" or "From the

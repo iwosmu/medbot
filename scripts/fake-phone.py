@@ -7,7 +7,7 @@ the app. It reads medbot's acks and says whether they come back. As the real pho
 starts at its own origin, looking along its own -z. The operator sets "The
 phone is here" on the page.
 
-    uv run medbot --host 127.0.0.1 --no-video --map maps/scan-13-19-42.yaml --phone-pose 47800   # terminal 1
+    uv run medbot --direct-insecure --host 127.0.0.1 --no-video --map maps/scan-13-19-42.yaml --phone-pose 127.0.0.1:47800   # terminal 1
     uv run scripts/fake-phone.py --map maps/scan-13-19-42.yaml                                   # terminal 2
 
 It prints where the walk starts on the map and which way it looks: set that
@@ -22,7 +22,7 @@ marker stands on the true place with no click:
 
     uv run scripts/fake-phone.py --write-scan scans/bench-place.ply             # once
     uv run scripts/scan-to-map.py scans/bench-place.ply                         # maps/bench-place.yaml
-    uv run medbot --host 127.0.0.1 --no-video --map maps/bench-place.yaml --phone-pose 47800
+    uv run medbot --direct-insecure --host 127.0.0.1 --no-video --map maps/bench-place.yaml --phone-pose 127.0.0.1:47800
     uv run scripts/fake-phone.py --place --map maps/bench-place.yaml
 
 With --place the path is in the room's metres (x 0 to 6, y 0 to 4, the door in

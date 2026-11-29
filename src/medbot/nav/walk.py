@@ -245,30 +245,20 @@ def path_turn(yaw: float, path: list[tuple[float, float]], step_m: float = 0.3) 
 def tight_spot(floor: FloorMap, path: list[tuple[float, float]], base_m: float, per_m: float) -> tuple[float, float, float] | None:
     """The first point of the path with less room than base_m + per_m x the distance walked to it.
 
+    Every point counts, the first one too: the robot stands there when the follower starts (Aikido 1241658537).
     Room: the distance from the point to the nearest cell that is not seen floor (in the way, not
     seen, or off the map). Returns (distance along the path, room there, room needed), or None.
     Both positions read short on the robot (docs/autonomy.md): the robot can end up to about a
     quarter of the walk past where the map says, so the room grows with the distance walked.
     """
-    res, (h, w) = floor.resolution, floor.shape
+    if not path:
+        return 0.0, 0.0, base_m  # no path: nothing to check is no pass
     along, prev = 0.0, path[0]
-    for x, y in path[1:]:
+    for x, y in path:
         along += math.dist(prev, (x, y))
         prev = (x, y)
         need = base_m + per_m * along
-        reach = int(math.ceil(need / res)) + 1
-        row, col = floor.cell(x, y)
-        rows, cols = np.arange(row - reach, row + reach + 1), np.arange(col - reach, col + reach + 1)
-        inside_r, inside_c = (rows >= 0) & (rows < h), (cols >= 0) & (cols < w)
-        blocked = np.ones((rows.size, cols.size), dtype=bool)  # off the map counts as a wall
-        sub = ~floor.floor[np.clip(rows, 0, h - 1)][:, np.clip(cols, 0, w - 1)]
-        blocked[np.ix_(inside_r, inside_c)] = sub[np.ix_(inside_r, inside_c)]
-        if not blocked.any():
-            continue
-        cx = floor.origin[0] + (cols + 0.5) * res
-        cy = floor.origin[1] + (h - 1 - rows + 0.5) * res
-        d = np.hypot(cx[None, :] - x, cy[:, None] - y)
-        room = float(d[blocked].min())  # centre to centre, as the planner measures
+        room = floor.room(x, y, need + floor.resolution)  # to cell centres, as the planner measures
         if room < need:
             return along, max(room, 0.0), need
     return None
@@ -595,12 +585,20 @@ class RealWalk:
             anchor = self.walker.anchor()
             if anchor is None:
                 raise Refused(self.walker.why_not or "the phone is not placed on the map")
+            path = [tuple(q) for q in p["path"]]
+            # The follower sends commands only along a path checked here, on the map the walk uses now, from its
+            # first point on (Aikido 1241658537). --walk-free: the operator took the map's checks on themselves.
+            if not self.rules.free:
+                tight = tight_spot(self.floor, path, self.planner.inflate_m, self.rules.margin_per_m)
+                if tight:
+                    at, room, need = tight
+                    raise Refused(f"the plan's path passes {room:.2f} m from what is not floor, {at:.1f} m into the walk; it needs {need:.2f} m there: click the goal again")
         except Refused as e:
             self._log("walk.refused", {"id": plan_id, "reason": str(e)})
             raise
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
         self._cross_stopped = self._warned = False
-        self.follower = Follower(self.driver, self.walker, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=self.walker.max_age_s,
+        self.follower = Follower(self.driver, self.walker, anchor, path, limits=self._limits(limits), max_age_s=self.walker.max_age_s,
                                  guard=self.watch.guard(require=self.rules.need_front), ultrasound=self.watch.ultrasound, people=self.watch.people,
                                  hold_s=self.rules.hold_s, hold_move_m=self.rules.hold_move_m)  # fmt: skip
         if self.watch.people_watch is not None:

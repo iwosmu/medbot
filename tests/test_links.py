@@ -43,7 +43,7 @@ class FakeVideo:
 
 
 def command_link(**kw):
-    return Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False, **kw)
+    return Lite3Link("127.0.0.1", 9, FullStick(), auto_mode=False, **kw, insecure=True)
 
 
 def made(*, lite3=None, link_ok=None, video=None, video_on=True, phone=None, robot=None, scan=None, network=None, clock=None):

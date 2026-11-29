@@ -194,7 +194,7 @@ async def run_bench(
         ],
         stdout=subprocess.DEVNULL,
     )
-    link = Lite3Link("127.0.0.1", cmd_port, auto_mode=True)
+    link = Lite3Link("127.0.0.1", cmd_port, auto_mode=True, insecure=True)
     driver = Driver(link)
     driver.start()
     tab = object()

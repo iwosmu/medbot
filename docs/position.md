@@ -5,7 +5,7 @@ pose to the laptop 30 times a second. medbot listens, and the page shows the
 phone on the floor map: a marker with a heading, and a trail.
 
 ```
- iPhone, Medbot Phone app ──UDP, "medbot phone pose v1"──► medbot --phone-pose 47800 ──► the marker on the map
+ iPhone, Medbot Phone app ──UDP, "medbot phone pose v1"──► medbot --phone-pose 47800 --phone-pose-from 100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 ──► the marker on the map
 ```
 
 Today the phone is in a person's hand. Later it is fixed to Cerber, and its
@@ -42,7 +42,7 @@ You need: the floor map of the place (docs/mapping.md), the app on the phone
 
 1. On the laptop, start medbot with the map and the listener:
    ```bash
-   uv run medbot --map maps/scan-13-19-42.yaml --phone-pose 47800
+   uv run medbot --direct-insecure --map maps/scan-13-19-42.yaml --phone-pose 47800 --phone-pose-from 100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
    ```
    It prints `listening for the phone's pose on UDP 0.0.0.0:47800`. If macOS
    asks whether Python may accept connections, allow it. Only one program can
@@ -134,11 +134,16 @@ from our app the dot comes back by itself.
 
 - **The listener** (`src/medbot/phonepose.py`). `--phone-pose [HOST:]PORT`
   binds one UDP port. Without a host it listens on every interface, because
-  the phone is another machine. The only thing it sends is the ack (below).
+  the phone is another machine. A listener on any address but loopback needs
+  `--phone-pose-from`: without it medbot refuses to start and says so. The only thing it sends is the ack (below).
   A port that is taken stops medbot at the start.
 - **Who may send.** `--phone-pose-from ADDR[,ADDR]` takes poses only from
-  these addresses or networks, e.g. `--phone-pose-from 100.64.0.0/10,192.168.1.23`
-  for the phone's Tailscale and wifi addresses. Without it, any sender may.
+  these addresses or networks. Recommended for the live phone, which sends
+  over Tailscale, the USB cable (link-local) and the wifi:
+  `--phone-pose-from 100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`.
+  One phone only: its own addresses, e.g. `--phone-pose-from 100.101.102.103/32,192.168.1.23`
+  for the phone's Tailscale and wifi addresses. It is required unless the
+  listener is on `127.0.0.1`.
   Before the parser, the listener drops a datagram over 4096 bytes and
   anything over 120 datagrams a second from one address or 400 a second in
   all. The phone sends 30 a second on each path. A new session from an
@@ -218,7 +223,7 @@ as the app. It knows nothing of the map either: each session starts at its
 own origin.
 
 ```bash
-uv run medbot --host 127.0.0.1 --no-video --map maps/scan-13-19-42.yaml --phone-pose 47800   # terminal 1
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --map maps/scan-13-19-42.yaml --phone-pose 127.0.0.1:47800   # terminal 1
 uv run scripts/fake-phone.py --map maps/scan-13-19-42.yaml --stand 0:15                      # terminal 2
 ```
 
@@ -249,7 +254,7 @@ The whole chain with no phone and no scan, no click:
 ```bash
 uv run scripts/fake-phone.py --write-scan scans/bench-place.ply
 uv run scripts/scan-to-map.py scans/bench-place.ply
-uv run medbot --host 127.0.0.1 --no-video --map maps/bench-place.yaml --phone-pose 47800   # terminal 1
+uv run medbot --direct-insecure --host 127.0.0.1 --no-video --map maps/bench-place.yaml --phone-pose 127.0.0.1:47800   # terminal 1
 uv run scripts/fake-phone.py --place --find-place 10 --map maps/bench-place.yaml             # terminal 2
 ```
 
@@ -269,11 +274,11 @@ and its own status line. The phone stays a green drop.
 
 ```bash
 # the reader over SSH, in your own script (no address or login goes in the repo):
-sh nav-local/odom.sh | uv run medbot --map maps/room.yaml --robot-odom -
+sh nav-local/odom.sh | uv run medbot --direct-insecure --map maps/room.yaml --robot-odom -
 # or let medbot start it, and stop it when medbot stops:
-uv run medbot --map maps/room.yaml --robot-odom "cmd:sh nav-local/odom.sh"
+uv run medbot --direct-insecure --map maps/room.yaml --robot-odom "cmd:sh nav-local/odom.sh"
 # or follow a file that another program appends to (read from its end on):
-uv run medbot --map maps/room.yaml --robot-odom ~/odom.jsonl
+uv run medbot --direct-insecure --map maps/room.yaml --robot-odom ~/odom.jsonl
 ```
 
 A `cmd:` command runs with no shell. medbot splits its words as a shell

@@ -15,6 +15,7 @@ import { setAdding } from "../places.js";
 import { h, put } from "./dom.js";
 import { icon, slug } from "./icons.js";
 import { nextName } from "./words.js";
+import { svgElement } from "../../svg.js";
 
 const DRAG_PX = 4; // a press that moves less is a click, not a drag
 const IDLE_HINT = ""; // the chips say what they are; the hint comes when one is armed
@@ -166,7 +167,7 @@ function openNameBox({ type, x, y, clientX, clientY, hint }) {
 
   const input = h("input", { class: "namebox__name", type: "text", value: suggested, maxlength: "80", "aria-label": "Name of the new " + label.toLowerCase() + " tag", autocomplete: "off", spellcheck: "false" });
   const save = h("button", { class: "namebox__save", type: "button", "aria-label": "Save", title: "Save" });
-  save.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  save.append(svgElement("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, [["path", { d: "M3.5 8.5l3 3 6-7", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }]]));
   const card = h("div", { class: "namebox__card" },
     h("div", { class: "namebox__row" }, input, save),
     h("p", { class: "namebox__hint", text: (first ? "Moves the access point here" : hint || "Enter saves") + " · Esc cancels" }));

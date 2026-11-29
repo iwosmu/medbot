@@ -85,7 +85,7 @@ tag (`@main`) is refused, because it can move to other weights.
 brew install ffmpeg                    # assess reads video with the ffmpeg command
 cd assess
 uv sync --extra local --extra gemini   # the detector, the local model's runtime (Apple Silicon), Google's SDK
-./scripts/get-test-media.sh    # test video into media/, 110 MB, not committed; refuses a media/ that is a symlink
+./scripts/get-test-media.sh    # test video into media/, 110 MB, not committed; downloads into a private folder in $TMPDIR, checks the checksum, then moves; refuses a media/ that is a symlink or group/other-writable
 uv run pytest                  # 120 tests; the 41 Gemini tests are skipped without --extra gemini
 ```
 

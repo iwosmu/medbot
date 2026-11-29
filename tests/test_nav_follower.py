@@ -37,7 +37,7 @@ async def rig(full_stick=FullStick(), source="reports", **robot_options):
     r.robot = fake.StandIn(start=(START.x, START.y, START.yaw), odom_start=ODOM, response_s=0.05, **robot_options)
     r.runner = fake.Runner(r.robot, reports_to=("127.0.0.1", report_port), phone_to=("127.0.0.1", phone_port), phone_hz=60.0)
     r.runner.start()
-    r.link = Lite3Link("127.0.0.1", r.runner.port, full_stick, auto_mode=True)
+    r.link = Lite3Link("127.0.0.1", r.runner.port, full_stick, auto_mode=True, insecure=True)
     r.driver = Driver(r.link)
     r.driver.start()
     r.tab = object()  # the browser tab that drives

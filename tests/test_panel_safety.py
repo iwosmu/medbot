@@ -107,7 +107,7 @@ def robot():
 @pytest.fixture
 def made(robot, tmp_path):
     """medbot with the house map, its robot the fake one, in auto mode as on Cerber: every command would be heard."""
-    link = Lite3Link("127.0.0.1", robot.port, FullStick(0.6, 0.3, 1.0), auto_mode=True)
+    link = Lite3Link("127.0.0.1", robot.port, FullStick(0.6, 0.3, 1.0), auto_mode=True, insecure=True)
     # A long dead-man: these tests count datagrams, and a stop by itself would be one more.
     return create_app(link, "rtsp://127.0.0.1:1/x", 8000, deadman_s=60, spawn_video=False, map_file=write_map(tmp_path, house()), data_dir=tmp_path / "missions")
 
