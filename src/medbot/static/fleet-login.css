@@ -1,32 +1,40 @@
 /* The medic sign-in. It loads before the workspace's protected styles, so it carries its own.
 
-   The look is the operator panel's "ops" (static/panel/ops.css): a black page, greys with no tint,
-   hairlines, square corners. White is the brand and the one action. Red is for an error and nothing
-   else. The word at the foot is the landing page's (site/florian.css, .foot__word).
+   The look is the operator panel's "ops" (static/panel/ops.css): a black page, greys with no
+   tint, hairlines, square corners. White is the brand and the one action. Red is an error's
+   dot and nothing else.
+
+   Two parts. Left: the layered cross (PR #130) and the name, large, on the bottom margin.
+   Right: the form in one panel, after the sign-in of another project of ours (aghpen): tall
+   fields, one wide button with an arrow that moves when the pointer is on it, a status line
+   with a dot. The panel's top edge is set, so a status line grows it down and the fields stay put.
 
    Text has three roles: the title, the fields, the small lines. Two weights: 400 and 600.
    Spaces are multiples of 4 px.
 
-   Contrast against --surface #0A0A0A: --text 17.7, --text-2 8.1, --text-3 5.0, --bad 7.1,
-   the field's line 3.1. */
+   Contrast: --text 17.7 and --text-2 8.1 on the page, 16.5 and 7.5 on the panel; --text-3 4.7
+   on the panel; a field's line 3.0 against the panel. */
 
 .fleet-login {
   --surface: #0A0A0A;
-  --field: #141414;
+  --panel: #141414;
+  --field: #0A0A0A;
   --line: #262626;
-  --edge: #5F5F5F;      /* a field's line: 3 to 1, so the field is found */
+  --edge: #636363;      /* a field's line: 3 to 1 against the panel, so the field is found */
   --text: #F2F2F2;
   --text-2: #A6A6A6;
   --text-3: #808080;
-  --bad: #FF6B61;
-  --pad: clamp(20px, 2.8vw, 40px);
-  --ease: cubic-bezier(.2, .8, .2, 1);
+  --bad: #FF453A;
+  --gutter: clamp(20px, 5vw, 96px); /* one margin for the left, right and bottom edges */
+  --ease: cubic-bezier(.23, 1, .32, 1);
 
+  box-sizing: border-box;
   display: grid;
-  grid-template-rows: auto 1fr;
-  min-height: 100svh;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+  column-gap: clamp(24px, 4vw, 80px);
+  min-height: 100dvh;
   margin: 0;
-  overflow-x: hidden;
+  padding: clamp(20px, 2.6vw, 44px) var(--gutter) var(--gutter);
   background: var(--surface);
   color: var(--text);
   color-scheme: dark;
@@ -39,45 +47,33 @@
 .fleet-login [hidden] { display: none !important; }
 .fleet-login ::selection { background: var(--text); color: var(--surface); }
 
-/* --- the bar: the mark and the name, as on the landing page ------------------------------ */
+/* --- left: the cross and the name ---------------------------------------------------------- */
 
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 56px;
-  padding: 0 var(--pad);
-  border-bottom: 1px solid var(--line);
-}
-.bar__mark { width: 16px; height: 16px; }
-.bar__name { font-size: 20px; font-weight: 600; line-height: 1; letter-spacing: -0.03em; }
-
-/* --- the form ---------------------------------------------------------------------------- */
-
-.login {
-  position: relative;
-  z-index: 1;
-  display: grid;
-  align-content: start; /* from a set height, not from the middle: the title stays put when a line comes or goes */
-  justify-items: center;
-  padding: clamp(48px, 22svh, 240px) var(--pad) 48px;
-}
-.login__in { width: min(360px, 100%); }
-
-#login-title {
-  margin: 0 0 24px;
-  font-size: 32px;
+.identity { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* The cross takes the height the name leaves, so both are in the window; it keeps to the left margin (xMinYMid). */
+.field-drawing { display: block; flex: 1 1 0; width: 100%; max-width: 720px; min-height: 0; }
+.word {
+  margin: 24px 0 -0.14em -0.04em; /* the letters' foot on the bottom margin, the F's stem on the left one */
+  font-size: clamp(72px, min(11vw, 22vh), 240px);
   font-weight: 600;
-  line-height: 1.125;
-  letter-spacing: -0.03em;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  user-select: none;
 }
+
+/* --- right: the form ----------------------------------------------------------------------- */
+
+.login { align-self: start; margin-top: max(24px, calc(50dvh - 300px)); }
+.panel { padding: 28px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
+
+#login-title { margin: 0 0 20px; font-size: 24px; font-weight: 600; line-height: 32px; letter-spacing: -0.02em; }
 
 /* The two steps: the one in hand is white under a white line, the other grey under a grey one. */
 .steps {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin: 0 0 32px;
+  margin: 0 0 24px;
   padding: 0;
   list-style: none;
   counter-reset: step;
@@ -94,7 +90,7 @@
 .steps li::before { content: counter(step); margin-right: 8px; font-variant-numeric: tabular-nums; }
 .steps [aria-current="step"] { border-color: var(--text); color: var(--text); font-weight: 600; }
 
-#login-hint { margin: -16px 0 24px; color: var(--text-2); font-size: 13px; line-height: 20px; }
+#login-hint { margin: -8px 0 20px; color: var(--text-2); font-size: 13px; line-height: 20px; }
 #login-hint:empty { display: none; }
 
 .fleet-login fieldset { display: grid; min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -103,68 +99,66 @@
 
 .fleet-login input {
   width: 100%;
-  height: 44px;
-  margin: 4px 0 16px;
-  padding: 0 12px;
+  height: 52px;
+  margin: 8px 0 16px;
+  padding: 0 16px;
   border: 1px solid var(--edge);
   background: var(--field);
   color: var(--text);
   caret-color: var(--text);
-  transition: border-color .15s var(--ease);
+  transition: border-color .16s var(--ease);
 }
-.fleet-login input:hover:enabled { border-color: var(--text-2); }
+@media (hover: hover) and (pointer: fine) { .fleet-login input:hover:enabled { border-color: var(--text-2); } }
 .fleet-login input:focus-visible { border-color: var(--text); outline: 1px solid var(--text); outline-offset: 0; }
 /* What the browser fills in keeps the page's colours, not the browser's yellow or blue. */
 .fleet-login input:-webkit-autofill {
   -webkit-text-fill-color: var(--text);
   box-shadow: 0 0 0 100px var(--field) inset;
   caret-color: var(--text);
+  transition: background-color 9999s ease-out 0s;
 }
 #code { font-size: 20px; letter-spacing: .3em; font-variant-numeric: tabular-nums; }
 
 .fleet-login button {
-  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 52px;
   margin-top: 8px;
   padding: 0 16px;
-  border: 1px solid var(--text);
+  border: 0;
   background: var(--text);
   color: var(--surface);
+  font-size: 15px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color .15s var(--ease), border-color .15s var(--ease);
+  transition: background-color .16s ease;
 }
-.fleet-login button:hover:enabled { border-color: #FFFFFF; background: #FFFFFF; }
-.fleet-login button:active:enabled { border-color: #D9D9D9; background: #D9D9D9; }
+.arrow { width: 16px; height: 16px; transition: transform .2s var(--ease); }
+.fleet-login button:hover:enabled { background: #FFFFFF; }
+.fleet-login button:hover:enabled .arrow { transform: translateX(3px); }
+.fleet-login button:active:enabled { background: #D9D9D9; }
 .fleet-login button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
 .fleet-login input:disabled { border-color: var(--line); color: var(--text-3); cursor: default; }
-.fleet-login button:disabled { border-color: var(--line); background: var(--line); color: var(--text-3); cursor: default; }
+.fleet-login button:disabled { background: var(--line); color: var(--text-3); cursor: default; }
+.fleet-login [aria-busy="true"] button:disabled { cursor: progress; }
 
-.login-state, .fleet-login noscript { display: block; margin: 16px 0 0; color: var(--text-2); font-size: 13px; line-height: 20px; }
+/* The status line: an error has a red dot before it, and its words stay white. */
+.login-state, .fleet-login noscript { display: flex; align-items: flex-start; gap: 10px; margin: 16px 0 0; color: var(--text-2); font-size: 14px; line-height: 20px; }
 .login-state:empty { display: none; }
-.login-state[data-error="true"], .fleet-login noscript { color: var(--bad); }
+.login-state[data-error="true"], .fleet-login noscript { color: var(--text); }
+.login-state[data-error="true"]::before, .fleet-login noscript::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: 6px; background: var(--bad); }
 
-/* --- the word at the foot: the landing page's, a step off the black ----------------------- */
-
-.word {
-  position: fixed;
-  left: 0;
-  bottom: 0;
-  margin: 0 0 0 -0.055em;
-  padding: 0 var(--pad);
-  color: #161616;
-  font-size: max(15vw, 60px);
-  font-weight: 600;
-  line-height: .78;
-  letter-spacing: -0.04em;
-  white-space: nowrap;
-  pointer-events: none;
-  user-select: none;
+@media (max-width: 860px) {
+  .fleet-login { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; row-gap: 24px; padding: 16px 20px 20px; }
+  /* The name and the cross side by side, small; the form under them. */
+  .identity { flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 16px; }
+  .field-drawing { flex: none; width: 112px; height: 72px; }
+  .word { margin: 0 0 0 -0.04em; font-size: 44px; }
+  .login { margin-top: 0; }
+  .panel { padding: 20px; }
 }
-
-@media (max-width: 720px) {
-  .login { padding-top: 40px; }
-  .word { font-size: 18vw; }
-}
-/* A short window (a phone on its side, a keyboard up): the word would sit under the form. */
-@media (max-height: 640px) { .word { display: none; } .login { padding-top: 32px; padding-bottom: 32px; } }
+/* A short and wide window: no room for the cross above the name. */
+@media (min-width: 861px) and (max-height: 620px) { .field-drawing { display: none; } .word { margin-top: auto; } .login { margin-top: 0; } }
 @media (prefers-reduced-motion: reduce) { .fleet-login * { transition: none !important; } }
