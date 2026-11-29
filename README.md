@@ -105,6 +105,9 @@ is seen with a person at the pad.
   hand: 30 poses a second over Tailscale, a 147 m walk that ended 0.36 m from its start, a
   room scan of 1.1 million points made into a map with no options, and after a restart of
   the app the phone found the saved place and stood within about 0.15 m of where it was.
+  Add `--phone-pose-from ADDR[,ADDR]` to take poses only from the phone's addresses
+  (e.g. `100.64.0.0/10` for Tailscale); the listener also drops oversized datagrams and
+  floods before it parses them ([docs/security.md](docs/security.md)).
   Also seen taped on the walking Cerber, 2026-11-28 ([docs/autonomy.md](docs/autonomy.md)).
   The app is in `phone/`.
 - **The robot's own odometry (`--robot-odom`).** The robot's Jetson

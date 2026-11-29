@@ -25,7 +25,7 @@ from .lead.machine import LeadRules
 from .panel.mesh import load_mesh
 from .places import Places
 from .areas import Areas
-from .phonepose import PhonePose, listen
+from .phonepose import PhonePose, listen, senders
 from . import phonefind, phonescan
 from .announce import SERVICE, Announcer
 
@@ -57,6 +57,7 @@ def main() -> None:
     p.add_argument("--robot-odom-scale", type=float, default=1.0, metavar="K", help="multiply the odometry's x and y by this (default 1.0: the scale is not measured yet)")
     p.add_argument("--phone-mount", default="0,0,0", metavar="FWD,LEFT,DEG", help='where the phone sits on the robot, for "From the phone": metres forward and left of the robot\'s centre, and its look in degrees (default 0,0,0)')
     p.add_argument("--phone-pose", metavar="[HOST:]PORT", help="listen on this UDP port for the pose of the phone (the app in phone/) and show it on the map, e.g. 47800 (see docs/position.md)")
+    p.add_argument("--phone-pose-from", metavar="ADDR[,ADDR]", help="take the phone's pose only from these addresses or networks, comma-separated, e.g. 100.64.0.0/10,192.168.1.23 (the phone's Tailscale and wifi addresses); default: any sender (see docs/security.md)")
     p.add_argument("--announce", action="store_true", help="say on the local network (Bonjour, _medbot-laptop._udp) where the phone's pose and scan ports are, so the app finds the laptop with no address typed, over the wifi or the USB cable; needs --phone-pose (see phone/README.md)")
     p.add_argument("--phone-scan", metavar="[HOST:]PORT", help="listen on this TCP port for a scan from the phone app (Send scan to laptop), make it into a map in maps/ and show it on the page, e.g. 47801; needs --phone-pose (see docs/mapping.md)")
     p.add_argument("--phone-find", metavar="[HOST:]PORT", help="listen on this TCP port for what the phone gathered about a person while there was no connection (pictures, its place, the interview as text): it becomes an Injured person tag, an interview file and pictures in the data folder, e.g. 47802; needs --phone-pose (see phone/README.md)")
@@ -111,6 +112,8 @@ def main() -> None:
         p.error("--search-leg-m must be 0.3 to 5")
     if a.search_approach_m is not None and not (a.allow_search and 0.8 <= a.search_approach_m <= 5):
         p.error("--search-approach-m needs --allow-search and must be 0.8 to 5")
+    if a.phone_pose_from and not a.phone_pose:
+        p.error("--phone-pose-from needs --phone-pose: it limits who may send the phone's pose")
     if a.announce and not a.phone_pose:
         p.error("--announce needs --phone-pose: it announces the pose port")
     if a.phone_scan and not a.phone_pose:
@@ -146,7 +149,8 @@ def main() -> None:
     phone = None
     if a.phone_pose:
         try:
-            phone = PhonePose(listen(a.phone_pose))  # a taken port stops medbot here
+            allow = senders(a.phone_pose_from)  # a bad list stops medbot before it binds
+            phone = PhonePose(listen(a.phone_pose), allow=allow)  # a taken port stops medbot here
         except ValueError as e:
             p.error(str(e))
     scan = None

@@ -56,3 +56,30 @@ def test_a_tag_map_must_be_yaml(tmp_path):
     (tmp_path / "tags.conf").write_text("tags: []\n")
     with pytest.raises(ValueError, match="expected"):
         TagMap.load(tmp_path / "tags.conf")
+
+
+def test_a_file_medbot_writes_must_be_of_its_kind(tmp_path):
+    """Aikido 1241633925/6/7/31: the save functions write only a file of their own kind, never a directory or a device."""
+    from PIL import Image
+
+    from medbot.localize.camera import Camera
+    from medbot.localize.frames import Mount
+    from medbot.nav import draw
+
+    assert files.out_path(tmp_path / "a.yaml", (".yaml",)) == (tmp_path / "a.yaml").resolve()
+    with pytest.raises(ValueError, match="inside"):
+        files.out_path(tmp_path / ".." / "b.yaml", (".yaml",), inside=tmp_path)
+    (tmp_path / "dir.yaml").mkdir()
+    with pytest.raises(ValueError, match="regular file"):
+        files.out_path(tmp_path / "dir.yaml", (".yaml",))
+    profile = tmp_path / ".bashrc"
+    for save in (Camera.guess().save, Mount(0.1, 0.0, 0.5, 0.0, 0.0, 0.0).save, TagMap({}, "tag36h11", "").save,
+                 lambda p: draw.save(Image.new("RGB", (2, 2)), p)):
+        with pytest.raises(ValueError, match="expected"):
+            save(profile)
+    assert not profile.exists()
+    Camera.guess().save(tmp_path / "camera.yaml")
+    Mount(0.1, 0.0, 0.5, 0.0, 0.0, 0.0).save(tmp_path / "mount.yml")
+    TagMap({}, "tag36h11", "").save(tmp_path / "tags.yaml")
+    assert draw.save(Image.new("RGB", (2, 2)), tmp_path / "pics" / "map.png").is_file()
+    assert (tmp_path / "pics" / ".gitignore").read_text() == "*\n"

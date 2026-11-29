@@ -8,6 +8,12 @@ be only in cells at least `radius_m + margin_m` from anything that is not
 free floor: cells in the way, cells the scan did not see, the map's edge.
 Cells closer than `comfort_m` more cost extra, so paths keep to the middle
 of corridors and doorways when there is room.
+
+Every point of a path passed the clearance check. The start and the goal as
+given are the path's ends only when their own cells are allowed. A start
+too close to something (within `start_snap_m` of allowed floor) is moved:
+the path starts at the centre of the nearest allowed cell, and `moved_start_m`
+says how far that is. The robot gets there along the follower's usual rules.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ class Plan:
     path: list[Point] = field(default_factory=list)
     reason: str = ""  # "start blocked" | "goal blocked" | "no path" | "start off the map" | "goal off the map" | "too long"
     detail: str = ""
+    moved_start_m: float = 0.0  # the start was too close to something: the path starts this far from it, on allowed floor
 
     @property
     def length_m(self) -> float:
@@ -82,19 +89,23 @@ class GridPlanner:
         if not ok[g]:
             what = "not seen by the scan" if floor.unknown[g] else "in the way" if floor.occupied[g] else f"closer than {self.inflate_m:.2f} m to something"
             return Plan(False, reason="goal blocked", detail=f"the goal is {what}")
+        first = start  # the path's first point: the start as given only when its own cell is allowed
         if not ok[s]:
             near = self._nearest(ok, s, int(self.start_snap_m / floor.resolution))
             if near is None:
                 return Plan(False, reason="start blocked", detail=f"no allowed floor within {self.start_snap_m:.2f} m of the start")
             s = near
+            first = floor.point(*s)  # never the unchecked start: it is closer to something than the clearance allows
         cells = self._search(ok, clear, s, g, floor.resolution, prepared, max_steps)
         if cells is TOO_LONG:
             return Plan(False, reason="too long", detail=f"no path found within {max_steps} cells")
         if cells is None:
             return Plan(False, reason="no path", detail=f"start and goal are not joined by floor wide enough for {2 * self.inflate_m:.2f} m")
         points = [floor.point(*c) for c in self._shortcut(cells, clear)]
-        points = [start, *points[1:-1], goal] if len(points) > 1 else [start, goal]
-        return Plan(True, self._resample(points))
+        points = [first, *points[1:-1], goal] if len(points) > 1 else [first, goal]
+        moved = math.dist(first, start)
+        detail = f"the start is closer to something than {self.inflate_m:.2f} m: the path starts {moved:.2f} m away, on allowed floor" if moved else ""
+        return Plan(True, self._resample(points), detail=detail, moved_start_m=moved)
 
     @staticmethod
     def _nearest(ok: np.ndarray, cell: tuple[int, int], reach: int) -> tuple[int, int] | None:

@@ -63,4 +63,6 @@ class TagMap:
         d = {"family": self.family, "map": self.map, "tags": [
             {"id": t.id, "size": t.size, "x": round(t.x, 3), "y": round(t.y, 3), "height": round(t.z, 3), "facing": round(t.facing, 1), **({"note": t.note} if t.note else {})}
             for t in self.tags.values()]}
-        Path(path).write_text(head + yaml.safe_dump(d, sort_keys=False))
+        from ..files import out_path
+
+        out_path(path, (".yaml", ".yml")).write_text(head + yaml.safe_dump(d, sort_keys=False))

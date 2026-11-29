@@ -91,6 +91,13 @@ cost more, so a path keeps to the middle. The answer is a path in map
 metres, 0.10 m between points, or one of: "start blocked", "goal blocked",
 "no path", "start off the map", "goal off the map".
 
+Every point of a path passed the clearance check. A start that is too
+close to something, but within 0.30 m (`start_snap_m`) of allowed floor, is
+moved: the path starts at the nearest allowed cell's centre, not at the
+start as given. `Plan.moved_start_m` says how far, and `Plan.detail` says
+why. The follower brings the robot onto the path with its usual rules
+(at most 0.60 m off the path).
+
 On the real scan (`scan-13-19-42`): the hall, the east corridor and the
 south corridor are one piece at 0.46 m. Two goals were tried outside it,
 from the east corridor: (-2.5, 5.5) in the upper-left room and (14, 3) at
@@ -753,7 +760,11 @@ on Cerber**: look first.
    no sudo so far. Switching the robot off and on does it too. The robot
    lies down for this: it must not stand when the controller restarts.
 6. Check: the relay prints "received" going up and "to old target" equal to
-   it. On the laptop: `ReportListener.start(subscribe=("192.168.2.1", 43899))`
+   it. On the laptop: `ReportListener().start("0.0.0.0", subscribe=("192.168.2.1", 43899))`.
+   The listener then takes reports from the relay's address only. It binds
+   to loopback by default, and a bind to another address needs one sender:
+   `subscribe` with an IP address, or `only_from`. Otherwise it refuses to
+   start. The reports have no authentication.
    or, with `--laptop <address>:43897` on the relay,
    `python3 scripts/capture-reports.py`.
 7. The relay does not start at boot. After a reboot, with nobody starting

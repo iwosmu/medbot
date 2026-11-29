@@ -72,11 +72,12 @@ class SourcePicker:
 
 class Localizer:
     def __init__(self, tags: TagMap, camera: Camera, mount: Mount, *, noise: OdomNoise | dict | None = None,
-                 detector_options=None, picker: SourcePicker | None = None):
+                 detector_options=None, picker: SourcePicker | None = None, tag_may_start: bool = False):
         from .detect import Detector, DetectorOptions  # OpenCV is loaded here, not on import
 
         self.tags, self.camera, self.mount = tags, camera, mount
-        self.filter = PoseFilter(noise if noise is not None else {**NOISE, "default": OdomNoise()})
+        # tag_may_start: see PoseFilter. Off: set_pose() gives the start, a tag alone does not.
+        self.filter = PoseFilter(noise if noise is not None else {**NOISE, "default": OdomNoise()}, tag_may_start=tag_may_start)
         self.detector = Detector(camera, detector_options or DetectorOptions(family=tags.family))
         self.picker = picker
         self._sizes = {t.id: t.size for t in tags.tags.values()}
