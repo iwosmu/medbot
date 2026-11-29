@@ -214,6 +214,15 @@ def test_the_context_and_its_startup_and_shutdown(tmp_path, map_file):
     assert scratch.data_dir.is_dir() and Path.home() / "medbot-data" not in scratch.data_dir.parents
 
 
+def test_the_pages_files_are_checked_on_each_load():
+    """A pull changes many modules at once: the browser must not mix kept ones with new ones."""
+    with TestClient(app(), base_url=BASE) as client:
+        first = client.get("/static/panel/main.js")
+        assert first.status_code == 200 and first.headers["cache-control"] == "no-cache"
+        again = client.get("/static/panel/main.js", headers={"If-None-Match": first.headers["etag"]})
+        assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
 def test_the_vendored_three_needs_nothing_from_outside():
     """Every import in the vendor folder is 'three' (the page's import map) or a file in that folder."""
     three = STATIC / "vendor" / "three"

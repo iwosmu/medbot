@@ -529,6 +529,16 @@ overrides the few places that write a colour of their own (white words on a
 fill, the lead card's warning, the drill's labels). A new rule that writes a
 colour by hand needs its line in `ops.css` too.
 
+The clean model's tones are worked out from the tokens (`scene/model.js`). A look
+may name them itself: `--scene-floor`, `--scene-wall` (the walls' sides),
+`--scene-wall-top` (where the walls are cut), `--scene-thing`,
+`--scene-thing-side`. The ops look sets them, so the walls are a step lighter
+than the dark floor; the light look sets none (`scene/util.js` `rgbOr`).
+
+medbot serves `/static` with `Cache-Control: no-cache` (`app.py` `FreshStatic`):
+the browser checks each file on each load, so a page after a pull is never a
+mix of kept and new modules.
+
 ```
 --surface #FFFFFF   --surface-2 #F5F5F7   --stage #FAFAFA   --line #E3E3E8
 --text #1D1D1F      --text-2 #6E6E73      --text-3 #A1A1A6
