@@ -14,6 +14,17 @@ Built on Cerber, a DeepRobotics Lite3, in 48 hours on 28 and 29 November 2026.
 
 A volunteer at the station or a medic anywhere opens MedBot in a browser. They see Cerber's camera and a 3D scan of the building, and they send the robot through it. Cerber searches the building for people, talks with the person it finds, and walks people who can walk to the nearest exit. If the wifi drops, the robot stops by itself and the phone on its back carries on the interview offline.
 
+## Proven on the real robot
+
+- **Driven from a browser.** Cerber stood up, walked and stopped from the MedBot page, with its camera live beside the keys.
+- **It stops by itself.** The watchdog on the robot stopped Cerber within 0.5 s on each of 9 real link breaks.
+- **It walks back.** After a cut link Cerber walked back along its own track and waited for the operator's answer. That run is why the walk back is now slower and in legs.
+- **The iPhone is its eyes.** Taped on the walking robot, the phone sent its pose 30 times a second, its camera, and a LiDAR scan that became the floor map with one press.
+- **It knows where it is.** The leg odometry from the robot's Jetson is live on the map and in the 3D panel.
+- **From anywhere in the building.** Camera, odometry and driving over the guest wifi and Tailscale, 35 to 110 ms away.
+
+The missions below (search, lead to safety, the fire drill) run today in the panel on real scans, with a simulated Cerber; the real robot's versions are wired in and switched on by an option. What ran where, part by part: the [operator guide](docs/OPERATIONS.md#what-works-and-where-it-was-seen).
+
 ## Drive Cerber from a browser
 
 ![The drive page with Cerber's live camera and the floor map](docs/readme/drive.jpg)
@@ -75,6 +86,8 @@ flowchart LR
 
 The medic holds Talk to speak through the phone on Cerber. If the medic is silent for 8 s, Cerber carries on with a firefighter's questions and the medic reads each line as it is said. Holding Talk hands the conversation back to the medic. With no connection, the phone runs the same interview with Apple's on-device speech. It keeps the answers and pictures and sends them as a tag on the map when the link comes back.
 
+The whole pipeline ran against the live Gradium and Gemini: from the person's last word to Cerber's voice in 3.5 to 4 s ([docs/voice.md](docs/voice.md)). Use it for staged role-play only: Gradium's and Google's terms restrict emergency services and medical advice.
+
 ## Medic fleet console
 
 ![The fleet console with three robots and the planning scene](docs/readme/fleet.jpg)
@@ -88,16 +101,20 @@ The medic holds Talk to speak through the phone on Cerber. If the medic is silen
 
 Medics sign in with a password and an SMS code. Each robot needs its own fresh code, so a code for Cerber 01 does not open Cerber 02. Stop always works, with or without a sign-in.
 
+Start it with `--fleet`, or try it in one double-click with three simulated robots ([docs/FLEET_SETUP.md](docs/FLEET_SETUP.md)).
+
 ## Side challenges
 
-| Partner | What we built | Code |
-|---|---|---|
-| **Vonage** | Two-step sign-in with Verify v2 SMS codes, and a separate code for every robot connection | [`fleet_auth.py`](src/medbot/fleet_auth.py) |
-| **Gradium** | Streaming speech to text and text to speech for the patient interview, Opus from end to end with no transcoding | [`voice/`](src/medbot/voice/) |
-| **Gemini** | The interview's next question, person assessment from camera frames, mission notes, the medic handoff brief and the after-action review | [`dialogue.py`](src/medbot/voice/dialogue.py), [`fleet_partners.py`](src/medbot/fleet_partners.py), [`assess/`](assess/) |
-| **Tavily** | Venue research from the station's GPS fix: visitor access, event schedules and public notices, each with its source | [`fleet_partners.py`](src/medbot/fleet_partners.py), [`medbot-research`](plugins/medbot-research/) |
-| **ClickHouse** | Every mission event in one append-only table, buffered on the laptop and exported in batches, with a timeline and a comparison of trials | [`fleet_events.py`](src/medbot/fleet_events.py), [`provision_clickhouse.py`](scripts/provision_clickhouse.py) |
-| **Aikido** | A scan on every push and pull request, next to our own CI with pip-audit, osv-scanner, semgrep, bandit and gitleaks | [`workflows/`](.github/workflows/), [`security.md`](docs/security.md) |
+| Partner | What we built | Code | Key |
+|---|---|---|---|
+| **Vonage** | Two-step sign-in with Verify v2 SMS codes, and a separate code for every robot connection | [`fleet_auth.py`](src/medbot/fleet_auth.py) | `VONAGE_API_KEY`, `VONAGE_API_SECRET` |
+| **Gradium** | Streaming speech to text and text to speech for the patient interview, Opus from end to end with no transcoding | [`voice/`](src/medbot/voice/) | `GRADIUM_API_KEY` |
+| **Gemini** | The interview's next question, person assessment from camera frames, mission notes, the medic handoff brief and the after-action review | [`dialogue.py`](src/medbot/voice/dialogue.py), [`fleet_partners.py`](src/medbot/fleet_partners.py), [`assess/`](assess/) | `GEMINI_API_KEY` |
+| **Tavily** | Venue research from the station's GPS fix: visitor access, event schedules and public notices, each with its source | [`fleet_partners.py`](src/medbot/fleet_partners.py), [`medbot-research`](plugins/medbot-research/) | `TAVILY_API_KEY` |
+| **ClickHouse** | Every mission event in one append-only table, buffered on the laptop and exported in batches, with a timeline and a comparison of trials | [`fleet_events.py`](src/medbot/fleet_events.py), [`provision_clickhouse.py`](scripts/provision_clickhouse.py) | `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` |
+| **Aikido** | A scan on every push and pull request, next to our own CI with pip-audit, osv-scanner, semgrep, bandit and gitleaks | [`workflows/`](.github/workflows/), [`security.md`](docs/security.md) | `AIKIDO_CLIENT_API_KEY`, an Actions secret |
+
+Gradium, Gemini, Tavily and ClickHouse ran against the live services ([docs/voice.md](docs/voice.md), PR #72); the preview shows Vonage's codes in the terminal. Only `--fleet` needs keys to start: with none, MedBot still drives the robot, and a part with no key says so on the page.
 
 <table>
 <tr>
@@ -159,14 +176,38 @@ flowchart TB
 
 ## Run it
 
-Try it with no robot, on a made-up building:
+Everything here stays on 127.0.0.1 and needs no robot.
 
 ```sh
 uv sync
+./scripts/get-mediamtx.sh     # once: MediaMTX, for the camera and the voice
+```
+
+**The operator panel on a made-up building:**
+
+```sh
 uv run medbot --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml
 ```
 
-Then open <http://127.0.0.1:8130/panel>. For the medic console with three simulated robots, double-click `Open MedBot Preview.command`. The password and the SMS codes appear in the terminal.
+Open <http://127.0.0.1:8130/panel>. Click the floor to walk the simulated Cerber, drop tags, start a search, a lead to safety or the fire drill, and switch the floor.
+
+**The drive page with a stand-in robot** (the test picture needs `ffmpeg`):
+
+```sh
+uv run medbot --host 127.0.0.1 --camera rtsp://127.0.0.1:8554/fake   # terminal 1
+uv run scripts/fake-robot.py                                         # terminal 2
+```
+
+Open <http://127.0.0.1:8000> and hold W. `fake-robot.py` prints every command it gets.
+
+**A lost link.** The link ends 2 m ahead. Hold W: the real watchdog stops the stand-in robot and walks it back, and the page asks what to do. <http://127.0.0.1:8001> shows the floor.
+
+```sh
+uv run scripts/fake-robot.py --floor                                                          # terminal 1
+uv run medbot --host 127.0.0.1 --relay 127.0.0.1:43990 --camera rtsp://127.0.0.1:8554/fake   # terminal 2
+```
+
+**The medic console** with three simulated robots: on a Mac, double-click `Open MedBot Preview.command`. The password and the SMS codes appear in the terminal.
 
 Run the tests:
 
@@ -175,7 +216,17 @@ uv run --locked pytest
 node --test tests/*.test.cjs tests/*.test.mjs
 ```
 
-The real robot, the phone app and the watchdog are set up in the [operator guide](docs/OPERATIONS.md).
+## With the real robot
+
+Cerber is a robot that walks. The steps are in the [operator guide](docs/OPERATIONS.md#run-with-cerber). Its rules:
+
+- A person stands at the robot with the vendor's pad or app, in an open space. The first time, the robot is on a stand with its legs free.
+- **Do not drive the real robot with the panel (`/panel`) open.**
+- **No `--fleet` with the real robot.**
+- **No `--walk-back` on the floor** until the new watchdog is on the robot and one run is seen with a person at the pad.
+- No driving beyond the robot's own wifi unless the watchdog runs on the robot.
+
+What is still open on the robot: the [operator guide](docs/OPERATIONS.md#not-known-yet).
 
 ## In numbers
 
@@ -205,12 +256,13 @@ Iwo Smura, greg, Pewciu6, Tymon Drop, Kimoworwa, Iwo Wojtakajtis, Paweł Litwin 
 
 | Doc | About |
 |---|---|
-| [Operator guide](docs/OPERATIONS.md) | Every option, every run on Cerber, what is still open |
+| [Operator guide](docs/OPERATIONS.md) | The rules, what was seen where, every part and its options, what is still open |
 | [Plan](docs/PLAN.md) | The scenario and the build order |
 | [Architecture](docs/ARCHITECTURE.md) | The hub, its plugins and the MCP tools for agents |
 | [Fleet setup](docs/FLEET_SETUP.md) | The medic console and the partner services |
 | [Side challenges](docs/SIDE_CHALLENGES.md) | The design for each partner integration |
 | [Security](docs/security.md) | Threat model, scans and fixes |
+| [Panel](docs/panel.md), [Voice](docs/voice.md), [Link loss](docs/link-loss.md) | The operator panel, the call with the person, the stop and the walk back |
 | [Search](docs/search.md), [Lead](docs/lead.md), [Drill](docs/drill.md) | How each mission works |
 | [Mapping](docs/mapping.md), [Position](docs/position.md), [Autonomy](docs/autonomy.md) | Scans, maps and walking by itself |
 | [Phone app](phone/README.md) | The iPhone app on Cerber's back |

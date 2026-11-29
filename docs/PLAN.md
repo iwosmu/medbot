@@ -219,7 +219,7 @@ Do not reflash it: that wipes the software of the robot's owner on it.
   runs `python3 -m unittest onboard/test_watchdog.py`.
 - Say what was seen on the real robot and what only on the stand-in. They
   are different claims.
-- Update the README and this file with each change in behaviour.
+- Update the README, the part's page in `docs/` and this file with each change in behaviour.
 - The security workflow must pass before a merge. Do not add an ignore or a `# nosec`
   without a reason a reviewer can check (`docs/security.md`).
 
