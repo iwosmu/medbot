@@ -197,3 +197,20 @@ def test_scan_to_map_output_loads(tmp_path):
         # Each cell reaches the page as the script meant it.
         meant = {s2m.OCCUPIED: IN_THE_WAY, s2m.FREE: FLOOR, s2m.UNKNOWN: NOT_SEEN}
         assert client.get("/api/map/cells").content == bytes(meant[v] for v in fm.grid.ravel().tolist())
+
+
+def test_the_map_picture_route_sends_only_the_map_png(map_file, tmp_path):
+    # The route reads the picture again on each request: a file swapped after the start is not sent (Aikido 1241633922).
+    picture = tmp_path / "room.png"
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not for the page")
+    with TestClient(app(map_file), base_url="http://127.0.0.1:8000") as client:
+        assert client.get("/api/map/image").content == png(40, 30)
+        picture.unlink()
+        picture.symlink_to(secret)  # a link to another file
+        r = client.get("/api/map/image")
+        assert r.status_code == 404 and b"not for the page" not in r.content
+        picture.unlink()
+        picture.write_bytes(b"not a png at all")  # other bytes under the same name
+        r = client.get("/api/map/image")
+        assert r.status_code == 404 and b"not a png" not in r.content

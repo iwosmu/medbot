@@ -41,7 +41,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-from ..video import PATH as CAMERA, SESSION_ID
+from ..video import PATH as CAMERA, SESSION_ID, api_auth
 from .interview import Transcripts
 from .robot import PATH as ROBOT, Robot
 
@@ -117,7 +117,7 @@ def mount(
     async def taken(path: str) -> bool:
         """Does somebody send on this path already? When MediaMTX cannot say, no: it will refuse by itself."""
         try:
-            r = await http.get(f"{API}/v3/paths/get/{path}", timeout=1.0)
+            r = await http.get(f"{API}/v3/paths/get/{path}", timeout=1.0, auth=api_auth())
             return r.status_code == 200 and bool(r.json().get("source"))
         except (httpx.HTTPError, ValueError):
             return False
@@ -207,11 +207,11 @@ def mount(
         """
         guard_media(request)
         try:
-            r = await http.get(f"{API}/v3/paths/get/{SPEAKER}", timeout=1.0)
+            r = await http.get(f"{API}/v3/paths/get/{SPEAKER}", timeout=1.0, auth=api_auth())
             source = r.json().get("source") if r.status_code == 200 else None
             ended = False
             if isinstance(source, dict) and source.get("type") == "webRTCSession" and isinstance(source.get("id"), str) and SESSION_ID.match(source["id"]):
-                ended = (await http.post(f"{API}/v3/webrtcsessions/kick/{source['id']}", timeout=2.0)).status_code == 200
+                ended = (await http.post(f"{API}/v3/webrtcsessions/kick/{source['id']}", timeout=2.0, auth=api_auth())).status_code == 200
         except (httpx.HTTPError, ValueError):
             raise HTTPException(503, "the sound server is not answering") from None
         return {"ended": ended}
@@ -266,7 +266,7 @@ def mount(
         out: dict = {"ok": True}
         for name in (MIC, SPEAKER, ROBOT):
             try:
-                r = await http.get(f"{API}/v3/paths/get/{name}", timeout=1.0)
+                r = await http.get(f"{API}/v3/paths/get/{name}", timeout=1.0, auth=api_auth())
             except httpx.HTTPError:
                 return {"ok": False, "detail": "the sound server is not answering"}
             info = r.json() if r.status_code == 200 else {}

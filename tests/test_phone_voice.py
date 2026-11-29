@@ -76,8 +76,8 @@ def mediamtx(tmp_path: Path, as_the_phone: bool = False):
     config["webrtc"] = config["api"] = False
     config["paths"].pop("cam")  # its source is the robot's camera: never opened from a test
     if as_the_phone:
-        laptop, phone = config["authInternalUsers"]
-        laptop["ips"] = ["::1"]
+        api_user, laptop, phone = config["authInternalUsers"]
+        api_user["ips"] = laptop["ips"] = ["::1"]
         phone["ips"] = ["127.0.0.1"]
     (tmp_path / "mediamtx.yml").write_text(yaml.safe_dump(config))
     proc = subprocess.Popen([str(MEDIAMTX), str(tmp_path / "mediamtx.yml")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -322,7 +322,7 @@ def test_from_the_network_the_phone_gets_its_three_sound_paths_and_nothing_else(
 
 def test_the_config_lets_the_network_in_to_the_phones_paths_only():
     config = yaml.safe_load(MEDIAMTX_CONFIG.read_text())
-    laptop, phone = config["authInternalUsers"]
+    api_user, laptop, phone = config["authInternalUsers"]  # the API user first: tests/test_mediamtx_auth.py
     assert laptop["ips"] == ["127.0.0.1", "::1"]
     assert sorted((p["action"], p.get("path")) for p in phone["permissions"]) == [
         ("publish", voice.MIC), ("read", voice.ROBOT), ("read", voice.SPEAKER),
