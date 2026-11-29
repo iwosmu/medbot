@@ -246,6 +246,12 @@ run `uv self update`. It was tried with uv 0.11.30. With that setting uv takes a
 version only after it has been public for 7 days. `get-mediamtx.sh` checks the download
 against a pinned SHA-256 and refuses a file that does not match.
 
+MediaMTX's API (`127.0.0.1:9997`) needs a password, also on this laptop. medbot
+makes a new one each run and gives it to the MediaMTX it starts. To call the API
+by hand, start medbot with `MEDBOT_MEDIAMTX_PASS=<a password>` and use the user
+`medbot`. After a pull that changes `mediamtx.yml`, restart medbot: MediaMTX
+reads the changed file at once, and the old medbot does not know the new rules.
+
 ## Run with Cerber
 
 You need: a person at the robot with the vendor's pad or app, and an open
@@ -257,6 +263,8 @@ space. The first time, put the robot on a stand with its legs free.
    use `--host 192.168.1.120`. The camera may then be at another address:
    set it with `--camera`.
 2. Check the camera without medbot: open `rtsp://192.168.2.1:8554/test` in VLC.
+   The robot serves this stream with no password: anyone on its wifi can open
+   it the same way (docs/security.md, "What is still open").
 3. Start medbot:
    ```bash
    uv run medbot                  # robot at 192.168.2.1
