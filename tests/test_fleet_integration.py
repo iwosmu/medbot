@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from test_nav_walk import Phone, room
 
-from medbot import fleet_geography, fleet_partners
+from medbot import fleet_geography, fleet_partners, phonefind
 from medbot.app import create_app
 from medbot.fleet import PRIMARY
 from medbot.fleet_events import FleetRecorder
@@ -109,6 +109,27 @@ def test_station_walk_and_alignment_require_the_station_grant(enrolled_medic, tm
         assert state.is_success and state.json()["walk"]["allowed"] is False
         assert client.post("/api/walk/plan", json={"x": 1, "y": 1}).status_code == 409
         assert not link.commands and not link.stopped.is_set()
+
+
+def test_station_phone_evidence_requires_the_station_grant(enrolled_medic, tmp_path):
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (app, client, _link):
+        # Install the production routes with no device, pictures or listening socket.
+        phonefind.mount(app, app.state.panel, None)
+        routes = ("/api/finds", "/api/finds/11111111-1111-4111-8111-111111111111/p1.jpg")
+
+        def statuses():
+            return tuple(client.get(path).status_code for path in routes)
+
+        assert statuses() == (401, 401)
+        enrolled_medic.login(client)
+        assert statuses() == (403, 403)
+        enrolled_medic.connect(client, SIM)
+        assert statuses() == (403, 403)
+        enrolled_medic.connect(client, PRIMARY)
+        assert statuses() == (200, 404)
+        assert client.get(routes[0]).json()["finds"] == []
+        assert client.post(f"/api/auth/robots/{PRIMARY}/disconnect").is_success
+        assert statuses() == (403, 403)
 
 
 @pytest.mark.parametrize("revoke", ["disconnect", "logout"])

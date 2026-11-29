@@ -55,7 +55,7 @@ STATIC = Path(__file__).parent / "static"
 # What moves the robot (or its twin) needs the robot's verification; every other route a signed-in medic.
 MOVES_THE_ROBOT = ("/api/pose/", "/api/twin/", "/api/stand-sit", "/api/recovery/", "/api/search/", "/api/lead/")
 # --fleet (PR #43): these need Cerber 01's verification for every method, reads too: the mission log, the links, the call.
-FLEET_VERIFIED = ("/api/incidents", "/api/events", "/api/links", "/api/search", "/voice/", "/api/voice")  # a stop is exempt first
+FLEET_VERIFIED = ("/api/incidents", "/api/events", "/api/links", "/api/search", "/api/finds", "/voice/", "/api/voice")  # a stop is exempt first
 # The largest request body medbot reads: a WebRTC offer is a few kB, the alignment under 200 bytes.
 MAX_BODY = 64 * 1024
 
