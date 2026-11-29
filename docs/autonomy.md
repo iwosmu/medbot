@@ -115,7 +115,9 @@ The app sends an "ahead" report about 10 times a second, inside the pose
 (phone/README.md, "ahead"). 9 sectors across the depth camera's whole view.
 Each holds the nearest distance along the floor to a point between the floor
 + 5 cm and the robot's height + margin (0.80 m), the share of trusted pixels,
-and the report's age. The report says when it cannot be trusted: tracking not
+and the report's age. A thing counts when it fills 2 % of its sector, or,
+since 2026-11-29, when it shows as many pixels as a small thing (about a drink
+can) would at that distance: a can on the floor 2 m ahead counts. The report says when it cannot be trusted: tracking not
 normal, no depth picture, the lens covered, the phone tilted down at the floor.
 The old `front` number stays in every pose.
 

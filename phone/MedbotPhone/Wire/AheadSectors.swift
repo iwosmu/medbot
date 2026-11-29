@@ -27,6 +27,14 @@ nonisolated struct AheadSectors: Sendable, Equatable {
   /// minObstaclePixels: one noisy pixel must not stop the robot.
   var nearestShare = 0.02
   var minObstaclePixels = 6
+  /// A small thing counts too (a can, a shoe, a brick): this wide, reaching this
+  /// high above `bottom`. A thing 10 cm tall shows only 5 cm above the 5 cm line.
+  var smallWidth: Float = 0.06
+  var smallHeight: Float = 0.05
+  /// Its pixels must all lie within this depth (10 cm): a small thing has a near
+  /// face, scattered noise does not. Half its pixels are enough.
+  var smallDepth: Float = 0.10
+  var smallShare: Float = 0.5
   /// Nearer than this a pixel is the lens covered (a hand, a sticker), not a thing.
   var covered: Float = 0.12
   /// "Tilted" when even the top of the view meets the floor nearer than this (ASSUMED).
@@ -133,10 +141,15 @@ nonisolated struct AheadSectors: Sendable, Equatable {
         guard usable[s] >= minPixels else { continue }
         report.seen[s] = far[s]
         let needed = max(minObstaclePixels, Int((Double(usable[s]) * nearestShare).rounded(.up)))
-        var sum = 0
+        let window = max(1, Int((smallDepth * Self.binsPerMetre).rounded()))
+        var sum = 0, recent = 0
         for bin in 0..<binCount {
-          sum += Int(bins[s * binCount + bin])
-          if sum >= needed {
+          let here = Int(bins[s * binCount + bin])
+          sum += here
+          recent += here - (bin >= window ? Int(bins[s * binCount + bin - window]) : 0)
+          // Big things by their share of the sector, as before; small things by the pixels they show at this distance.
+          let small = smallNeeded(at: (Float(bin) + 0.5) / Self.binsPerMetre, camera: camera, cap: needed)
+          if sum >= needed || recent >= small {
             report.distance[s] = (Float(bin) + 0.5) / Self.binsPerMetre
             break
           }
@@ -159,6 +172,15 @@ nonisolated struct AheadSectors: Sendable, Equatable {
       if -highest > sin(atan(height / tiltedReach)) { report.why = .tilted }
     }
     return report
+  }
+
+  /// The pixels a small thing (smallWidth by smallHeight) shows at this distance,
+  /// times smallShare: at least minObstaclePixels, at most `cap` (the share rule).
+  /// About 67 at 1 m, 17 at 2 m, 7 at 3 m with ARKit's depth picture (fx about 212).
+  func smallNeeded(at metres: Float, camera: FrontCorridor.Camera, cap: Int) -> Int {
+    guard metres > 0 else { return cap }
+    let shown = (smallWidth * camera.fx / metres) * (smallHeight * camera.fy / metres) * smallShare
+    return min(cap, max(minObstaclePixels, Int(shown.rounded(.up))))
   }
 }
 

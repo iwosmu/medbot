@@ -533,9 +533,20 @@ broken or unknown `ahead` is "no reading", never a reason to drop the pose.
   height and a margin): a 4 cm step, the floor and a table top above the
   robot are not obstacles. The floor is ARKit's floor plane, or the phone's
   height setting until it finds one, as for `front`.
-- A sector's distance needs 2 % of its trusted pixels, and at least 6, at
-  that distance or nearer (to 2 cm): one noisy pixel is not a thing. A sector
-  with fewer than 20 trusted pixels is not seen.
+- A sector's distance is the first distance where one of two rules holds
+  (in steps of 2 cm): one noisy pixel is not a thing, and a sector with fewer
+  than 20 trusted pixels is not seen.
+  - **A big thing:** 2 % of the sector's trusted pixels, and at least 6, lie at
+    that distance or nearer.
+  - **A small thing** (since 2026-11-29): within the last 10 cm of depth lie at
+    least half the pixels a thing 6 cm wide and 5 cm high would show there
+    (it reaches 10 cm, 5 cm over the floor line): about 68 at 1 m, 17 at 2 m,
+    8 at 3 m, never fewer than 6 and never more than the big-thing rule.
+    Before, a drink can 2 m ahead was missed on the robot: the 2 % rule needs
+    about 100 pixels and the can shows about 30.
+  - ASSUMED: 6 x 5 cm, half, 10 cm. The floor line at 5 cm tolerates a floor
+    plane up to about 4 cm off; more than that and the floor itself becomes
+    a small thing far away. Tested on ray-cast pictures only.
 - Medium and high confidence pixels are trusted, as for `front`.
 - The code is `MedbotPhone/Wire/AheadSectors.swift` (Foundation only).
   `tests/test_phone_ahead.py` compiles it with `Tests/AheadSample` on the

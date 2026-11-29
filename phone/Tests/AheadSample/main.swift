@@ -54,14 +54,17 @@ func render(_ boxes: [Box], _ camera: FrontCorridor.Camera, phoneHeight: Float =
   return depth
 }
 
-func report(_ boxes: [Box], pitchDown: Float = 10, level: UInt8 = 2, _ paint: (inout [Float32]) -> Void = { _ in }) -> AheadSectors.Report {
+func report(
+  _ boxes: [Box], pitchDown: Float = 10, level: UInt8 = 2, sectors: AheadSectors = AheadSectors(), floorAt: Float = 0.4,
+  _ paint: (inout [Float32]) -> Void = { _ in }
+) -> AheadSectors.Report {
   let camera = FrontCorridor.Camera(rotation: rotation(pitchDown: pitchDown), fx: 200, fy: 200, cx: 128, cy: 96)
-  var depth = render(boxes, camera)
+  var depth = render(boxes, camera, phoneHeight: floorAt)
   paint(&depth)
   let confidence = [UInt8](repeating: level, count: width * height)
   return depth.withUnsafeBytes { d in
     confidence.withUnsafeBytes { c in
-      AheadSectors().report(
+      sectors.report(
         depth: d.baseAddress!, depthBytesPerRow: width * 4, confidence: c.baseAddress!, confidenceBytesPerRow: width,
         width: width, height: height, camera: camera, phoneHeight: 0.4)
     }
@@ -88,6 +91,28 @@ show("covered", report([]) { depth in for i in depth.indices { depth[i] = 0.03 }
 // Looking down so far that the floor fills the view.
 show("tilted", report([], pitchDown: 60))
 show("down", report([], pitchDown: 85))
+
+// A drink can (6.6 cm wide, 12 cm tall) on the floor straight ahead, and the rule before 2026-11-29
+// (only the share of the sector), which missed it at 2 m on the robot.
+func can(_ ahead: Float) -> Box { Box(ahead: ahead...(ahead + 0.066), right: -0.033...0.033, from: 0, to: 0.12) }
+let before = AheadSectors(smallShare: 1e6)  // the small-thing rule off: capped at the share rule
+for metres: Float in [1, 2, 3] {
+  show("can-\(Int(metres))m", report([can(metres)]))
+  show("can-\(Int(metres))m-before", report([can(metres)], sectors: before))
+}
+// The floor not quite where the phone thinks: 4 cm higher (the phone sits 0.36 m above it, and counts 0.40).
+show("floor-4cm-off", report([], floorAt: 0.36))
+// LiDAR noise: every depth off by up to 2 %, the same each run.
+show("noisy-floor", report([]) { depth in
+  var seed: UInt32 = 1
+  for i in depth.indices where depth[i] > 0 {
+    seed = seed &* 1_664_525 &+ 1_013_904_223
+    depth[i] *= 1 + (Float(seed >> 8) / Float(1 << 24) - 0.5) * 0.04
+  }
+})
+print("small-needed " + [0.5, 1, 2, 3, 5].map { m -> String in
+  "\(m)=\(AheadSectors().smallNeeded(at: Float(m), camera: FrontCorridor.Camera(rotation: rotation(pitchDown: 0), fx: 212, fy: 212, cx: 128, cy: 96), cap: 100))"
+}.joined(separator: ","))
 
 // The message as it goes out in a pose.
 let session = UUID(uuidString: "3F2504E0-4F89-41D3-9A0C-0305E82C3301")!
