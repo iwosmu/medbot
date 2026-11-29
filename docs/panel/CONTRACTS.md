@@ -427,7 +427,8 @@ On the simulated twin (not `isReal()`, and `/api/links`'s camera says
 `"source": "stand-in"` or `"none"`) the picture's place shows the
 **Simulated view** instead: the scene drawn from the twin's pose by the
 scene's own renderer (`scene.setEye`), labelled so on the picture, at most
-12 times a second; the camera is not watched then. The source comes from the
+12 times a second, 640 x 360 (1280 x 720 when large), without the
+exploration's map cells; the camera is not watched then. The source comes from the
 Connections poller the menu runs anyway (`watchLinks`), so the view asks
 for nothing. With the robot's camera (`"source": "robot"`) the card is as
 before.
@@ -515,25 +516,38 @@ one green accent, hairlines, a lot of space, SF through the system font
 stack, slow soft motion. Light by default. The names are fixed; T4 may tune the
 values.
 
-A second look, dark and dense, for a control room and the demo film: `ops.css`,
-in the manner of Palantir's Blueprint. It is on only under
+A second look, black and white and dense, for a control room and the demo
+film: `ops.css`. White is the brand and "fine" there (`--accent` is white);
+colour is only for what needs the operator (red, amber, yellow), so the fills
+are light and the glyph on a disc is black (`--ops-ink`). It is on only under
 `<html data-theme="ops">`: a small script in the head of `index.html` sets it
 from `?theme=ops` (and keeps it in `localStorage` "medbot.theme"; `?theme=light`
 clears it), before the stylesheets and before `main.js`, because the scene
 reads the tokens once, when it is built (`scene/util.js` `rgbOf`). Every rule in
 `ops.css` starts with `:root[data-theme="ops"]`, so the light look does not
 change. It sets the same token names to dark values, plus its own few
-(`--ops-go` and `--ops-stop`: the green and red fills under white words, since
-`--accent-strong` and `--bad-strong` are light text colours there), and
-overrides the few places that write a colour of their own (white words on a
-fill, the lead card's warning, the drill's labels). A new rule that writes a
-colour by hand needs its line in `ops.css` too.
+(`--ops-ink`, `--ops-stop`, `--ops-mono`), and overrides the few places that
+write a colour of their own (white words on a fill, the lead card's warning,
+the drill's labels). A new rule that writes a colour by hand needs its line in
+`ops.css` too. It also lays the menu out wider (`--menu-width` 400 px, 340 px
+on a window under 1180 px) with battery and signal side by side.
+
+The menu's order is the same in both looks (`menu/index.js`): Stop and the
+time scale first (they stay in sight), the readings, what Cerber does (search,
+lead), what the operator marks and looks up (tags, incidents, places, rooms,
+layers), the system (connections, link loss, the fire drill), the log. The
+places' two groups are closed at the start, as the rooms are; a group opens
+for a place selected in it.
 
 The clean model's tones are worked out from the tokens (`scene/model.js`). A look
 may name them itself: `--scene-floor`, `--scene-wall` (the walls' sides),
 `--scene-wall-top` (where the walls are cut), `--scene-thing`,
 `--scene-thing-side`. The ops look sets them, so the walls are a step lighter
 than the dark floor; the light look sets none (`scene/util.js` `rgbOr`).
+The same way a look may name the exploration map's colours
+(`--explore-unknown`, `--explore-seen`, `--explore-searched`,
+`--explore-wall`, `--explore-frontier`; `scene/explore.js` keeps the alphas)
+and the simulated view's sky (`--eye-sky`, `scene/index.js`).
 
 medbot serves `/static` with `Cache-Control: no-cache` (`app.py` `FreshStatic`):
 the browser checks each file on each load, so a page after a pull is never a

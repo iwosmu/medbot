@@ -15,25 +15,28 @@ import {
   Line, LineBasicMaterial, Mesh, MeshBasicMaterial, NearestFilter, PlaneGeometry,
   RGBAFormat, RingGeometry, SRGBColorSpace, UnsignedByteType,
 } from "three";
-import { colourOf } from "./util.js";
+import { colourOf, rgbOr } from "./util.js";
 
 const GRID_LIFT_M = 0.012;
 const TRAIL_LIFT_M = 0.036;
 const MARK_LIFT_M = 0.022;
 
-// RGBA per cell value (0..4) of GET /api/twin/search/grid
-const PALETTE = [
-  [142, 142, 147, 72],   // 0: unknown (soft fog so unseen areas stand out)
-  [10, 132, 255, 86],    // 1: floor the LiDAR has seen, the camera not looked at yet
-  [30, 158, 82, 92],     // 2: floor the camera has looked at
-  [29, 29, 31, 185],     // 3: discovered wall
-  [255, 159, 10, 225],   // 4: active frontier
+// RGBA per cell value (0..4) of GET /api/twin/search/grid. A look may name the colours itself
+// (ops.css sets --explore-*, the light look sets none and keeps these); the alphas stay.
+const TONES = [
+  ["--explore-unknown", [142, 142, 147, 72]],   // 0: unknown (soft fog so unseen areas stand out)
+  ["--explore-seen", [10, 132, 255, 86]],       // 1: floor the LiDAR has seen, the camera not looked at yet
+  ["--explore-searched", [30, 158, 82, 92]],    // 2: floor the camera has looked at
+  ["--explore-wall", [29, 29, 31, 185]],        // 3: discovered wall
+  ["--explore-frontier", [255, 159, 10, 225]],  // 4: active frontier
 ];
+const palette = () => TONES.map(([name, [r, g, b, a]]) => [...rgbOr(name, [r / 255, g / 255, b / 255]).map((v) => Math.round(v * 255)), a]);
 
 const flat = (geo) => geo.rotateX(-Math.PI / 2);
 
 export function createExploreOverlay(onUpdate) {
   const object = new Group();
+  const PALETTE = palette(); // read once, when the scene is built, as every token is
 
   // Growing map texture plane
   const planeMat = new MeshBasicMaterial({ transparent: true, depthWrite: false, side: DoubleSide });

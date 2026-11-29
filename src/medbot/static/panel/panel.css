@@ -329,6 +329,7 @@ button { cursor: pointer; }
 
 .sec { padding: var(--space-4) var(--pad) calc(var(--space-4) + 2px); border-top: 1px solid var(--line); }
 .controls + .sec { border-top: 0; } /* the controls bring their own line */
+.controls + .readings { padding-top: var(--space-3); }
 
 .sec__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); margin-bottom: 10px; }
 .sec h2 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
@@ -736,7 +737,10 @@ button { cursor: pointer; }
 .head__links { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); }
 .sim-card .reading { display: grid; gap: 6px; }
 .sim-metrics { font-variant-numeric: tabular-nums; }
-.sim-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; } /* one choice a line: "Until reachable floor is searched" does not fit half a menu */
+.sim-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; } /* one choice a line: "Reachable floor is searched" does not fit half a menu */
+.place-group > summary { cursor: pointer; }
+.place-group[open] > summary { margin-bottom: 6px; }
+.sim-pick { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: var(--space-2); color: var(--text-2); font-size: 12px; }
 .sim-select {
   height: 30px;
   padding: 0 8px;

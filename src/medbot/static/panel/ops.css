@@ -1,198 +1,251 @@
-/* The panel's second look: dark, calm and dense, for a control room and the demo film ("ops").
+/* The panel's second look: black and white, square and dense, for a control room and the demo film ("ops").
    Off unless asked for: <html data-theme="ops">, set by the small script in index.html's head
    (?theme=ops turns it on and keeps it, ?theme=light turns it off; theme.js is the menu's switch).
    The light look (tokens.css) is the default and this file changes nothing in it: every rule here
    starts with :root[data-theme="ops"].
 
-   The look is Palantir's and Blueprint's dark one: near-black stage, hairlines, corners of 2 to 3 px,
-   no glow and no gradient fills, small uppercase mono labels, tabular mono numbers. The colours are
-   Blueprint's dark palette, tuned for the panel's meanings: green is the brand and "fine", the incident
-   colours and the place sign colours keep their meaning.
+   The look: a black stage, neutral greys with no tint, hairlines, square corners, no glow and no
+   gradient fills. White is the brand and "fine": the robot, its path, a live lamp, a full bar.
+   Colour is kept for what needs the operator: red is a fire, a fault and Stop's sign, amber is a
+   casualty and a warning, yellow is a hazard. Nothing else on the page has a hue.
+   Small uppercase mono is for the names of readings and sections; mono figures are for numbers.
 
    The scene reads the tokens once, when it is built (scene/util.js rgbOf). So the 3D map turns dark
    with no code of its own, as long as data-theme is on <html> before main.js runs: index.html sees to that.
 
-   Contrast (WCAG), against --surface #1C2127 / --surface-2 #252A31:
-     --text            16.0 / 14.5    any text
-     --text-2           8.0 /  7.3    second-rank text
-     --text-3           5.6 /  5.1    the quietest text that is still text
-     --accent-strong    7.6 /  6.9    green text
-     --bad-strong       5.3 /  4.8    red text
-   In the light look --accent-strong and --bad-strong also fill buttons that carry white text. Light
-   enough to read as text on a dark surface, they are too light for white text on them, so here those
-   buttons take --ops-go (#238551: 4.6 under white) and --ops-stop (#CD4246: 4.7) instead.
-   The fills (--accent, --warn, --bad, the incident and place colours) are each at least 3 : 1 under a
-   white glyph and at least 3 : 1 against the stage, so a pin's glyph and the pin on the map both read. */
+   Contrast (WCAG), against --surface #0A0A0A / --surface-2 #141414:
+     --text            17.7 / 16.5    any text
+     --text-2           8.1 /  7.5    second-rank text
+     --text-3           5.0 /  4.7    the quietest text that is still text
+     --bad-strong       7.1 /  6.6    red text
+   The fills (--accent, --warn, --bad, the incident and place colours) are light, so the glyph on
+   them is black here (--ops-ink), not white as in the light look: each is at least 3 : 1 under a
+   black glyph and against the stage. */
 
 :root[data-theme="ops"] {
   color-scheme: dark;
 
-  --surface: #1C2127;
-  --surface-2: #252A31;
-  --stage: #111418;
-  --line: #383E47;
+  --surface: #0A0A0A;
+  --surface-2: #141414;
+  --stage: #000000;
+  --line: #262626;
 
-  --text: #F6F7F9;
-  --text-2: #ABB3BF;
-  --text-3: #8F99A8;
+  --text: #F2F2F2;
+  --text-2: #A6A6A6;
+  --text-3: #808080;
 
-  --accent: #32A467;
-  --accent-strong: #72CA9B;
-  --accent-soft: #1D3B2C;
+  --accent: #F2F2F2;
+  --accent-strong: #FFFFFF;
+  --accent-soft: #1F1F1F;
 
-  --fire: #CD4246;
-  --casualty: #C87619;
-  --hazard: #BD6BBD;
-  --blocked: #738091;
-  --access-point: #2D72D2;
-  --sim-person: #7961DB;
-  --note: #5F6B7C;
+  --fire: #FF453A;
+  --casualty: #FF8A00;
+  --hazard: #FFD60A;
+  --blocked: #8C8C8C;
+  --access-point: #F2F2F2;
+  --sim-person: #C4C4C4;
+  --note: #6B6B6B;
 
-  --warn: #C87619;
-  --bad: #CD4246;
-  --bad-strong: #E76A6E;
+  --warn: #FF8A00;
+  --bad: #FF453A;
+  --bad-strong: #FF6B61;
 
-  /* places.css: the signs, and the dashed ways to the nearest of each */
-  --place-safe: #238551;
-  --place-red: #AC2F33;   /* darker than --fire, as in the light look: an extinguisher is not a fire */
-  --place-plain: #5F6B7C;
-  --place-route-aed: #32A467;
-  --place-route-bleed: #E76A6E;
-  --place-route-exit: #DCE0E5;
+  /* the signs, and the dashed ways to the nearest of each */
+  --place-safe: #F2F2F2;  /* an AED, a kit, an exit: the signs the operator looks for are the filled ones */
+  --place-red: #A6A6A6;   /* an extinguisher, an alarm: a frame and a glyph, no red: red is an incident's here */
+  --place-plain: #6B6B6B;
+  --place-route-aed: #FFFFFF;
+  --place-route-bleed: #BDBDBD;  /* not red: a red line on the floor is a danger here */
+  --place-route-exit: #808080;
 
-  --radius: 3px;
-  --radius-s: 2px;
-  --shadow: 0 0 0 1px rgb(17 20 24 / .4), 0 2px 4px rgb(17 20 24 / .4), 0 8px 24px rgb(17 20 24 / .4);
+  --radius: 0px;
+  --radius-s: 0px;
+  --shadow: 0 0 0 1px var(--line), 0 16px 40px rgb(0 0 0 / .7);
 
-  /* The clean model in the scene (scene/model.js reads these when they are set): walls a step lighter than
-     the floor, their cut tops lighter still, so the plan reads from above as light lines on a dark floor. */
-  --scene-floor: #1C2127;
-  --scene-wall: #353B44;
-  --scene-wall-top: #8F99A8;
-  --scene-thing: #252A31;
-  --scene-thing-side: #2F343C;
+  /* The clean model in the scene (scene/model.js reads these when they are set): a floor a step off
+     black, dark walls, their cut tops near white, so the plan reads from above as white lines on black. */
+  --scene-floor: #0C0C0C;
+  --scene-wall: #262626;
+  --scene-wall-top: #C4C4C4;
+  --scene-thing: #131313;
+  --scene-thing-side: #1F1F1F;
+  --eye-sky: #121212;  /* the simulated view's sky (scene/index.js): over the floor's tone, under the walls' */
+
+  /* Explore the building's growing map (scene/explore.js): greys that step up with what is known, amber at the edge. */
+  --explore-unknown: #6B6B6B;
+  --explore-seen: #8C8C8C;
+  --explore-searched: #FFFFFF;
+  --explore-wall: #F2F2F2;
+  --explore-frontier: #FF8A00;
 
   /* this look's own */
-  --ops-go: #238551;
-  --ops-stop: #CD4246;
-  --ops-ink: #111418;  /* text on a light fill (Stop, a selected label) */
+  --ops-stop: #FF453A;
+  --ops-ink: #000000;  /* text and glyphs on a light fill */
   --ops-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
-  --ops-hover: #2F343C;
-  --ops-line-2: #404854;
+  --ops-hover: #1A1A1A;
+  --ops-line-2: #3D3D3D;
 }
+
+/* --- square: every corner, but the discs that say "an incident" ---------------------------------- */
+
+:root[data-theme="ops"] :where(#menu, #stage, .namebox, .chip--ghost) :where(*, *::before, *::after),
+:root[data-theme="ops"] :where(#menu, #stage, .namebox) *::before,
+:root[data-theme="ops"] :where(#menu, #stage, .namebox) *::after,
+:root[data-theme="ops"] .chip--ghost { border-radius: 0 !important; }
+:root[data-theme="ops"] :is(.pin i, .glyph, .namebox__dot),
+:root[data-theme="ops"] .fx-ring::before,
+:root[data-theme="ops"] .fx-ring::after { border-radius: 50% !important; }
 
 /* --- the browser's own parts ------------------------------------------------------------------ */
 
-:root[data-theme="ops"] ::selection { background: rgb(45 114 210 / .45); color: var(--text); }
-:root[data-theme="ops"] body { caret-color: var(--accent-strong); }
+:root[data-theme="ops"] ::selection { background: var(--text); color: var(--ops-ink); }
+:root[data-theme="ops"] body { caret-color: var(--text); }
 :root[data-theme="ops"] .menu__scroll { scrollbar-color: var(--ops-line-2) transparent; }
-:root[data-theme="ops"] :focus-visible { outline-width: 1px; }
+:root[data-theme="ops"] :focus-visible { outline: 1px solid var(--text); outline-offset: 2px; }
 
-/* --- labels: small, uppercase, mono, spaced ---------------------------------------------------- */
+/* --- names of readings and sections: small, uppercase, mono, spaced ----------------------------- */
 
 :root[data-theme="ops"] :is(.sec h2, .call__head h2, .reading__name, .place-group__name, .links__group, .call__who, .step-controls legend, .field__name) {
   font-family: var(--ops-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
-  letter-spacing: .08em;
+  letter-spacing: .12em;
   text-transform: uppercase;
+  color: var(--text-2);
 }
-:root[data-theme="ops"] :is(.sec h2, .call__head h2) { color: var(--text); font-weight: 600; }
-:root[data-theme="ops"] .call.is-focus .call__head h2 { font-size: 11px; }
-:root[data-theme="ops"] .reading__name { color: var(--text-2); }
+:root[data-theme="ops"] :is(.sec h2, .call__head h2) { color: var(--text); }
 
-/* "simulated", "measured", "real robot", the drill's marks: a hairline tag, not a pill */
+/* "simulated", "measured", "real robot", the drill's marks: a word, not a pill. Only what was measured has a frame. */
 :root[data-theme="ops"] :is(.mark, .drill-mark, .drill-banner__mark, .drill-log__sim, .call__label) {
-  padding: 1px 5px;
-  border-radius: 2px;
+  padding: 1px 0;
   font-family: var(--ops-mono);
   font-size: 9.5px;
   font-weight: 500;
-  letter-spacing: .1em;
+  letter-spacing: .12em;
   text-transform: uppercase;
 }
-:root[data-theme="ops"] .mark { border: 1px solid var(--line); background: transparent; color: var(--text-2); }
-:root[data-theme="ops"] .mark--real { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: var(--accent-soft); color: var(--accent-strong); }
-:root[data-theme="ops"] .mark--walk { border-color: var(--text); background: var(--text); color: var(--ops-ink); }
-:root[data-theme="ops"] :is(.drill-mark, .drill-banner__mark, .drill-log__sim) { background: var(--ops-stop); color: #FFFFFF; }
-:root[data-theme="ops"] .call__label { background: rgb(17 20 24 / .82); border: 1px solid var(--line); color: var(--text); }
+:root[data-theme="ops"] .mark { background: transparent; color: var(--text-3); }
+:root[data-theme="ops"] .mark--real { padding: 1px 5px; border: 1px solid var(--text-2); background: transparent; color: var(--text); }
+:root[data-theme="ops"] .mark--walk { padding: 1px 5px; background: var(--text); color: var(--ops-ink); }
+:root[data-theme="ops"] :is(.drill-mark, .drill-banner__mark, .drill-log__sim) { padding: 1px 5px; background: var(--ops-stop); color: var(--ops-ink); }
+:root[data-theme="ops"] .call__label { padding: 1px 5px; background: rgb(0 0 0 / .82); border: 1px solid var(--line); color: var(--text); }
 
 /* --- numbers: tabular mono --------------------------------------------------------------------- */
 
-:root[data-theme="ops"] :is(.battery__pct, .signal__dbm, .log time, .form__facts, .sec__count, .sec__aside, .seg__one, .links__num, .drill-clock, .drill-log__line time, .rooms__count, .area-label__code, .plan-key__numbers, .call__facts) {
+:root[data-theme="ops"] :is(.battery__pct, .battery__unit, .signal__dbm, .log time, .form__facts, .sec__count, .sec__aside, .seg__one, .links__num, .drill-clock, .drill-log__line time, .rooms__count, .area-label__code, .plan-key__numbers, .call__facts) {
   font-family: var(--ops-mono);
   font-variant-numeric: tabular-nums;
 }
-:root[data-theme="ops"] .battery__pct { font-size: 40px; font-weight: 500; letter-spacing: -0.04em; }
-:root[data-theme="ops"] .battery__unit { font-family: var(--ops-mono); font-size: 16px; }
-:root[data-theme="ops"] .signal__dbm { font-size: 18px; font-weight: 500; letter-spacing: -0.02em; }
+:root[data-theme="ops"] .battery__pct { font-size: 34px; font-weight: 400; letter-spacing: -0.04em; }
+:root[data-theme="ops"] .battery__unit { font-size: 13px; color: var(--text-3); }
+:root[data-theme="ops"] .signal__dbm { font-size: 17px; font-weight: 400; letter-spacing: -0.02em; }
 :root[data-theme="ops"] :is(.log time, .form__facts, .sec__count, .sec__aside, .links__num, .area-label__code) { font-size: 11px; }
 :root[data-theme="ops"] kbd { font-family: var(--ops-mono) !important; letter-spacing: .04em; }
+:root[data-theme="ops"] .tags__hint { font-family: var(--font); font-size: 12px; }
 
-/* --- the header and Stop ----------------------------------------------------------------------- */
+/* --- the header --------------------------------------------------------------------------------- */
 
-:root[data-theme="ops"] .head h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+:root[data-theme="ops"] .head h1 { font-size: 13px; font-weight: 600; line-height: 26px; letter-spacing: .22em; text-transform: uppercase; }
+:root[data-theme="ops"] .head :is(.head__away, .head__links) { font-family: var(--ops-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+:root[data-theme="ops"] .head :is(.head__away, .head__links .link, .head__links a) { color: var(--text-2); font-size: 10px; font-weight: 500; }
+:root[data-theme="ops"] .head :is(.head__away, .head__links .link, .head__links a) { text-decoration: none; }
+:root[data-theme="ops"] .head :is(.head__away, .head__links .link, .head__links a):hover { color: var(--text); }
+:root[data-theme="ops"] .head__status { margin-top: 6px; font-size: 12px; }
 
-/* The light look's one dark thing, turned over: here Stop is the one light thing in the menu. */
-:root[data-theme="ops"] .stop { background: var(--text); color: var(--ops-ink); }
-:root[data-theme="ops"] .stop__sign { border-radius: 1px; background: var(--ops-stop); }
-:root[data-theme="ops"] .stop kbd { border-color: rgb(17 20 24 / .3); border-radius: 2px; color: #404854; }
-:root[data-theme="ops"] :is(.stop:active, .stop.is-hit) { background: #DCE0E5; }
+/* Lamps and the dots before a state: small squares. White is live and fine; grey is waiting. */
+:root[data-theme="ops"] :is(.lamp, .say__sign) { width: 6px; height: 6px; }
+:root[data-theme="ops"] .mode::before { width: 6px !important; height: 6px !important; vertical-align: 2px !important; }
+
+/* Bars: a hairline of a track, a white fill. */
+:root[data-theme="ops"] .bar { height: 2px; background: var(--line); }
+:root[data-theme="ops"] .bars i { width: 4px; }
+
+/* --- Stop: the one filled thing in the menu ------------------------------------------------------ */
+
+:root[data-theme="ops"] .stop { background: var(--text); color: var(--ops-ink); letter-spacing: .02em; }
+:root[data-theme="ops"] .stop__sign { background: var(--ops-stop); }
+:root[data-theme="ops"] .stop kbd { border-color: rgb(0 0 0 / .35); color: #3D3D3D; }
+:root[data-theme="ops"] :is(.stop:active, .stop.is-hit) { background: #C4C4C4; }
 :root[data-theme="ops"] .stop:disabled { background: var(--surface-2); color: var(--text-3); }
 :root[data-theme="ops"] .stop:disabled kbd { border-color: var(--line); color: var(--text-3); }
 
-:root[data-theme="ops"] .seg { padding: 2px; border: 1px solid var(--line); background: var(--surface); }
-:root[data-theme="ops"] .seg__one { border-radius: 2px; font-size: 12px; }
-:root[data-theme="ops"] .seg__one[aria-checked="true"] { background: var(--ops-line-2); box-shadow: none; }
+:root[data-theme="ops"] .seg { padding: 0; border: 1px solid var(--line); background: transparent; }
+:root[data-theme="ops"] .seg__one { width: 36px; font-size: 11px; }
+:root[data-theme="ops"] .seg__one + .seg__one { border-left: 1px solid var(--line); }
+:root[data-theme="ops"] .seg__one:hover { background: var(--ops-hover); color: var(--text); }
+:root[data-theme="ops"] .seg__one[aria-checked="true"] { background: var(--text); box-shadow: none; color: var(--ops-ink); }
 
-/* --- buttons, chips, fields: square corners, hairlines ------------------------------------------ */
+/* --- buttons, chips, fields: outlines that fill on the pointer ----------------------------------- */
 
-:root[data-theme="ops"] :is(.button, .chip, .pick, .lead__pick, .sim-select, .rec-btn, .drill-event button, .links__bar, .call-pill, .rooms__row, .incident, .incident__row, .nearest, .room-card, .call__said, .call__offline-item, .lead__says, .lead__warn) { border-radius: 2px; }
-:root[data-theme="ops"] :is(.button, .chip):not(:disabled):hover { border-color: var(--ops-line-2); background: var(--ops-hover); box-shadow: none; }
-:root[data-theme="ops"] .chip--ghost { border-color: var(--ops-line-2); box-shadow: var(--shadow); }
-:root[data-theme="ops"] :is(.chip[aria-pressed="true"], .place-chip[aria-pressed="true"]) { border-color: var(--accent-strong); box-shadow: 0 0 0 1px var(--accent-strong); }
-:root[data-theme="ops"] .pick { border: 1px solid var(--line); }
+:root[data-theme="ops"] :is(.button, .chip, .choice, .rec-btn) { border: 1px solid var(--ops-line-2); background: transparent; color: var(--text); box-shadow: none; }
+:root[data-theme="ops"] :is(.button, .choice):not(:disabled):hover { border-color: var(--text); background: var(--text); color: var(--ops-ink); }
+:root[data-theme="ops"] .chip:not(:disabled):hover { border-color: var(--text-2); background: var(--ops-hover); box-shadow: none; }
+:root[data-theme="ops"] .chip--ghost { border-color: var(--text-2); background: var(--surface); box-shadow: var(--shadow); }
+:root[data-theme="ops"] :is(.chip[aria-pressed="true"], .place-chip[aria-pressed="true"]) { border-color: var(--text); background: var(--ops-hover); box-shadow: inset 0 0 0 1px var(--text); }
+:root[data-theme="ops"] :is(.button, .chip, .choice):disabled { border-color: var(--line); color: var(--text-3); }
 
-/* Green and red buttons: a fill dark enough for white words. */
-:root[data-theme="ops"] :is(.button.button--go, .namebox__save, .call__start, .call__talk.is-held, .fdrive__btn.is-held) { border-color: transparent; background: var(--ops-go); color: #FFFFFF; }
-:root[data-theme="ops"] .button.button--go:not(:disabled):hover { background: #1C6E42; }
-:root[data-theme="ops"] :is(.button--bad, .rec-btn.is-on) { border-color: transparent; background: var(--ops-stop); color: #FFFFFF; }
+/* The action of a card ("Search this room", "Confirm"): a white frame. */
+:root[data-theme="ops"] :is(.button.button--go, .namebox__save, .call__start) { border: 1px solid var(--text); background: transparent; color: var(--text); font-weight: 600; }
+:root[data-theme="ops"] :is(.button.button--go, .namebox__save, .call__start):not(:disabled):hover { background: var(--text); color: var(--ops-ink); }
+:root[data-theme="ops"] :is(.call__talk.is-held, .fdrive__btn.is-held) { border-color: var(--text); background: var(--text); color: var(--ops-ink); }
+:root[data-theme="ops"] .button.lead__big { letter-spacing: .02em; }
+:root[data-theme="ops"] :is(.button.button--go, .button.lead__big, .call__start):disabled { border-color: var(--line); background: transparent; color: var(--text-3); }
+
+/* Red: a frame and a word, filled on the pointer. A recording that runs is filled. */
+:root[data-theme="ops"] .button--bad { border-color: var(--bad); background: transparent; color: var(--bad-strong); }
+:root[data-theme="ops"] .button--bad:not(:disabled):hover { border-color: var(--bad); background: var(--bad); color: var(--ops-ink); }
+:root[data-theme="ops"] .rec-btn.is-on { border-color: var(--bad); background: var(--bad); color: var(--ops-ink); }
 :root[data-theme="ops"] .call:not(.is-focus) .rec-btn.is-on { background: none; color: var(--bad-strong); }
-:root[data-theme="ops"] .button.lead__big:disabled { background: var(--surface-2); color: var(--text-2); border-color: var(--line); }
-:root[data-theme="ops"] .call__start:disabled { background: var(--surface-2); color: var(--text-3); }
-:root[data-theme="ops"] :is(.call__start, .call__talk) { border-radius: 2px; }
 :root[data-theme="ops"] .call__talk kbd { border-color: var(--ops-line-2); }
-:root[data-theme="ops"] .namebox__save { border-radius: 2px; }
 
-/* Dark on a light fill: the chosen status, the selected pin's or place's name, the drill's play button. */
+:root[data-theme="ops"] .link { color: var(--text); text-decoration: underline; text-decoration-color: var(--ops-line-2); text-underline-offset: 3px; }
+:root[data-theme="ops"] .link:hover { text-decoration-color: var(--text); }
+:root[data-theme="ops"] .link--bad { color: var(--bad-strong); }
+
+/* Fields and pickers: a hairline frame on the surface. */
+:root[data-theme="ops"] :is(.pick, .lead__pick, .sim-select) { border: 1px solid var(--line); background-color: transparent; }
+:root[data-theme="ops"] :is(.pick, .lead__pick, .sim-select, .field input, .field select, .field textarea, .namebox__name):hover { border-color: var(--ops-line-2); }
+:root[data-theme="ops"] .field :is(input, select, textarea):focus-visible, :root[data-theme="ops"] .namebox__name:focus-visible { border-color: var(--text); }
+
+/* The glyph on a disc: black, since the discs are light here. */
+:root[data-theme="ops"] .glyph { color: var(--ops-ink); }
+:root[data-theme="ops"] :is(.pin i, .namebox__dot)::after { background: var(--ops-ink); }
+
+/* Dark on a light fill: the chosen status, the drill's play button. */
+:root[data-theme="ops"] .choice { color: var(--text-2); }
 :root[data-theme="ops"] .choice[aria-checked="true"] { border-color: var(--text); background: var(--text); color: var(--ops-ink); }
 :root[data-theme="ops"] :is(.drill-play, .fdrive__stop) { background: var(--text); color: var(--ops-ink); }
+:root[data-theme="ops"] :is(.incident.is-selected, .incident__row:hover) { background: var(--surface-2); }
 
-/* The switches: a square track, a square knob. */
-:root[data-theme="ops"] .switch i { border-radius: 2px; background: var(--ops-line-2); }
-:root[data-theme="ops"] .switch i::after { border-radius: 1px; background: var(--text); box-shadow: none; }
-:root[data-theme="ops"] .switch[aria-checked="true"] i { background: var(--ops-go); }
+/* The switches: a framed track, a square knob. On is white. */
+:root[data-theme="ops"] .switch i { background: transparent; box-shadow: inset 0 0 0 1px var(--ops-line-2); }
+:root[data-theme="ops"] .switch i::after { background: var(--text-3); box-shadow: none; }
+:root[data-theme="ops"] .switch[aria-checked="true"] i { background: var(--text); box-shadow: none; }
+:root[data-theme="ops"] .switch[aria-checked="true"] i::after { background: var(--ops-ink); }
 
-:root[data-theme="ops"] .bar, :root[data-theme="ops"] .bar i, :root[data-theme="ops"] .bars i, :root[data-theme="ops"] .call__level { border-radius: 0; }
-
-/* Lead to safety's warning: a dark amber well, not the light look's cream. */
-:root[data-theme="ops"] .lead__warn { border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--line)); background: #2E2519; color: var(--text); }
+/* Lead to safety's warning: an amber frame, not a well. */
+:root[data-theme="ops"] .lead__warn { border: 1px solid color-mix(in srgb, var(--warn) 60%, var(--line)); background: transparent; color: var(--text); font-weight: 400; }
+:root[data-theme="ops"] .lead__says { border: 1px solid var(--line); background: transparent; }
 
 /* The name box where a tag fell. */
-:root[data-theme="ops"] .namebox__card { border: 1px solid var(--line); border-radius: 3px; box-shadow: var(--shadow); }
+:root[data-theme="ops"] .namebox__card { border: 1px solid var(--ops-line-2); box-shadow: var(--shadow); }
 
 /* The places' menu: the hatched swatch of the plan's floor, in this look's greys. */
-:root[data-theme="ops"] .plan-key__swatch { border-radius: 1px; background: repeating-linear-gradient(-45deg, #252A31 0 3px, #404854 3px 4px); }
+:root[data-theme="ops"] .plan-key__swatch { background: repeating-linear-gradient(-45deg, #141414 0 3px, #3D3D3D 3px 4px); }
 
-/* The fire drill's card: its past events in colours that read on a dark card. */
-:root[data-theme="ops"] :is(.drill-event--head, .drill-event--controlled).is-past button { color: #8ABBFF; }
-:root[data-theme="ops"] .drill-event--detector.is-past button { color: #EC9A3C; }
+/* The explore card's key, in the scene's own tones here. */
+:root[data-theme="ops"] .sim-dot--unknown { background: color-mix(in srgb, var(--explore-unknown) 28%, var(--scene-floor)); }
+:root[data-theme="ops"] .sim-dot--seen { background: color-mix(in srgb, var(--explore-seen) 48%, var(--scene-floor)); }
+:root[data-theme="ops"] .sim-dot--searched { background: color-mix(in srgb, var(--explore-searched) 62%, var(--scene-floor)); }
+:root[data-theme="ops"] .sim-dot--frontier { background: var(--explore-frontier); }
+
+/* The fire drill's card: its past events in tones that read on a black card. */
+:root[data-theme="ops"] :is(.drill-event--head, .drill-event--controlled).is-past button { color: var(--text); }
+:root[data-theme="ops"] .drill-event--detector.is-past button { color: var(--warn); }
 
 /* The camera card. */
-:root[data-theme="ops"] .call { border-radius: 3px; }
+:root[data-theme="ops"] .call { border: 1px solid var(--line); }
 :root[data-theme="ops"] .call__sign { fill: var(--ops-line-2); }
-:root[data-theme="ops"] :is(.fdrive__btn, .fdrive__posture, .fdrive__stop) { border-radius: 2px; }
-:root[data-theme="ops"] .fdrive__hints kbd { border-radius: 2px; }
 
 /* --- the stage: a faint grid and corner ticks over the scene ------------------------------------
    CSS over the canvas, never a picture the scene draws: it costs the scene nothing, and the pointer
@@ -205,76 +258,117 @@
   pointer-events: none;
   background:
     /* the four corners: an L of two hairlines each */
-    linear-gradient(var(--ops-line-2), var(--ops-line-2)) left 8px top 8px / 14px 1px no-repeat,
-    linear-gradient(var(--ops-line-2), var(--ops-line-2)) left 8px top 8px / 1px 14px no-repeat,
-    linear-gradient(var(--ops-line-2), var(--ops-line-2)) right 8px top 8px / 14px 1px no-repeat,
-    linear-gradient(var(--ops-line-2), var(--ops-line-2)) right 8px top 8px / 1px 14px no-repeat,
-    linear-gradient(var(--ops-line-2), var(--ops-line-2)) left 8px bottom 8px / 14px 1px no-repeat,
-    linear-gradient(var(--ops-line-2), var(--ops-line-2)) left 8px bottom 8px / 1px 14px no-repeat,
-    linear-gradient(var(--ops-line-2), var(--ops-line-2)) right 8px bottom 8px / 14px 1px no-repeat,
-    linear-gradient(var(--ops-line-2), var(--ops-line-2)) right 8px bottom 8px / 1px 14px no-repeat,
+    linear-gradient(var(--text-3), var(--text-3)) left 10px top 10px / 16px 1px no-repeat,
+    linear-gradient(var(--text-3), var(--text-3)) left 10px top 10px / 1px 16px no-repeat,
+    linear-gradient(var(--text-3), var(--text-3)) right 10px top 10px / 16px 1px no-repeat,
+    linear-gradient(var(--text-3), var(--text-3)) right 10px top 10px / 1px 16px no-repeat,
+    linear-gradient(var(--text-3), var(--text-3)) left 10px bottom 10px / 16px 1px no-repeat,
+    linear-gradient(var(--text-3), var(--text-3)) left 10px bottom 10px / 1px 16px no-repeat,
+    linear-gradient(var(--text-3), var(--text-3)) right 10px bottom 10px / 16px 1px no-repeat,
+    linear-gradient(var(--text-3), var(--text-3)) right 10px bottom 10px / 1px 16px no-repeat,
     /* the grid: one hairline every 64 px each way */
-    linear-gradient(90deg, rgb(246 247 249 / .028) 1px, transparent 1px) 0 0 / 64px 64px,
-    linear-gradient(rgb(246 247 249 / .028) 1px, transparent 1px) 0 0 / 64px 64px;
+    linear-gradient(90deg, rgb(255 255 255 / .04) 1px, transparent 1px) 0 0 / 64px 64px,
+    linear-gradient(rgb(255 255 255 / .04) 1px, transparent 1px) 0 0 / 64px 64px;
 }
 :root[data-theme="ops"] body.is-interview-focus #stage::after { content: none; }
 
 /* --- over the scene: the note, the view buttons, the labels ------------------------------------- */
 
-:root[data-theme="ops"] .scene-caption { border-radius: 2px; background: rgb(28 33 39 / .92); }
-:root[data-theme="ops"] .scene-views { border-radius: 2px; box-shadow: none; }
-:root[data-theme="ops"] .scene-views button {
-  border-radius: 1px;
+:root[data-theme="ops"] .scene-caption { left: 20px; top: 20px; background: rgb(0 0 0 / .88); }
+:root[data-theme="ops"] .scene-corner { top: 20px; right: 20px; }
+:root[data-theme="ops"] :is(.scene-views, .scene-floors) { padding: 0; gap: 0; background: rgb(0 0 0 / .88); box-shadow: none; }
+:root[data-theme="ops"] :is(.scene-views, .scene-floors) button {
+  padding: 5px 11px;
   font-family: var(--ops-mono);
-  font-size: 10.5px;
-  letter-spacing: .08em;
+  font-size: 10px;
+  letter-spacing: .12em;
   text-transform: uppercase;
 }
+:root[data-theme="ops"] .scene-views button + button { border-left: 1px solid var(--line); }
+:root[data-theme="ops"] .scene-floors button + button { border-top: 1px solid var(--line); }
+:root[data-theme="ops"] :is(.scene-views, .scene-floors) button:hover { background: var(--ops-hover); }
+:root[data-theme="ops"] :is(.scene-views, .scene-floors) button[aria-pressed="true"] { background: var(--text); color: var(--ops-ink); }
 
-/* The floor switch and the floor plates of the Stack view (scene/floors.js): as the view buttons. */
-:root[data-theme="ops"] .scene-floors { border-radius: 2px; box-shadow: none; }
-:root[data-theme="ops"] .scene-floors button,
+/* The floor plates of the Stack view (scene/floors.js): as the view buttons. */
 :root[data-theme="ops"] .floor-plate {
-  border-radius: 1px;
+  background: rgb(0 0 0 / .88);
+  box-shadow: none;
   font-family: var(--ops-mono);
-  font-size: 10.5px;
-  letter-spacing: .08em;
+  font-size: 10px;
+  letter-spacing: .12em;
   text-transform: uppercase;
 }
-:root[data-theme="ops"] .floor-plate { border-radius: 2px; background: rgb(28 33 39 / .92); box-shadow: none; }
+:root[data-theme="ops"] .floor-plate.is-current { border-color: var(--text); background: var(--text); color: var(--ops-ink); }
 
 /* Rooms on the floor */
-:root[data-theme="ops"] .area-label { font-family: var(--ops-mono); font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; }
+:root[data-theme="ops"] .area-label { font-family: var(--ops-mono); font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; }
 :root[data-theme="ops"] .area-label__head { font-weight: 500; }
 
 /* The labels that ride the paths to the nearest AED, kit and exit. Mono, but in their own case:
    upper case would turn "27 m" into "27 M" and "25 s" into "25 S", other units. */
 :root[data-theme="ops"] .fx-label {
-  border-radius: 2px;
-  background: rgb(28 33 39 / .92);
+  background: rgb(0 0 0 / .88);
   box-shadow: none;
   font-family: var(--ops-mono);
   font-size: 10.5px;
   letter-spacing: .02em;
 }
-:root[data-theme="ops"] .fx-label.is-strong { background: var(--surface); box-shadow: none; font-size: 10.5px; }
-:root[data-theme="ops"] .fx-label__dot { border-radius: 1px; }
+:root[data-theme="ops"] .fx-label.is-strong { background: #000000; box-shadow: none; font-size: 10.5px; }
 :root[data-theme="ops"] .fx-label.is-strong .fx-label__dot { box-shadow: none; }
 
 /* Pins (discs) and place signs (squares) keep their shapes: the shape says which is which. Their labels go square. */
 :root[data-theme="ops"] :is(.pin span, .place__name) {
-  border-radius: 2px;
-  border: 1px solid var(--line);
-  background: rgb(28 33 39 / .94);
+  border: 1px solid var(--ops-line-2);
+  background: rgb(0 0 0 / .9);
   box-shadow: none;
+  font-weight: 500;
 }
+:root[data-theme="ops"] .pin i { box-shadow: 0 0 0 2px #000000; }
+/* A sign is a frame and a glyph in its tone on black; the "safe" ones are filled. */
+:root[data-theme="ops"] .place-sign { background: #000000; color: var(--tone); box-shadow: inset 0 0 0 1px var(--tone); }
+:root[data-theme="ops"] .place-sign--safe { background: var(--tone); color: var(--ops-ink); }
+:root[data-theme="ops"] .place .place-sign { box-shadow: inset 0 0 0 1px var(--tone), 0 0 0 2px #000000; }
+:root[data-theme="ops"] .place.is-selected .place-sign { box-shadow: inset 0 0 0 1px var(--tone), 0 0 0 2px #000000, 0 0 0 3.5px var(--text); }
+:root[data-theme="ops"] .pin.is-selected i { box-shadow: 0 0 0 2px #000000, 0 0 0 3.5px var(--pin); }
 :root[data-theme="ops"] .pin.is-selected span,
 :root[data-theme="ops"] .place.is-selected .place__name,
 :root[data-theme="ops"] .map-place .place__name { border-color: var(--text); background: var(--text); color: var(--ops-ink); }
-:root[data-theme="ops"] .place-sign { border-radius: 3px; }
-:root[data-theme="ops"] .map-place .place-sign { border-radius: 2px; }
 
 /* The fire drill over the scene */
-:root[data-theme="ops"] .drill-banner { border-radius: 3px; }
-:root[data-theme="ops"] .drill-fire { border-color: #6B3A1E; border-radius: 2px; background: #2A1E17; box-shadow: none; color: #EC9A3C; }
-:root[data-theme="ops"] :is(.drill-ext, .drill-exit) { border-radius: 2px; }
+:root[data-theme="ops"] .drill-fire { border-color: var(--bad); background: #000000; box-shadow: none; color: var(--bad-strong); }
+
+/* --- the menu's layout: wider, the same margins everywhere, battery and signal side by side ------- */
+
+:root[data-theme="ops"] { --menu-width: 400px; }
+@media (max-width: 1180px) { :root[data-theme="ops"] { --menu-width: 340px; } }
+:root[data-theme="ops"] body { --pad: 24px; }
+
+:root[data-theme="ops"] .head { padding: 20px var(--pad) 14px; }
+:root[data-theme="ops"] .head .head__away { top: 20px; }
+
+/* The line of the links under the header: a strip from edge to edge, not a box. */
+:root[data-theme="ops"] .links__bar { width: 100%; margin: 0; padding: 9px var(--pad); border: 0; border-block: 1px solid var(--line); background: transparent; color: var(--text-2); }
+:root[data-theme="ops"] .links__bar:hover { background: var(--ops-hover); color: var(--text); }
+
+:root[data-theme="ops"] .controls { padding: 12px var(--pad); }
+:root[data-theme="ops"] .readings { gap: 16px; padding: 18px var(--pad); }
+:root[data-theme="ops"] :is(.walk, .search, .lead, .sim-card) { border-top: 1px solid var(--line); }
+:root[data-theme="ops"] .sec { padding: 18px var(--pad) 20px; }
+:root[data-theme="ops"] .sec__head { margin-bottom: 12px; }
+:root[data-theme="ops"] .mode { font-size: 14px; }
+:root[data-theme="ops"] .reading__more { line-height: 1.5; }
+:root[data-theme="ops"] .wifi { flex-wrap: wrap; gap: 4px 8px; }
+:root[data-theme="ops"] .place-group > summary { padding: 6px 0; }
+:root[data-theme="ops"] .place-group + .place-group { margin-top: 2px; border-top: 1px solid var(--line); }
+:root[data-theme="ops"] .nearest { border: 1px solid var(--line); background: transparent; }
+:root[data-theme="ops"] .sim-pick > span { font-family: var(--ops-mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+:root[data-theme="ops"] .sim-pick { grid-template-columns: 64px minmax(0, 1fr); }
+:root[data-theme="ops"] .sim-actions { gap: 8px; margin-top: 6px; }
+:root[data-theme="ops"] .sim-actions .button { height: 32px; padding: 0 14px; }
+
+@media (min-width: 1181px) {
+  :root[data-theme="ops"] .readings:not(.walk, .search, .lead, .sim-card) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; }
+  :root[data-theme="ops"] .readings:not(.walk, .search, .lead, .sim-card) > .doing { grid-column: 1 / -1; padding-top: 14px; border-top: 1px solid var(--line); }
+  /* Room for two lines each, so the menu under the readings does not move when a line gets long. */
+  :root[data-theme="ops"] .readings:not(.walk, .search, .lead, .sim-card) :is(.battery, .signal, .doing) > .reading__more:not(.wifi, [hidden]) { min-height: 3em; }
+}

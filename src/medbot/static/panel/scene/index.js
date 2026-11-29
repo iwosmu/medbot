@@ -93,7 +93,11 @@ export function createScene(container, { viewOnly = false } = {}) {
     note.textContent = "This browser cannot draw the 3D view (no WebGL).";
     return { pickFloor: () => null, setRobot() {}, dispose: removeDom };
   }
-  renderer.setClearColor(colourOf("--stage", "#FAFAFA"));
+  const stageColour = colourOf("--stage", "#FAFAFA");
+  renderer.setClearColor(stageColour);
+  // The simulated view's sky, when the look names one (ops.css: a tone between its floor and its walls, so
+  // dark walls stand against it). No token: the stage's colour, as the main view.
+  const eyeSky = getComputedStyle(document.documentElement).getPropertyValue("--eye-sky").trim() ? colourOf("--eye-sky") : null;
   const labels = new CSS2DRenderer({ element: labelLayer });
 
   const scene = new Scene();
@@ -156,9 +160,15 @@ export function createScene(container, { viewOnly = false } = {}) {
     eyeCamera.lookAt(pose.x + Math.cos(pose.yaw), EYE_HEIGHT_M, -pose.y - Math.sin(pose.yaw));
     const hidden = robot && robot.object.visible;
     if (hidden) robot.object.visible = false;
+    // A camera sees the floor, not the map drawn on it: the exploration's cells, a metre wide from 0.4 m up, are left out.
+    const grid = exploreOverlay.object.visible;
+    exploreOverlay.object.visible = false;
+    if (eyeSky) renderer.setClearColor(eyeSky);
     cloud.resize(h, EYE_FOV_DEG, ratio);
     renderer.setViewport(0, 0, w / ratio, h / ratio);
     renderer.render(scene, eyeCamera);
+    if (eyeSky) renderer.setClearColor(stageColour);
+    exploreOverlay.object.visible = grid;
     // Read in the same task as the drawing: the buffer is still whole (no preserveDrawingBuffer needed).
     eyeTo.context.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, out.width, out.height);
     renderer.setViewport(0, 0, width, height);

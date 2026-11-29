@@ -45,7 +45,7 @@ const ROBOT = {
 const LEVELS_MS = 80; // how often the two bars are drawn while the link is on; nothing is drawn while it is off
 const SOURCE_WAIT_MS = 2000; // how long the camera waits for the first word on whose picture it is, before it just watches
 // The simulated view's size in pixels, small and large: 16:9 as the camera's picture. Scaled to the card by CSS.
-const EYE_SIZE = [384, 216], EYE_SIZE_LARGE = [768, 432];
+const EYE_SIZE = [640, 360], EYE_SIZE_LARGE = [1280, 720]; // the card is about 340 px wide: enough for a screen of two device pixels a pixel
 
 const HEARS = {
   off: ["off", ""], starting: ["connecting…", ""], on: ["live", "ok"],
