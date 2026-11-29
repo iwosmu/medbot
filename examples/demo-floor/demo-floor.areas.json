@@ -1,0 +1,1593 @@
+{
+ "schema": "medbot.areas/1",
+ "made_from": "made-up demo floor",
+ "areas": [
+  {
+   "id": "stairs-01",
+   "name": "Stairs 01",
+   "code": "",
+   "kind": "stairs",
+   "polygon": [
+    [
+     37.193,
+     33.361
+    ],
+    [
+     28.633,
+     33.361
+    ],
+    [
+     28.633,
+     37.893
+    ],
+    [
+     37.193,
+     37.893
+    ]
+   ],
+   "label": [
+    32.908,
+    35.627
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 39,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "zone-01",
+   "name": "Zone 01",
+   "code": "",
+   "kind": "zone",
+   "polygon": [
+    [
+     76.734,
+     29.818
+    ],
+    [
+     45.927,
+     29.818
+    ],
+    [
+     45.927,
+     38.686
+    ],
+    [
+     76.734,
+     38.686
+    ]
+   ],
+   "label": [
+    61.326,
+    34.247
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 274,
+    "outline": "by eye",
+    "plan_colour": "light"
+   }
+  },
+  {
+   "id": "room-01",
+   "name": "Room 01",
+   "code": "D.01",
+   "kind": "room",
+   "polygon": [
+    [
+     -6.582,
+     38.295
+    ],
+    [
+     -6.582,
+     29.519
+    ],
+    [
+     6.653,
+     29.324
+    ],
+    [
+     6.653,
+     38.192
+    ]
+   ],
+   "label": [
+    0.03,
+    33.835
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 117,
+    "outline": "by eye",
+    "seats": 20
+   }
+  },
+  {
+   "id": "room-02",
+   "name": "Room 02",
+   "code": "D.02",
+   "kind": "room",
+   "polygon": [
+    [
+     22.845,
+     29.324
+    ],
+    [
+     7.487,
+     29.324
+    ],
+    [
+     7.487,
+     38.192
+    ],
+    [
+     22.845,
+     38.192
+    ]
+   ],
+   "label": [
+    15.161,
+    33.763
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 136,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 11
+   }
+  },
+  {
+   "id": "elevators-01",
+   "name": "Elevators 01",
+   "code": "",
+   "kind": "elevator",
+   "polygon": [
+    [
+     44.361,
+     28.829
+    ],
+    [
+     40.684,
+     28.829
+    ],
+    [
+     40.684,
+     37.502
+    ],
+    [
+     44.361,
+     37.502
+    ]
+   ],
+   "label": [
+    42.518,
+    33.166
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 32,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "office-01",
+   "name": "Office 01",
+   "code": "D.03",
+   "kind": "office",
+   "polygon": [
+    [
+     22.659,
+     23.113
+    ],
+    [
+     16.86,
+     23.113
+    ],
+    [
+     16.86,
+     28.634
+    ],
+    [
+     22.659,
+     28.634
+    ]
+   ],
+   "label": [
+    19.765,
+    25.873
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 32,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 14
+   }
+  },
+  {
+   "id": "restrooms-01",
+   "name": "Restrooms 01",
+   "code": "",
+   "kind": "restroom",
+   "polygon": [
+    [
+     44.64,
+     23.7
+    ],
+    [
+     31.116,
+     23.7
+    ],
+    [
+     31.116,
+     28.046
+    ],
+    [
+     44.64,
+     28.046
+    ]
+   ],
+   "label": [
+    37.883,
+    25.873
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 58,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "kitchen",
+   "name": "Kitchen",
+   "code": "",
+   "kind": "kitchen",
+   "polygon": [
+    [
+     71.399,
+     19.467
+    ],
+    [
+     45.01,
+     19.467
+    ],
+    [
+     45.01,
+     29.324
+    ],
+    [
+     71.399,
+     29.324
+    ]
+   ],
+   "label": [
+    58.205,
+    24.39
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 260,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "office-02",
+   "name": "Office 02",
+   "code": "D.04",
+   "kind": "office",
+   "polygon": [
+    [
+     3.893,
+     19.961
+    ],
+    [
+     -6.675,
+     19.961
+    ],
+    [
+     -6.675,
+     28.634
+    ],
+    [
+     3.893,
+     28.634
+    ]
+   ],
+   "label": [
+    -1.391,
+    24.297
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 91,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 22
+   }
+  },
+  {
+   "id": "room-03",
+   "name": "Room 03",
+   "code": "D.05",
+   "kind": "room",
+   "polygon": [
+    [
+     43.805,
+     19.075
+    ],
+    [
+     43.63,
+     14.739
+    ],
+    [
+     48.502,
+     14.636
+    ],
+    [
+     48.409,
+     19.075
+    ]
+   ],
+   "label": [
+    46.082,
+    16.881
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 21,
+    "outline": "by eye",
+    "seats": 22
+   }
+  },
+  {
+   "id": "room-04",
+   "name": "Room 04",
+   "code": "D.06",
+   "kind": "room",
+   "polygon": [
+    [
+     14.1,
+     14.543
+    ],
+    [
+     8.404,
+     14.543
+    ],
+    [
+     8.404,
+     19.168
+    ],
+    [
+     14.1,
+     19.168
+    ]
+   ],
+   "label": [
+    11.257,
+    16.85
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 27,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 20
+   }
+  },
+  {
+   "id": "room-05",
+   "name": "Room 05, east",
+   "code": "D.07",
+   "kind": "room",
+   "polygon": [
+    [
+     20.363,
+     14.543
+    ],
+    [
+     14.656,
+     14.543
+    ],
+    [
+     14.656,
+     19.168
+    ],
+    [
+     20.363,
+     19.168
+    ]
+   ],
+   "label": [
+    17.509,
+    16.85
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 27,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 23
+   }
+  },
+  {
+   "id": "room-06",
+   "name": "Room 06, east",
+   "code": "D.08",
+   "kind": "room",
+   "polygon": [
+    [
+     49.233,
+     19.075
+    ],
+    [
+     49.141,
+     14.636
+    ],
+    [
+     53.838,
+     14.636
+    ],
+    [
+     54.013,
+     18.972
+    ]
+   ],
+   "label": [
+    51.561,
+    16.83
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 21,
+    "outline": "by eye",
+    "seats": 17
+   }
+  },
+  {
+   "id": "office-03",
+   "name": "Office 03",
+   "code": "D.09",
+   "kind": "office",
+   "polygon": [
+    [
+     26.429,
+     12.37
+    ],
+    [
+     20.908,
+     12.37
+    ],
+    [
+     20.908,
+     19.168
+    ],
+    [
+     26.429,
+     19.168
+    ]
+   ],
+   "label": [
+    23.669,
+    15.769
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 37,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 4
+   }
+  },
+  {
+   "id": "office-04",
+   "name": "Office 04",
+   "code": "D.10",
+   "kind": "office",
+   "polygon": [
+    [
+     32.774,
+     12.37
+    ],
+    [
+     26.893,
+     12.37
+    ],
+    [
+     26.893,
+     19.168
+    ],
+    [
+     32.774,
+     19.168
+    ]
+   ],
+   "label": [
+    29.828,
+    15.769
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 40,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 7
+   }
+  },
+  {
+   "id": "office-05",
+   "name": "Office 05",
+   "code": "D.11",
+   "kind": "office",
+   "polygon": [
+    [
+     41.972,
+     12.37
+    ],
+    [
+     33.33,
+     12.37
+    ],
+    [
+     33.33,
+     19.168
+    ],
+    [
+     41.972,
+     19.168
+    ]
+   ],
+   "label": [
+    37.646,
+    15.769
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 58,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 23
+   }
+  },
+  {
+   "id": "office-06",
+   "name": "Office 06",
+   "code": "D.12",
+   "kind": "office",
+   "polygon": [
+    [
+     3.893,
+     11.093
+    ],
+    [
+     -6.675,
+     11.093
+    ],
+    [
+     -6.675,
+     19.271
+    ],
+    [
+     3.893,
+     19.271
+    ]
+   ],
+   "label": [
+    -1.391,
+    15.182
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 86,
+    "outline": "by eye",
+    "plan_colour": "light",
+    "seats": 10
+   }
+  },
+  {
+   "id": "front-desk",
+   "name": "Front desk, near the entrance",
+   "code": "D.13",
+   "kind": "service_desk",
+   "polygon": [
+    [
+     14.193,
+     9.311
+    ],
+    [
+     8.497,
+     9.311
+    ],
+    [
+     8.497,
+     13.554
+    ],
+    [
+     14.193,
+     13.554
+    ]
+   ],
+   "label": [
+    11.35,
+    11.432
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 24,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "room-07",
+   "name": "Room 07, west wing",
+   "code": "D.14",
+   "kind": "room",
+   "polygon": [
+    [
+     19.899,
+     9.311
+    ],
+    [
+     14.378,
+     9.311
+    ],
+    [
+     14.378,
+     13.554
+    ],
+    [
+     19.899,
+     13.554
+    ]
+   ],
+   "label": [
+    17.139,
+    11.432
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 23,
+    "outline": "by eye",
+    "seats": 16
+   }
+  },
+  {
+   "id": "room-08",
+   "name": "Room 08",
+   "code": "D.15",
+   "kind": "room",
+   "polygon": [
+    [
+     61.099,
+     19.765
+    ],
+    [
+     61.099,
+     0.834
+    ],
+    [
+     70.668,
+     0.638
+    ],
+    [
+     70.668,
+     19.961
+    ]
+   ],
+   "label": [
+    65.878,
+    10.3
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 184,
+    "outline": "by eye",
+    "seats": 22
+   }
+  },
+  {
+   "id": "room-09",
+   "name": "Room 09",
+   "code": "D.16",
+   "kind": "room",
+   "polygon": [
+    [
+     43.63,
+     13.946
+    ],
+    [
+     43.63,
+     1.627
+    ],
+    [
+     54.013,
+     1.627
+    ],
+    [
+     54.013,
+     13.946
+    ]
+   ],
+   "label": [
+    48.821,
+    7.786
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 128,
+    "outline": "by eye",
+    "seats": 4
+   }
+  },
+  {
+   "id": "room-10",
+   "name": "Room 10",
+   "code": "D.17",
+   "kind": "room",
+   "polygon": [
+    [
+     4.171,
+     1.133
+    ],
+    [
+     -6.768,
+     1.133
+    ],
+    [
+     -6.768,
+     9.414
+    ],
+    [
+     4.171,
+     9.414
+    ]
+   ],
+   "label": [
+    -1.298,
+    5.273
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 90,
+    "outline": "by eye",
+    "seats": 15
+   }
+  },
+  {
+   "id": "atrium",
+   "name": "Atrium, east",
+   "code": "",
+   "kind": "atrium",
+   "polygon": [
+    [
+     42.435,
+     -8.127
+    ],
+    [
+     20.363,
+     -8.127
+    ],
+    [
+     20.363,
+     11.783
+    ],
+    [
+     42.435,
+     11.783
+    ]
+   ],
+   "label": [
+    31.394,
+    1.823
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 439,
+    "outline": "by eye",
+    "plan_colour": "light"
+   }
+  },
+  {
+   "id": "elevators-02",
+   "name": "Elevators 02, east",
+   "code": "",
+   "kind": "elevator",
+   "polygon": [
+    [
+     17.788,
+     -3.008
+    ],
+    [
+     13.647,
+     -3.008
+    ],
+    [
+     13.647,
+     5.665
+    ],
+    [
+     17.788,
+     5.665
+    ]
+   ],
+   "label": [
+    15.717,
+    1.328
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 36,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "entrance-hall",
+   "name": "Entrance hall",
+   "code": "",
+   "kind": "entrance",
+   "polygon": [
+    [
+     20.363,
+     -9.61
+    ],
+    [
+     4.542,
+     -9.61
+    ],
+    [
+     4.542,
+     10.403
+    ],
+    [
+     20.363,
+     10.403
+    ]
+   ],
+   "label": [
+    12.452,
+    0.391
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 316,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "open-space-01",
+   "name": "Open space 01",
+   "code": "",
+   "kind": "open_space",
+   "polygon": [
+    [
+     68.917,
+     -8.622
+    ],
+    [
+     42.703,
+     -8.622
+    ],
+    [
+     42.703,
+     0.741
+    ],
+    [
+     68.917,
+     0.741
+    ]
+   ],
+   "label": [
+    55.815,
+    -3.945
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 245,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "zone-02",
+   "name": "Zone 02",
+   "code": "",
+   "kind": "zone",
+   "polygon": [
+    [
+     81.328,
+     -10.105
+    ],
+    [
+     69.833,
+     -10.105
+    ],
+    [
+     69.833,
+     -1.03
+    ],
+    [
+     81.328,
+     -1.03
+    ]
+   ],
+   "label": [
+    75.581,
+    -5.573
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 104,
+    "outline": "by eye",
+    "plan_colour": "light"
+   }
+  },
+  {
+   "id": "room-11",
+   "name": "Room 11",
+   "code": "D.18",
+   "kind": "room",
+   "polygon": [
+    [
+     -6.675,
+     0.638
+    ],
+    [
+     -6.675,
+     -13.555
+    ],
+    [
+     4.171,
+     -13.452
+    ],
+    [
+     4.078,
+     0.638
+    ]
+   ],
+   "label": [
+    -1.278,
+    -6.428
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 153,
+    "outline": "by eye",
+    "seats": 16
+   }
+  },
+  {
+   "id": "room-12",
+   "name": "Room 12",
+   "code": "D.19",
+   "kind": "room",
+   "polygon": [
+    [
+     13.276,
+     -5.573
+    ],
+    [
+     13.183,
+     -9.507
+    ],
+    [
+     19.806,
+     -9.61
+    ],
+    [
+     19.806,
+     -5.665
+    ]
+   ],
+   "label": [
+    16.521,
+    -7.592
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 25,
+    "outline": "by eye",
+    "seats": 16
+   }
+  },
+  {
+   "id": "library",
+   "name": "Library",
+   "code": "",
+   "kind": "library",
+   "polygon": [
+    [
+     54.198,
+     -9.219
+    ],
+    [
+     42.065,
+     -9.219
+    ],
+    [
+     42.065,
+     -7.241
+    ],
+    [
+     54.198,
+     -7.241
+    ]
+   ],
+   "label": [
+    48.131,
+    -8.23
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 24,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "room-13",
+   "name": "Room 13",
+   "code": "D.20",
+   "kind": "room",
+   "polygon": [
+    [
+     42.435,
+     -9.312
+    ],
+    [
+     42.343,
+     -12.865
+    ],
+    [
+     46.937,
+     -12.865
+    ],
+    [
+     46.937,
+     -9.312
+    ]
+   ],
+   "label": [
+    44.66,
+    -11.094
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 16,
+    "outline": "by eye",
+    "seats": 9
+   }
+  },
+  {
+   "id": "room-14",
+   "name": "Room 14, east",
+   "code": "D.21",
+   "kind": "room",
+   "polygon": [
+    [
+     53.93,
+     -12.865
+    ],
+    [
+     50.706,
+     -12.865
+    ],
+    [
+     50.706,
+     -9.312
+    ],
+    [
+     53.93,
+     -9.312
+    ]
+   ],
+   "label": [
+    52.313,
+    -11.094
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 12,
+    "outline": "by eye",
+    "plan_colour": "grey",
+    "seats": 21
+   }
+  },
+  {
+   "id": "room-15",
+   "name": "Room 15",
+   "code": "D.22",
+   "kind": "room",
+   "polygon": [
+    [
+     20.455,
+     -9.312
+    ],
+    [
+     20.455,
+     -14.142
+    ],
+    [
+     24.585,
+     -14.05
+    ],
+    [
+     24.493,
+     -9.312
+    ]
+   ],
+   "label": [
+    22.495,
+    -11.701
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 19,
+    "outline": "by eye",
+    "seats": 20
+   }
+  },
+  {
+   "id": "room-16",
+   "name": "Room 16",
+   "code": "D.23",
+   "kind": "room",
+   "polygon": [
+    [
+     25.142,
+     -9.312
+    ],
+    [
+     25.234,
+     -14.142
+    ],
+    [
+     27.531,
+     -14.142
+    ],
+    [
+     27.624,
+     -9.312
+    ]
+   ],
+   "label": [
+    26.378,
+    -11.732
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 12,
+    "outline": "by eye",
+    "seats": 7
+   }
+  },
+  {
+   "id": "room-17",
+   "name": "Room 17",
+   "code": "D.24",
+   "kind": "room",
+   "polygon": [
+    [
+     28.18,
+     -9.415
+    ],
+    [
+     28.263,
+     -14.142
+    ],
+    [
+     31.95,
+     -14.142
+    ],
+    [
+     32.135,
+     -9.312
+    ]
+   ],
+   "label": [
+    30.127,
+    -11.753
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 18,
+    "outline": "by eye",
+    "seats": 9
+   }
+  },
+  {
+   "id": "open-space-02",
+   "name": "Open space 02",
+   "code": "",
+   "kind": "open_space",
+   "polygon": [
+    [
+     41.787,
+     -14.338
+    ],
+    [
+     32.589,
+     -14.338
+    ],
+    [
+     32.589,
+     -9.312
+    ],
+    [
+     41.787,
+     -9.312
+    ]
+   ],
+   "label": [
+    37.193,
+    -11.825
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 47,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "room-18",
+   "name": "Room 18",
+   "code": "D.25",
+   "kind": "room",
+   "polygon": [
+    [
+     15.305,
+     -14.338
+    ],
+    [
+     8.404,
+     -14.338
+    ],
+    [
+     8.404,
+     -10.197
+    ],
+    [
+     15.305,
+     -10.197
+    ]
+   ],
+   "label": [
+    11.855,
+    -12.268
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 29,
+    "outline": "by eye",
+    "seats": 15
+   }
+  },
+  {
+   "id": "room-19",
+   "name": "Room 19",
+   "code": "D.26",
+   "kind": "room",
+   "polygon": [
+    [
+     19.806,
+     -14.338
+    ],
+    [
+     13.276,
+     -14.338
+    ],
+    [
+     13.276,
+     -10.197
+    ],
+    [
+     19.806,
+     -10.197
+    ]
+   ],
+   "label": [
+    16.541,
+    -12.268
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 27,
+    "outline": "by eye",
+    "seats": 14
+   }
+  },
+  {
+   "id": "restrooms-02",
+   "name": "Restrooms 02, east",
+   "code": "",
+   "kind": "restroom",
+   "polygon": [
+    [
+     44.083,
+     -22.424
+    ],
+    [
+     30.93,
+     -22.424
+    ],
+    [
+     30.93,
+     -18.19
+    ],
+    [
+     44.083,
+     -18.19
+    ]
+   ],
+   "label": [
+    37.512,
+    -20.302
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 55,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "room-20",
+   "name": "Room 20",
+   "code": "D.27",
+   "kind": "room",
+   "polygon": [
+    [
+     57.793,
+     -10.403
+    ],
+    [
+     57.885,
+     -22.619
+    ],
+    [
+     53.652,
+     -22.815
+    ],
+    [
+     53.838,
+     -36.226
+    ],
+    [
+     68.093,
+     -36.226
+    ],
+    [
+     68.639,
+     -10.197
+    ]
+   ],
+   "label": [
+    59.976,
+    -23.083
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 328,
+    "outline": "by eye",
+    "seats": 6
+   }
+  },
+  {
+   "id": "open-space-03",
+   "name": "Open space 03",
+   "code": "D.28",
+   "kind": "open_space",
+   "polygon": [
+    [
+     -6.768,
+     -14.832
+    ],
+    [
+     -6.675,
+     -36.318
+    ],
+    [
+     11.71,
+     -36.123
+    ],
+    [
+     11.71,
+     -22.918
+    ],
+    [
+     4.078,
+     -22.619
+    ],
+    [
+     4.078,
+     -14.74
+    ]
+   ],
+   "label": [
+    3.028,
+    -24.597
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 334,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "room-21",
+   "name": "Room 21",
+   "code": "D.29",
+   "kind": "room",
+   "polygon": [
+    [
+     26.975,
+     -36.226
+    ],
+    [
+     18.982,
+     -36.226
+    ],
+    [
+     18.982,
+     -17.984
+    ],
+    [
+     26.975,
+     -17.984
+    ]
+   ],
+   "label": [
+    22.979,
+    -27.11
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 145,
+    "outline": "by eye",
+    "plan_colour": "grey",
+    "seats": 14
+   }
+  },
+  {
+   "id": "workshop",
+   "name": "Workshop",
+   "code": "D.30",
+   "kind": "workshop",
+   "polygon": [
+    [
+     12.452,
+     -22.918
+    ],
+    [
+     12.545,
+     -36.123
+    ],
+    [
+     18.426,
+     -36.123
+    ],
+    [
+     18.333,
+     -22.619
+    ]
+   ],
+   "label": [
+    15.439,
+    -29.448
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 79,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "elevators-03",
+   "name": "Elevators 03, east",
+   "code": "",
+   "kind": "elevator",
+   "polygon": [
+    [
+     44.083,
+     -35.731
+    ],
+    [
+     40.221,
+     -35.731
+    ],
+    [
+     40.221,
+     -23.412
+    ],
+    [
+     44.083,
+     -23.412
+    ]
+   ],
+   "label": [
+    42.157,
+    -29.572
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 48,
+    "outline": "by eye"
+   }
+  },
+  {
+   "id": "stairs-02",
+   "name": "Stairs 02, east",
+   "code": "",
+   "kind": "stairs",
+   "polygon": [
+    [
+     37.193,
+     -35.432
+    ],
+    [
+     28.633,
+     -35.432
+    ],
+    [
+     28.633,
+     -30.509
+    ],
+    [
+     37.193,
+     -30.509
+    ]
+   ],
+   "label": [
+    32.908,
+    -32.971
+   ],
+   "note": "Made-up demo room: invented shape and name.",
+   "source": "plan",
+   "facts": {
+    "area_m2_from_plan": 42,
+    "outline": "by eye"
+   }
+  }
+ ]
+}

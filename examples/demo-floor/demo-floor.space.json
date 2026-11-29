@@ -1,0 +1,20 @@
+{
+  "schema": "medbot.space/1",
+  "name": "demo-floor",
+  "scanned_map": "demo-floor.yaml",
+  "closed_map": "demo-floor.closed.yaml",
+  "guessed_map": "demo-floor.guessed.png",
+  "start": {
+    "x": 11.144,
+    "y": -6.335,
+    "yaw_deg": 90
+  },
+  "access_point": null,
+  "people": [],
+  "made_from": {
+    "scan": "made-up demo floor",
+    "plan": "made-up demo floor",
+    "made": "2026-11-29"
+  },
+  "checked_against_building": false
+}

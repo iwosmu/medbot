@@ -36,10 +36,13 @@ slows and stops it):
     waits for the depth report up to GAP_S (not front_missing_s) and ends after that.
     Plans and starts still need the phone fresh, placed and tracking normal.
     Without --robot-odom the walk follows the placed phone alone, as before.
-  * The odometry is also a check on the phone. When it is placed at the start, the walk stops
-    when the phone and the odometry are more than --walk-gap-m apart (default 0.5 m), when one
-    of them says the robot walked less than half of what the other says over the last metre,
-    or when the odometry stops being fresh and placed.
+  * The odometry is also a check on the phone. When it is placed at the start, everything counts
+    from the walk's start (CrossCheck): the walk stops when the two drift apart by more than
+    --walk-gap-m (0.5 m) plus --walk-gap-per-m (35 %) of the distance walked, when the phone's
+    position jumps against the odometry, when one of them says the robot walked less than half
+    of what the other says over the last metre, or when the odometry stops being fresh and
+    placed. A plan and a start are refused when the two are more than --walk-gap-m apart.
+    After a walk the odometry is placed from the phone again, unless this check stopped the walk.
   * The walk plans on the map medbot started with (--map). When a new map comes from the
     phone's scan (phonescan.py), the phone's poses are in the new map's frame, and the panel
     shows the new map at once; the walk does not follow: no plan, no start, and a walk under
@@ -82,8 +85,14 @@ STEP_M = 0.02  # a source's walked length grows in steps this long: standing sti
 class WalkRules:
     allowed: bool = False  # --allow-walk
     max_plan_m: float = 5.0  # --walk-max-m
-    gap_m: float = 0.5  # --walk-gap-m: the phone and the odometry this far apart stop the walk
+    # The check against the odometry (CrossCheck), all from the walk's start:
+    gap_m: float = 0.5  # --walk-gap-m: the fixed part. Also the most the two may be apart at a plan or a start
+    gap_per_m: float = 0.35  # --walk-gap-per-m: and this part of the distance walked. ASSUMED: the odometry read 30 % short of the phone on Cerber (2026-11-29), 10-25 % before
+    jump_m: float = 0.15  # the two moving apart by more than this between two checks, plus:
+    jump_mps: float = 0.6  # this much per second between them (ASSUMED: Cerber's top speed), is a jump of the phone's position
     ratio: float = 0.5  # one source walked less than this part of the other's distance over the window: stop
+    scale_after_m: float = 1.5  # a straight walk at least this long says how the odometry's scale compares to the phone's
+    straight: float = 1.15  # straight: the phone walked at most this part of its distance from the start
     window_m: float = 1.0
     plan_age_s: float = 60.0
     plan_moved_m: float = 0.3
@@ -98,21 +107,50 @@ class Refused(Exception):
 
 
 class CrossCheck:
-    """The phone against the odometry during one walk. It only says when to stop; it never makes a position."""
+    """The phone against the odometry during one walk. It only says when to stop; it never makes a position.
+
+    Everything counts from the walk's start: how far apart the two are at the first check is the zero.
+    Drift from earlier walks, turns and teleop does not count (it did until 2026-11-29: a walk then ended
+    after 0.22 m, because the gap since the placement had already used the whole 0.5 m). Three rules:
+
+      drift   the disagreement since the start is more than gap_m plus gap_per_m of the longer of the two
+              walked distances: the two read the same walk with different scales (on Cerber the odometry
+              read 30 % short of the phone, 2026-11-29), so the gap grows with the walk;
+      jump    the disagreement changes between two checks by more than jump_m plus jump_mps x the time
+              between them: more than a walking robot can explain, so the phone's position jumped (a
+              relocalisation). The follower's own check (0.30 m between two samples) still holds;
+      ratio   over the last window_m one of the two walked less than `ratio` of what the other walked.
+    """
 
     def __init__(self, rules: WalkRules) -> None:
         self.rules = rules
         self.phone_m = self.odom_m = 0.0  # what each one says the robot walked since the start
-        self.gap_m = 0.0
+        self.gap_m = 0.0  # how far the two moved apart since the start
+        self.limit_m = rules.gap_m  # the drift rule's limit now: it grows with the walk
+        self.start_gap_m: float | None = None  # how far apart the two were at the first check: the zero
+        self._zero: tuple[float, float] | None = None  # phone minus odometry at the first check
+        self._last: tuple[float, float, float | None] | None = None  # phone minus odometry, and when, at the last check
+        self._start: tuple[tuple[float, float], tuple[float, float]] | None = None  # both positions at the first check
+        self._now: tuple[tuple[float, float], tuple[float, float]] | None = None  # both positions at the last check
         self._from: tuple[tuple[float, float], tuple[float, float]] | None = None
         self._seen: deque[tuple[float, float]] = deque()  # (phone_m, odom_m) at each check
 
-    def add(self, phone: tuple[float, float], odom: tuple[float, float]) -> str | None:
-        """Both robot positions on the map, now. Returns why the walk must stop, or None."""
+    def add(self, phone: tuple[float, float], odom: tuple[float, float], now: float | None = None) -> str | None:
+        """Both robot positions on the map, at `now` (the clock, for the jump rule). Returns why the walk must stop, or None."""
         r = self.rules
-        self.gap_m = math.dist(phone, odom)
-        if self.gap_m > r.gap_m:
-            return f"the phone and the odometry disagree by {self.gap_m:.2f} m (limit {r.gap_m:.2f} m)"
+        d = (phone[0] - odom[0], phone[1] - odom[1])
+        if self._zero is None:
+            self._zero, self._start, self.start_gap_m = d, (phone, odom), math.hypot(*d)
+        if self._last is not None:
+            lx, ly, lt = self._last
+            change = math.hypot(d[0] - lx, d[1] - ly)
+            dt = 0.0 if now is None or lt is None else max(0.0, now - lt)
+            explained = r.jump_m + r.jump_mps * dt
+            if change > explained:
+                return (f"the phone's position jumped: the phone and the odometry moved {change:.2f} m apart in {dt:.1f} s, "
+                        f"more than a walking robot explains ({explained:.2f} m): the phone may have relocalised, place the robot again")  # fmt: skip
+        self._last = (d[0], d[1], now)
+        self._now = (phone, odom)
         if self._from is None:
             self._from = (phone, odom)
         else:
@@ -125,6 +163,13 @@ class CrossCheck:
                 self.odom_m += do
                 o0 = odom
             self._from = (p0, o0)
+        self.gap_m = math.hypot(d[0] - self._zero[0], d[1] - self._zero[1])
+        walked = max(self.phone_m, self.odom_m)
+        self.limit_m = r.gap_m + r.gap_per_m * walked
+        if self.gap_m > self.limit_m:
+            return (f"since the walk's start the phone and the odometry drifted {self.gap_m:.2f} m apart (limit {self.limit_m:.2f} m: "
+                    f"{r.gap_m:.2f} m and {r.gap_per_m:.0%} of the {walked:.2f} m walked); the phone says it walked {self.phone_m:.2f} m, "
+                    f"the odometry {self.odom_m:.2f} m")  # fmt: skip
         self._seen.append((self.phone_m, self.odom_m))
         # The window: back to the newest check from which one of the two has walked at least window_m.
         while len(self._seen) > 1 and max(self.phone_m - self._seen[1][0], self.odom_m - self._seen[1][1]) >= r.window_m:
@@ -135,6 +180,30 @@ class CrossCheck:
         if big >= r.window_m and min(wp, wo) < r.ratio * big:
             return f"over the last {big:.1f} m the phone says the robot walked {wp:.2f} m and the odometry {wo:.2f} m"
         return None
+
+    def straight(self) -> tuple[float, float] | None:
+        """(phone's, odometry's) metres from the start to now, when the walk was straight and long enough to measure a scale.
+
+        Straight: the phone's walked distance is at most `straight` times its distance from the start (no turn, no
+        detour, little sway). Long enough: the phone moved at least scale_after_m from the start. Else None.
+        """
+        if self._start is None or self._now is None:
+            return None
+        phone = math.dist(self._start[0], self._now[0])
+        odom = math.dist(self._start[1], self._now[1])
+        if phone < self.rules.scale_after_m or self.phone_m > self.rules.straight * phone:
+            return None
+        return phone, odom
+
+    def report(self) -> dict:
+        """The check block for the page and the walk's result: what each source walked, the gap and its limit."""
+        s = self.straight()
+        return {
+            "phone_m": round(self.phone_m, 2), "odom_m": round(self.odom_m, 2), "gap_m": round(self.gap_m, 2), "limit_m": round(self.limit_m, 2),
+            "start_gap_m": None if self.start_gap_m is None else round(self.start_gap_m, 2),
+            "odom_of_phone": round(self.odom_m / self.phone_m, 3) if self.phone_m >= self.rules.window_m else None,
+            "straight": None if s is None else {"phone_m": round(s[0], 2), "odom_m": round(s[1], 2)},
+        }  # fmt: skip
 
 
 def tight_spot(floor: FloorMap, path: list[tuple[float, float]], base_m: float, per_m: float) -> tuple[float, float, float] | None:
@@ -219,6 +288,7 @@ class RealWalk:
         self.owner: object | None = None
         self.owner_heard = 0.0
         self.cross: CrossCheck | None = None
+        self._cross_stopped = False  # the check against the odometry stopped the last walk: the odometry is not placed again by itself
         self._ids = 0
         self._front: float | None = None  # the phone's last reading ahead (its sectors, or the old "front"), from pose_now()
         self._front_why: str | None = "no pose from the phone"
@@ -390,6 +460,7 @@ class RealWalk:
             self._log("walk.refused", {"id": plan_id, "reason": str(e)})
             raise
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
+        self._cross_stopped = False
         self.follower = Follower(self.driver, on, anchor, [tuple(q) for q in p["path"]], limits=self._limits(limits), max_age_s=on.max_age_s,
                                  guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people)  # fmt: skip
         if self.watch.people_watch is not None:
@@ -432,6 +503,7 @@ class RealWalk:
                 "path": [[round(pose.x, 3), round(pose.y, 3)]], "turn": round(heading, 4), "at": self.clock()}  # fmt: skip
         lim = self._limits(limits)
         self.cross = CrossCheck(self.rules) if self.odom_now() is not None else None
+        self._cross_stopped = False
         self.follower = Turner(self.driver, on, anchor, heading, limits=Limits(vx=0.0, vy=0.0, yaw=lim.yaw), max_age_s=on.max_age_s,
                                guard=self.watch.guard(), ultrasound=self.watch.ultrasound, people=self.watch.people)  # fmt: skip
         if self.watch.people_watch is not None:
@@ -498,8 +570,9 @@ class RealWalk:
                 why = o.why_not(o.clock()) if o is not None else None
                 return f"the odometry stopped ({why or 'not placed'}): the check against the phone cannot run", Outcome.LOST_POSE
             if sample is not None and sample.ok:
-                why = self.cross.add((sample.pose.x, sample.pose.y), odom)
+                why = self.cross.add((sample.pose.x, sample.pose.y), odom, now)
                 if why:
+                    self._cross_stopped = True
                     return why, Outcome.LOST_POSE
         return None
 
@@ -530,9 +603,47 @@ class RealWalk:
         else:
             outcome, seconds, walked = Outcome.CANCELLED.value, None, None
         self.result = {"id": plan["id"], "outcome": outcome, "reason": reason, "seconds": seconds, "walked_m": walked, **({"turn": True} if "turn" in plan else {}),
-                       "to_goal_m": None if follower.pose is None else round(math.hypot(follower.pose.x - plan["goal"]["x"], follower.pose.y - plan["goal"]["y"]), 2)}  # fmt: skip
+                       "to_goal_m": None if follower.pose is None else round(math.hypot(follower.pose.x - plan["goal"]["x"], follower.pose.y - plan["goal"]["y"]), 2),
+                       "check": None if self.cross is None else self.cross.report()}  # fmt: skip
         self.state, self.owner = "ended", None
         self._log("walk.ended", {k: v for k, v in self.result.items()})
+        if self.cross is not None:
+            self._offer_scale(plan)
+            self._place_again(plan)
+
+    def _offer_scale(self, plan: dict) -> None:
+        """After a straight walk long enough: how the odometry's scale compares to the phone's. Only said, never applied."""
+        s = self.cross.straight() if "turn" not in plan else None
+        if s is None or s[0] <= 0:
+            return
+        phone, odom = s
+        percent = 100.0 * odom / phone
+        scale = getattr(self.odom, "scale", 1.0)
+        self._log("walk.odom_scale", {"id": plan["id"], "percent": round(percent), "phone_m": round(phone, 2), "odom_m": round(odom, 2),
+                                      "scale": scale, "suggest": round(scale * phone / odom, 2) if odom > 0 else None})  # fmt: skip
+
+    def _place_again(self, plan: dict) -> None:
+        """Place the odometry from the phone again, where the walk ended: the next plan starts from no gap.
+
+        Not after a walk the check against the odometry stopped (a drift, a jump, the ratio): then the operator
+        decides which one to believe. A jump while the robot stands is still seen at the next plan or start,
+        against this new placement (_gap, at gap_m).
+        """
+        if self._cross_stopped:
+            self._log("walk.odom_kept", {"id": plan["id"], "reason": "the check against the odometry stopped the walk: place the robot again"})
+            return
+        o, tracker = self.odom, getattr(self.phone, "tracker", None)
+        if o is None or getattr(o, "alignment", None) is None or tracker is None:
+            return
+        before = self.odom_now()
+        pose = self.source.latest() if self.source is not None else None
+        try:
+            o.place_from_phone(tracker, o.clock())
+        except Exception as e:  # NotNow: lying, stale, tracking not normal; the next plan says why it refuses
+            self._log("walk.odom_kept", {"id": plan["id"], "reason": str(e)})
+            return
+        gap = None if before is None or pose is None else round(math.dist(before, (pose.pose.x, pose.pose.y)), 2)
+        self._log("walk.odom_placed", {"id": plan["id"], "by": "phone", "gap_m": gap})
 
     # --- for the page -----------------------------------------------------------
 
@@ -558,14 +669,14 @@ class RealWalk:
                                                          "clear_m": None if v.clear_m is None else round(v.clear_m, 2)}}  # fmt: skip
         cross = None
         if self.cross is not None and self.state == "walking":
-            cross = {"gap_m": round(self.cross.gap_m, 2), "phone_m": round(self.cross.phone_m, 2), "odom_m": round(self.cross.odom_m, 2)}
+            cross = self.cross.report()
         r = self.rules
         return {
             "allowed": off is None,
             "why_off": off,
             "phone": self.source is not None,  # a phone to walk on (--phone-pose)
             "pose_source": None if self.source is None else "fused" if self.fused is not None else "phone",  # fused: --robot-odom too (nav/fused.py)
-            "rules": {"max_plan_m": r.max_plan_m, "gap_m": r.gap_m, "vx": r.limits.vx, "yaw": r.limits.yaw},
+            "rules": {"max_plan_m": r.max_plan_m, "gap_m": r.gap_m, "gap_per_m": r.gap_per_m, "vx": r.limits.vx, "yaw": r.limits.yaw},
             "state": self.state,
             "plan": plan,
             "progress": progress,

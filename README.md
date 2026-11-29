@@ -134,6 +134,10 @@ is seen with a person at the pad.
   and a person tag, the robot, each place and the mission log say which room a point
   is in. Information only. See [docs/places.md](docs/places.md). Seen in the laptop
   browser on a scratch copy; not on Cerber.
+- **A made-up demo floor** (`examples/demo-floor/`, issue #56): about 600 m² scanned in a
+  floor of about 3,100 m², the plan floor, 45 rooms and six places, all names invented. See it
+  with the stand-in robot: `uv run medbot --host 127.0.0.1 --no-video --port 8130 --map
+  examples/demo-floor/demo-floor.yaml`, then open http://127.0.0.1:8130/panel.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags

@@ -137,7 +137,7 @@ class StandIn:
         cmd_timeout_s=0.5, response_s=0.15, require_auto=True, seed=0, back_gain=1.0,
         phone_scale=1.0, phone_drift_yaw=0.0, phone_loss=None, phone_reset_at=None,
         phone_mount=(0.0, 0.0, 0.0), phone_height=0.45, phone_tilt=0.0, phone_obstacle=None, phone_front_free=None, phone_front_cut=None,
-        phone_place=None, phone_place_id=None, phone_sectors=False, phone_things=(), phone_person=None,
+        phone_place=None, phone_place_id=None, phone_sectors=False, phone_things=(), phone_person=None, phone_jump=None,
     ):  # fmt: skip
         from medbot.nav.pose import Pose2D  # only in pose mode: the plain stand-in needs nothing from medbot
 
@@ -172,6 +172,7 @@ class StandIn:
         self.phone_obstacle = phone_obstacle
         self.phone_front_free = phone_front_free  # "front" when nothing is in the way; None: the key is left out
         self.phone_front_cut = phone_front_cut  # "front" goes null this long after the first movement
+        self.phone_jump = phone_jump  # (after, dx, dy): the phone's position jumps by (dx, dy) m on the map AFTER s into the walk, and stays there
         self._obstacle_from: float | None = None  # metres walked when it appeared
         # The app's "ahead" report (phone/README.md), from the true world: things are circles (x, y, radius) on the map.
         self.phone_sectors = phone_sectors
@@ -340,6 +341,8 @@ class StandIn:
         if self.phone_front_cut is not None and since_move is not None and since_move >= self.phone_front_cut:
             front = None  # the depth reading is gone: the key says null
         cam = (self.phone_frozen or self.phone).then(self.mount)
+        if self.phone_jump is not None and since_move is not None and since_move >= self.phone_jump[0]:
+            cam = self.P(cam.x + self.phone_jump[1], cam.y + self.phone_jump[2], cam.yaw)  # a relocalisation: the estimate moves at once
         if self.place is not None:  # from the true world (the room) into the saved place's frame
             fx, fy = self.place.floor(cam.x, cam.y)
             cam = self.P(fx, fy, cam.yaw + self.place.turn)
@@ -489,6 +492,8 @@ def main() -> None:
     g.add_argument("--phone-tilt", type=float, default=0.0, metavar="DEG", help="the camera looks up by this much")
     g.add_argument("--phone-obstacle", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="AFTER,DISTANCE,LENGTH",
                    help="the phone's 'front' key: something DISTANCE m ahead, AFTER s into the walk, for LENGTH s (0: it stays)")  # fmt: skip
+    g.add_argument("--phone-jump-at", type=lambda t: tuple(float(v) for v in t.split(",")), metavar="AFTER,DX,DY",
+                   help="the phone's position jumps by DX, DY metres on the map AFTER s into the walk, and stays there (a relocalisation)")  # fmt: skip
     g.add_argument("--phone-front-free", type=float, metavar="M", help="the phone's 'front' key when nothing is in the way, e.g. 6 (default: the key is left out)")
     g.add_argument("--phone-front-cut-after", type=float, metavar="S", help="'front' becomes null this long after the first movement: the depth reading is lost")
     g.add_argument("--phone-sectors", action="store_true", help="the poses carry the app's 'ahead' report (9 sectors), 10 a second, from --phone-thing and --phone-person")
@@ -545,7 +550,7 @@ def main() -> None:
             phone_drift_yaw=math.radians(a.phone_drift_yaw), phone_loss=a.phone_loss, phone_reset_at=a.phone_reset_at,
             phone_mount=a.phone_mount, phone_tilt=math.radians(a.phone_tilt), phone_obstacle=a.phone_obstacle, phone_front_free=a.phone_front_free, phone_front_cut=a.phone_front_cut_after,
             phone_place=a.phone_place, phone_place_id=a.phone_place_id,
-            phone_sectors=a.phone_sectors, phone_things=a.phone_thing, phone_person=a.phone_person,
+            phone_sectors=a.phone_sectors, phone_things=a.phone_thing, phone_person=a.phone_person, phone_jump=a.phone_jump_at,
         )  # fmt: skip
         runner = Runner(robot, port=a.port, reports_to=a.reports_to, report_hz=a.report_hz, phone_to=a.phone_to, phone_hz=a.phone_hz,
                         truth_log=a.truth_log, reports_cut_after=a.reports_cut_after, phone_cut_after=a.phone_cut_after, quiet=a.quiet)  # fmt: skip
