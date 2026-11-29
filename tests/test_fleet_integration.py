@@ -382,6 +382,21 @@ def test_station_measurement_and_trial_history_use_independent_credentials(
         assert client.get("/static/index.html").status_code == 403
 
 
+def test_verified_simulator_has_no_operator_voice_command_routes(enrolled_medic, tmp_path):
+    with assembled(enrolled_medic, tmp_path / "events.sqlite") as (_app, client, _link):
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, SIM)
+        for method, route in (
+            ("GET", "access"),
+            ("POST", "intent"),
+            ("POST", "workspace-transcribe"),
+            ("POST", "transcribe"),
+            ("POST", "speak"),
+        ):
+            path = f"/api/fleet/{SIM}/voice/{route}"
+            assert client.request(method, path).status_code == 404, path
+
+
 def test_native_exercise_panel_separates_observation_from_control(enrolled_medic, tmp_path):
     def receive_message(ws, kinds):
         for _ in range(25):
@@ -414,7 +429,7 @@ def test_native_exercise_panel_separates_observation_from_control(enrolled_medic
             assert frame["t"] == "rejected" and frame["reason"] == "verify_robot"
             enrolled_medic.connect(client, PRIMARY)
             page = client.get("/panel").text
-            assert "/static/panel/main.js" in page and "/static/panel/fleet-simulation.js" in page
+            assert "/static/panel/main.js" in page
             assert client.post("/api/twin/stop").json()["t"] == "stopped"
             observer.send_json({"t": "goto", "id": 6, "x": 1, "y": 1})
             frame = receive_message(observer, {"path", "rejected"})

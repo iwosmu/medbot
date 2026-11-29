@@ -1,10 +1,4 @@
 import { describeLocation, describeMatch, mountVenueLocation } from "./fleet-venue.js";
-import {
-  startRecording,
-  ambiguousCommand,
-  proposeVoiceAction,
-  confirmVoiceAction,
-} from "./fleet-voice.js";
 import { mountMissionReview } from "./fleet-review.js";
 import { mountFleetCamera } from "./fleet-camera.js";
 import { mountMissionNotebook } from "./fleet-notebook.js";
@@ -21,14 +15,6 @@ let granted = false,
   research = null,
   controller = new AbortController();
 let refreshing = false, refreshTimer;
-let recorder,
-  voiceVersion = 0,
-  voiceBusy = false,
-  player,
-  soundUrl,
-  finishPlayback,
-  interpretation = 0,
-  proposal;
 let draftId = null,
   approvedStamp,
   approvalBusy = false,
@@ -44,7 +30,7 @@ function notice(id, message = "", error = false) {
   $(id).textContent = message;
   $(id).classList.toggle("error", error);
 }
-async function request(path, options = {}) {
+async function read(path, options = {}) {
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...options });
   if (response.status === 401) {
     window.location.replace("/login");
@@ -58,9 +44,8 @@ async function request(path, options = {}) {
         : "Request failed (" + response.status + ").";
     throw Object.assign(new Error(msg), { status: response.status });
   }
-  return response;
+  return response.json();
 }
-const read = async (path, options) => (await request(path, options)).json();
 const post = (path, data, signal) =>
   read(path, {
     method: "POST",
@@ -93,13 +78,11 @@ function selectTab(id) {
     b.tabIndex = selected ? 0 : -1;
     $(b.getAttribute("aria-controls")).hidden = !selected;
   }
-  if (id !== "voice") clearProposal();
   if (id === "events" && site) void loadTrials();
   if (id === "brief" && site) {
     void refresh();
     void notebook.refresh();
   }
-  if (id !== "voice" && (recorder || player || voiceBusy)) clearVoice(true);
 }
 for (const tab of $("tabs").querySelectorAll("button")) {
   tab.onclick = () => selectTab(tab.getAttribute("aria-controls"));
@@ -140,13 +123,10 @@ function paintAccess() {
   notebook.setSite(granted && !switching ? site?.robot_id : null, site?.robot_id === "cerber" && !site.simulated);
   review.setSite(granted && !switching ? site?.robot_id : null);
   camera.setSite(granted && !switching ? site : null);
-  $("voice-inputs").disabled = busy;
-  $("voice-access").hidden = granted;
   $("control-intro").textContent = granted
     ? "Open the planning panel to operate " + site.name + "."
     : "Verify this robot to open its planning controls and mission notes.";
   setBusyNav();
-  updateVoice();
 }
 function siteLabel(s) {
   if (s.robot_id !== "cerber") return s.location || s.name;
@@ -369,46 +349,8 @@ function renderEvents(data) {
     $("event-list").append(li);
   }
 }
-function stopPlayback() {
-  const finish = finishPlayback;
-  finishPlayback = null;
-  if (player) {
-    player.onended = null;
-    player.pause();
-    player = null;
-  }
-  if (soundUrl) {
-    URL.revokeObjectURL(soundUrl);
-    soundUrl = null;
-  }
-  finish?.();
-}
-function clearVoice(keepConsent = false) {
-  voiceVersion++;
-  voiceBusy = false;
-  clearProposal();
-  if (recorder) {
-    recorder.stop().catch(() => {});
-    recorder = null;
-  }
-  stopPlayback();
-  $("capture").textContent = "Record command";
-  if (!keepConsent) $("voice-consent").checked = false;
-  $("readback").value = "";
-  notice("voice-status");
-  updateVoice();
-}
-function updateVoice() {
-  const enabled = $("voice-consent").checked;
-  $("capture").disabled = !enabled || (voiceBusy && !recorder);
-  $("speak").disabled = !granted || !enabled || voiceBusy || !$("readback").value.trim();
-  $("preview-intent").disabled = !enabled || voiceBusy || !$("readback").value.trim();
-  if (proposal)
-    $("apply-intent").disabled = voiceBusy || !confirmVoiceAction(proposal, voiceContext());
-}
 function revokeUI() {
   granted = pending = false;
-  clearVoice();
   showStation(null);
   showTracking(null);
   $("otp").value = "";
@@ -579,10 +521,6 @@ $("verify").onsubmit = (e) => {
   e.preventDefault();
   void accessAction("verify", { code: $("otp").value });
 };
-$("voice-access").onclick = () => {
-  selectTab("control");
-  (pending ? $("otp") : $("challenge")).focus();
-};
 $("zoom-in").onclick = () => $("scene").scale(1.15);
 $("zoom-out").onclick = () => $("scene").scale(1 / 1.15);
 $("refresh").onclick = () => {
@@ -601,13 +539,7 @@ $("logout").onclick = async () => {
     $("logout").disabled = false;
   }
 };
-window.addEventListener("pagehide", () => {
-  controller.abort();
-  clearVoice();
-});
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearVoice();
-});
+window.addEventListener("pagehide", () => controller.abort());
 async function loadVenue(coordinates) {
   if (!site || switching) return;
   const token = epoch;
@@ -760,246 +692,6 @@ $("approve-brief").onclick = async () => {
     }
   }
 };
-const voiceHint = "Try “open planning”, “switch to Cerber two” or “show the mission review”.";
-function clearProposal() {
-  interpretation++;
-  proposal = null;
-  $("candidate").hidden = true;
-}
-function voiceContext() {
-  return {
-    consented: $("voice-consent").checked,
-    epoch,
-    role: "Medic",
-    words: $("readback").value,
-    id: site?.robot_id,
-    sites: [...sites.values()],
-  };
-}
-async function previewIntent(navigate = false) {
-  clearProposal();
-  const context = voiceContext();
-  if (!site || !context.consented || switching || !context.words.trim()) return;
-  const version = interpretation;
-  let proposed = proposeVoiceAction(context);
-  if (!proposed && !ambiguousCommand(context.words)) {
-    notice("voice-status", "Gemini is interpreting your request…");
-    try {
-      const answer = await post(
-        endpoint(context.id, "voice/intent"),
-        {
-          role: context.role,
-          text: context.words,
-          drill_consent: true,
-        },
-        controller.signal,
-      );
-      if (version !== interpretation || !valid(context.epoch)) return;
-      proposed = proposeVoiceAction(context, answer.intent);
-    } catch (error) {
-      if (version === interpretation && valid(context.epoch))
-        notice("voice-status", error.message + " " + voiceHint, true);
-      return;
-    }
-  }
-  if (version !== interpretation || !valid(context.epoch)) return;
-  if (!proposed || !confirmVoiceAction(proposed, voiceContext())) {
-    notice("voice-status", "Please give one available request. " + voiceHint);
-    return;
-  }
-  proposal = proposed;
-  $("candidate-description").textContent = proposal.label;
-  $("candidate").hidden = false;
-  notice("voice-status", "Ready for review.");
-  updateVoice();
-  if (navigate && ["tab", "review"].includes(proposal.type)) await applyIntent();
-}
-$("preview-intent").onclick = () => void previewIntent();
-async function applyIntent() {
-  const item = confirmVoiceAction(proposal, voiceContext());
-  clearProposal();
-  if (!item) return;
-  if (item.type === "tab" || item.type === "review") {
-    const tab = item.tab || "events";
-    selectTab(tab);
-    $("tab-" + tab).focus();
-    if (item.type === "review") $("after-action")?.scrollIntoView({ block: "center" });
-    return;
-  }
-  if (item.type === "site") {
-    await selectSite(sites.get(item.target));
-    return;
-  }
-  if (item.type === "planning") {
-    if (!granted) {
-      $("voice-access").click();
-      notice("access-status", "Verify " + site.name + " to open its planning panel.");
-      return;
-    }
-    if (!switching && !authBusy) window.location.assign($("planning-link").href);
-    return;
-  }
-  if (item.type === "search") {
-    selectTab("venue");
-    if ($("lookup").disabled) {
-      $("venue-consent").focus();
-      notice("research-status", "Review the coordinates and allow the public lookup before searching.");
-    } else $("lookup").click();
-  }
-}
-$("apply-intent").onclick = () => {
-  if (!voiceBusy) void applyIntent();
-};
-$("voice-consent").onchange = () => {
-  if (!$("voice-consent").checked) clearVoice();
-  updateVoice();
-};
-$("readback").oninput = () => {
-  clearProposal();
-  updateVoice();
-};
-const voiceValid = (v, t) =>
-  valid(t) &&
-  v === voiceVersion &&
-  $("voice-consent").checked;
-$("capture").onclick = async () => {
-  if (recorder) {
-    $("capture").disabled = true;
-    recorder.stop().catch(() => {});
-    return;
-  }
-  if (voiceBusy || !$("voice-consent").checked) return;
-  clearProposal();
-  stopPlayback();
-  const v = ++voiceVersion,
-    t = epoch,
-    id = site.robot_id;
-  voiceBusy = true;
-  updateVoice();
-  notice("voice-status", "Requesting microphone access…");
-  try {
-    const take = await startRecording();
-    if (!voiceValid(v, t)) {
-      await take.stop();
-      return;
-    }
-    recorder = take;
-    updateVoice();
-    $("capture").textContent = "Stop and transcribe";
-    notice("voice-status", "Recording your command. Stops after 12 seconds.");
-    const pcm = await take.finished;
-    if (!voiceValid(v, t)) return;
-    recorder = null;
-    updateVoice();
-    notice("voice-status", "Transcribing your command…");
-    const result = await read(endpoint(id, "voice/workspace-transcribe") + "?drill_consent=true", {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: pcm,
-      signal: controller.signal,
-    });
-    if (!voiceValid(v, t)) return;
-    $("readback").value = result.text.slice(0, 350);
-    notice(
-      "voice-status",
-      result.text.length > 350
-        ? "Transcript received. First 350 characters copied for read-back."
-        : "Transcript ready. Review the read-back or proposed action.",
-    );
-    await previewIntent(true);
-  } catch (e) {
-    if (voiceValid(v, t)) notice("voice-status", e.message, true);
-  } finally {
-    if (v === voiceVersion) {
-      recorder = null;
-      voiceBusy = false;
-      $("capture").textContent = "Record command";
-      updateVoice();
-    }
-  }
-};
-async function playLine(robotId, text, current) {
-  const response = await request(endpoint(robotId, "voice/speak") + "?drill_consent=true", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
-    signal: controller.signal,
-  });
-  const audio = await response.blob();
-  if (!current()) return false;
-  soundUrl = URL.createObjectURL(audio);
-  player = new Audio(soundUrl);
-  const line = player;
-  const finished = new Promise((resolve) => {
-    finishPlayback = resolve;
-  });
-  let failed = false;
-  line.onended = stopPlayback;
-  line.onerror = () => {
-    if (line === player) {
-      failed = true;
-      stopPlayback();
-    }
-  };
-  try {
-    await line.play();
-    await finished;
-    if (failed) throw new Error("The browser could not play the read-back.");
-    return current();
-  } finally {
-    if (player === line) stopPlayback();
-  }
-}
-
-async function playSpeech(text) {
-  if (voiceBusy || !granted || !$("voice-consent").checked) return;
-  const t = epoch,
-    v = ++voiceVersion;
-  stopPlayback();
-  voiceBusy = true;
-  updateVoice();
-  notice("voice-status", "Generating the command read-back…");
-  try {
-    if (await playLine(site.robot_id, text, () => granted && voiceValid(v, t)))
-      notice("voice-status", "Read-back complete.");
-  } catch (e) {
-    if (voiceValid(v, t)) notice("voice-status", e.message, true);
-  } finally {
-    if (v === voiceVersion) {
-      voiceBusy = false;
-      updateVoice();
-    }
-  }
-}
-$("speak").onclick = () => void playSpeech($("readback").value.trim());
-
-const quickVoice = $("quick-voice");
-function openMicrophone() {
-  if (!site || switching || authBusy) return;
-  selectTab("voice");
-  if (!$("voice-consent").checked) {
-    $("voice-consent").focus();
-    notice("voice-status", "Confirm sharing command audio to start recording.");
-  } else if (!$("capture").disabled) {
-    $("capture").click();
-  } else {
-    $("readback").focus();
-  }
-}
-quickVoice.onclick = openMicrophone;
-document.addEventListener("keydown", (event) => {
-  if (event.altKey && event.code === "KeyV" && !event.repeat) {
-    event.preventDefault();
-    openMicrophone();
-  }
-});
-$("readback").onkeydown = (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    if (!$("preview-intent").disabled) void previewIntent();
-  }
-};
-
 async function loadTrials() {
   if (switching || !site) return;
   const token = epoch,
