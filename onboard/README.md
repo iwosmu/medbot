@@ -33,12 +33,14 @@ laptop: medbot ──UDP 43990──► robot computer: watchdog ──UDP 43893
 Off unless the watchdog is started with `--walk-back`. Without it, everything
 above is all it does.
 
-- It remembers the last 10 s of movement (`--record-s`), one sample every 0.1 s.
+- It remembers the last 4 s of movement (`--record-s`; 10 s before
+  2026-11-29), one sample every 0.1 s.
   After the robot has stood for 5 s and still hears medbot, the record starts
   again from nothing: the link works there, so there is no way back past that
   place, and someone may have moved the robot with the vendor's pad meanwhile.
-- The link is lost while walking: the stop, as above. Then 2 s more of
-  silence (`--pause-ms`). If medbot comes back in that time, driving goes on.
+- The link is lost while walking: the stop, as above. Then 4 s more of
+  silence (`--pause-ms`; 2 s before 2026-11-29). If medbot comes back in
+  that time, driving goes on.
 - Still silent: it walks back the way the robot came, along the record's
   path, newest part first. **Slowly**: at most 0.15 m/s of ground
   (`--back-mps`) and 0.5 rad/s of turn (`--back-yaw`). It keeps the path's
@@ -48,8 +50,8 @@ above is all it does.
   record is used up. Then it waits, as below.
 - It stops **as soon as the link is back**, in a leg or in a listen: medbot
   heard 3 times within 1 s (the datagrams count across a leg and its listen).
-  Then it waits for the person's answer. 10 s of record is the most it ever
-  walks back.
+  Then it waits for the person's answer. The record (4 s) is the most it
+  ever walks back: 2.4 m of ground at most, after full stick.
 - **Never farther than the robot came.** On Cerber (2026-11-28, a staged cut
   over Tailscale) the old walk back went 3.34 m after 2.47 m forward. Two
   causes, two fixes:
@@ -81,12 +83,14 @@ above is all it does.
   `--back-mps 0.3 --back-yaw 1 --back-gain 1 --leg-m 0 --ramp-ms 0 --fresh-ms 100000`.
 - medbot pings every 50 ms while the watchdog is silent, walks the robot back
   or listens (every 200 ms otherwise), so the watchdog sees a returning link within about
-  0.1 s: a hiccup of up to about 2 s while walking does not start a walk back.
+  0.1 s: a relay gap shorter than 4.3 s while walking does not start a walk
+  back (2.3 s with the old 2 s pause).
 - Then it waits for the person's answer and drops all driving until it
   comes. A key that is still held cannot send the robot back out.
   - "Stay in teleop": driving goes on.
   - "Look for connection": it walks in the direction the person chose, for
-    the time they chose (at most `--probe-max-s`, 10 s). Link found: driving
+    the time they chose (at most `--probe-max-s`, 10 s, and never more than
+    `--record-s`). Link found: driving
     goes on. No link at the end: it walks the same way back and waits again.
 - A velocity or a mode frame from medbot ends a "look for connection" at once.
   From the page that is STOP or Space: medbot refuses the driving keys while
@@ -98,9 +102,10 @@ above is all it does.
   link after leg 1"; the events carry `"leg"`.
 
 The watchdog cannot tell a dead spot from a dead laptop. With `--walk-back`
-a crashed laptop also makes the robot walk back: its last 10 s of record.
-Driven at 0.3 m/s that is about 3 m: 20 s of walking in 3 legs, with 2
-listens of 5 s.
+a crashed laptop also makes the robot walk back: its last 4 s of record.
+Driven at 0.3 m/s that is about 1.1 m: about 7 s of walking in 2 legs, with a
+listen of 5 s between them. Nothing looks behind the robot while it does:
+see "Put it on the robot" for the values to use in a hall with people.
 
 ## The phone on the robot (`--phone-link`, with `--walk-back`)
 
@@ -123,8 +128,10 @@ phone (app, TCP 47810) ◄── USB cable, usbmuxd ──► Jetson: phone_brid
   (state 5); the page says "stays with the person: interview", also when the
   link is back, and offers "Drive now". The hold ends when the phone says
   "ended" or "none", after 10 s without "running" (`--phone-silent-s`), or
-  after 600 s of holds in one lost link (`--interview-max-s`, ASSUMED). Then
-  the walk back goes on, or, with the link back, the person answers.
+  after 600 s of holding in one lost link (`--interview-max-s`, ASSUMED).
+  Then the robot waits for the person's answer, with the link back or not:
+  **never a walk back after a hold** (since 2026-11-29). Nothing behind the
+  robot was checked while it held.
 - **Something ahead.** While the watchdog walks the robot by itself and the
   next step goes forward, a fresh report of something nearer than 0.6 m
   (`--phone-stop-m`) ends the leg (then a listen) or the look. **The phone
@@ -132,7 +139,8 @@ phone (app, TCP 47810) ◄── USB cable, usbmuxd ──► Jetson: phone_brid
   nothing.** A stale or missing report changes nothing.
 - The stop on a lost link is never delayed. Nothing from the phone starts a
   movement or cancels a stop: it only holds or stops.
-- `--phone-from <the Jetson>` takes phone datagrams from that host only. Bind
+- `--phone-from <the Jetson's address>` takes phone datagrams from that IPv4
+  address only. A host name is refused at start (it would never match). Bind
   `--phone-link` to the inner network's address, not to `0.0.0.0`.
 
 Try it on the laptop (own ports):
@@ -162,28 +170,118 @@ Tests: `python3 -m unittest onboard/test_watchdog.py` (also on the robot), and
 `kill -9` while walking and checks that the watchdog's stop arrives, and with
 `--walk-back` that the stop comes first and the walk back after the pause.
 
-## Put it on the robot (not done yet)
+## Put it on the robot
 
-Found on the robot, 2026-11-28 (read only; details in issue #10):
+What is on the robot (2026-11-28, read only; details in issue #10):
 
-1. `192.168.2.1` is the motion computer itself. The vendor's controller
-   (`jy_exe`) runs on it and listens on UDP 43893 on every interface. So
-   the watchdog sends to `127.0.0.1:43893`. `192.168.1.120` does not exist
-   on this robot.
+1. The motion computer runs the vendor's controller (`jy_exe`). It listens
+   on UDP 43893 on every interface, so the watchdog sends to
+   `127.0.0.1:43893`.
 2. Python 3.8.10 and systemd 245 are there. The login is the vendor's (ask
    the robot's owner). A unit that starts at boot needs `sudo`.
 3. Not solved: a sender on the robot's wifi can still reach port 43893
    directly and go around the watchdog. Closing that needs a firewall rule.
 4. The controller runs the gait on this machine. Keep the watchdog light,
    and check on the stand that the robot walks the same with it running.
+5. The watchdog that runs there now was started by hand
+   (`scripts/watchdog-on-robot.sh start`): `~/medbot/medbot_watchdog.py`,
+   its log in `~/medbot/watchdog.log`. Nothing starts it at boot.
 
-Then:
+### Deploy: one list, in this order
 
-1. Copy the file: `scp onboard/medbot_watchdog.py <user>@192.168.2.1:~/`
-2. Run it by hand first: `python3 ~/medbot_watchdog.py --controller 127.0.0.1:43893`
-3. On the laptop: `uv run medbot --relay 192.168.2.1:43990`. The page must show "watchdog hears us".
-4. Robot on a stand: `uv run scripts/silence-test.py --relay 192.168.2.1:43990`. The legs must stop about 0.5 s after "SILENT NOW".
-5. Only then start it at boot (a systemd unit). Leave the vendor's services alone.
+A person at the vendor's pad for all of it. `<robot>` is the vendor's login
+on the motion computer, as `ssh` takes it; `<robot address>` is its address.
+Steps 3 to 13 are on the motion computer. One change per restart: the new
+file runs **stop-only** first, and `--walk-back` comes later, in step 14.
+
+1. On the laptop, in the checkout you deploy:
+   `python3 -m unittest onboard/test_watchdog.py`. It must end in "OK".
+2. Copy the new files under a new folder, so nothing that runs changes:
+   `ssh <robot> mkdir -p medbot/new`, then
+   `scp onboard/medbot_watchdog.py onboard/test_watchdog.py <robot>:medbot/new/`.
+   (A new folder, not a new file name: the tests import `medbot_watchdog`.)
+3. Run the tests on the robot's own Python:
+   `cd ~/medbot/new && nice -n 19 python3 -m unittest test_watchdog.py`.
+   It must end in "OK". If not: stop here. Nothing has changed on the robot.
+4. Keep a copy of what runs now:
+   `cp -p ~/medbot/medbot_watchdog.py ~/medbot/medbot_watchdog.py.bak` and
+   `cp -p ~/medbot/test_watchdog.py ~/medbot/test_watchdog.py.bak`.
+5. Write down how the old one was started:
+   `pgrep -af medbot_watchdog.py > ~/medbot/old-start-line.txt`. Look at the
+   file: one line, with its options.
+6. Make the robot stand still. Nobody drives: close the medbot page's driving
+   tab or stop medbot on the laptop. The robot stands (or lies) and does not
+   walk. From here to step 10 no watchdog guards the robot.
+7. Stop the old watchdog: `pgrep -f medbot_watchdog.py` gives its process
+   number; `kill <that number>` (SIGTERM: it stops the robot if it walks,
+   then ends). Then `pgrep -af medbot_watchdog.py` must print nothing. From
+   the laptop, `scripts/watchdog-on-robot.sh stop` does the same.
+8. Check that the port is free: `ss -ulnp | grep 43990` must print nothing.
+   If something still listens there, do not start a second watchdog: find
+   out what it is first.
+9. Put the new files in place: `cp ~/medbot/new/medbot_watchdog.py ~/medbot/new/test_watchdog.py ~/medbot/`.
+10. Start it **stop-only** (no `--walk-back`):
+    `cd ~/medbot && nohup python3 medbot_watchdog.py --controller 127.0.0.1:43893 >> watchdog.log 2>&1 < /dev/null &`.
+    Then `pgrep -af medbot_watchdog.py` shows one process, and
+    `tail -n 5 ~/medbot/watchdog.log` shows no error.
+11. On the laptop: `uv run medbot --relay <robot address>:43990`. The page
+    must show "watchdog hears us".
+12. The silence test, the robot on a stand with its legs free:
+    `uv run scripts/silence-test.py --relay <robot address>:43990`. The legs
+    must stop about 0.5 s after "SILENT NOW". If not: roll back (below).
+13. Drive normally. Stop-only is done. Write the date and the commit into
+    `docs/PLAN.md`.
+14. **Later, as a separate step** (not in the same restart, and not before
+    the first floor test below has a result): `--walk-back`. Do steps 6 to
+    8, then step 10 with `--walk-back --record-s 4 --pause-ms 4000` added
+    (the defaults, written out so the log shows them), then steps 11 and 12
+    again. Change nothing else in that restart.
+
+The walk back is **blind behind the robot**: nothing checks the floor it
+walks back onto. So the defaults are small, and in a hall with people they
+are the only values to use (or smaller): `--record-s 4` or `3`,
+`--pause-ms 4000`.
+
+| | `--record-s 10 --pause-ms 2000` (before 2026-11-29) | `--record-s 4 --pause-ms 4000` (the defaults now) | `--record-s 3` |
+|---|---|---|---|
+| Ground in the record after full stick (0.6 m/s), the most it walks back | 6.0 m (5.8 m after 10 s from standing) | 2.4 m (2.2 m after 4 s from standing) | 1.8 m |
+| The shortest relay gap that starts a walk back | 2.3 s | 4.3 s | 4.3 s |
+
+Both rows are from the watchdog's own model on the laptop
+(`SafeDefaultsTest` in `test_watchdog.py`), not from the robot. A gap
+shorter than that heals by itself: the robot stops, and driving goes on.
+`--probe-max-s` is capped at `--record-s`, so "look for connection" lasts
+4 s at most with the defaults.
+
+### Roll back
+
+1. The robot stands still; nobody drives (step 6).
+2. Stop the new watchdog: `pgrep -f medbot_watchdog.py`, `kill <that number>`;
+   `pgrep -af medbot_watchdog.py` prints nothing.
+3. Put the old files back: `cp -p ~/medbot/medbot_watchdog.py.bak ~/medbot/medbot_watchdog.py`
+   and `cp -p ~/medbot/test_watchdog.py.bak ~/medbot/test_watchdog.py`.
+4. `ss -ulnp | grep 43990` prints nothing.
+5. Start the old one with the line in `~/medbot/old-start-line.txt`, as in
+   step 10 (`cd ~/medbot && nohup python3 medbot_watchdog.py <its options> >> watchdog.log 2>&1 < /dev/null &`).
+6. Steps 11 and 12: "watchdog hears us", and the silence test.
+
+### Floor tests, in this order
+
+1. **Does the vendor's pad win during a walk back? Not tested.** In its own
+   walk the watchdog sends the auto-mode frame and a heartbeat with every
+   velocity, every 0.1 s (`drive_frames()` and `Watchdog._drive()`). Nobody
+   has written down whether the pad can take the robot back meanwhile. Do
+   not guess. Test it on the stand first: `--walk-back`, cut the link, and
+   during the walk back take the robot with the pad. Write down what the
+   robot does. Until there is a result, a person at the pad is not a sure
+   stop during a walk back.
+2. The walk back on the floor, with the defaults: plan B7 in
+   `docs/plans/2026-11-28-link-loss-walk-back.md`.
+3. A real dead spot: plan B8.
+4. Start at boot: plan B9, only after the steps above.
+
+Only then start it at boot (a systemd unit). Leave the vendor's services
+alone.
 
 # On the robot's Jetson: the odometry reader
 

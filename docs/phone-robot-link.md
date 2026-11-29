@@ -16,8 +16,10 @@ talks only to the laptop. When the laptop link is lost, the robot knows
 nothing of what the phone sees or does. Two decisions (2026-11-28):
 
 1. When the link is lost near a person, the phone interviews the person by
-   itself. The robot **stays** until the interview ends, **then** walks back to
-   where the link worked.
+   itself. The robot **stays** until the interview ends. It does **not** walk
+   back after that (changed 2026-11-29, after a review: a hold can last 10 min,
+   and nothing checks the floor behind the robot meanwhile). It waits for the
+   person's answer, as after a walk back.
 2. The phone and the robot get a direct link: a USB cable from the phone to the
    Jetson. No wifi, no internet. The cable also charges the phone.
 
@@ -164,8 +166,8 @@ at once when the watchdog's state changes.
 
 What the app can show: "robot hears the phone: N/s" while answers come with
 `heard` above 0, and the robot's state. `"back"` with `leg` 0 means: the
-laptop link is lost, the robot stood still, and it walks back in 2 s unless an
-interview runs. That is the moment for the app to start its interview when a
+laptop link is lost, the robot stood still, and it walks back after the
+watchdog's pause (`--pause-ms`, 4 s by default) unless an interview runs. That is the moment for the app to start its interview when a
 person is there (the interview logic is the app's).
 
 ```
@@ -205,7 +207,7 @@ opened, and every existing test runs unchanged. `--phone-link` needs
 `--walk-back`: it only holds or stops the walk back.
 
 - **The stop on a lost link is not delayed.** Nothing here touches it.
-- **HOLD.** The walk back would start (the 2 s pause is over, a listen
+- **HOLD.** The walk back would start (the pause is over, a listen
   ends, or the next step of a leg is due), and the phone said "interview
   running" in the last 2 s: the robot stays (a stop first, when it was in a
   leg). The ack says `hold` (state 5, the leg in the high byte). The hold
@@ -213,12 +215,15 @@ opened, and every existing test runs unchanged. `--phone-link` needs
   - the phone says "ended" or "none";
   - no "interview running" for `--phone-silent-s` (10 s): the phone is
     silent, or says "unknown";
-  - `--interview-max-s` (600 s, **ASSUMED**) of holds in this lost link,
-    all holds together. Then no new hold until the link comes back.
+  - `--interview-max-s` (600 s, **ASSUMED**) of holding in this lost link.
 
-  Then: the link is back (medbot heard 3 times in 1 s during the hold, and
-  lately): it waits for the person's answer (`wait`). No link: the walk back
-  goes on, the next leg.
+  Then the robot **always** waits for the person's answer (`wait`), with the
+  link back or not. **No walk back after a hold**, not even the rest of a leg:
+  the hold can end up to 600 s later, and the walk back is blind behind the
+  robot. With the link back, the page asks ("Stay in teleop" or "Look for
+  connection"). Without it, the robot stands until the link is back.
+  (Before 2026-11-29 the walk back went on after a hold; a watchdog of that
+  version is still understood by medbot.)
 - **The link comes back during a hold.** The robot still stays, and the ack
   still says `hold`: the page shows "stays with the person: interview". The
   person on the page can drive again ("Drive now", the `MBWDresu` answer): the
@@ -233,12 +238,12 @@ opened, and every existing test runs unchanged. `--phone-link` needs
 
   Fresh: it arrived in the last 0.5 s and its depth is at most 0.5 s old.
   **A stale or missing report changes nothing in this version**: the walk back
-  goes over floor the robot walked in the last 10 s.
+  goes over floor the robot walked in the last `--record-s` (4 s by default).
 - **The phone never starts a movement and never cancels a stop.** Its
   datagrams send nothing to the controller, change no state by themselves,
-  and do not count as medbot. When a hold ends, the walk back goes on as it
-  would have without the phone; the phone only made it wait. Tested
-  (`onboard/test_watchdog.py`, `PhoneNeverStartsTest`).
+  and do not count as medbot. A hold ends in `wait`, where nothing moves
+  until the person answers. Tested (`onboard/test_watchdog.py`,
+  `PhoneNeverStartsTest`, `HoldTest.test_after_a_hold_the_phone_starts_nothing`).
 
 ## What the phone can and cannot see, state by state
 
@@ -259,7 +264,7 @@ surfaces (no LiDAR return), a step down or a hole, things thinner than the
 corridor's 1 % share of pixels, smoke (not tried), anything outside the
 corridor. And a report that is late or missing: the robot then walks as
 without the phone. The walk back's real protection is still that it goes over
-floor the robot walked in the last 10 s, slowly, in legs.
+floor the robot walked in the last `--record-s` (4 s by default), slowly, in legs.
 
 ## Seen on the bench (2026-11-28, a laptop, 127.0.0.1 only)
 
@@ -271,14 +276,16 @@ link was cut by killing medbot (`kill -9`) or freezing it (`SIGSTOP`, then
 
 | Run | Seen |
 |---|---|
-| Cut while "interview running" | the stop 0.41 s after the cut, as without the phone; "hold" on the phone 2.5 s after the cut (after the 2 s pause); no walk back for 6 s; the walk back 0.05 s after "ended" |
-| The phone silent in the hold | the walk back 10.04 s after the phone went silent |
-| "running" for ever, `--interview-max-s 5` | the walk back 4.99 s after the hold began |
+| Cut while "interview running" | the stop 0.41 s after the cut, as without the phone; "hold" on the phone 2.5 s after the cut (after the 2 s pause); no walk back for 6 s; the walk back 0.05 s after "ended" (**old behaviour**; since 2026-11-29: `wait` on the phone within 3 s of "ended", and no step back) |
+| The phone silent in the hold | the walk back 10.04 s after the phone went silent (**old**; now the hold ends in `wait` 9.5-11.5 s after, no step back) |
+| "running" for ever, `--interview-max-s 5` | the walk back 4.99 s after the hold began (**old**; now `wait` 3.5-5 s after the hold began with `--interview-max-s 4`, no step back) |
 | A look forward, then "ahead 0.4" | the stop 0.08 s later, no step forward after it, medbot drives again (the link held) |
 | Backed out 3 s (the walk back goes forward), "ahead 0.4" | no step forward for 6 s; "clear": the next leg at the end of the listen (`--listen-s 2`); "ahead 0.3" in that leg: the stop 0.15 s later |
 | The link back during a hold | medbot's status says `hold`, leg 0; "ended": `wait`; no step back at all |
 
-The first five are also tests: `tests/test_phone_link.py`. The watchdog's own:
+The first five are also tests: `tests/test_phone_link.py`. The "now" parts
+of the first three rows are what those tests check (2026-11-29, all passed);
+the rest of the table is from the 2026-11-28 runs. The watchdog's own:
 `HoldTest`, `BlockTest`, `PhoneNeverStartsTest` and `PhoneOffTest` in
 `onboard/test_watchdog.py` (standard library, also on the robot's Python).
 The bridge: `tests/test_phone_bridge.py`.
@@ -305,6 +312,12 @@ The bridge: `tests/test_phone_bridge.py`.
 
 For a person at the robot. One action per step.
 
+Before you start: the new watchdog runs on the motion computer **with
+`--walk-back`**, set up and checked with the numbered list in
+`onboard/README.md` ("Put it on the robot"), its step 14 included.
+`--phone-link` needs `--walk-back`. Do not switch on `--walk-back` and
+`--phone-link` in the same restart: one change at a time.
+
 1. Copy `onboard/phone_bridge.py` and `onboard/medbot-phone-bridge.service` to the Jetson.
 2. On the Jetson: `sudo apt install usbmuxd libimobiledevice-utils`.
 3. Unlock the phone. In Settings, switch **Personal Hotspot off**: with it on,
@@ -314,17 +327,29 @@ For a person at the robot. One action per step.
 5. On the phone, tap **Trust**, then type the phone's passcode.
 6. On the Jetson: `idevicepair validate`. It must say "SUCCESS".
 7. Open the medbot app on the phone and keep it in front.
-8. On the Jetson: `python3 phone_bridge.py --watchdog <motion computer's inner address>:43991`.
-   It must log "phone: connected" and "phone: first good frame".
-9. On the motion computer, start the watchdog with
-   `--walk-back --phone-link <its inner address>:43991 --phone-from <the Jetson's inner address>`.
-10. Look at the bridge's log: "watchdog: heard". The app shows "robot hears the phone".
-11. Pull the cable for 5 s, then plug it in again. The bridge logs "connecting again", then "phone: connected".
-12. To start the bridge at boot, follow the lines at the top of
+8. Restart the watchdog on the motion computer with the phone options added
+   and nothing else changed. Follow steps 6 to 10 of the list in
+   `onboard/README.md` (robot standing, stop the old process, ports free,
+   start), with its `--walk-back` start line plus
+   `--phone-link <its inner address>:43991 --phone-from <the Jetson's inner address>`.
+   `--phone-from` takes an IPv4 address; the watchdog refuses a host name.
+   Port 43991 must be free too: `ss -ulnp | grep 43991` prints nothing.
+9. On the laptop: the medbot page shows "watchdog hears us" again.
+10. Only now, on the Jetson: `python3 phone_bridge.py --watchdog <motion computer's inner address>:43991`.
+    It must log "phone: connected" and "phone: first good frame". (Started
+    before the watchdog listens, it logs "cannot send" for every frame.)
+11. Look at the bridge's log: "watchdog: heard". The app shows "robot hears the phone".
+12. Pull the cable for 5 s, then plug it in again. The bridge logs "connecting again", then "phone: connected".
+13. To start the bridge at boot, follow the lines at the top of
     `medbot-phone-bridge.service`: the script to `/usr/local/lib/medbot/`, the
     watchdog's address to `/etc/default/medbot-phone-bridge`, the service on.
 
-If step 8 says "the phone refused port 47810": the app is not open or not in
+To take the phone link out again: stop the bridge (Ctrl-C, or
+`sudo systemctl stop medbot-phone-bridge`), then restart the watchdog
+without `--phone-link` and `--phone-from` (steps 6 to 10 of the list in
+`onboard/README.md`).
+
+If step 10 says "the phone refused port 47810": the app is not open or not in
 front. If it says "no phone on the cable": check the cable and step 5. If
 the bridge's own usbmuxd client fails: `sudo apt install libusbmuxd-tools`,
 run `iproxy 47810 47810`, and start the bridge with `--phone tcp:127.0.0.1:47810`.
