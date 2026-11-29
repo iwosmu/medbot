@@ -137,7 +137,15 @@ is seen with a person at the pad.
 - **A made-up demo floor** (`examples/demo-floor/`, issue #56): about 600 m² scanned in a
   floor of about 3,100 m², the plan floor, 45 rooms and six places, all names invented. See it
   with the stand-in robot: `uv run medbot --host 127.0.0.1 --no-video --port 8130 --map
-  examples/demo-floor/demo-floor.yaml`, then open http://127.0.0.1:8130/panel.
+  examples/demo-floor/demo-floor.yaml`, then open http://127.0.0.1:8130/panel. It has a
+  second made-up floor (Level 1) for the floor switch.
+- **More than one floor.** `<map stem>.floors.json` beside the map names the building's
+  floors, each its own map, and where each lies against the first. The panel gets a floor
+  switch and a Stack view (all floors one above the other, a glide to the one clicked); the
+  simulated Cerber, the tags, the places and the rooms are the current floor's. medbot
+  refuses the switch while the panel shows or drives the real robot. See
+  [docs/floors.md](docs/floors.md). Seen in the laptop browser on the demo floor and on
+  copies of two real scans; not on Cerber.
 - **Walking by itself (issue #7), bench only.** `src/medbot/nav/` has a planner on the
   floor map and a follower that drives through the same `Driver` as the page; any teleop
   action ends its walk. `src/medbot/localize/` corrects the position with printed tags
