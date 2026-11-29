@@ -102,7 +102,7 @@ def test_in_a_hold_the_person_can_drive_again_but_not_look(relay):
 
 def test_closing_the_tab_in_a_hold_stops_the_robot(relay):
     d, me = driver(relay, HOLD)
-    d.leave(me)  # the hold ends in a walk back: the stop goes out
+    d.leave(me)  # a watchdog from before 2026-11-29 ends a hold in a walk back: the stop goes out
     assert relay.answer(DRIVE) == STOP
 
 
@@ -166,7 +166,9 @@ class Bench:
         self.procs = []
         self.dog = self._start([sys.executable, str(ROOT / "onboard" / "medbot_watchdog.py"), "--listen", f"127.0.0.1:{relay}",
                                 "--controller", f"127.0.0.1:{self.controller.getsockname()[1]}", "--walk-back", "--pause-ms", "1000",
-                                "--phone-link", f"127.0.0.1:{phone_link}", *watchdog_args], env)  # fmt: skip
+                                "--phone-link", f"127.0.0.1:{phone_link}", *watchdog_args], env, stderr=subprocess.PIPE)  # fmt: skip
+        self.dog_lines = []
+        threading.Thread(target=self._read_dog, daemon=True).start()
         self.phone = self._start([sys.executable, str(ROOT / "scripts" / "fake-phone-link.py"), "--listen", f"127.0.0.1:{app_port}", *phone_args],
                                  env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)  # fmt: skip
         threading.Thread(target=self._read_phone, daemon=True).start()
@@ -187,6 +189,15 @@ class Bench:
                 self.frames.append((time.monotonic(), self.controller.recv(64)))
             except (TimeoutError, OSError):
                 continue
+
+    def _read_dog(self):
+        for line in self.dog.stderr:
+            self.dog_lines.append((time.monotonic(), line.decode(errors="replace").strip()))
+            sys.stderr.write(line.decode(errors="replace"))
+
+    def dog_said(self, text, since=0.0):
+        """When the watchdog's log first said this, since then; None: not yet."""
+        return next((t for t, line in list(self.dog_lines) if t >= since and text in line), None)
 
     def _read_phone(self):
         for line in self.phone.stdout:
@@ -305,11 +316,12 @@ def test_link_cut_in_an_interview_the_robot_stays_until_it_ends(make_bench):
     assert stop_at - cut < 0.8, "the stop came as without the phone"
     ended = time.monotonic()
     bench.say("ended done")
-    assert bench.until(lambda: bench.first(back, ended) is not None, 3), "then it walks back"
-    assert bench.first(back, ended) - ended < 1.0
+    assert bench.until(lambda: bench.phone_saw("wait", ended), 3), "then it waits for the person"
+    time.sleep(3.0)
+    assert bench.first(back, cut) is None, "never a walk back after a hold"
 
 
-def test_the_phone_goes_silent_the_robot_walks_back_after_10_s(make_bench):
+def test_the_phone_goes_silent_the_robot_waits_after_10_s(make_bench):
     bench = make_bench()
     bench.ready()
     bench.say("running")
@@ -319,9 +331,10 @@ def test_the_phone_goes_silent_the_robot_walks_back_after_10_s(make_bench):
     assert bench.until(lambda: bench.phone_saw("hold", cut), 4)
     silent = time.monotonic()
     bench.say("silent")
-    assert bench.until(lambda: bench.first(back, silent) is not None, 14)
-    waited = bench.first(back, silent) - silent
+    assert bench.until(lambda: bench.dog_said("the hold ends", silent) is not None, 14)
+    waited = bench.dog_said("no walk back after a hold", silent) - silent
     assert 9.5 < waited < 11.5, waited
+    assert bench.first(back, cut) is None
 
 
 def test_the_longest_hold(make_bench):
@@ -333,8 +346,10 @@ def test_the_longest_hold(make_bench):
     bench.bot.send_signal(signal.SIGKILL)
     assert bench.until(lambda: bench.phone_saw("hold", cut), 4)
     held = next(t for t, line in bench.phone_lines if t >= cut and "hold" in line)
-    assert bench.until(lambda: bench.first(back, cut) is not None, 10)
-    assert 3.5 < bench.first(back, cut) - held < 5.0  # 4 s, the phone's line about 0.1 s late
+    assert bench.until(lambda: bench.phone_saw("wait", held), 10)
+    waited = next(t for t, line in bench.phone_lines if t >= held and "wait" in line) - held
+    assert 3.5 < waited < 5.0, waited  # 4 s, the phone's lines about 0.1 s late
+    assert bench.first(back, cut) is None
 
 
 def test_a_thing_ahead_ends_a_leg_that_goes_forward(make_bench):
