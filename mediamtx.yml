@@ -103,9 +103,10 @@ paths:
   # The robot's camera. Opened when the first viewer comes, closed after the last. Read only by medbot
   # and the recorder, with their passwords (users above). medbot sets the source (--camera); a camera
   # that takes a user puts it in that URL (rtsp://user:pass@host:8554/path), and medbot logs the
-  # address without it. The robot's own camera server is not this file: see docs/security.md.
+  # address without it. medbot's --camera-pass-file adds the user "medbot" and the robot camera's password
+  # for the robot's own MediaMTX (onboard/robot-mediamtx-paths.yml).
   cam:
-    source: rtsp://192.168.2.1:8554/test
+    source: rtsp://192.168.2.1:8554/medbot
     sourceOnDemand: yes
     rtspTransport: tcp
   # For scripts/fake-robot.py: a test picture published here stands in for the camera.

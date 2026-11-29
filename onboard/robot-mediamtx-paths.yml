@@ -1,0 +1,18 @@
+# The paths section of the robot's own MediaMTX (v1.4.2, ~/rtsp_stream/mediamtx.yml on the motion
+# computer). onboard/robot-camera-auth.sh puts it in place of the file's paths section, with the
+# password from a file in place of CAMERA_PASSWORD. Tried on the robot (2026-11-29). The IPv6
+# addresses must stay quoted.
+paths:
+  # medbot 2026-11-29: the camera's own path is for this computer only (the vendor's sender
+  # publishes it, the vendor's track app reads it). Others read the copy "medbot", with a password.
+  test:
+    publishIPs: ["127.0.0.1/32", "::1/128"]
+    readIPs: ["127.0.0.1/32", "::1/128"]
+  medbot:
+    source: rtsp://127.0.0.1:8554/test
+    sourceOnDemand: yes
+    readUser: medbot
+    readPass: CAMERA_PASSWORD
+  all_others:
+    publishIPs: ["127.0.0.1/32", "::1/128"]
+    readIPs: ["127.0.0.1/32", "::1/128"]

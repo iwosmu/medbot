@@ -84,8 +84,9 @@ so that the mission survives a lost link:
 3. **The detector**: the same ONNX file. On the Orin it can run on CUDA
    (OpenCV built with CUDA, or onnxruntime-gpu). Not tried. The trained
    `yolo26x_spotter` needs the GPU there: section 4.
-4. **The camera**: read on the robot, at `rtsp://192.168.5.1:8554/test`
-   (the address the brief gives for the Jetson side), not over wifi.
+4. **The camera**: read on the robot, at `rtsp://192.168.5.1:8554/medbot`
+   with the camera's password (the Jetson side; `/test` is for the motion
+   computer itself, onboard/README.md, "The camera's password"), not over wifi.
 5. **The position**: the leg odometry from the ROS 2 topics
    (`onboard/jetson_odom_reader.py`), and the phone's pose sent to the
    Jetson instead of the laptop. Today the walk follows the phone and

@@ -167,14 +167,18 @@ space. The first time, put the robot on a stand with its legs free.
    Over a cable into its Ethernet port, the controller is `192.168.1.120`:
    use `--host 192.168.1.120`. The camera may then be at another address:
    set it with `--camera`.
-2. Check the camera without medbot: open `rtsp://192.168.2.1:8554/test` in VLC.
-   The robot serves this stream with no password. On Cerber a firewall rule
-   (not saved) lets only loopback and the Jetson reach it, so from the wifi
-   this check works only where the rule is gone (docs/security.md).
+2. Check the camera without medbot: open `rtsp://192.168.2.1:8554/medbot` in
+   VLC, user `medbot`, the password in `~/.config/medbot/camera.pass`
+   (onboard/README.md, "The camera's password"). On Cerber a firewall rule
+   (at boot) lets only loopback and the Jetson reach port 8554, so from the
+   wifi this check needs the laptop's rule (onboard/README.md, "Close the
+   camera port 8554").
 3. Start medbot:
    ```bash
-   uv run medbot --direct-insecure                  # robot at 192.168.2.1
+   MEDBOT_CAMERA_PASS_FILE=~/.config/medbot/camera.pass uv run medbot --direct-insecure   # robot at 192.168.2.1
    ```
+   medbot refuses a camera beyond the laptop with no password;
+   `--camera-insecure` reads one anyway (a closed network).
    Open http://127.0.0.1:8000. The picture appears in a few seconds.
 4. Stand the robot up: the vendor's app, or **Stand / Sit** on the page.
 5. Hold **W** for a short step. Let go. The robot must stop.
@@ -211,7 +215,7 @@ To take the robot back by hand, switch the vendor's app to manual mode.
 ```
  browser ──http/ws──► medbot (127.0.0.1:8000) ──UDP 43893──► Cerber's motion controller
     ▲                     │ starts
-    └──WebRTC─── MediaMTX ◄──RTSP── Cerber's camera (rtsp://<robot>:8554/test)
+    └──WebRTC─── MediaMTX ◄──RTSP── Cerber's camera (rtsp://<robot>:8554/medbot)
 ```
 
 - **Camera.** The robot's camera already sends H.264 over RTSP. MediaMTX

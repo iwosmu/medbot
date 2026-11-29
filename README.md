@@ -210,12 +210,12 @@ uv run medbot --relay-insecure --host 127.0.0.1 --relay 127.0.0.1:43990 --camera
 **On Cerber**, through the watchdog with the relay key (onboard/README.md, "Who may send"). medbot refuses `--relay` without a key, and `--phone-pose` beyond loopback without `--phone-pose-from`:
 
 ```sh
-MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key uv run medbot --port 8010 --host <robot address> \
-  --relay <robot address>:43990 --robot-net 100.64.0.0/10 --camera rtsp://<robot address>:8554/test \
+MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key MEDBOT_CAMERA_PASS_FILE=~/.config/medbot/camera.pass uv run medbot --port 8010 --host <robot address> \
+  --relay <robot address>:43990 --robot-net 100.64.0.0/10 --camera rtsp://<robot address>:8554/medbot \
   --phone-pose 47850 --phone-pose-from 100.64.0.0/10,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 --phone-scan 47851 --phone-find 47852 --announce
 ```
 
-`--direct-insecure` (no watchdog, no key) and `--relay-insecure` (a watchdog with `--insecure-no-key`) are for a bench on this laptop.
+`--direct-insecure` (no watchdog, no key), `--relay-insecure` (a watchdog with `--insecure-no-key`) and `--camera-insecure` (a camera with no password) are for a bench on this laptop.
 
 **The medic console** with three simulated robots: on a Mac, double-click `Open MedBot Preview.command`. The password and the SMS codes appear in the terminal.
 

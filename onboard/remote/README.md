@@ -61,7 +61,7 @@ The tarball is not in the repo. Get `tailscale_1.104.7_arm64.tgz` from pkgs.tail
    first. Check: `sudo iptables -t nat -S PREROUTING | grep tailscale0` shows 8554 and 43990
    with `-s <LAPTOP>/32`, and no 43893.
 6. On the laptop, Tailscale on, with J = the Jetson's Tailscale address:
-   `MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key medbot --host J --relay J:43990 --robot-net 100.64.0.0/10 --camera rtsp://J:8554/test ...`
+   `MEDBOT_RELAY_KEY_FILE=~/.config/medbot/relay.key MEDBOT_CAMERA_PASS_FILE=~/.config/medbot/camera.pass medbot --host J --relay J:43990 --robot-net 100.64.0.0/10 --camera rtsp://J:8554/medbot ...`
    and the odometry reader over SSH straight to J (`docs/position.md`). The watchdog runs on the
    motion computer with the same key (`onboard/README.md`, "Who may send"). Direct mode
    (`--direct-insecure`) does not reach the controller this way: 43893 is not forwarded.
