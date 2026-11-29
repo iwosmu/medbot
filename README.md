@@ -204,6 +204,9 @@ is seen with a person at the pad.
 - **The medic fleet (`--fleet`, PR #38), off by default.** With `--fleet` a medic signs in with a
   password and a Vonage SMS code, and verifies each robot with a second code before driving it;
   a fleet workspace at `/` adds two simulated robots, Gemini, Gradium, Tavily and an event spool.
+  On a Mac, [Open MedBot Rescue Drill.command](Open%20MedBot%20Rescue%20Drill.command) starts the
+  simulator with Terminal verification codes. The medic hub shows the planning scene. Select
+  **Robot access → Send robot access code → Open planning panel** to control the selected simulator.
   Without `--fleet` nothing of this is on, and the drive page is at `/` as before. All of it
   is tested with stand-ins only: no SMS was sent. **No `--fleet` with the real robot yet:** a
   review found three stop paths that `--fleet` can refuse or drop (issue #3; the fix is in work).
@@ -391,8 +394,8 @@ uv run medbot --host 127.0.0.1 --no-video --map maps/room.yaml   # then http://1
   does not change where the twin may walk.
 - **The simulated search**, one card with two starts. **Search this room**
   walks the viewpoints that see the floor of the map; **Explore the
-  building** starts from nothing known and walks to the edge of what its
-  simulated LiDAR has seen. Either looks round at each stop, sees the
+  building** follows passages to camera viewpoints until it has checked the
+  floor reachable from the dock. Either looks round at each stop, sees the
   space's hidden people and any **Person (simulation)** tag with one camera
   model, and reports a find from a place with a good simulated signal as an
   Injured person with a radius ring, named "(simulated)" in the list and
@@ -434,11 +437,12 @@ marked "(simulated)"; **Search this room** does the same along the viewpoints of
 Switch on **Hidden people** under Layers to see who it looks for, or drag a **Person (simulation)** tag
 anywhere. On the **Link-loss walk-back** card, tick **Walk back in legs** and press **Cut link** during a
 mission: the robot's own watchdog stops it and walks it back, the mission pauses, and after **Stay here**
-it goes back to report. Everything on this page is the simulation: the twin's walk, its battery, its signal,
+it goes back to report. **Until reachable floor is searched** is the default for building exploration.
+You can set a time limit for a shorter run. The Search card shows how much reachable floor the camera
+has checked and how much remains. Everything on this page is the simulation: the twin's walk, its battery, its signal,
 its LiDAR, its camera (made-up boxes with noise, an **ASSUMED** 90° field of view and 4 m reach), the
 people, the finds and their incidents. Only the watchdog is the real file that runs on Cerber, and it moves
-nothing but the twin. Checked by reading the code only: not run in a browser or a test since the two
-searches were merged (2026-11-28).
+nothing but the twin.
 
 ### Connections (a card on the panel, a list on the drive page)
 
@@ -853,11 +857,11 @@ the robot stays for it (`docs/phone-robot-link.md`).
  link lost ─► the robot stands ─► the phone: "an interview runs" ─► the robot stays
                                    pictures, its place, the questions aloud,
                                    the answers as text, all kept on the phone
- the robot walks back ◄── the phone: "ended" ◄── the last answer, or nobody answers
+ the robot waits      ◄── the phone: "ended" ◄── the last answer, or nobody answers
  link back ─► the phone sends the find ─► medbot: a tag on the map, the interview file, the pictures
 ```
 
-- **For the phone** (`phone/Offline/`, Swift), on top of the app's own
+- **In the app** (`phone/MedbotPhone/Offline/`, Swift), on top of the app's own
   end of the phone-robot link (`Net/PhoneLinkServer.swift`): the
   interview's rules (the same firefighter's list as the laptop's side, asked
   as a fixed list: SAMPLE, then who else is there, and where, how many and
@@ -865,8 +869,16 @@ the robot stays for it (`docs/phone-robot-link.md`).
   side; an answer is over 2 s after the last thing understood; two "can you
   hear me?" after 15 s of silence each, then it gives up), and the find
   kept on the phone's disk until the laptop has it. It says what is true
-  for it: that it has no connection, writes the answers down, and goes back
-  to where it had one.
+  for it: that it has no connection, writes the answers down, and passes
+  them on as soon as it has one. The questions are `src/medbot/voice/questions.json`,
+  one file for the laptop and the app. The app's switch **Talk to the person
+  when the link is lost** (the call card can set it too), the button **Talk
+  to me**, a yellow band while it runs, and a list of saved interviews with
+  **Send again** and **Delete**. Speech recognition runs on the phone only:
+  with no model on the phone, or no permission, no interview starts and the
+  app says why. **No sound is kept.**
+- **The call card** on the panel shows the switch, the phone's interview
+  state and each interview the phone sent, as text.
 - **On the laptop** (`src/medbot/phonefind.py`, `--phone-pose 47800
   --phone-find 47802`): the find becomes an Injured person tag where the
   robot stood (only when the phone knew where it was on this map: a
@@ -875,17 +887,16 @@ the robot stays for it (`docs/phone-robot-link.md`).
   find only from the phone it follows, checks every field, and keeps a find
   sent twice once. `GET /api/finds` lists them, with no words.
 
-**What is and is not built.** Everything above is written and runs on a
-laptop: the Swift is compiled there with the app's own link server and
-tested against the real watchdog, the real bridge and medbot
-(`tests/test_phone_find.py`), with a stand-in for the voice, the ears and
-the camera. **It is not in the app
-yet**: the files are beside the app's sources, not among them, because
-they have not been built with Xcode. The ears and the voice are written
-with Apple's on-device speech APIs and have never run; the picture from
-the camera and the screen are not written; and no phone, cable or robot
-was used. `scripts/talk-offline.sh talk` is the interview to talk to on a
-Mac (not run yet). See `phone/README.md`.
+**What is and is not built.** It is in the app and builds for the phone.
+The rules, the store and the upload are compiled on a laptop with the app's
+own link server and tested against the real watchdog, the real bridge and
+medbot (`tests/test_phone_find.py`), with a stand-in for the voice, the ears
+and the camera; `tests/test_phone_interview.py` checks the one list of
+questions, the link back, the pose, the ack and the call card. **Not run with
+a person**: the voice, the on-device recognition and the camera picture have
+not been tried on a phone, every timing is ASSUMED, and no cable or robot was
+used. `scripts/talk-offline.sh talk` is the interview to talk to on a Mac
+(not run yet). See `phone/README.md`.
 
 Seen on 2026-11-29 on the bench, all on 127.0.0.1: the link cut by freezing
 medbot; the routine saw "link lost, the robot stands" and said "an

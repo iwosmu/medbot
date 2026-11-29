@@ -5,6 +5,7 @@ import os
 import re
 import runpy
 import secrets
+import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -61,9 +62,13 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             ).is_success
             assert client.post("/api/auth/login/verify", json=next_code()).is_success
             assert client.cookies.get(
-                "medbot_preview_session"
+                "medbot_preview_18057_session"
             ) and not client.cookies.get(COOKIE)
-            assert len(client.get("/api/fleet").json()["sites"]) == 3
+            sites = client.get("/api/fleet").json()["sites"]
+            assert len(sites) == 3
+            primary = next(site for site in sites if site["robot_id"] == "cerber")
+            assert primary["planning_map_name"] == client.get("/api/map").json()["map"]["name"] == "demo-floor"
+            assert primary["latitude"] is None and primary["visitor_url"] is None
             assert client.get("/console").status_code == 403
             for robot in ["cerber-02", "cerber"]:
                 target = f"/api/auth/robots/{robot}"
@@ -77,12 +82,32 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             assert client.post("/api/auth/robots/cerber-02/disconnect").is_success
             assert client.get("/api/auth/status").json()["robot_ids"] == ["cerber"]
             assert client.get("/console").status_code == 200
-            assert client.post("/api/fleet/cerber/research").status_code == 503
+            status = client.get("/api/status").json()
+            assert status["recovery"]["quality"] is None and not status["camera"]["ok"]
+            assert client.post("/whep").status_code == 503
+            assert client.get("/api/voice").json()["ok"] is False
+            for action in ("listen", "talk", "take", "transcript", "handover"):
+                assert client.post(f"/voice/operator/{action}", json={"on": True}).status_code == 503
+            assert client.get("/panel").status_code == 200
+            assert len(client.get("/api/areas").json()["areas"]) == 45
+            nearest = client.get(
+                "/api/places/nearest", params={"kinds": "exit", "x": 11.144, "y": -6.335}
+            ).json()
+            # The old plan drew a route to its central exit through unmodeled floor.
+            assert nearest["place"] is None and nearest["path"] == []
+            assert client.post("/api/places", json={"kind": "aed", "name": "Practice AED", "x": 43.8, "y": 2.102}).is_success
+            dock = app.state.twin_hub.twin.pose
+            nearby = client.get("/api/places/nearest", params={"kinds": "aed", "x": dock.x, "y": dock.y}).json()
+            assert nearby["by"] == "path" and nearby["planned_on"] == "simulation"
+            assert nearby["place"]["name"] == "Practice AED" and len(nearby["path"]) > 1
+            assert (tmp_path / "station-floor" / "demo-floor.yaml").is_file()
+            assert client.post("/api/fleet/cerber/research").status_code == 422
+            assert client.post("/api/fleet/cerber-02/research").status_code == 503
             now[0] = SESSION_SECONDS
             assert client.get("/api/auth/status").json()["robot_ids"] == []
             assert client.get("/api/fleet").status_code == 401
             assert client.post("/api/auth/logout").is_success
-            assert not client.cookies.get("medbot_preview_session")
+            assert not client.cookies.get("medbot_preview_18057_session")
 
 
 def test_busy_preview_port_gets_a_fresh_loopback_listener(monkeypatch):
@@ -102,6 +127,20 @@ def test_busy_preview_port_gets_a_fresh_loopback_listener(monkeypatch):
     monkeypatch.setattr(socket, "create_server", reserve)
     assert preview["open_listener"]() is reserved
     assert attempts == [("127.0.0.1", preview["PREFERRED_PORT"]), ("127.0.0.1", 0)]
+
+
+def test_selected_station_map_is_shared_with_hub_and_has_no_assumed_venue(tmp_path):
+    preview = runpy.run_path(str(PREVIEW))
+    scan = tmp_path / "Campus west.yaml"
+    shutil.copyfile(preview["DEMO_FLOOR"] / "demo-floor.yaml", scan)
+    shutil.copyfile(preview["DEMO_FLOOR"] / "demo-floor.png", tmp_path / "demo-floor.png")
+    with patch.dict(os.environ):
+        app = preview["preview_app"](tmp_path, "sample", 18057, station_map=scan)
+        with TestClient(app, base_url="http://127.0.0.1:18057"):
+            assert app.state.panel.map_file == scan
+            assert app.state.panel.floor_map["name"] == "Campus west"
+            assert not (tmp_path / "station-floor").exists()
+            assert all(isinstance(driver.link, SimulatedLink) for driver in app.state.fleet.drivers.values())
 
 
 def test_service_preview_replays_earlier_simulated_mission_with_terminal_auth(

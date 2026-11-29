@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -57,6 +58,7 @@ ENDS = {
 }
 PROTOCOL = {"listen": "whep", "talk": "whip", "watch": "whep", "robot": "whep"}
 NO_STORE = {"Cache-Control": "no-store"}
+OFFLINE_SHOWN = 5  # the phone's finds the card shows, the newest first
 
 
 def _nowhere(kind: str, data: dict) -> None:
@@ -70,9 +72,16 @@ def mount(
     *,
     data_dir: Path,
     emit: Callable[[str, dict], None] = _nowhere,
+    phone=None,
+    media_enabled: bool = True,
 ) -> None:
     """Add the voice pages and routes. 'guard' raises 403 for a request that is not from medbot's own page.
-    'data_dir': the mission folder; interviews go into its "interviews". 'emit' appends to the mission log."""
+    'data_dir': the mission folder; interviews go into its "interviews". 'emit' appends to the mission log.
+    'phone': medbot's phone listener (phonepose.PhonePose), for the interview without connection: its ack carries
+    the card's switch, its pose the phone's interview state. The phone's finds come by phonefind.py
+    (app.state.phone_find, set by phonefind.mount after this)."""
+    if not media_enabled:
+        phone = None
     http = httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     shutdown.append(http.aclose)
     transcripts = Transcripts(Path(data_dir) / "interviews", emit)
@@ -81,6 +90,12 @@ def mount(
     shutdown.append(transcripts.stop)  # the interview in hand is saved when medbot stops
     app.state.transcripts = transcripts
     app.state.robot = robot
+    interviews_dir = Path(data_dir) / "interviews"
+
+    def guard_media(request: Request) -> None:
+        guard(request)
+        if not media_enabled:
+            raise HTTPException(503, "The station audio link is off in this simulation.")
 
     def said() -> dict:
         return transcripts.snapshot() | {"robot": robot.snapshot()}
@@ -109,7 +124,7 @@ def mount(
 
     async def signal(request: Request, method: str, end: str, way: str, session: str | None) -> Response:
         """Pass one WHEP or WHIP request on to MediaMTX. 'session' is None for the first offer."""
-        guard(request)
+        guard_media(request)
         url = target(end, way)
         # One operator at a time. MediaMTX would take a second page's offer and drop it a moment later
         # (overridePublisher: no), and that page would come and go for ever: it is told so here, plainly.
@@ -129,6 +144,52 @@ def mount(
             headers["Location"] = f"/voice/{end}/{way}/" + r.headers["location"].rstrip("/").rsplit("/", 1)[-1]
         return Response(r.content, status_code=r.status_code, headers=headers)
 
+    def offline_finds() -> list[dict]:
+        """The newest finds the phone sent (phonefind.py), each with its interview's questions and answers."""
+        listener = getattr(app.state, "phone_find", None)
+        out = []
+        for find in listener.finds()[:OFFLINE_SHOWN] if listener is not None else []:
+            item = {"id": find["id"], "started": find["started"], "reason": find["reason"], "pictures": len(find["pictures"]),
+                    "on_map": find["on_map"] is not None, "no_place": find["no_place"], "qa": [], "unanswered": [], "answers": 0}  # fmt: skip
+            name = find.get("interview")
+            if isinstance(name, str) and re.fullmatch(r"iv_[0-9A-Za-z_]{1,60}", name):
+                try:
+                    file = json.loads((interviews_dir / f"{name}.json").read_text(encoding="utf-8"))
+                    item["qa"] = [{"question": str(p["question"]), "answer": str(p["answer"])} for p in file.get("qa", [])]
+                    item["unanswered"] = [str(q) for q in file.get("unanswered", [])]
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            item["answers"] = sum(1 for p in item["qa"] if p["answer"])
+            out.append(item)
+        return out
+
+    # The interview without connection (the phone's own, phonefind.py). Before "/voice/{end}/{way}": a path of its own.
+    @app.get("/voice/offline")
+    async def offline_state(request: Request) -> dict:
+        """The switch, the phone's interview state, and the finds it sent (with their words, as the card shows a live interview's)."""
+        guard(request)
+        pose = phone.tracker.pose if phone is not None else None
+        listener = getattr(app.state, "phone_find", None)
+        return {"phone": phone is not None, "armed": phone.talk_when_lost if phone is not None else None,
+                "state": pose.interview if pose is not None else None, "finds_on": listener is not None,
+                "interviews": offline_finds()}  # fmt: skip
+
+    @app.post("/voice/offline")
+    async def offline_arm(request: Request) -> dict:
+        """{"armed": true|false}: the app talks to the person by itself when its link is lost. Sent in the ack."""
+        guard_media(request)
+        if phone is None:
+            raise HTTPException(404, "not listening for the phone: start medbot with --phone-pose")
+        try:
+            armed = json.loads(await request.body())["armed"]
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(422, 'the body must be {"armed": true} or {"armed": false}') from None
+        if not isinstance(armed, bool):
+            raise HTTPException(422, '"armed" must be true or false')
+        phone.talk_when_lost = armed
+        emit("voice.offline_armed", {"armed": armed})
+        return await offline_state(request)
+
     @app.get("/voice")
     async def operator_page() -> RedirectResponse:
         return RedirectResponse("/panel", 307, headers=NO_STORE)  # the voice link is a card on the operator's panel
@@ -144,7 +205,7 @@ def mount(
         Only a person's press on the operator's page asks for this. It is the way out when the first
         page died without ending its link: MediaMTX keeps such a session for about half a minute.
         """
-        guard(request)
+        guard_media(request)
         try:
             r = await http.get(f"{API}/v3/paths/get/{SPEAKER}", timeout=1.0)
             source = r.json().get("source") if r.status_code == 200 else None
@@ -168,7 +229,7 @@ def mount(
     @app.post("/voice/operator/transcript")
     async def transcript_on_off(request: Request) -> dict:
         """{"on": true} starts an interview with the operator's link, {"on": false} ends and saves it."""
-        guard(request)
+        guard_media(request)
         if await on_or_off(request):
             await transcripts.start()
         else:
@@ -180,7 +241,7 @@ def mount(
     async def handover(request: Request) -> dict:
         """{"on": true}: the robot talks with the person whenever the medic is silent. {"on": false}: it stops,
         in the middle of its word. Only a person's press on the operator's page asks for this."""
-        guard(request)
+        guard_media(request)
         await (robot.start() if await on_or_off(request) else robot.stop())
         return said()
 
@@ -200,6 +261,8 @@ def mount(
     async def status(request: Request) -> dict:
         """What MediaMTX has on the sound paths: is anyone sending, in which format, and how many listen."""
         guard(request)
+        if not media_enabled:
+            return {"ok": False, "detail": "The station audio link is off in this simulation."}
         out: dict = {"ok": True}
         for name in (MIC, SPEAKER, ROBOT):
             try:

@@ -18,6 +18,7 @@ struct ContentView: View {
       }
       VStack(spacing: 0) {
         FullBanner(fill: model.scanFill)
+        InterviewBanner(model: model)
         HStack(alignment: .top, spacing: 0) {
           GuidePanel(model: model)
           Spacer(minLength: 8)
@@ -103,6 +104,7 @@ private struct GuidePanel: View {
         }
 
         SavedScans(model: model)
+        SavedInterviews(model: model)
 
         DisclosureGroup("Details and settings") {
           settings
@@ -445,6 +447,7 @@ private struct SidePanel: View {
         if let robot = model.robotWords {
           Row("Robot", robot)
         }
+        InterviewControls(model: model)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(12)
@@ -605,6 +608,128 @@ private struct CoverageMap: View {
       }
     }
     .accessibilityLabel("Map of the floor scanned so far, from above" + (guide.words.map { ". \($0)" } ?? ""))
+  }
+}
+
+/// Across the whole screen while the phone talks to the person by itself: what
+/// it says, large, for the person in front of it; and Stop.
+private struct InterviewBanner: View {
+  let model: AppModel
+
+  var body: some View {
+    let status = model.interviewStatus
+    if status.running {
+      let listening = !status.hearing.isEmpty
+      HStack(alignment: .center, spacing: 14) {
+        Image(systemName: listening ? "ear" : "speaker.wave.2.fill")
+          .font(.largeTitle)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(status.asking ?? "Automatic voice.")
+            .font(.title2.bold())
+            .fixedSize(horizontal: false, vertical: true)
+          Text(listening ? "Heard: \(status.hearing)" : "Automatic voice. No connection to the medic.")
+            .font(.headline)
+            .lineLimit(2)
+        }
+        Spacer(minLength: 8)
+        Button("Stop") { model.stopInterview() }
+          .buttonStyle(.borderedProminent)
+          .tint(.black)
+          .controlSize(.large)
+          .accessibilityHint("Stops the questions. What was said is saved on the phone.")
+      }
+      .foregroundStyle(.black)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 10)
+      .background(Color.yellow)
+      .accessibilityElement(children: .combine)
+    }
+  }
+}
+
+/// The interview without connection's switch and its big button.
+private struct InterviewControls: View {
+  let model: AppModel
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+        Toggle("Talk to the person when the link is lost", isOn: Binding(get: { model.talkWhenLost }, set: { model.setTalkWhenLost($0) }))
+          .font(.subheadline)
+        if let problem = model.interviewProblem {
+          Text(problem).font(.caption.bold()).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        if !model.interviewStatus.running {
+          Button {
+            model.talkToMe()
+          } label: {
+            Label("Talk to me", systemImage: "person.wave.2.fill")
+              .font(.title3.bold())
+              .frame(maxWidth: .infinity, minHeight: 44)
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(.yellow)
+          .foregroundStyle(.black)
+          .accessibilityHint("The phone asks the person the fixed questions itself and writes the answers down. No sound is kept.")
+        }
+        if let words = model.interviewWords {
+          Text(words).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    .padding(.top, 4)
+  }
+}
+
+/// Every interview made without connection on this phone. Each can be sent again or deleted.
+private struct SavedInterviews: View {
+  let model: AppModel
+  @State private var deleting: FindStore.Info?
+
+  var body: some View {
+    DisclosureGroup("Saved interviews on this phone (\(model.savedInterviews.count))") {
+      if model.savedInterviews.isEmpty {
+        Text("None yet. An interview made without connection is saved here: its words and pictures. No sound is kept.").font(.caption).foregroundStyle(.secondary)
+      }
+      ForEach(model.savedInterviews) { interview in
+        VStack(alignment: .leading, spacing: 4) {
+          Text(interview.started.formatted(date: .abbreviated, time: .shortened)).font(.subheadline.bold())
+          Text(Self.facts(interview)).font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 6) {
+            Button(interview.sent ? "Send again" : "Send") { model.sendInterviews(interview.id) }
+              .disabled(model.sendingInterviews || !model.isStreaming)
+            Button("Delete", role: .destructive) { deleting = interview }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        .padding(.vertical, 4)
+      }
+    }
+    .confirmationDialog(
+      "Delete this interview and its pictures from the phone?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+      titleVisibility: .visible, presenting: deleting
+    ) { interview in
+      Button("Delete", role: .destructive) { model.deleteInterview(interview.id) }
+    } message: { interview in
+      Text(interview.sent ? "The laptop has a copy." : "The laptop does not have it yet: it is lost for good.")
+    }
+  }
+
+  static func facts(_ interview: FindStore.Info) -> String {
+    let ended: String =
+      switch interview.reason {
+      case "done": "all questions asked"
+      case "no_answer": "no answer"
+      case "operator": "the medic came back or it was stopped"
+      case "person_left": "the person left"
+      case "error": "the phone's voice or speech recognition failed"
+      default: "not known"
+      }
+    return "\(interview.answers) \(interview.answers == 1 ? "answer" : "answers"), \(interview.pictures) \(interview.pictures == 1 ? "picture" : "pictures"). Ended: \(ended). "
+      + (interview.onMap ? "The place is on the laptop's map. " : "The place is not known on the map. ")
+      + (interview.sent ? "The laptop has it." : "Not on the laptop yet.")
   }
 }
 

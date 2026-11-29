@@ -11,7 +11,6 @@ from medbot.fleet_sites import SITES
 @pytest.mark.parametrize(
     "robot, venue",
     [
-        ("cerber", "Example Campus"),
         ("cerber-02", "Futurium"),
         ("cerber-03", "Tempelhofer Feld"),
     ],

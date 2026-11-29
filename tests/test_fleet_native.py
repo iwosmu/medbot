@@ -6,11 +6,65 @@ import pytest
 
 from medbot.drive import Driver
 from medbot.fleet_events import FleetRecorder
-from medbot.fleet_native import NativeTelemetry
+from medbot.fleet_native import NativeTelemetry, SimulatorTelemetry
 from medbot.incidents.store import Store
 from medbot.nav.odom import RobotOdom
 from medbot.nav.phone import encode
 from medbot.phonepose import Tracker
+
+
+def test_simulator_exports_only_the_motion_fields_from_a_simulated_event():
+    exported = []
+    trace = SimulatorTelemetry(lambda kind, **fields: exported.append((kind, fields)))
+    details = {"x": 1, "y": 2, "note": "private", "source": "operator"}
+    trace.record(None, "twin.goto", details, 0)
+    trace.record(None, "voice.transcript", details | {"source": "sim"}, 0)
+    trace.record(None, "twin.goto", details | {"source": "sim"}, 0)
+    assert exported == [("simulated_goal", {"source": "map_simulator", "x": 1, "y": 2})]
+
+
+def test_native_planning_walk_reaches_only_the_selected_simulated_mission(tmp_path, enrolled_medic):
+    from fastapi.testclient import TestClient
+    from test_twin_api import until
+    from test_twin_proof import house, write_map
+
+    from medbot.app import create_app
+    from medbot.fleet_sites import SimulatedLink
+
+    app = create_app(
+        SimulatedLink(), "", 8000, spawn_video=False, auth=enrolled_medic.auth,
+        map_file=write_map(tmp_path, house()), data_dir=tmp_path / "station",
+        recorder=FleetRecorder(tmp_path / "fleet.db"),
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        enrolled_medic.login(client)
+        enrolled_medic.connect(client, "cerber")
+        assert client.get("/panel").status_code == 200
+        with client.websocket_connect("ws://127.0.0.1:8000/ws/twin") as ws:
+            assert ws.receive_json()["t"] == "hello"
+            start = ws.receive_json()["pose"]
+            ws.send_json({"t": "scale", "value": 2})
+            ws.send_json({"t": "goto", "x": start["x"], "y": start["y"] + 0.9})
+            path, _ = until(ws, "path")
+            stop, _ = until(ws, "stopped")
+            assert stop["reason"] == "arrived"
+            ws.send_json({"t": "goto", "x": start["x"], "y": start["y"]})
+            until(ws, "path")
+            ws.send_json({"t": "stop"})
+            assert until(ws, "stopped")[0]["reason"] == "operator"
+
+        def simulated(robot):
+            rows = client.get(f"/api/fleet/{robot}/overview").json()["events"]
+            return [row for row in rows if row["source"] == "map_simulator"]
+
+        rows = simulated("cerber")
+        kinds = {row["kind"] for row in rows}
+        assert {"simulated_goal", "simulated_stopped", "simulated_arrived", "simulated_position"} <= kinds
+        assert all(row["mission_id"] == app.state.fleet.missions["cerber"] for row in rows)
+        goals = [(row["x"], row["y"]) for row in rows if row["kind"] == "simulated_goal"]
+        assert (path["goal"]["x"], path["goal"]["y"]) in goals
+        assert any(row["kind"] == "simulated_position" and row["vx"] > 0 for row in rows)
+        assert not simulated("cerber-02")
 
 
 @pytest.mark.parametrize("record_coords", [True, False])

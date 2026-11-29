@@ -3,7 +3,7 @@ import Foundation
 import Speech
 
 // The interview with no connection, to talk to on a Mac: the same rules, ears
-// and voice written for the phone (phone/Offline/), with this computer's
+// and voice written for the phone (phone/MedbotPhone/Offline/), with this computer's
 // microphone and loudspeaker in place of the phone's. No robot, no link, no
 // camera: the interview is started by hand, and its find is written to a folder.
 //

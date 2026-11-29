@@ -81,15 +81,8 @@ export async function startRecording() {
   };
 }
 
-const directions = new Map([
-  ["forward", [0.25, 0]],
-  ["back", [-0.25, 0]],
-  ["left", [0, 0.25]],
-  ["right", [0, -0.25]],
-  ["stop", [0, 0]],
-]);
 const tabNames = {
-  control: "Robot control",
+  control: "Robot access",
   venue: "Venue research",
   brief: "Handoff brief",
   voice: "Voice commands",
@@ -121,23 +114,6 @@ function simpleIntent(context) {
     .replace(/^(?:(?:please|can you|could you|would you) )+/, "")
     .replace(/ please$/, "");
   if (ambiguousCommand(words)) return null;
-  const motion =
-    /^(?:(?:move|go|drive|step|walk|head|take) (?:the |this |my )?(?:robot |cerber |simulator )?)?(?:(?:a (?:little |small )?step|a little|slightly|one step) )?(?:(?:to |towards? )?(?:the |your )?)?(right|left|forward|forwards|straight ahead|ahead|back|backward|backwards|stop)$/.exec(
-      words,
-    );
-  if (motion) {
-    const direction =
-      {
-        ahead: "forward",
-        "straight ahead": "forward",
-        forwards: "forward",
-        backward: "back",
-        backwards: "back",
-      }[motion[1]] || motion[1];
-    return "motion:" + direction;
-  }
-  if (/^(?:stop|halt|pause)(?: (?:the |this )?(?:robot|cerber|walk|simulator))?$/.test(words))
-    return "motion:stop";
   if (context.role !== "Medic") return null;
   if (
     /^(?:search|research|look up|find) (?:this |the |current )?(?:venue|event|public notices|entrances|maps?)$/.test(
@@ -158,9 +134,8 @@ function simpleIntent(context) {
     "mission history": "events",
     "recent trials": "events",
     telemetry: "events",
-    control: "control",
-    controls: "control",
-    "robot control": "control",
+    access: "control",
+    "robot access": "control",
     venue: "venue",
     "venue research": "venue",
     "venue information": "venue",
@@ -172,13 +147,14 @@ function simpleIntent(context) {
     voice: "voice",
   };
   if (Object.hasOwn(tabs, words)) return "tab:" + tabs[words];
+  if (/^(?:robot )?controls?$/.test(words)) return "planning";
   if (/^(?:3d |planning |3d planning )?(?:map|planner|planning)$/.test(words)) return "planning";
   if (/^(?:after[- ]action(?: review| report)?|debrief|mission review)$/.test(words))
     return "review";
   const index = ["one", "two", "three"].indexOf(words.split(" ").at(-1)) + 1;
   for (const [i, s] of (context.sites || []).entries()) {
     if (
-      words === wordsOf(s.location) ||
+      [s.location, s.planning_map_name].some(name => name && words === wordsOf(name.replace(/[-_]/g, " "))) ||
       words === wordsOf(s.name) ||
       (/^(?:robot|cerber|site|location) (?:0?[123]|one|two|three)$/.test(words) &&
         (index || Number(words.split(" ").at(-1))) === i + 1)
@@ -189,44 +165,28 @@ function simpleIntent(context) {
 }
 
 function buildProposal(context, intent) {
-  const { granted, consented, role, id, epoch, simulated, driveReady } = context;
-  if (!consented || !id || !context.words.trim() || !intent) return null;
+  const { consented, role, id, epoch } = context;
+  if (role !== "Medic" || !consented || !id || !context.words.trim() || !intent) return null;
   let action;
   const [family, value] = intent.split(":");
-  if (role === "Medic" && family === "tab" && Object.hasOwn(tabNames, value)) {
+  if (family === "tab" && Object.hasOwn(tabNames, value)) {
     action = { type: "tab", tab: value, label: "Open " + tabNames[value] + "." };
-  } else if (role === "Medic" && family === "site") {
+  } else if (family === "site") {
     const target = context.sites?.find((s) => s.robot_id === value);
     if (!target) return null;
     action = {
       type: "site",
       target: value,
-      label: "Switch to " + target.name + " at " + target.location + ".",
+      label: "Switch to " + target.name + ".",
     };
-  } else if (role === "Medic" && ["search", "planning", "review"].includes(intent)) {
+  } else if (["search", "planning", "review"].includes(intent)) {
     action = {
       type: intent,
       label: {
         search: "Search the selected venue with Tavily.",
-        planning: "Open this site's 3D planning map.",
+        planning: "Open the selected robot’s planning panel.",
         review: "Open the after-action review.",
       }[intent],
-    };
-  } else if (
-    granted && simulated && ["Volunteer", "Medic"].includes(role) &&
-    family === "motion" && directions.has(value) && driveReady
-  ) {
-    action = {
-      type: "motion",
-      vector: directions.get(value),
-      connection: context.connection,
-      mapControl: !!context.mapControl,
-      label:
-        value === "stop"
-          ? "Stop this simulator."
-          : context.mapControl
-            ? "Request a 25 cm step " + value + " on this simulator’s map."
-            : "Move this simulator " + value + " for 200 milliseconds at quarter speed.",
     };
   }
   return action ? { ...action, id, role, epoch, words: context.words, intent } : null;
@@ -239,11 +199,6 @@ export function proposeVoiceAction(context, interpreted) {
 
 export function confirmVoiceAction(proposal, current) {
   if (!proposal || ["id", "role", "epoch", "words"].some((key) => proposal[key] !== current[key]))
-    return null;
-  if (
-    proposal.type === "motion" &&
-    (proposal.connection !== current.connection || proposal.mapControl !== !!current.mapControl)
-  )
     return null;
   return proposeVoiceAction(current, proposal.intent);
 }

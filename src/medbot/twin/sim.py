@@ -465,7 +465,7 @@ class Twin:
             if self.lead is not None and self.lead.active:
                 self.lead.spun()
 
-    def search_start(self, area: str = "room", strategy: str = "gain", budget_s: float = 600.0) -> dict:
+    def search_start(self, area: str = "room", strategy: str = "gain", budget_s: float | str = "coverage") -> dict:
         """Start the simulated search (search.py): "room" is Search this room, "building" is Explore the building.
 
         The "search" message with the search's report, or "rejected" (with "what": "search"). A search

@@ -42,12 +42,16 @@ def test_each_grant_uses_only_its_own_site_simulator(tmp_path):
         assert client.get(primary + "/state").status_code == 401
         account = app.state.test_medic
         account.login(client)
+        assert client.get("/panel?site=unknown").status_code == 404
+        assert client.get("/panel?site=cerber-02").status_code == 403
+        assert client.get("/static/panel/site.html?site=cerber-02").status_code == 403
         for base in [primary, east]:
             assert client.get(base + "/state").status_code == 403
             assert client.get(base + "/walkable").status_code == 403
             assert client.post(base + "/goto", json={"x": 1, "y": 1}).status_code == 403
             assert client.post(base + "/stop").status_code == 403
         account.connect(client, "cerber")
+        assert client.get("/panel?site=cerber-02").status_code == 403
         state = client.get(primary + "/state").json()
         assert state["source"] == "map_simulator"
         assert state["mode"] == "idle" and state["robot"]["radius"] == 0.4
@@ -68,6 +72,8 @@ def test_each_grant_uses_only_its_own_site_simulator(tmp_path):
             client.post(primary + "/goto", json={"x": False, "y": 0}).status_code == 422
         )
         account.connect(client, "cerber-02")
+        assert "/static/panel/site.js" in client.get("/panel?site=cerber-02").text
+        assert client.get("/panel?site=cerber-03").status_code == 403
         east_state = client.get(east + "/state").json()
         assert east_state["path"] is None and east_state["odometer_m"] == 0
         assert east_state["pose"]["x"] > 40 and east_state["pose"]["y"] > 30
@@ -263,3 +269,37 @@ def test_finishing_a_moving_drill_freezes_pose_and_refuses_new_commands(tmp_path
                 assert frame["reason"] == "exercise_finished"
             assert client.post(base + "/stop").json()["reason"] == "exercise_finished"
             assert client.get(base + "/state").json()["pose"] == stopped["pose"]
+
+
+@pytest.mark.parametrize("entry", ["rest", "socket"])
+@pytest.mark.parametrize("ends", ["disconnect", "finish"])
+def test_native_station_planner_stops_an_active_walk_when_robot_access_ends(tmp_path, entry, ends):
+    app = create_enrolled_app(
+        SimulatedLink(), "", 8000, spawn_video=False,
+        map_file=write_map(tmp_path, house()), maps_dir=tmp_path,
+        recorder=FleetRecorder(tmp_path / "events.sqlite"),
+    )
+    with TestClient(app, base_url=BASE) as client:
+        account = app.state.test_medic
+        account.login(client)
+        account.connect(client, "cerber")
+        with client.websocket_connect(SOCKET + "/ws/twin") as ws:
+            until(ws, "state")
+            goal = {"x": 4, "y": 3, "id": 42}
+            if entry == "rest":
+                assert client.post("/api/twin/goto", json=goal).json()["t"] == "path"
+            else:
+                ws.send_json({"t": "goto", **goal})
+            until(ws, "path")
+            if ends == "disconnect":
+                assert client.post("/api/auth/robots/cerber/disconnect").is_success
+            else:
+                app.state.fleet.drill_reports._finished.add(app.state.fleet.missions["cerber"])
+            stopped, _ = until(ws, "stopped", limit=12)
+            assert stopped["reason"] == ("verification_expired" if ends == "disconnect" else "exercise_finished")
+            state = client.get("/api/twin/state").json()
+            assert state["path"] is None and state["v"] == 0
+            assert client.post("/api/twin/goto", json=goal).status_code == (403 if ends == "disconnect" else 409)
+            ws.send_json({"t": "goto", **goal})
+            rejected, _ = until(ws, "rejected", limit=12)
+            assert rejected["reason"] == ("verify_robot" if ends == "disconnect" else "exercise_finished")

@@ -6,112 +6,30 @@ from functools import partial
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import Response
 
+from .fleet import PRIMARY
+from .fleet_native import SIMULATOR_SOURCE, SimulatorTelemetry
 from .fleet_sites import SITES
-from .twin.api import PRIVATE, Hub, path_id
+from .twin.api import PRIVATE, GrantedHub, path_id
 from .twin.sim import Twin
 
-SOURCE = "map_simulator"
-SAMPLE_PERIOD_S = 0.5
 NO_FLOOR = "No walkable starting position on this site's scan."
 # Measured reference scan coordinates used by the panel's corridor views.
 REFERENCE_STARTS = {"cerber-02": (10.0, 5.2), "cerber-03": (4.6, -7.0)}
 
 
-class SiteHub(Hub):
+class SiteHub(GrantedHub):
     def __init__(
         self, floor, grant_for, emit, preferred_start=None, finished=lambda: False
     ):
-        self.grant_for = grant_for
-        self.emit = emit
-        self.owner = None
-        self.last_sample = 0.0
-        self.finished = finished
-        super().__init__(Twin(floor, emit=self.record, preferred_start=preferred_start), search_enabled=False)
-
-    def sample(self):
-        twin = self.twin
-        self.emit(
-            "simulated_position",
-            source=SOURCE,
-            x=twin.pose.x,
-            y=twin.pose.y,
-            z=0.0,
-            vx=twin.v,
-            vy=0.0,
-            yaw=twin.w,
-        )
-        self.last_sample = self.clock()
+        self.telemetry = SimulatorTelemetry(emit)
+        super().__init__(Twin(floor, emit=self.record, preferred_start=preferred_start), grant_for, finished, search_enabled=False)
 
     def record(self, kind, data):
-        if kind == "twin.goto":
-            self.emit("simulated_goal", source=SOURCE, x=data["x"], y=data["y"])
-        elif kind == "twin.rejected" and data["what"] == "goto":
-            self.emit("simulated_goal_rejected", source=SOURCE)
-        elif kind == "twin.teleport":
-            self.sample()
-        elif kind in {"twin.stopped", "twin.blocked", "twin.arrived"}:
-            self.sample()
-            self.emit(
-                "simulated_arrived" if kind == "twin.arrived" else "simulated_stopped",
-                source=SOURCE,
-            )
-
-    def goto(self, connection, x, y, ident):
-        if self.finished():
-            self.check_owner()
-            return {
-                "t": "rejected",
-                "id": ident,
-                "reason": "exercise_finished",
-                "nearest": None,
-            }
-        grant = self.grant_for(connection)
-        answer = super().goto(connection, x, y, ident)
-        if answer["t"] == "path":
-            self.owner = (connection, grant)
-        return answer
-
-    def hear(self, tab, raw, control=True):
-        if self.finished():
-            self.check_owner()
-            super().hear(tab, raw, False, "exercise_finished")
-        else:
-            super().hear(tab, raw, control)
-
-    def check_owner(self):
-        if self.finished() and self.twin.path is not None:
-            self.twin.stop("exercise_finished")
-            self.owner = None
-            self.flush(state=True)
-            return
-        if self.owner is None:
-            return
-        connection, grant = self.owner
-        if self.twin.path is None:
-            self.owner = None
-        elif grant is None or self.grant_for(connection) != grant:
-            self.twin.stop("verification_expired")
-            self.owner = None
-            self.flush(state=True)
-
-    def leave(self, tab):
-        super().leave(tab)
-        if self.owner and self.owner[0] is tab.ws:
-            self.owner = None
-            if self.twin.path:
-                self.twin.stop("disconnected")
+        self.telemetry.record(self.twin, kind, data, self.clock())
 
     def tick(self):
-        self.check_owner()
         super().tick()
-        if self.twin.path and self.clock() - self.last_sample >= SAMPLE_PERIOD_S:
-            self.sample()
-
-    async def close(self):
-        await super().close()
-        if self.twin.path:
-            self.twin.stop("shutdown")
-        self.owner = None
+        self.telemetry.tick(self.twin, self.clock())
 
 
 def mount_site_twins(app: FastAPI, fleet, site_floor):
@@ -153,6 +71,8 @@ def mount_site_twins(app: FastAPI, fleet, site_floor):
         return hub
 
     def stop_finished_walk(robot_id):
+        if robot_id == PRIMARY:
+            app.state.twin_hub.check_owner()
         hub = hubs.get(robot_id)
         if hub is not None:
             hub.check_owner()
@@ -166,7 +86,7 @@ def mount_site_twins(app: FastAPI, fleet, site_floor):
         return twin.state() | {
             "path": twin.path,
             "robot": twin.hello()["robot"],
-            "source": SOURCE,
+            "source": SIMULATOR_SOURCE,
         }
 
     @app.get(base + "/walkable")

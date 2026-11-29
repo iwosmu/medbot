@@ -5,7 +5,6 @@ import {
   proposeVoiceAction,
   confirmVoiceAction,
 } from "./fleet-voice.js";
-import { on } from "./panel/state.js";
 import { mountMissionReview } from "./fleet-review.js";
 import { mountFleetCamera } from "./fleet-camera.js";
 import { mountMissionNotebook } from "./fleet-notebook.js";
@@ -21,11 +20,7 @@ let granted = false,
   pending = false,
   research = null,
   controller = new AbortController();
-let refreshing = false,
-  refreshTimer,
-  moving,
-  socket,
-  socketReady = false;
+let refreshing = false, refreshTimer;
 let recorder,
   voiceVersion = 0,
   voiceBusy = false,
@@ -98,7 +93,6 @@ function selectTab(id) {
     b.tabIndex = selected ? 0 : -1;
     $(b.getAttribute("aria-controls")).hidden = !selected;
   }
-  if (moving) halt();
   if (id !== "voice") clearProposal();
   if (id === "events" && site) void loadTrials();
   if (id === "brief" && site) {
@@ -136,26 +130,28 @@ function paintAccess() {
   for (const input of $("verify").elements) input.disabled = busy;
   $("disconnect").hidden = !granted && !pending;
   $("disconnect").disabled = busy;
-  $("granted").hidden = !granted;
-  $("console-link").hidden = !site || site.simulated;
-  $("call-link").hidden = !(site?.robot_id === "cerber" && granted && !switching && !site.simulated);
-  $("sim-connect").hidden = !site?.simulated || site?.map_control || socketReady;
-  $("map-stop").hidden = !site?.map_control;
-  $("scene").setWalking(granted && !switching && site?.map_control ? site.robot_id : null);
+  const planner = $("planning-link");
+  planner.hidden = busy || !granted;
+  if (planner.hidden) {
+    planner.removeAttribute("href");
+  } else {
+    planner.href = site.robot_id === "cerber" ? "/panel" : "/panel?site=" + encodeURIComponent(site.robot_id);
+  }
   notebook.setSite(granted && !switching ? site?.robot_id : null, site?.robot_id === "cerber" && !site.simulated);
   review.setSite(granted && !switching ? site?.robot_id : null);
   camera.setSite(granted && !switching ? site : null);
-  $("sim-connect").disabled = Boolean(socket) || busy;
-  $("sim-panel").hidden = !(site?.simulated && socketReady && granted);
   $("voice-inputs").disabled = busy;
   $("voice-access").hidden = granted;
   $("control-intro").textContent = granted
-    ? site?.simulated
-      ? "Click a reachable destination on the floor model to walk the simulated robot."
-      : "Open the station panel to hear the person and hold Talk to speak. Use the drive console for movement."
-    : "Verify this robot to use its controls.";
+    ? "Open the planning panel to operate " + site.name + "."
+    : "Verify this robot to open its planning controls and mission notes.";
   setBusyNav();
   updateVoice();
+}
+function siteLabel(s) {
+  if (s.robot_id !== "cerber") return s.location || s.name;
+  if (!s.planning_map_name) return "Station planning scene";
+  return s.planning_map_name === "demo-floor" ? "Demo floor" : s.planning_map_name;
 }
 function renderSites() {
   $("sites").replaceChildren();
@@ -166,7 +162,7 @@ function renderSites() {
     b.setAttribute("aria-pressed", String(s.robot_id === site?.robot_id));
     const machine = element("span", s.name);
     machine.className = "machine";
-    const location = element("span", s.location);
+    const location = element("span", siteLabel(s));
     location.className = "location";
     b.append(
       machine,
@@ -373,21 +369,6 @@ function renderEvents(data) {
     $("event-list").append(li);
   }
 }
-function halt() {
-  if (moving) {
-    clearInterval(moving.timer);
-    moving.button.classList.remove("held");
-    moving = null;
-  }
-  if (socket?.readyState === WebSocket.OPEN) socket.send('{"t":"stop"}');
-}
-function closeSim() {
-  halt();
-  const old = socket;
-  socket = undefined;
-  socketReady = false;
-  if (old) old.close();
-}
 function stopPlayback() {
   const finish = finishPlayback;
   finishPlayback = null;
@@ -418,17 +399,15 @@ function clearVoice(keepConsent = false) {
   updateVoice();
 }
 function updateVoice() {
-  const enabled = (granted || $("role").value === "Medic") && $("voice-consent").checked;
+  const enabled = $("voice-consent").checked;
   $("capture").disabled = !enabled || (voiceBusy && !recorder);
   $("speak").disabled = !granted || !enabled || voiceBusy || !$("readback").value.trim();
   $("preview-intent").disabled = !enabled || voiceBusy || !$("readback").value.trim();
-  $("role-help").textContent = roleHints[$("role").value];
   if (proposal)
     $("apply-intent").disabled = voiceBusy || !confirmVoiceAction(proposal, voiceContext());
 }
 function revokeUI() {
   granted = pending = false;
-  closeSim();
   clearVoice();
   showStation(null);
   showTracking(null);
@@ -456,11 +435,9 @@ async function selectSite(next, initialAuth) {
     selectTab("control");
     notice("global-status");
     notice("access-status");
-    $("role").selectedIndex = 0;
-    $("planning-link").href = "/panel?site=" + encodeURIComponent(site.robot_id);
-    $("site-title").textContent = site.location;
+    $("site-title").textContent = siteLabel(site);
     $("mission-id").textContent = site.mission_id || "";
-    $("scene-type").textContent = [site.city, site.location_source || "Venue coordinates", site.public_address].filter(Boolean).join(" · ");
+    $("scene-type").textContent = site.name + " · Planning scene preview";
     const visitor = $("venue-visitor");
     visitor.hidden = !site.visitor_url?.startsWith("https://");
     if (visitor.hidden) visitor.removeAttribute("href");
@@ -471,9 +448,6 @@ async function selectSite(next, initialAuth) {
     $("sim-position").textContent = "";
     $("robot-name").textContent = site.name;
     $("robot-kind").textContent = site.simulated ? "Simulation" : "Physical robot";
-    $("coordinates").textContent =
-      site.latitude.toFixed(4) + "° N  /  " + site.longitude.toFixed(4) + "° E";
-    for (const el of document.querySelectorAll(".where")) el.textContent = site.location;
     void $("scene").setSite(site, controller.signal);
     ++trialRequest;
     $("trials-list").replaceChildren();
@@ -529,10 +503,12 @@ async function refresh() {
         pending = false;
       }
     }
-    if (site.simulated && !site.map_control && data.pose) {
-      const [x, y] = data.pose;
-      $("sim-position").textContent = "Simulator position · x " + x.toFixed(1) + " m · y " + y.toFixed(1) + " m";
+    if (data.site && site.robot_id === "cerber" && data.site.planning_map_name !== site.planning_map_name) {
+      site.planning_map_name = data.site.planning_map_name;
+      $("site-title").textContent = siteLabel(site);
+      renderSites();
     }
+    void $("scene").refreshPose(granted);
     showStation(site.simulated ? null : data.station_pose);
     showTracking(site.simulated ? null : data.native_tracking);
     $("mission-id").textContent = data.mission_id || site.mission_id || "";
@@ -556,7 +532,7 @@ async function refresh() {
   } finally {
     if (valid(token)) {
       refreshing = false;
-      refreshTimer = setTimeout(refresh, moving ? 350 : 3500);
+      refreshTimer = setTimeout(refresh, 3500);
     }
   }
 }
@@ -625,109 +601,12 @@ $("logout").onclick = async () => {
     $("logout").disabled = false;
   }
 };
-$("sim-connect").onclick = () => {
-  if (!site?.simulated || !granted || switching || socket) return;
-  const token = epoch;
-  const url = new URL("/ws/fleet/" + encodeURIComponent(site.robot_id) + "/drive", location.href);
-  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = (socket = new WebSocket(url));
-  paintAccess();
-  ws.onmessage = (e) => {
-    if (socket !== ws || !valid(token)) return;
-    let msg;
-    try {
-      msg = JSON.parse(e.data);
-    } catch {
-      ws.close();
-      return;
-    }
-    if (msg.t === "hello") {
-      socketReady = true;
-      paintAccess();
-      notice("access-status", "Simulator connected.");
-    } else if (msg.t === "rejected" || msg.t === "link") {
-      halt();
-      notice("access-status", "Simulation command rejected.", true);
-    }
-  };
-  ws.onclose = (e) => {
-    if (socket !== ws || !valid(token)) return;
-    socket = null;
-    socketReady = false;
-    halt();
-    paintAccess();
-    notice(
-      "access-status",
-      e.code === 4409 ? "Another operator holds the simulator." : "Simulator disconnected.",
-    );
-    void refresh();
-  };
-};
-function startMotion(button, pointerId) {
-  if (
-    !site?.simulated ||
-    !granted ||
-    !socketReady ||
-    socket?.readyState !== WebSocket.OPEN ||
-    moving
-  )
-    return;
-  if (pointerId !== undefined) button.setPointerCapture(pointerId);
-  const [vx, vy, yaw] = button.dataset.drive.split(",").map(Number);
-  const send = () => {
-    if (socket?.readyState === WebSocket.OPEN)
-      socket.send(JSON.stringify({ t: "cmd", vx, vy, yaw }));
-  };
-  moving = { button, timer: setInterval(send, 90) };
-  button.classList.add("held");
-  send();
-  void refresh();
-}
-for (const b of $("pad").querySelectorAll("[data-drive]")) {
-  b.onpointerdown = (e) => {
-    if (e.isPrimary && e.button === 0) {
-      e.preventDefault();
-      startMotion(b, e.pointerId);
-    }
-  };
-  b.onpointerup =
-    b.onpointercancel =
-    b.onlostpointercapture =
-      () => {
-        if (moving?.button === b) halt();
-      };
-  b.onkeydown = (e) => {
-    if (["Enter", " "].includes(e.key)) {
-      e.preventDefault();
-      if (!e.repeat) startMotion(b);
-    }
-  };
-  b.onkeyup = (e) => {
-    if (["Enter", " "].includes(e.key)) {
-      e.preventDefault();
-      halt();
-    }
-  };
-  b.onblur = () => {
-    if (moving?.button === b) halt();
-  };
-}
-$("sim-stop").onclick = halt;
-$("map-stop").onclick = () => $("scene").walk?.stop();
-window.addEventListener("blur", () => {
-  if (moving) halt();
-});
 window.addEventListener("pagehide", () => {
-  $("scene").setWalking(null);
   controller.abort();
-  closeSim();
   clearVoice();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
-    if (moving) halt();
-    clearVoice();
-  }
+  if (document.hidden) clearVoice();
 });
 async function loadVenue(coordinates) {
   if (!site || switching) return;
@@ -881,35 +760,20 @@ $("approve-brief").onclick = async () => {
     }
   }
 };
-const roleHints = {
-  Volunteer: "Verify a simulated robot, then try “move the robot to the right”.",
-  Medic: "Try “show mission activity”, “switch to Cerber two” or “open the handoff brief”.",
-};
-const voiceExamples = {
-  Volunteer: "Move the robot to the right",
-  Medic: "Open the handoff brief",
-};
+const voiceHint = "Try “open planning”, “switch to Cerber two” or “show the mission review”.";
 function clearProposal() {
   interpretation++;
   proposal = null;
   $("candidate").hidden = true;
 }
 function voiceContext() {
-  const connection = site?.map_control
-    ? $("scene").walk?.connection
-    : socketReady && socket?.readyState === WebSocket.OPEN && socket;
   return {
-    granted: granted && !switching && !authBusy,
     consented: $("voice-consent").checked,
     epoch,
-    role: $("role").value,
+    role: "Medic",
     words: $("readback").value,
     id: site?.robot_id,
     sites: [...sites.values()],
-    simulated: site?.simulated,
-    driveReady: Boolean(connection),
-    mapControl: Boolean(site?.map_control),
-    connection,
   };
 }
 async function previewIntent(navigate = false) {
@@ -934,13 +798,13 @@ async function previewIntent(navigate = false) {
       proposed = proposeVoiceAction(context, answer.intent);
     } catch (error) {
       if (version === interpretation && valid(context.epoch))
-        notice("voice-status", error.message + " " + roleHints[context.role], true);
+        notice("voice-status", error.message + " " + voiceHint, true);
       return;
     }
   }
   if (version !== interpretation || !valid(context.epoch)) return;
   if (!proposed || !confirmVoiceAction(proposed, voiceContext())) {
-    notice("voice-status", "Please give one available request. " + roleHints[context.role]);
+    notice("voice-status", "Please give one available request. " + voiceHint);
     return;
   }
   proposal = proposed;
@@ -951,7 +815,6 @@ async function previewIntent(navigate = false) {
   if (navigate && ["tab", "review"].includes(proposal.type)) await applyIntent();
 }
 $("preview-intent").onclick = () => void previewIntent();
-on("online", updateVoice);
 async function applyIntent() {
   const item = confirmVoiceAction(proposal, voiceContext());
   clearProposal();
@@ -968,7 +831,12 @@ async function applyIntent() {
     return;
   }
   if (item.type === "planning") {
-    $("planning-link").click();
+    if (!granted) {
+      $("voice-access").click();
+      notice("access-status", "Verify " + site.name + " to open its planning panel.");
+      return;
+    }
+    if (!switching && !authBusy) window.location.assign($("planning-link").href);
     return;
   }
   if (item.type === "search") {
@@ -977,33 +845,10 @@ async function applyIntent() {
       $("venue-consent").focus();
       notice("research-status", "Review the coordinates and allow the public lookup before searching.");
     } else $("lookup").click();
-    return;
   }
-  const [vx, vy] = item.vector;
-  if (item.mapControl) {
-    const walk = $("scene").walk;
-    const sent = vx || vy ? walk.step(vx, vy) : walk.stop();
-    notice(
-      "voice-status",
-      sent ? "Confirmed map simulation command sent." : "Map simulation disconnected.",
-      !sent,
-    );
-    return;
-  }
-  if (!site.simulated || !socketReady || socket?.readyState !== WebSocket.OPEN) return;
-  halt();
-  if (vx || vy) {
-    socket.send(JSON.stringify({ t: "cmd", vx, vy, yaw: 0 }));
-    moving = { timer: setTimeout(halt, 200), button: $("apply-intent") };
-  }
-  notice("voice-status", "Confirmed simulator action sent.");
 }
 $("apply-intent").onclick = () => {
   if (!voiceBusy) void applyIntent();
-};
-$("role").onchange = () => {
-  clearVoice();
-  $("readback").placeholder = voiceExamples[$("role").value];
 };
 $("voice-consent").onchange = () => {
   if (!$("voice-consent").checked) clearVoice();
@@ -1016,7 +861,6 @@ $("readback").oninput = () => {
 const voiceValid = (v, t) =>
   valid(t) &&
   v === voiceVersion &&
-  (granted || $("role").value === "Medic") &&
   $("voice-consent").checked;
 $("capture").onclick = async () => {
   if (recorder) {
@@ -1024,7 +868,7 @@ $("capture").onclick = async () => {
     recorder.stop().catch(() => {});
     return;
   }
-  if (voiceBusy || (!granted && $("role").value !== "Medic") || !$("voice-consent").checked) return;
+  if (voiceBusy || !$("voice-consent").checked) return;
   clearProposal();
   stopPlayback();
   const v = ++voiceVersion,
@@ -1048,9 +892,7 @@ $("capture").onclick = async () => {
     recorder = null;
     updateVoice();
     notice("voice-status", "Transcribing your command…");
-    const transcribe =
-      $("role").value === "Medic" ? "voice/workspace-transcribe" : "voice/transcribe";
-    const result = await read(endpoint(id, transcribe) + "?drill_consent=true", {
+    const result = await read(endpoint(id, "voice/workspace-transcribe") + "?drill_consent=true", {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: pcm,

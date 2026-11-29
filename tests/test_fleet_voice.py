@@ -48,6 +48,7 @@ def test_voice_interprets_workspace_and_verified_simulation_without_acting(
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         assert client.post(base, json=turn).status_code == 401
         enrolled_medic.login(client)
+        assert client.get(base.replace("/intent", "/access")).status_code == 403
         assert (
             client.post(base, json=turn | {"drill_consent": False}).status_code == 400
         )
@@ -58,6 +59,8 @@ def test_voice_interprets_workspace_and_verified_simulation_without_acting(
         assert not any(k.startswith("motion:") for k in calls[-1]["choices"])
         assert "site:cerber-03" in calls[-1]["choices"]
         enrolled_medic.connect(client, "cerber-02")
+        access = base.replace("/intent", "/access")
+        initial = client.get(access).json()["context"]
         answer = "motion:right"
         proposal = client.post(
             base,
@@ -71,6 +74,13 @@ def test_voice_interprets_workspace_and_verified_simulation_without_acting(
         assert app.state.fleet.drivers["cerber-02"].link.pose() == (0, 0, 0)
         answer = "dispatch"
         assert client.post(base, json=turn).status_code == 502
+        assert client.post("/api/auth/robots/cerber-02/disconnect").is_success
+        assert client.get(access).status_code == 403
+        enrolled_medic.connect(client, "cerber-02")
+        assert client.get(access).json()["context"] != initial
+        app.state.fleet.drill_reports._finished.add(app.state.fleet.missions["cerber-02"])
+        assert client.get(access).status_code == 409
+        assert client.post(base, json=turn | {"role": "Volunteer"}).status_code == 403
 
 
 @pytest.mark.parametrize(

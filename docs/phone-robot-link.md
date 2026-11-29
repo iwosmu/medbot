@@ -170,6 +170,14 @@ laptop link is lost, the robot stood still, and it walks back after the
 watchdog's pause (`--pause-ms`, 4 s by default) unless an interview runs. That is the moment for the app to start its interview when a
 person is there (the interview logic is the app's).
 
+The app does so (phone/README.md, "Interview without connection"): with its
+switch "Talk to the person when the link is lost" on, it starts the interview
+when this answer says `back` with leg 0 and the laptop's acks stopped for
+1.5 s, or when the acks stopped for 10 s (both ASSUMED). It sends `running`
+from the first line it says, in every frame, then `ended` with `done`,
+`no_answer` or `operator` (the medic came back, or Stop on the phone). It
+never sends `person_left` or `error`.
+
 ```
 4d42504c 01 02 4700 {"seq":42,"heard":10,"bad":0,"watchdog":"hears","state":"hold","leg":0} de4d46b5
 ```
@@ -300,40 +308,43 @@ The bridge: `tests/test_phone_bridge.py`.
   (`tests/test_phone_robot_link_app.py`: the real bridge against the app's
   Swift server over TCP). The bridge's usbmuxd client was tested against a
   stand-in usbmuxd written from usbmuxd's source, not against the real one. No
-  cable, no phone, no Jetson was used. The app sends `interview` "none" until
-  the interview without connection is built; `person` is always null.
+  cable, no phone, no Jetson was used. The app's `interview` comes from its
+  interview without connection (in the app; not run with a person); `person` is always null.
 - Not done: authentication. Anyone who can send to port 43991 on the inner
   network can make the robot hold (at most `--interview-max-s`) or end a leg.
   Bind `--phone-link` to the inner address and use `--phone-from`.
 - Not done: the person flag changes nothing on the robot; it is passed on and
   logged.
 
-## The interview that uses the link (2026-11-29: written, tested on a laptop, not in the app)
+## The interview that uses the link (2026-11-29: in the app, not run with a person)
 
-The app's end of the link is `Net/PhoneLinkServer.swift`, and it sends
-`interview` "none". The interview with no connection (issue #6) is what sets
-it to "running" and "ended". It is written in `phone/Offline/`, beside the
-app's sources and not among them (it has not been built with Xcode):
+The app's end of the link is `Net/PhoneLinkServer.swift`. It sends
+`interview` "none" until the interview with no connection (issue #6) sets it
+to "running" and "ended". That interview is in `phone/MedbotPhone/Offline/`
+and the app runs it from the moment it opens:
 
-| File in `phone/Offline/` | What |
+| File | What |
 |---|---|
-| `OfflineInterview.swift` | the interview's rules, and when to start one: the robot's answer says `back`, leg 0, freshly, once for each lost link |
-| `OfflineRoutine.swift` | ties them to the link through two hooks: `tell` (`AppModel.interviewNow.set`) and `robot` (the server's newest answer and its age). "running" is told before anything is said or heard; "ended" with its reason when it is over; then the find is saved |
+| `Offline/OfflineInterview.swift` | the interview's rules, and when to start one: the robot's answer says `back`, leg 0, freshly, once for each lost link |
+| `Offline/OfflineRoutine.swift` | ties them to the link through two hooks: `tell` (`AppModel.interviewNow.set`) and `robot` (the server's newest answer and its age). "running" is told before anything is said or heard; "ended" with its reason when it is over; then the find is saved |
 
 Seen (`tests/test_phone_find.py`, all on 127.0.0.1): with the app's own
 `PhoneLinkServer`, the real watchdog (`--walk-back --phone-link`), the real
 bridge and medbot, the link cut by freezing medbot, the routine said
 "running" 0.1 to 0.2 s after it saw `back`, leg 0 (three runs); the
 watchdog held for the whole interview (12 s) and walked back 0.11 to
-0.13 s after it ended.
+0.13 s after it ended. That was the watchdog before 2026-11-29; since then
+the robot waits after a hold, and the same test checks that it waits and
+takes no step back.
 
-`person` is still `null`: nothing sees a person. So an interview can start
-at every lost link (`OfflineStart.Rule.everyLoss`), or by hand only
-(`.byHand`); `.personSeen` waits for a detector.
+`person` is still `null`: nothing sees a person. So an interview starts at
+every lost link when the switch **Talk to the person when the link is lost**
+is on (`OfflineStart.Rule.everyLoss`), and by hand only when it is off
+(`.byHand`); `.personSeen` waits for a detector. With no on-device speech
+recognition, or no permission, the app starts none.
 
-Not done: nothing in the app starts the routine, and it has no ears, voice
-or camera there (ears and voice are written with Apple's on-device speech
-APIs and type-check on a Mac; they have never run). See `phone/README.md`.
+Not done: no run with the phone, the cable or the Jetson, and none with a
+person. See `phone/README.md`.
 
 ## To set it up on the robot
 

@@ -69,6 +69,7 @@ def test_finish_freezes_latest_public_research_with_source_dates_and_robot_scope
 ):
     retrieved = "2026-11-28T19:00:00+00:00"
     url = "https://venue.example/calendar"
+    public_pin = {"latitude": 52.5241, "longitude": 13.3743}
     revisions = iter(
         ["Earlier search", "Evening exercise", "Different listing after finish"]
     )
@@ -131,7 +132,7 @@ def test_finish_freezes_latest_public_research_with_source_dates_and_robot_scope
         app.state.test_medic.login(c)
         app.state.test_medic.connect(c, ROBOT)
         for _ in range(2):
-            assert c.post("/api/fleet/cerber/research").is_success
+            assert c.post("/api/fleet/cerber/research", json=public_pin).is_success
         # Prove the review reads the persisted record independently of the live site's cache.
         app.state.fleet.research.clear()
         frozen = c.post(DRILL + "/finish", json=CONSENT).json()
@@ -157,7 +158,7 @@ def test_finish_freezes_latest_public_research_with_source_dates_and_robot_scope
             and not evidence["R2"]["dated_schedule_entry"]
         )
         assert "R3" not in evidence
-        assert c.post("/api/fleet/cerber/research").is_success
+        assert c.post("/api/fleet/cerber/research", json=public_pin).is_success
         assert c.post(DRILL + "/finish", json=CONSENT).json()["evidence"] == evidence
         app.state.test_medic.connect(c, "cerber-02")
         assert c.post("/api/fleet/cerber-02/drill/finish", json=CONSENT).is_success

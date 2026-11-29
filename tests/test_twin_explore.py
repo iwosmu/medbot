@@ -119,6 +119,73 @@ def test_world_from_space_loads_space_v1():
 # --- 2. Unified Simulated Mission: Explore the building (/api/twin/search) ---------------
 
 
+@pytest.mark.parametrize("strategy", ["gain", "nearest"])
+def test_full_building_search_checks_both_rooms_through_door_and_excludes_sealed_closet(strategy):
+    twin = Twin(house(), start=(0, 0, 0))
+    started = twin.search_start("building", strategy)
+    assert started["explore"]["budget_s"] is None
+    assert started["explore"]["coverage"]["remaining_m2"] > 0
+    assert started["explore"]["coverage"]["disconnected_m2"] > 0
+    floor = twin.search.frontiers.floor
+    assert floor.reachable[floor.grid.cell(3.2, 2.5)]
+    assert not floor.reachable[floor.grid.cell(5, -0.5)]  # free floor inside the sealed closet
+    crossed_door = False
+    for _ in range(6000):
+        twin._step()
+        if 1.98 <= twin.pose.x <= 2.12:
+            assert 1.39 <= twin.pose.y <= 1.61
+            crossed_door = True
+        if not twin.search.active:
+            break
+    report = twin.search.report()
+    coverage = report["explore"]["coverage"]
+    assert crossed_door and report["phase"] == "done"
+    assert coverage["complete"] and coverage["fraction"] == 1
+    assert coverage["remaining_m2"] == 0 and coverage["searched_m2"] == coverage["reachable_m2"]
+    assert report["why_back"] == "all reachable floor was checked by the camera"
+
+
+def test_time_limited_search_recovers_if_its_frontier_targets_cannot_be_walked_to(monkeypatch):
+    # Frontiers from the growing LiDAR map can disagree with the simulation's full robot-clearance map.
+    monkeypatch.setattr(Mission, "_choose", lambda self, pose: (-50, -50))
+    twin = Twin(house(), start=(0, 0, 0))
+    report = twin.search_start("building", budget_s=300)
+    assert report["phase"] == "walking" and twin.path is not None
+    assert twin.search.frontiers.mission.coverage_pass
+    assert twin.standing_cell(*report["goal"]) is not None
+
+
+def test_blocked_door_keeps_original_floor_total_and_reports_the_unchecked_room():
+    tags = []
+    twin = Twin(house(), start=(0, 0, 0), blocked=lambda: tags)
+    initial = twin.search_start("building")["explore"]["coverage"]
+    tags.append((2.05, 1.5))  # the only way to the second room, after the mission has started
+    for _ in range(3000):
+        twin.advance(twin._clock + 0.05)
+        assert twin.pose.x < 2.0
+        if not twin.search.active:
+            break
+    report = twin.search.report()
+    coverage = report["explore"]["coverage"]
+    assert report["phase"] == "done" and "no route" in report["why_back"]
+    assert coverage["reachable_m2"] == initial["reachable_m2"]
+    assert not coverage["complete"] and coverage["remaining_m2"] > 0
+
+
+def test_short_time_budget_preserves_unchecked_floor_in_report():
+    twin = Twin(house(), start=(0, 0, 0))
+    twin.search_start("building", budget_s=10)
+    for _ in range(1500):
+        twin._step()
+        if not twin.search.active:
+            break
+    report = twin.search.report()
+    assert "time limit" in report["why_back"] and report["phase"] == "done"
+    coverage = report["explore"]["coverage"]
+    assert not coverage["complete"] and coverage["remaining_m2"] > 0
+    assert coverage["searched_m2"] + coverage["remaining_m2"] == pytest.approx(coverage["reachable_m2"])
+
+
 def test_explore_the_building_grows_grid_finds_person_and_reports_sim_incident(tmp_path):
     """POST /api/twin/search {area: 'building'} grows the frontier grid, finds a hidden person, and reports an Injured person with source='sim'."""
     app = make_app(tmp_path)
@@ -144,7 +211,9 @@ def test_explore_the_building_grows_grid_finds_person_and_reports_sim_incident(t
         assert report["area"] == "building" and report["phase"] == "done" and report["source"] == "sim"
         assert report["find"] is not None and report["reported"] is not None
         assert report["explore"]["seen_m2"] > 4.0 and report["explore"]["searched_m2"] > 2.0
-        assert "explore_report" in report and report["explore_report"]["seen_m2"] > 4.0
+        assert report["explore_report"]["seen_m2"] > 4.0
+        assert report["explore_report"]["phase"] == "done" and report["explore_report"]["reason"] == "a person found"
+        assert report["explore_report"]["coverage"] == report["explore"]["coverage"]
 
         r = client.get("/api/twin/search/grid")
         assert r.status_code == 200 and r.headers["content-encoding"] == "gzip"

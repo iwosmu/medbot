@@ -3,7 +3,7 @@ import Synchronization
 
 // The interview with no connection on the laptop, for tests/test_phone_find.py:
 // the app's own link server (Net/PhoneLinkServer.swift), the interview's rules,
-// the store and the upload (phone/Offline/), with a stand-in voice (says
+// the store and the upload (phone/MedbotPhone/Offline/), with a stand-in voice (says
 // nothing, takes a moment), stand-in ears (a script of answers) and stand-in
 // eyes. What it prints, one line each, is what the test reads.
 //

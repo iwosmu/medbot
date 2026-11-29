@@ -31,6 +31,7 @@ import { createLink } from "./link.js";
 import { createCamera } from "./camera.js";
 import { watchLinks } from "../menu/links.js";
 import { createTranscript } from "./transcript.js";
+import { createOffline } from "./offline.js";
 import { TYPE, pinFor, pinWords, pinOrigin, noteWith } from "./pin.js";
 import { STYLE } from "./style.js";
 
@@ -125,8 +126,10 @@ export function createVoice(stage, { eye = null } = {}) {
 
   const live = h("div", { class: "call__live", hidden: true }, person.row, you.row, cerber.row, transcript.node, take, talk, hint, open, hand,
     h("div", { class: "call__foot" }, more, end), facts);
+  // The phone's own interview when its link to this laptop is lost (offline.js): shown with or without the voice link.
+  const offline = createOffline({ said: (text, kind) => emit("say", { text, kind }), mock: MOCK });
   const card = h("section", { class: "call", id: "call", "aria-label": "Cerber's camera and the voice link" },
-    h("style", { text: STYLE }), head, view, h("div", { class: "call__body" }, now, start, live));
+    h("style", { text: STYLE }), head, view, h("div", { class: "call__body" }, now, start, live, offline.node));
 
   // Folded away it is one small button in the same corner. The link goes on, and T still talks.
   const pillLamp = h("i", { class: "lamp" });

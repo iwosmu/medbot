@@ -47,7 +47,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from .mapfile import FLOOR, IN_THE_WAY, load_map
-from .space import find_space
+from .space import find_space, simulation_map
 
 if TYPE_CHECKING:  # medbot.panel imports this module: the other way round only for the type
     from .nav.floor import FloorMap
@@ -625,7 +625,7 @@ def kinds_list() -> list[dict]:
     return [{"kind": k.kind, "label": k.label, "group": k.group} for k in KINDS]
 
 
-def mount(app: FastAPI, ctx: PanelContext) -> None:
+def mount(app: FastAPI, ctx: PanelContext, *, simulated_routes: bool = False) -> None:
     """Add the places to the app: GET, POST /api/places; PATCH, DELETE /api/places/{id}; GET /api/places/nearest.
 
     Every route calls the guard first, as the panel's others do. A bad places file beside --map raises ValueError
@@ -656,6 +656,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         take_map()
 
     ctx.on_map.append(new_map)
+    if simulated_routes:
+        ctx.on_model.append(new_map)
     app.state.places = lambda: held["places"]
     app.state.places_worker = lambda: held["worker"]  # for tests
 
@@ -664,6 +666,10 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         map alone is ragged (a strip the scan missed cuts a corridor). Then the answer says how much of the way runs over
         floor from the building plan, not scanned. Else the scanned map, as a real walk plans."""
         space = find_space(ctx.map_file) if ctx.map_file else None
+        if simulated_routes and ctx.map_file and ctx.floor_map:
+            floor = simulation_map(ctx.map_file, ctx.floor_map, space)
+            guessed = space.closed().guessed if space and space.guessed_map else None
+            return floor, guessed, "simulation"
         if space is not None and space.closed_map is not None:
             return load_map(space.closed_map), space.closed().guessed, "closed"
         return ctx.floor_map, None, "scanned"

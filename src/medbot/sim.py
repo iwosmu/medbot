@@ -105,7 +105,7 @@ class SpaceWorld:
 
     * Where the robot is: it starts at the space's start (exactly there, yaw too). Its body is a
       circle of `radius` metres, the twin's robot by default, and the walls are the closed map
-      (`Space.closed()`): every cell not floor. A step that would bring the body closer to a wall
+      (`Space.closed(for_motion=True)`): every cell not floor. A step that would bring the body closer to a wall
       than `radius`, and closer than it is now, is not made (`Floor._walk`). So it can still walk
       away from a wall it starts close to.
     * The link: the twin's signal model (medbot.twin.signal, not a copy): dBm from the space's
@@ -122,7 +122,7 @@ class SpaceWorld:
         from .twin import params, signal
         from .twin.grid import FLOOR, Grid
 
-        closed = space.closed()
+        closed = space.closed(for_motion=True)
         h, w = closed.walls.shape
         self.space = space
         self.walls = closed.walls  # (height, width) bool, row 0 the top row

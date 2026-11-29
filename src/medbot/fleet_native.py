@@ -25,6 +25,40 @@ INCIDENT_KINDS = {
     "incident.deleted": "incident_deleted",
 }
 
+SIMULATOR_SOURCE = "map_simulator"
+
+
+class SimulatorTelemetry:
+    """Export movement from a map twin using only simulated coordinates and velocities."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.last_sample = 0.0
+
+    def sample(self, twin, now):
+        self.emit(
+            "simulated_position", source=SIMULATOR_SOURCE, x=twin.pose.x, y=twin.pose.y,
+            z=0.0, vx=twin.v, vy=0.0, yaw=twin.w,
+        )
+        self.last_sample = now
+
+    def tick(self, twin, now):
+        if twin.path and now - self.last_sample >= 0.5:
+            self.sample(twin, now)
+
+    def record(self, twin, kind, data, now):
+        if data.get("source") != "sim":
+            return
+        if kind == "twin.goto":
+            self.emit("simulated_goal", source=SIMULATOR_SOURCE, x=data["x"], y=data["y"])
+        elif kind == "twin.rejected" and data.get("what") == "goto":
+            self.emit("simulated_goal_rejected", source=SIMULATOR_SOURCE)
+        elif kind == "twin.teleport":
+            self.sample(twin, now)
+        elif kind in {"twin.stopped", "twin.blocked", "twin.arrived"}:
+            self.sample(twin, now)
+            self.emit("simulated_arrived" if kind == "twin.arrived" else "simulated_stopped", source=SIMULATOR_SOURCE)
+
 
 class NativeTelemetry:
     def __init__(
@@ -41,6 +75,19 @@ class NativeTelemetry:
         self._states = {}
         self._sampled = {}
         self._task: asyncio.Task | None = None
+        self._sim_hub = None
+
+    def observe_simulation(self, hub, ctx):
+        # A newly scanned map replaces hub.twin in place. Always sample the current twin.
+        self._sim_hub = hub
+        self._sim_trace = SimulatorTelemetry(self.emit)
+        append_event = ctx.emit
+
+        def record(kind, data):
+            append_event(kind, data)
+            self._sim_trace.record(hub.twin, kind, data, time.monotonic())
+
+        ctx.emit = record
 
     def _sources(self):
         if self.odom is not None:
@@ -88,6 +135,8 @@ class NativeTelemetry:
         }
 
     def _sample(self, now: float):
+        if self._sim_hub is not None:
+            self._sim_trace.tick(self._sim_hub.twin, now)
         for source, state, age, pose, token in self._sources():
             if self._states.get(source) != state:
                 self.emit(

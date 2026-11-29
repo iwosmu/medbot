@@ -9,6 +9,8 @@ nonisolated struct StreamSnapshot: Sendable {
   var frames = 0
   var notFinite = 0
   var position: SIMD3<Float>?
+  /// The camera's orientation with that position: a unit quaternion, x y z w.
+  var orientation: SIMD4<Float>?
   /// Metres to the nearest thing ahead in the last pose sent (or how far the
   /// way is seen clear); nil = no reading.
   var front: Float?
@@ -100,13 +102,21 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   let video = VideoStreamer()
   private let device: String
   private let app: String
+  /// The interview without connection's state, for the pose's "interview".
+  private let interview: InterviewNow
   /// The app is locked to this orientation (see project.yml).
   static let mount = Mount.landscapeRight
 
-  init(device: String, app: String) {
+  init(device: String, app: String, interview: InterviewNow) {
     self.device = device
     self.app = app
+    self.interview = interview
     scan = ScanCollector(app: app, device: device)
+  }
+
+  private func interviewMessage(wall: Double) -> InterviewMessage {
+    let said = interview.read(now: ProcessInfo.processInfo.systemUptime)
+    return InterviewMessage(state: said.interview.rawValue, why: said.reason, since: wall - said.since)
   }
 
   var snapshot: StreamSnapshot {
@@ -233,6 +243,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     state.snapshot.session = state.session
     state.snapshot.track = nil
     state.snapshot.position = nil
+    state.snapshot.orientation = nil
     state.snapshot.front = nil
     state.snapshot.frontIsObstacle = false
     // The new run forgets its anchors (Tracking.freshStart), the floor too.
@@ -305,6 +316,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.snapshot.forward = simd_length(look) > 0.2 ? simd_normalize(look) : state.snapshot.forward
       state.snapshot.light = light
       state.snapshot.position = position
+      state.snapshot.orientation = simd_normalize(simd_quatf(transform).vector)
       let interval = 1.0 / Double(state.rate)
       let isDue = ts + 0.004 >= state.nextDue
       if isDue {
@@ -347,7 +359,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       let message = PoseMessage(
         seq: state.seq, session: state.session, ts: ts, wall: wall, p: position,
         q: simd_normalize(simd_quatf(transform).vector), track: due.track, map: due.map, front: front,
-        place: due.map == .relocalized ? state.placeID : nil, ahead: ahead)
+        place: due.map == .relocalized ? state.placeID : nil, ahead: ahead, interview: interviewMessage(wall: wall))
       guard let data = message.encoded() else {
         state.snapshot.notFinite += 1
         return nil

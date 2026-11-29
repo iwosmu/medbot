@@ -18,6 +18,7 @@ import * as api from "../api.js";
 import { h, put, typing } from "./dom.js";
 import { num, place, MODES } from "./words.js";
 import { odomWords } from "../odom.js";
+import { watchLinks } from "./links.js";
 
 const SCALES = [1, 2, 4, 8];
 
@@ -38,15 +39,17 @@ function mark(source = "sim") {
 export function createHeader() {
   const lamp = h("i", { class: "lamp" });
   const line = h("span");
-  // The way back to the drive page and the capability hub. The panel itself never drives.
+  // Home is the fleet workspace when sign-in is enabled and the drive page otherwise.
   const away = h("span", { class: "head__away head__links" },
-    h("a", { class: "link", href: "/", text: "Drive", title: "Cerber's camera and teleop keys" }),
+    h("a", { class: "link", href: "/", text: "MedBot home" }),
     " · ",
     h("a", { class: "link", href: "/hub", text: "Hub", title: "Capability hub & plugins" }));
+  const drive = h("a", { class: "link", href: "/console", text: "Open drive console", hidden: true });
+  watchLinks((links, old) => { drive.hidden = old || !links?.drive_console; });
   const head = h("header", { class: "head" },
     h("h1", { text: "Cerber" }),
     away,
-    h("p", { class: "head__status" }, lamp, line));
+    h("p", { class: "head__status" }, lamp, line), drive);
 
   // The lamp is this page's socket to the simulation, and says only that. Whether the real Cerber is
   // switched on, where it is and how its link is, nothing here knows.

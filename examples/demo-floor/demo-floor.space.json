@@ -5,8 +5,8 @@
   "closed_map": "demo-floor.closed.yaml",
   "guessed_map": "demo-floor.guessed.png",
   "start": {
-    "x": 11.144,
-    "y": -6.335,
+    "x": 32.95,
+    "y": -12.998,
     "yaw_deg": 90
   },
   "access_point": null,

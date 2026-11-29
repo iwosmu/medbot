@@ -29,7 +29,7 @@ from .events import Events
 from .fleet import PRIMARY, Fleet, is_stop
 from .fleet_drill_reports import mount_drill_reports
 from .fleet_scans import mount_scans
-from .fleet_sites import SITES, SimulatedLink
+from .fleet_sites import SimulatedLink
 from .fleet_twins import mount_site_twins
 from .mapfile import FLOOR, IN_THE_WAY, MAP_PICTURE_MAX_BYTES, NOT_SEEN, PNG_SIGNATURE, load_map, map_cells, read_png  # noqa: F401  the map file, read with no drive: others import it from here
 from .hub import mount_hub
@@ -55,7 +55,7 @@ STATIC = Path(__file__).parent / "static"
 # What moves the robot (or its twin) needs the robot's verification; every other route a signed-in medic.
 MOVES_THE_ROBOT = ("/api/pose/", "/api/twin/", "/api/stand-sit", "/api/recovery/", "/api/search/", "/api/lead/")
 # --fleet (PR #43): these need Cerber 01's verification for every method, reads too: the mission log, the links, the call.
-FLEET_VERIFIED = ("/api/incidents", "/api/events", "/api/links", "/api/search", "/voice/", "/api/voice")  # a stop is exempt first
+FLEET_VERIFIED = ("/api/incidents", "/api/events", "/api/links", "/api/search", "/api/finds", "/voice/", "/api/voice")  # a stop is exempt first
 # The largest request body medbot reads: a WebRTC offer is a few kB, the alignment under 200 bytes.
 MAX_BODY = 64 * 1024
 
@@ -120,6 +120,7 @@ def create_app(
     robot: RobotOdom | None = None,
     events: Events | None = None,
     auth=None, recorder=None, maps_dir: Path | None = None,  # the medic fleet: on when auth is given (--fleet)
+    simulation_floor: Path | None = None,
     walk_rules: WalkRules | None = None,
     search_rules: SearchRules | None = None,
     search_camera: str | None = None,
@@ -131,15 +132,21 @@ def create_app(
     phone_mount: PhoneMount | None = None,
 ) -> FastAPI:
     simulation = isinstance(link, SimulatedLink)
+    station_scan = map_file  # the real station's scan may also be assigned to the primary fleet site
     if simulation:
         # A preview may share a laptop with an active robot station.
         spawn_video = False
         walk_rules, search_rules = WalkRules(), SearchRules()
+        if map_file is None:
+            map_file = simulation_floor
     driver = Driver(link, deadman_s=deadman_s, events=events)
     floor_map = load_map(map_file) if map_file else None
     cells_gz = gzip.compress(floor_map["cells"], 6) if floor_map else b""
     private = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}  # no other page may embed the map
     video = Video(camera_url)
+    station_media = not simulation or bool(camera_url)
+    if not station_media:
+        video.problem = "The station camera is off in this simulation."
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts}
 
@@ -159,6 +166,8 @@ def create_app(
             path = request.url.path
             if path.startswith(FLEET_VERIFIED) or (request.method not in ("GET", "HEAD") and path.startswith(MOVES_THE_ROBOT)):
                 fleet.require_robot(request, PRIMARY)
+                if path.startswith("/api/twin/") and request.method == "POST" and path.rstrip("/") != "/api/twin/stop" and fleet.drill_reports.finished(PRIMARY):
+                    raise HTTPException(409, "This exercise has finished.")
             else:
                 fleet.require_app(request)
 
@@ -171,7 +180,8 @@ def create_app(
     ctx = PanelContext(guard=guard, trusted=trusted, floor_map=floor_map, map_file=map_file, data_dir=data_dir or scratch_data_dir(), lead_rules=lead_rules)
     if fleet is not None:
         ctx.session_allowed = fleet.auth.authenticated
-        ctx.control_allowed = lambda connection: fleet.auth.robot_allowed(connection, PRIMARY)
+        ctx.control_grant = lambda connection: fleet.auth.robot_grant(connection, PRIMARY)
+        ctx.exercise_finished = lambda: fleet.drill_reports.finished(PRIMARY)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -209,7 +219,7 @@ def create_app(
     if fleet is not None:
         fleet.mount(app)
         mount_drill_reports(app, fleet)
-        site_floor = mount_scans(app, fleet.require_app, map_file, maps_dir if maps_dir is not None else Path("maps"))
+        site_floor = mount_scans(app, fleet.require_app, station_scan, maps_dir if maps_dir is not None else Path("maps"))
         ctx.shutdown.append(mount_site_twins(app, fleet, site_floor))
     app.state.fleet = fleet
     app.state.driver = driver
@@ -239,9 +249,8 @@ def create_app(
     else:  # --fleet: the fleet workspace at /, the drive page at /console once Cerber 01 is verified
 
         @app.get("/workspace")
-        async def planner(site: str | None = None):
-            target = f"/panel?site={site}" if site in SITES else "/panel"
-            return RedirectResponse(target, status_code=307)
+        async def planner():
+            return RedirectResponse("/panel", status_code=307)
 
         @app.get("/")
         async def workspace() -> FileResponse:
@@ -291,6 +300,8 @@ def create_app(
         guard(request)
         result = await links.snapshot()
         guard(request)  # --fleet: a verification that ended while the links were read refuses the answer
+        if fleet is not None and not simulation:
+            result["drive_console"] = True
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     # --- the floor map ----------------------------------------------------------
@@ -472,6 +483,8 @@ def create_app(
                 raise HTTPException(404, "Unknown video session")
         else:
             guard(request)
+        if not station_media:
+            raise HTTPException(503, video.problem)
         if session is not None and not SESSION_ID.match(session):
             raise HTTPException(404, "no such video session")
         passed = {k: v for k, v in request.headers.items() if k.lower() in ("content-type", "if-match")}
@@ -513,10 +526,15 @@ def create_app(
 
     # The voice link, issue #6: the call card's routes, and the interview as text. The log is asked for at each
     # event, not now: incidents puts the real one into ctx when the panel is mounted, below.
-    mount_voice(app, guard, ctx.shutdown, data_dir=ctx.data_dir, emit=lambda kind, data: ctx.emit(kind, data))
-    mount_panel(app, ctx)
+    mount_voice(
+        app, guard, ctx.shutdown, data_dir=ctx.data_dir,
+        emit=lambda kind, data: ctx.emit(kind, data), phone=phone, media_enabled=station_media,
+    )
+    mount_panel(app, ctx, simulated_fleet=fleet is not None and simulation)
     mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     if fleet is not None:
         fleet.bind_native(phone=phone, odom=robot, store=app.state.incidents)
+        if simulation:
+            fleet.native.observe_simulation(app.state.twin_hub, ctx)
         ctx.on_map.append(lambda: fleet.native.use_store(app.state.incidents))  # a scan's new map: the new mission log
     return app

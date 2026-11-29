@@ -34,7 +34,7 @@ class World:
     @classmethod
     def from_space(cls, space, people: list[Point] | tuple | None = None) -> World:
         """Use a unified Space (medbot.space.Space) and its closed map + people as the hidden world."""
-        closed = space.closed()
+        closed = space.closed(for_motion=True)
         pts = [(p.x, p.y) for p in space.people] if people is None else list(people)
         return cls(closed.walls, closed.resolution, closed.origin, pts)
 
