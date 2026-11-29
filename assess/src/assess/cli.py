@@ -30,11 +30,17 @@ from .providers.base import ProviderError
 from .report import KEEP, add_assessment, find, public_source, read
 from .report import write as write_report
 from .schema import FINDING_NAMES
+from .terminal import safe
 from .transcript import load as load_transcript
 
 EXIT_USAGE = 2
 EXIT_NO_PERSON = 3
 EXIT_NOT_ASSESSED = 4
+
+
+def say(*parts, file=None) -> None:
+    """print, with control characters made visible: the text can come from a model or a provider."""
+    print(safe(" ".join(str(p) for p in parts)), file=file if file is not None else sys.stdout, flush=True)
 
 
 def default_out(source: str) -> Path:
@@ -65,7 +71,7 @@ def _assess_args(p: argparse.ArgumentParser, required: bool) -> None:
 
 def _run_find(args) -> tuple[Path, dict]:
     if is_live(args.source) and args.max_seconds is None and args.max_frames is None:
-        print("a stream has no end: give --max-seconds or --max-frames", file=sys.stderr)
+        say("a stream has no end: give --max-seconds or --max-frames", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
     out = args.out or default_out(args.source)
     detector = PersonDetector(args.detector, device=args.device, threshold=args.threshold)
@@ -89,7 +95,7 @@ def _run_find(args) -> tuple[Path, dict]:
     print(file=sys.stderr)
     f = report["find"]
     s = f["speed"]
-    print(
+    say(
         f"find: {f['frames_with_person']} of {f['frames_sampled']} sampled frames have a person "
         f"({f['frames_decoded']} decoded, {f['video']['codec']} {f['video']['width']}x{f['video']['height']}). "
         f"Detector {s['detect_ms_median']} ms median, {s['detect_ms_p95']} ms p95 on {f['detector']['device']}; "
@@ -101,7 +107,7 @@ def _run_find(args) -> tuple[Path, dict]:
 def _run_assess(args, out: Path, report: dict) -> int:
     if not report.get("evidence"):
         add_assessment(out, report, None, None)
-        print(f"no person found, nothing to assess. Report: {out / 'report.json'}")
+        say(f"no person found, nothing to assess. Report: {out / 'report.json'}")
         return EXIT_NO_PERSON
     transcript = load_transcript(args.transcript) if args.transcript else None
     try:
@@ -113,29 +119,29 @@ def _run_assess(args, out: Path, report: dict) -> int:
         add_assessment(out, report, None, transcript)
         report["assessment_note"] = report["assessment_note"].replace("no model provider was given", str(e))
         write_report(out, report)
-        print(report["assessment_note"], file=sys.stderr)
+        say(report["assessment_note"], file=sys.stderr)
         return EXIT_NOT_ASSESSED
     result = add_assessment(out, report, provider, transcript)
     if result is None:
-        print(report["assessment_note"], file=sys.stderr)
+        say(report["assessment_note"], file=sys.stderr)
         return EXIT_NOT_ASSESSED
-    print(f"assessment by {result.model.provider}:{result.model.name} in {result.elapsed_s} s")
+    say(f"assessment by {result.model.provider}:{result.model.name} in {result.elapsed_s} s")
     stats = getattr(provider, "last_stats", None)
     if stats:
-        print("  " + ", ".join(f"{key}={value}" for key, value in stats.items() if value is not None))
+        say("  " + ", ".join(f"{key}={value}" for key, value in stats.items() if value is not None))
     if result.error:
-        print(f"  ERROR: {result.error}")
+        say(f"  ERROR: {result.error}")
     for picture in result.seen:
-        print(f"  {picture.image}: {picture.text}")
+        say(f"  {picture.image}: {picture.text}")
     for name in FINDING_NAMES:
         finding = getattr(result, name)
         sure = f" ({finding.confidence})" if finding.confidence else ""
         source = ", ".join(finding.images) + (" + transcript" if finding.transcript_quote else "")
-        print(f"  {name:22s} {finding.value}{sure}  [{source or 'no source'}]  {finding.reason}")
+        say(f"  {name:22s} {finding.value}{sure}  [{source or 'no source'}]  {finding.reason}")
     for note in result.notes:
-        print(f"  note: {note}")
-    print(f"  {result.disclaimer}")
-    print(f"Report: {out / 'report.json'}")
+        say(f"  note: {note}")
+    say(f"  {result.disclaimer}")
+    say(f"Report: {out / 'report.json'}")
     return 0
 
 
@@ -146,17 +152,17 @@ def _run_models(args) -> int:
     try:
         models = gemini.list_models(timeout_s=args.timeout or gemini.DEFAULT_TIMEOUT_S)
     except ProviderError as e:
-        print(str(e), file=sys.stderr)
+        say(str(e), file=sys.stderr)
         return EXIT_NOT_ASSESSED
     ids = set()
     for model in sorted(models, key=lambda m: m["name"]):
         ids.add(model["name"].split("/")[-1])
         actions = ", ".join(model["actions"]) or "actions not said"
-        print(f"{model['name']:50s} {model['display_name']:36s} {actions}")
+        say(f"{model['name']:50s} {model['display_name']:36s} {actions}")
     found = "is in this list" if gemini.DEFAULT_MODEL in ids else "is NOT in this list"
-    print(f"{len(models)} models. The default, {gemini.DEFAULT_MODEL}, {found}.")
+    say(f"{len(models)} models. The default, {gemini.DEFAULT_MODEL}, {found}.")
     if gemini.DEFAULT_MODEL not in ids and gemini.FALLBACK_MODEL in ids:
-        print(f"The automatic fallback {gemini.FALLBACK_MODEL} is listed.")
+        say(f"The automatic fallback {gemini.FALLBACK_MODEL} is listed.")
     return 0
 
 
@@ -179,19 +185,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "models":
         return _run_models(args)
     if args.command != "find" and args.timeout is not None and args.provider != "gemini":
-        print(f"--timeout is for --provider gemini; {args.provider} has none", file=sys.stderr)
+        say(f"--timeout is for --provider gemini; {args.provider} has none", file=sys.stderr)
         return EXIT_USAGE
 
     if args.command == "find":
         out, report = _run_find(args)
-        print(f"Report: {out / 'report.json'}")
+        say(f"Report: {out / 'report.json'}")
         return 0 if report["evidence"] else EXIT_NO_PERSON
     if args.command == "run":
         out, report = _run_find(args)
         return _run_assess(args, out, report)
     out = args.report
     if not (out / "report.json").exists():
-        print(f"no report.json in {out}", file=sys.stderr)
+        say(f"no report.json in {out}", file=sys.stderr)
         return EXIT_USAGE
     return _run_assess(args, out, read(out))
 

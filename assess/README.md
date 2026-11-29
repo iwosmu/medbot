@@ -51,7 +51,10 @@ everyday test video, no robot and no phone:
      and `error` says why;
    - a value outside the allowed ones → `cannot_tell`;
    - a picture id that was not given → removed;
-   - a transcript quote that is not in the transcript → removed;
+   - a transcript quote that is not one unbroken run of words in one place
+     of the transcript (the free text, or one question with its own answer)
+     → removed. A quote cannot leave out words ("not") or join a question
+     to the answer of another question;
    - a finding left with no source → `cannot_tell`;
    - "breathing seen" needs pictures from two moments, and is never "no":
      a few pictures cannot show that a person does not breathe;
@@ -59,13 +62,27 @@ everyday test video, no robot and no phone:
 
    Each change is written to `notes`. The one-line `summary` is built by
    the code from the checked findings; the model writes none.
+6. **Print.** The terminal shows the model's text with control characters
+   made visible (`\x1b`, `\n`): a model's answer cannot move the cursor,
+   clear the screen or fake a line. `report.json` keeps the text as it came.
+
+A stream address is written into the report and into errors without its
+user name, password, query and fragment, so a token in `?key=...` stays
+out. An `https://` or `rtsps://` source must show a certificate this
+machine trusts (on macOS, the keychain), for its host; else assess does
+not open it. The demo's `rtsp://` streams on loopback or the tailnet have
+no TLS and open as before.
+
+Model weights are fetched by commit. A model that is not in the code's
+list needs `NAME@COMMIT` with the full 40-character commit; a branch or a
+tag (`@main`) is refused, because it can move to other weights.
 
 ## Set up
 
 ```bash
 cd assess
 uv sync --extra local --extra gemini   # the detector, the local model's runtime (Apple Silicon), Google's SDK
-./scripts/get-test-media.sh    # test video into media/, 110 MB, not committed
+./scripts/get-test-media.sh    # test video into media/, 110 MB, not committed; refuses a media/ that is a symlink
 uv run pytest                  # 99 tests; the 41 Gemini tests are skipped without --extra gemini
 ```
 

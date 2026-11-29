@@ -162,15 +162,34 @@ def extract_json(text: str) -> dict:
     raise ValueError("no JSON object in the model's answer")
 
 
+_MARKS = re.compile(r"\b[QA]:")
+
+
 def _norm(s: str) -> str:
-    return re.sub(r"[^\w]+", " ", s, flags=re.UNICODE).strip().casefold()
+    """Words only: case, spacing, punctuation and Q:/A: marks do not count."""
+    return re.sub(r"[^\w]+", " ", _MARKS.sub(" ", s), flags=re.UNICODE).strip().casefold()
 
 
-def quote_in(quote: str, transcript_text: str) -> bool:
-    """Is every sentence of the quote in the transcript? Case, spacing and punctuation do not count."""
-    parts = [_norm(p) for p in re.split(r"[.!?\n…]+|\bQ:|\bA:", quote)]
-    parts = [p for p in parts if p]
-    return bool(parts) and all(p in transcript_text for p in parts)
+def transcript_spans(transcript: Transcript | None) -> list[str]:
+    """The places a quote may come from, each normalised: the free text, and for each pair
+    its question, its answer, and the question followed by its answer."""
+    if transcript is None or transcript.empty:
+        return []
+    spans = [transcript.text]
+    for pair in transcript.qa:
+        spans += [pair.question, pair.answer, f"{pair.question} {pair.answer}"]
+    return [s for s in (_norm(x) for x in spans) if s]
+
+
+def quote_in(quote: str, spans: list[str]) -> bool:
+    """Is the quote one unbroken run of whole words in one place of the transcript?
+
+    Case, spacing and punctuation do not count. Words cannot be left out, and a quote
+    cannot join words from two question/answer pairs: "Are you bleeding?" and a "Yes"
+    given to another question do not make "Are you bleeding? Yes".
+    """
+    words = _norm(quote)
+    return bool(words) and any(f" {words} " in f" {span} " for span in spans)
 
 
 LABELS = {
@@ -199,7 +218,7 @@ def check(raw: dict, evidence: list[Evidence], transcript: Transcript | None) ->
     """Turn the model's object into findings we can stand behind. Returns them and what was changed."""
     notes: list[str] = []
     known = {e.id: e for e in evidence}
-    transcript_text = _norm(transcript.as_text()) if transcript is not None and not transcript.empty else ""
+    spans = transcript_spans(transcript)
     out: dict = {}
     for name in FINDING_NAMES:
         allowed = get_args(Findings.model_fields[name].annotation.model_fields["value"].annotation)
@@ -224,7 +243,7 @@ def check(raw: dict, evidence: list[Evidence], transcript: Transcript | None) ->
             notes.append(f"{name}: removed image ids that were not given: {', '.join(unknown)}")
         quote = item.get("transcript_quote")
         quote = quote.strip() if isinstance(quote, str) and quote.strip() else None
-        if quote and (not transcript_text or not quote_in(quote, transcript_text)):
+        if quote and not quote_in(quote, spans):
             notes.append(f"{name}: removed a transcript quote that is not in the transcript: {quote[:120]!r}")
             quote = None
         confidence = item.get("confidence")
