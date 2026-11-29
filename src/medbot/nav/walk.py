@@ -806,7 +806,7 @@ class RealWalk:
             "why_off": off,
             "phone": self.source is not None,  # a phone to walk on (--phone-pose)
             "rules": {"max_plan_m": r.max_plan_m, "gap_m": r.gap_m, "gap_per_m": r.gap_per_m, "vx": r.limits.vx, "yaw": r.limits.yaw, "hold_s": r.hold_s,
-                      "need_ultrasound": r.need_ultrasound},
+                      "need_ultrasound": r.need_ultrasound, "us_stop_m": self.watch.rules.us_stop_m},
             "link": self.link_now(),
             # --walk-pose: where the walk's position comes from; with "odom" the phone's disagreement is a warning only.
             "pose_source": "odom" if self.walker is not self.source else "phone",

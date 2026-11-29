@@ -73,6 +73,8 @@ def main() -> None:
                    help="with --allow-walk: the walk's top speed, 0.05 to 0.3 m/s (default 0.3). Lower it when a start is refused for a slow link")  # fmt: skip
     p.add_argument("--walk-need-ultrasound", action="store_true",
                    help="with --allow-walk: refuse a walk without a fresh reading from the robot's ultrasound (needs --robot-odom): the phone's depth does not see glass")  # fmt: skip
+    p.add_argument("--us-stop-m", type=float, default=0.5, metavar="M",
+                   help="with --robot-odom: stop when the front ultrasound reads below this, in metres (default 0.5, 0 turns it off; lowering it leaves less room before glass)")  # fmt: skip
     p.add_argument("--walk-pose", choices=("phone", "odom"), default="phone",
                    help="with --allow-walk: where the walk's position comes from. phone (default): the placed phone, the odometry a check that stops "
                         "the walk. odom: the odometry placed on the map (needs --robot-odom, scaled by --robot-odom-scale), the phone for the view "
@@ -120,6 +122,10 @@ def main() -> None:
         p.error("--walk-pose odom needs --robot-odom: the walk's position comes from the robot's odometry")
     if a.walk_need_ultrasound and not a.robot_odom:
         p.error("--walk-need-ultrasound needs --robot-odom: the ultrasound comes with the robot's odometry")
+    if not 0.0 <= a.us_stop_m <= 2.0:
+        p.error("--us-stop-m must be 0 to 2 m (0 turns the ultrasound stop off)")
+    if a.walk_need_ultrasound and a.us_stop_m == 0.0:
+        p.error("--walk-need-ultrasound cannot be used with --us-stop-m 0")
     if a.map:
         try:
             m = load_map(a.map)  # a bad map stops medbot here, before anything starts
@@ -183,7 +189,7 @@ def main() -> None:
                          search_rules=SearchRules(allowed=a.allow_search, leg_m=a.search_leg_m), search_camera=a.search_camera,
                          lead_rules=LeadRules(leg_m=a.lead_leg_m, mps=a.lead_mps, near_m=a.lead_near_m, wait_s=a.lead_wait_s),
                          allow_lead=a.allow_lead, lead_camera=a.lead_camera,
-                         events=Events(a.events), auth=fleet_auth, teleop_guard=a.teleop_guard, phone_mount=mount)  # fmt: skip
+                         events=Events(a.events), auth=fleet_auth, teleop_guard=a.teleop_guard, phone_mount=mount, us_stop_m=a.us_stop_m)  # fmt: skip
     except InUse as e:  # another medbot writes to this data folder: two would number the mission log's lines twice
         p.error(str(e))
     phonescan.mount(app, app.state.panel, scan)  # /api/scan, and the listener in the app's lifespan
@@ -211,6 +217,9 @@ def main() -> None:
                   "Measure where the phone sits (e.g. --phone-mount 0.3,0,0: 0.3 m ahead of the centre)", file=sys.stderr, flush=True)  # fmt: skip
         if not a.robot_odom:
             print("medbot: no --robot-odom: no ultrasound, so the robot does not see glass (the phone's depth sees through it)", file=sys.stderr, flush=True)
+        elif a.us_stop_m < 0.5:
+            note = "OFF" if a.us_stop_m == 0 else f"lowered to {a.us_stop_m:.2f} m (default 0.50 m)"
+            print(f"medbot: WARNING: --us-stop-m is {note}: less stopping room before glass (the phone's depth sees through it)", file=sys.stderr, flush=True)
     announcer = None
     if a.announce:
         announcer = Announcer(int(phone.address.rpartition(":")[2]), int(scan.address.rpartition(":")[2]) if scan else None)
