@@ -42,11 +42,18 @@ export function createPlaceSigns({ placeLabels, requestRender, drawRoutes = true
     return one;
   }
 
+  // The end of the route that is shown: scene/declutter.js never lets this sign give way.
+  const isTarget = (place) => {
+    const shown = state.nearestShown && state.nearest && state.nearest[state.nearestShown];
+    return !!(shown && shown.place && shown.place.id === place.id);
+  };
+
   function show(one) {
     const { el, place } = one;
     el.dataset.id = place.id;
     el.dataset.kind = place.kind;
     el.classList.toggle("is-selected", place.id === state.placeSelected);
+    el.classList.toggle("is-target", isTarget(place));
     const label = el.lastElementChild;
     const text = place.name + " · " + labelOf(place.kind);
     if (label.textContent !== text) label.textContent = text;
@@ -96,6 +103,7 @@ export function createPlaceSigns({ placeLabels, requestRender, drawRoutes = true
 
   function showRoutes() {
     const near = state.nearest, on_ = state.layers.places !== false;
+    for (const one of signs.values()) one.el.classList.toggle("is-target", isTarget(one.place));
     for (const r of lines) {
       const a = near && near[r.key];
       const points = a && a.place && a.by === "path" && a.path && a.path.length > 1 ? a.path : null;
