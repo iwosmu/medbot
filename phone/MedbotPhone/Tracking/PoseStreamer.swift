@@ -9,6 +9,8 @@ nonisolated struct StreamSnapshot: Sendable {
   var frames = 0
   var notFinite = 0
   var position: SIMD3<Float>?
+  /// The camera's orientation with that position: a unit quaternion, x y z w.
+  var orientation: SIMD4<Float>?
   /// Metres to the nearest thing ahead in the last pose sent (or how far the
   /// way is seen clear); nil = no reading.
   var front: Float?
@@ -241,6 +243,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
     state.snapshot.session = state.session
     state.snapshot.track = nil
     state.snapshot.position = nil
+    state.snapshot.orientation = nil
     state.snapshot.front = nil
     state.snapshot.frontIsObstacle = false
     // The new run forgets its anchors (Tracking.freshStart), the floor too.
@@ -309,6 +312,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       state.snapshot.forward = simd_length(look) > 0.2 ? simd_normalize(look) : state.snapshot.forward
       state.snapshot.light = light
       state.snapshot.position = position
+      state.snapshot.orientation = simd_normalize(simd_quatf(transform).vector)
       let interval = 1.0 / Double(state.rate)
       let isDue = ts + 0.004 >= state.nextDue
       if isDue {

@@ -139,7 +139,7 @@ nonisolated struct PoseMessage: Sendable {
   /// a second; the newest one goes with every pose, its age grown. nil: left out.
   var ahead: AheadMessage? = nil
   /// Added after the first v1: the phone's own interview without connection
-  /// (Voice/OfflineInterview, src/medbot/voice/offline.py). nil: left out.
+  /// (Offline/OfflineRoutine.swift; medbot shows it in the call card). nil: left out.
   var interview: InterviewMessage? = nil
 
   /// nil when a number is not finite: JSON cannot carry it, and a receiver

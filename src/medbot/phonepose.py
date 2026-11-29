@@ -110,7 +110,7 @@ INTERVIEW_STATES = frozenset({"none", "running", "ended", "unknown"})
 
 
 def _interview(raw) -> dict | None:
-    """The optional "interview" object: the phone's own interview without connection (voice/offline.py).
+    """The optional "interview" object: the phone's own interview without connection (phone/MedbotPhone/Offline/).
     {"state": none|running|ended|unknown, "why": a short word or None, "since": unix s or None}. Lenient: a
     broken one is None, never a reason to drop the pose."""
     if not isinstance(raw, dict) or raw.get("state") not in INTERVIEW_STATES:
@@ -167,7 +167,7 @@ class Pose:
     place: str | None = None  # the saved place's id, if the app sends one (not in the app yet); a bad value counts as none
     said_session: str = field(default="", compare=False)  # "session" as the datagram spelled it
     ahead: Ahead | None = None  # the sectors ahead (AheadSectors in the app); None: not sent, another version, or broken
-    interview: dict | None = None  # the phone's own interview (voice/offline.py): {"state", "why", "since"}; None: not sent or broken
+    interview: dict | None = None  # the phone's own interview (phone/MedbotPhone/Offline/): {"state", "why", "since"}; None: not sent or broken
 
 
 @dataclass(frozen=True)
@@ -639,7 +639,7 @@ class PhonePose:
 
     The ack, laptop to phone, additive to "medbot phone pose v1":
         {"v":1,"t":"ack","session":"<as the phone sent it>","seq":<newest seq>,"heard":<poses in the last second>,"wall":<laptop unix s>}
-    and "talk_when_lost": true|false once the call card's switch was set (voice/offline.py).
+    and "talk_when_lost": true|false once the call card's switch was set (voice/__init__.py, /voice/offline).
     It goes from the listener's own socket to the address and port the poses came from. Only a
     sender of a valid pose gets one: an address that sent only rubbish gets nothing, so this
     is no reflector. At most one a second to each sender, at most ACK_PEERS senders, and for

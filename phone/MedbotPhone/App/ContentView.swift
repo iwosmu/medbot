@@ -617,17 +617,20 @@ private struct InterviewBanner: View {
   let model: AppModel
 
   var body: some View {
-    if let status = model.offline?.status, status.running {
+    let status = model.interviewStatus
+    if status.running {
+      let listening = !status.hearing.isEmpty
       HStack(alignment: .center, spacing: 14) {
-        Image(systemName: status.listening ? "ear" : "speaker.wave.2.fill")
+        Image(systemName: listening ? "ear" : "speaker.wave.2.fill")
           .font(.largeTitle)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 4) {
-          Text(status.line)
+          Text(status.asking ?? "Automatic voice.")
             .font(.title2.bold())
             .fixedSize(horizontal: false, vertical: true)
-          Text(status.listening ? "Listening. Speak now." : "Automatic voice. No connection to the medic.")
+          Text(listening ? "Heard: \(status.hearing)" : "Automatic voice. No connection to the medic.")
             .font(.headline)
+            .lineLimit(2)
         }
         Spacer(minLength: 8)
         Button("Stop") { model.stopInterview() }
@@ -651,11 +654,13 @@ private struct InterviewControls: View {
   let model: AppModel
 
   var body: some View {
-    if let offline = model.offline {
-      VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 8) {
         Toggle("Talk to the person when the link is lost", isOn: Binding(get: { model.talkWhenLost }, set: { model.setTalkWhenLost($0) }))
           .font(.subheadline)
-        if !offline.status.running {
+        if let problem = model.interviewProblem {
+          Text(problem).font(.caption.bold()).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        if !model.interviewStatus.running {
           Button {
             model.talkToMe()
           } label: {
@@ -666,26 +671,25 @@ private struct InterviewControls: View {
           .buttonStyle(.borderedProminent)
           .tint(.yellow)
           .foregroundStyle(.black)
-          .accessibilityHint("The phone asks the person the fixed questions itself and records the answers.")
+          .accessibilityHint("The phone asks the person the fixed questions itself and writes the answers down. No sound is kept.")
         }
         if let words = model.interviewWords {
           Text(words).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-      }
-      .padding(.top, 4)
     }
+    .padding(.top, 4)
   }
 }
 
 /// Every interview made without connection on this phone. Each can be sent again or deleted.
 private struct SavedInterviews: View {
   let model: AppModel
-  @State private var deleting: InterviewStore.Info?
+  @State private var deleting: FindStore.Info?
 
   var body: some View {
     DisclosureGroup("Saved interviews on this phone (\(model.savedInterviews.count))") {
       if model.savedInterviews.isEmpty {
-        Text("None yet. An interview made without connection is saved here, with its sound.").font(.caption).foregroundStyle(.secondary)
+        Text("None yet. An interview made without connection is saved here: its words and pictures. No sound is kept.").font(.caption).foregroundStyle(.secondary)
       }
       ForEach(model.savedInterviews) { interview in
         VStack(alignment: .leading, spacing: 4) {
@@ -704,7 +708,7 @@ private struct SavedInterviews: View {
       }
     }
     .confirmationDialog(
-      "Delete this interview and its sound from the phone?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+      "Delete this interview and its pictures from the phone?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
       titleVisibility: .visible, presenting: deleting
     ) { interview in
       Button("Delete", role: .destructive) { model.deleteInterview(interview.id) }
@@ -713,19 +717,18 @@ private struct SavedInterviews: View {
     }
   }
 
-  static func facts(_ interview: InterviewStore.Info) -> String {
+  static func facts(_ interview: FindStore.Info) -> String {
     let ended: String =
-      switch interview.ended {
+      switch interview.reason {
       case "done": "all questions asked"
-      case "no_answer": "no answer three times"
-      case "time_up": "10 minutes are over"
-      case "link_back": "the medic came back"
-      case "stopped": "stopped by hand"
+      case "no_answer": "no answer"
+      case "operator": "the medic came back or it was stopped"
+      case "person_left": "the person left"
+      case "error": "the phone's voice or speech recognition failed"
       default: "not known"
       }
-    return "\(interview.answers) of \(interview.questions) answered. Ended: \(ended). "
-      + (interview.recognisedOnDevice ? "Words written on the phone. " : "Sound only, no words written. ")
-      + (interview.hasAudio ? "" : "No sound file. ")
+    return "\(interview.answers) \(interview.answers == 1 ? "answer" : "answers"), \(interview.pictures) \(interview.pictures == 1 ? "picture" : "pictures"). Ended: \(ended). "
+      + (interview.onMap ? "The place is on the laptop's map. " : "The place is not known on the map. ")
       + (interview.sent ? "The laptop has it." : "Not on the laptop yet.")
   }
 }

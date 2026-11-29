@@ -847,7 +847,7 @@ the robot stays for it (`docs/phone-robot-link.md`).
  link back ─► the phone sends the find ─► medbot: a tag on the map, the interview file, the pictures
 ```
 
-- **For the phone** (`phone/Offline/`, Swift), on top of the app's own
+- **In the app** (`phone/MedbotPhone/Offline/`, Swift), on top of the app's own
   end of the phone-robot link (`Net/PhoneLinkServer.swift`): the
   interview's rules (the same firefighter's list as the laptop's side, asked
   as a fixed list: SAMPLE, then who else is there, and where, how many and
@@ -856,7 +856,15 @@ the robot stays for it (`docs/phone-robot-link.md`).
   hear me?" after 15 s of silence each, then it gives up), and the find
   kept on the phone's disk until the laptop has it. It says what is true
   for it: that it has no connection, writes the answers down, and goes back
-  to where it had one.
+  to where it had one. The questions are `src/medbot/voice/questions.json`,
+  one file for the laptop and the app. The app's switch **Talk to the person
+  when the link is lost** (the call card can set it too), the button **Talk
+  to me**, a yellow band while it runs, and a list of saved interviews with
+  **Send again** and **Delete**. Speech recognition runs on the phone only:
+  with no model on the phone, or no permission, no interview starts and the
+  app says why. **No sound is kept.**
+- **The call card** on the panel shows the switch, the phone's interview
+  state and each interview the phone sent, as text.
 - **On the laptop** (`src/medbot/phonefind.py`, `--phone-pose 47800
   --phone-find 47802`): the find becomes an Injured person tag where the
   robot stood (only when the phone knew where it was on this map: a
@@ -865,17 +873,16 @@ the robot stays for it (`docs/phone-robot-link.md`).
   find only from the phone it follows, checks every field, and keeps a find
   sent twice once. `GET /api/finds` lists them, with no words.
 
-**What is and is not built.** Everything above is written and runs on a
-laptop: the Swift is compiled there with the app's own link server and
-tested against the real watchdog, the real bridge and medbot
-(`tests/test_phone_find.py`), with a stand-in for the voice, the ears and
-the camera. **It is not in the app
-yet**: the files are beside the app's sources, not among them, because
-they have not been built with Xcode. The ears and the voice are written
-with Apple's on-device speech APIs and have never run; the picture from
-the camera and the screen are not written; and no phone, cable or robot
-was used. `scripts/talk-offline.sh talk` is the interview to talk to on a
-Mac (not run yet). See `phone/README.md`.
+**What is and is not built.** It is in the app and builds for the phone.
+The rules, the store and the upload are compiled on a laptop with the app's
+own link server and tested against the real watchdog, the real bridge and
+medbot (`tests/test_phone_find.py`), with a stand-in for the voice, the ears
+and the camera; `tests/test_phone_interview.py` checks the one list of
+questions, the link back, the pose, the ack and the call card. **Not run with
+a person**: the voice, the on-device recognition and the camera picture have
+not been tried on a phone, every timing is ASSUMED, and no cable or robot was
+used. `scripts/talk-offline.sh talk` is the interview to talk to on a Mac
+(not run yet). See `phone/README.md`.
 
 Seen on 2026-11-29 on the bench, all on 127.0.0.1: the link cut by freezing
 medbot; the routine saw "link lost, the robot stands" and said "an

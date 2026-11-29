@@ -36,6 +36,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -44,35 +45,22 @@ from .stt import find_key
 log = logging.getLogger("medbot.voice")
 
 OPENING = "Hello. I am Cerber, a rescue robot, and I am here with you. This is an automatic voice. What you say goes to the medic."
-# Issue #6, plan item 3: a fixed list, from the rescuers (#4).
+# Issue #6, plan item 3: a fixed list, from the rescuers (#4): questions.json, the one list the phone app reads too.
 # What to ask, from a firefighter (2026-11-29): the SAMPLE interview, then whether the person was alone, and if
 # not, where the others are, how many, and in what state. Before it, the two that tell whether the person answers
-# at all and who they are. One question at a time; the phone's own list is the same (phone/Offline/OfflineInterview.swift).
-OTHERS = "Is anyone else here, or do you know where anyone else is?"
-OTHERS_MORE = "Where are they, how many are they, and what state are they in?"  # only when there are others
-QUESTIONS = (
-    "Can you hear me?",
-    "What is your name?",
-    "What hurts, or what feels wrong?",  # S: signs and symptoms
-    "Are you allergic to anything?",  # A: allergies
-    "Do you take any medicine?",  # M: medications
-    "Do you have any illness the medic should know about?",  # P: past medical history
-    "When did you last eat or drink?",  # L: last oral intake
-    "What happened to you?",  # E: events leading up to it
-    OTHERS,
-    OTHERS_MORE,
+# at all and who they are. One question at a time.
+QUESTIONS_FILE = Path(__file__).with_name("questions.json")
+_LIST = json.loads(QUESTIONS_FILE.read_text(encoding="utf-8"))
+QUESTIONS: tuple[str, ...] = tuple(_LIST["questions"])
+OTHERS: str = _LIST["others"]
+OTHERS_MORE: str = _LIST["others_more"]  # only when there are others
+# The SAMPLE letters of questions 3 to 8, for Gemini's agenda.
+_SAMPLE = ("S, signs and symptoms", "A, allergies", "M, medicines", "P, past illnesses", "L, last meal or drink", "E, events")
+AGENDA = "\n".join(
+    [f"- {QUESTIONS[0]}", f"- {QUESTIONS[1]}", "- The SAMPLE interview, in this order:"]
+    + [f"  {label}: {question}" for label, question in zip(_SAMPLE, QUESTIONS[2:8])]
+    + [f"- {OTHERS}", f"- Only when there are others: {OTHERS_MORE} Ask these one at a time when the person is slow or unclear."]
 )
-AGENDA = """- Can you hear me?
-- What is your name?
-- The SAMPLE interview, in this order:
-  S, signs and symptoms: What hurts, or what feels wrong?
-  A, allergies: Are you allergic to anything?
-  M, medicines: Do you take any medicine?
-  P, past illnesses: Do you have any illness the medic should know about?
-  L, last meal or drink: When did you last eat or drink?
-  E, events: What happened to you?
-- Is anyone else here, or do you know where anyone else is?
-- Only when there are others: Where are they, how many are they, and what state are they in? Ask these one at a time when the person is slow or unclear."""
 ALONE = ("no", "nobody", "no one", "noone", "alone", "just me", "only me", "by myself")
 NUDGE = "I am still here. Can you hear me? Say something if you can."
 CLOSING = "Okay. The medic has what you told me. I am here. Keep talking to me if you need to."

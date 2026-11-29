@@ -302,24 +302,24 @@ The bridge: `tests/test_phone_bridge.py`.
   Swift server over TCP). The bridge's usbmuxd client was tested against a
   stand-in usbmuxd written from usbmuxd's source, not against the real one. No
   cable, no phone, no Jetson was used. The app's `interview` comes from its
-  interview without connection (tested on the Mac only); `person` is always null.
+  interview without connection (in the app; not run with a person); `person` is always null.
 - Not done: authentication. Anyone who can send to port 43991 on the inner
   network can make the robot hold (at most `--interview-max-s`) or end a leg.
   Bind `--phone-link` to the inner address and use `--phone-from`.
 - Not done: the person flag changes nothing on the robot; it is passed on and
   logged.
 
-## The interview that uses the link (2026-11-29: written, tested on a laptop, not in the app)
+## The interview that uses the link (2026-11-29: in the app, not run with a person)
 
-The app's end of the link is `Net/PhoneLinkServer.swift`, and it sends
-`interview` "none". The interview with no connection (issue #6) is what sets
-it to "running" and "ended". It is written in `phone/Offline/`, beside the
-app's sources and not among them (it has not been built with Xcode):
+The app's end of the link is `Net/PhoneLinkServer.swift`. It sends
+`interview` "none" until the interview with no connection (issue #6) sets it
+to "running" and "ended". That interview is in `phone/MedbotPhone/Offline/`
+and the app runs it from the moment it opens:
 
-| File in `phone/Offline/` | What |
+| File | What |
 |---|---|
-| `OfflineInterview.swift` | the interview's rules, and when to start one: the robot's answer says `back`, leg 0, freshly, once for each lost link |
-| `OfflineRoutine.swift` | ties them to the link through two hooks: `tell` (`AppModel.interviewNow.set`) and `robot` (the server's newest answer and its age). "running" is told before anything is said or heard; "ended" with its reason when it is over; then the find is saved |
+| `Offline/OfflineInterview.swift` | the interview's rules, and when to start one: the robot's answer says `back`, leg 0, freshly, once for each lost link |
+| `Offline/OfflineRoutine.swift` | ties them to the link through two hooks: `tell` (`AppModel.interviewNow.set`) and `robot` (the server's newest answer and its age). "running" is told before anything is said or heard; "ended" with its reason when it is over; then the find is saved |
 
 Seen (`tests/test_phone_find.py`, all on 127.0.0.1): with the app's own
 `PhoneLinkServer`, the real watchdog (`--walk-back --phone-link`), the real
@@ -328,13 +328,14 @@ bridge and medbot, the link cut by freezing medbot, the routine said
 watchdog held for the whole interview (12 s) and walked back 0.11 to
 0.13 s after it ended.
 
-`person` is still `null`: nothing sees a person. So an interview can start
-at every lost link (`OfflineStart.Rule.everyLoss`), or by hand only
-(`.byHand`); `.personSeen` waits for a detector.
+`person` is still `null`: nothing sees a person. So an interview starts at
+every lost link when the switch **Talk to the person when the link is lost**
+is on (`OfflineStart.Rule.everyLoss`), and by hand only when it is off
+(`.byHand`); `.personSeen` waits for a detector. With no on-device speech
+recognition, or no permission, the app starts none.
 
-Not done: nothing in the app starts the routine, and it has no ears, voice
-or camera there (ears and voice are written with Apple's on-device speech
-APIs and type-check on a Mac; they have never run). See `phone/README.md`.
+Not done: no run with the phone, the cable or the Jetson, and none with a
+person. See `phone/README.md`.
 
 ## To set it up on the robot
 

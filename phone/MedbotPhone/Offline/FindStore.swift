@@ -67,6 +67,43 @@ nonisolated struct FindStore: Sendable {
     try? Data().write(to: place(id).appendingPathComponent("sent"))
   }
 
+  /// One find, for the list on the screen: counts only, never the words.
+  struct Info: Sendable, Equatable, Identifiable {
+    let id: String
+    let started: Date
+    /// The link's words: done, no_answer, person_left, operator, error.
+    let reason: String
+    /// The person's turns that have words.
+    let answers: Int
+    let pictures: Int
+    /// The phone knew where it was on the laptop's map.
+    let onMap: Bool
+    /// The laptop said it has it.
+    let sent: Bool
+  }
+
+  /// Every find on the phone, the newest first.
+  func list() -> [Info] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    return names.compactMap { name -> Info? in
+      let home = place(name)
+      guard let data = try? Data(contentsOf: home.appendingPathComponent("find.json")), let record = FindRecord.decoded(data) else { return nil }
+      return Info(
+        id: name, started: Date(timeIntervalSince1970: record.started), reason: record.reason,
+        answers: record.turns.filter { $0.channel == "scene" && !$0.text.isEmpty }.count, pictures: record.pictures.count,
+        onMap: record.place?.map == "relocalized", sent: FileManager.default.fileExists(atPath: home.appendingPathComponent("sent").path))
+    }.sorted { ($0.started, $0.id) > ($1.started, $1.id) }
+  }
+
+  /// Delete one find and its pictures from the phone. false: no such find, or the disk refused.
+  @discardableResult
+  func delete(_ id: String) -> Bool {
+    guard !id.isEmpty, !id.contains("/"), !id.hasPrefix(".") else { return false }
+    let home = place(id)
+    guard FileManager.default.fileExists(atPath: home.appendingPathComponent("find.json").path) else { return false }
+    return (try? FileManager.default.removeItem(at: home)) != nil
+  }
+
   /// How many finds are on the phone, and how many of them the laptop does not have yet.
   func count() -> (all: Int, unsent: Int) {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []

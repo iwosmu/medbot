@@ -43,13 +43,6 @@ nonisolated enum ScanWire {
     case received(bytes: Int, points: Int)
     case done(MapMade)
     case failed(String)
-    /// An interview made without connection is in the mission folder (again: it was there already).
-    case filed(id: String, answers: Int, again: Bool)
-  }
-
-  /// An interview's first line (src/medbot/voice/offline.py): then the JSON's bytes, then the sound's.
-  static func interviewHeader(session: UUID, id: String, json: Int, audio: Int) -> Data {
-    Data("{\"v\":\(version),\"t\":\"interview\",\"session\":\"\(session.uuidString)\",\"id\":\"\(id)\",\"json\":\(json),\"audio\":\(audio)}\n".utf8)
   }
 
   /// One line from the laptop, without its newline. nil: not a line of this
@@ -66,9 +59,6 @@ nonisolated enum ScanWire {
       return .refused(words(object["why"]))
     case "failed":
       return .failed(words(object["why"]))
-    case "filed":
-      guard let id = object["id"] as? String, let answers = object["answers"] as? Int else { return nil }
-      return .filed(id: clean(id), answers: answers, again: object["again"] as? Bool ?? false)
     case "received":
       guard let bytes = object["bytes"] as? Int, let points = object["points"] as? Int else { return nil }
       return .received(bytes: bytes, points: points)

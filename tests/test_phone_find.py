@@ -2,7 +2,7 @@
 
 Three parts:
 - the laptop's find listener (medbot.phonefind), on a real TCP socket on 127.0.0.1 with a real PhonePose behind it;
-- the interview's rules in Swift (phone/Offline/), compiled on the laptop. macOS with swiftc only: the code uses
+- the interview's rules in Swift (phone/MedbotPhone/Offline/), compiled on the laptop. macOS with swiftc only: the code uses
   Apple's Foundation and Network;
 - end to end on 127.0.0.1: the real watchdog (--walk-back --phone-link), the real bridge, medbot, and the routine
   as a command-line program (phone/Tests/FindSample: the app's own link server, the rules, the store and the
@@ -35,6 +35,8 @@ from medbot import phonefind as pf
 from medbot import phonepose as pp
 
 ROOT = Path(__file__).resolve().parents[1]
+# The questions: the app bundles src/medbot/voice/questions.json; a program on the laptop is told where it is.
+os.environ.setdefault("MEDBOT_QUESTIONS", str(ROOT / "src" / "medbot" / "voice" / "questions.json"))
 SESSION = "3F2504E0-4F89-41D3-9A0C-0305E82C3301"  # as the app sends it: capitals
 FIND = "0b0b7e0c-6f0a-4c59-8d5e-1c1f0e2a9a11"
 PLACE = "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
@@ -52,7 +54,7 @@ def pose(seq: int = 1, session: str = SESSION) -> bytes:
 
 
 def record(**changes) -> dict:
-    """A find as the app writes it (phone/Offline/FindWire.swift)."""
+    """A find as the app writes it (phone/MedbotPhone/Offline/FindWire.swift)."""
     find = {
         "v": 1, "id": FIND, "session": SESSION.lower(), "started": 1795900000.0, "ended": 1795900042.5, "reason": "done",
         "language": "en", "hearing": "apple, on device",
@@ -367,9 +369,9 @@ SOURCES = [
     # the app's own: the robot link
     "phone/MedbotPhone/Wire/PhoneLinkWire.swift", "phone/MedbotPhone/Wire/AheadSectors.swift", "phone/MedbotPhone/Wire/FrontCorridor.swift",
     "phone/MedbotPhone/Net/PhoneLinkServer.swift",
-    # the interview with no connection: beside the app, not yet in it
-    "phone/Offline/FindWire.swift", "phone/Offline/OfflineInterview.swift", "phone/Offline/FindStore.swift", "phone/Offline/OfflineRoutine.swift",
-    "phone/Offline/FindUpload.swift", "phone/Tests/FindSample/main.swift",
+    # the interview with no connection, as in the app
+    "phone/MedbotPhone/Offline/FindWire.swift", "phone/MedbotPhone/Offline/OfflineInterview.swift", "phone/MedbotPhone/Offline/FindStore.swift", "phone/MedbotPhone/Offline/OfflineRoutine.swift",
+    "phone/MedbotPhone/Offline/FindUpload.swift", "phone/Tests/FindSample/main.swift",
 ]  # fmt: skip
 
 

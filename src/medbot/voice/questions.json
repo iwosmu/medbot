@@ -1,16 +1,18 @@
 {
-  "about": "The interview's fixed questions (issue #6), in order. One list for the laptop (src/medbot/voice/dialogue.py) and for the phone app, which bundles this file (phone/project.yml). Change the questions here and nowhere else.",
+  "about": "The interview's fixed questions (issue #6), in order: a firefighter's (2026-11-29), the SAMPLE interview, then whether the person was alone. One list for the laptop (src/medbot/voice/dialogue.py) and for the phone app, which bundles this file (phone/project.yml) and reads it in phone/MedbotPhone/Offline/OfflineInterview.swift. Change the questions here and nowhere else.",
   "questions": [
     "Can you hear me?",
     "What is your name?",
-    "Where does it hurt?",
-    "Can you move?",
-    "Is anyone else with you?"
+    "What hurts, or what feels wrong?",
+    "Are you allergic to anything?",
+    "Do you take any medicine?",
+    "Do you have any illness the medic should know about?",
+    "When did you last eat or drink?",
+    "What happened to you?",
+    "Is anyone else here, or do you know where anyone else is?",
+    "Where are they, how many are they, and what state are they in?"
   ],
-  "without_connection": {
-    "about": "What the phone says by itself when its link to the laptop is lost (phone/README.md, \"Interview without connection\"). A rescuer's manner: short and factual. No promise, no diagnosis, no advice.",
-    "opening": "This is an automatic voice. The connection to the medic is lost. I will ask you some questions and pass your answers on.",
-    "closing": "Thank you. I stop the questions now. What you said goes to the medic.",
-    "back": "The medic is back."
-  }
+  "others": "Is anyone else here, or do you know where anyone else is?",
+  "others_more": "Where are they, how many are they, and what state are they in?",
+  "others_more_about": "others_more is asked only when the answer to others is not a plain no (dialogue.says_alone, OfflineWords.saysAlone)."
 }

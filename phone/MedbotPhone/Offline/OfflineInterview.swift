@@ -19,24 +19,40 @@ import Foundation
 nonisolated enum OfflineWords {
   static let opening =
     "Hello. I am Cerber, a rescue robot. This is an automatic voice. I have no connection to the rescue team right now, so I am writing down what you tell me, and I will take it to them."
-  /// What to ask, from a firefighter (2026-11-29), the same list as the laptop's (src/medbot/voice/dialogue.py):
-  /// the SAMPLE interview, then whether the person was alone, and if not, where the others are, how many, and
-  /// in what state. Before it, the two that tell whether the person answers at all and who they are.
-  static let others = "Is anyone else here, or do you know where anyone else is?"
+  /// What to ask, from a firefighter (2026-11-29): the SAMPLE interview, then whether the person was alone, and if
+  /// not, where the others are, how many, and in what state. Before it, the two that tell whether the person
+  /// answers at all and who they are. The words are in src/medbot/voice/questions.json, the one list the laptop
+  /// asks too (dialogue.py): the app bundles that file (project.yml). On a Mac (the tests) the file named by
+  /// MEDBOT_QUESTIONS is read, else src/medbot/voice/questions.json from the folder it runs in.
+  /// Empty when no file could be read: then no interview starts (OfflineWords.ready).
+  static var questions: [String] { list.questions }
+  static var others: String { list.others }
   /// Only when there are others.
-  static let othersMore = "Where are they, how many are they, and what state are they in?"
-  static let questions = [
-    "Can you hear me?",
-    "What is your name?",
-    "What hurts, or what feels wrong?",  // S: signs and symptoms
-    "Are you allergic to anything?",  // A: allergies
-    "Do you take any medicine?",  // M: medications
-    "Do you have any illness the medic should know about?",  // P: past medical history
-    "When did you last eat or drink?",  // L: last oral intake
-    "What happened to you?",  // E: events leading up to it
-    others,
-    othersMore,
-  ]
+  static var othersMore: String { list.othersMore }
+
+  /// The questions could be read.
+  static var ready: Bool { !list.questions.isEmpty }
+
+  /// questions.json: {"questions": [...], "others": "...", "others_more": "..."}.
+  static func parse(_ data: Data) -> (questions: [String], others: String, othersMore: String)? {
+    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let questions = object["questions"] as? [String], !questions.isEmpty,
+      let others = object["others"] as? String, let othersMore = object["others_more"] as? String
+    else { return nil }
+    return (questions, others, othersMore)
+  }
+
+  private static let list: (questions: [String], others: String, othersMore: String) = {
+    let places = [
+      Bundle.main.url(forResource: "questions", withExtension: "json"),
+      ProcessInfo.processInfo.environment["MEDBOT_QUESTIONS"].map { URL(fileURLWithPath: $0) },
+      URL(fileURLWithPath: "src/medbot/voice/questions.json"),
+    ]
+    for case let url? in places {
+      if let data = try? Data(contentsOf: url), let read = parse(data) { return read }
+    }
+    return ([], "", "")
+  }()
 
   /// Did the person say that nobody else is there? Only a plain no counts: when in doubt, the next question is asked.
   static func saysAlone(_ answer: String) -> Bool {
@@ -48,6 +64,8 @@ nonisolated enum OfflineWords {
   }
   static let got = ["Okay.", "Got it.", "Understood."]
   static let nudge = "I am still here. Can you hear me? Say something if you can."
+  /// The link to the laptop is back while the phone asks: the medic takes over. No promise of who hears what.
+  static let back = "The connection to the rescue team is back."
   static func closing(placeKnown: Bool) -> String {
     "Okay. I have that. I am going back to where I have a connection, to pass on what you told me"
       + (placeKnown ? " and where I found you." : ".")
@@ -163,7 +181,7 @@ nonisolated struct OfflineInterview: Sendable {
   }
 
   mutating func start(now: Double) -> [Action] {
-    guard phase == .idle else { return [] }
+    guard phase == .idle, OfflineWords.ready else { return [] }
     startedAt = now
     return picture() + [say("\(OfflineWords.opening) \(OfflineWords.questions[0])", now: now)]
   }
@@ -230,6 +248,17 @@ nonisolated struct OfflineInterview: Sendable {
     case .idle, .ended:
       return []
     }
+  }
+
+  /// The link to the laptop came back: one last line (OfflineWords.back), then the end (reason: operator).
+  /// What was heard of an answer so far is kept.
+  mutating func linkBack(now: Double) -> [Action] {
+    guard running, lastLine == nil else { return [] }
+    if phase == .listening, !heardText.isEmpty {
+      turns.append(InterviewTurn(channel: "scene", text: heardText, started: heardFirstAt, ended: heardChangedAt))
+    }
+    lastLine = .byOperator
+    return [.stopListening, say(OfflineWords.back, now: now)]
   }
 
   /// Ended from outside: the operator, the person gone, or the phone's ears or voice failing.
