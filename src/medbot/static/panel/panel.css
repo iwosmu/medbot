@@ -107,6 +107,7 @@ button { cursor: pointer; }
 
 .readings {
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* a long line or a wide control wraps or shrinks, never pushes past the menu */
   gap: var(--space-4);
   padding: var(--space-1) var(--pad) var(--space-2);
   font-variant-numeric: tabular-nums; /* numbers that change 10 times a second must not shake */
@@ -384,7 +385,8 @@ button { cursor: pointer; }
 
 /* --- tags: the chips ----------------------------------------------------------------- */
 
-.chips { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.chips > .chip:last-child:nth-child(odd) { grid-column: 1 / -1; } /* an odd one out has the whole row: "Person (simulation)" is long */
 
 .chip {
   display: flex;
@@ -398,14 +400,19 @@ button { cursor: pointer; }
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  cursor: grab;
+  cursor: pointer;
   touch-action: none; /* a finger's drag is the chip's, not the page's */
   user-select: none;
   -webkit-user-select: none;
   transition: box-shadow var(--fast) var(--ease), border-color var(--fast) var(--ease), opacity var(--fast) var(--ease);
 }
 .chip:hover { border-color: transparent; box-shadow: 0 0 0 .5px rgb(0 0 0 / .08), 0 2px 8px rgb(0 0 0 / .1); }
+.chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chip.is-held { opacity: .35; cursor: grabbing; }
+/* Armed: the next click on the map is this tag's (menu/tags.js). The pressed look of "Add place"'s kinds. */
+.chip[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+.tags__hint.is-armed { color: var(--text); font-weight: 600; }
+:root[data-placing-tag] #scene canvas { cursor: crosshair !important; }
 
 /* The chip in the hand. Over the stage it gives way to the scene's own mark on the floor. */
 .chip--ghost {
@@ -727,7 +734,7 @@ button { cursor: pointer; }
 .head__links { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); }
 .sim-card .reading { display: grid; gap: 6px; }
 .sim-metrics { font-variant-numeric: tabular-nums; }
-.sim-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sim-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; } /* one choice a line: "Until reachable floor is searched" does not fit half a menu */
 .sim-select {
   height: 30px;
   padding: 0 8px;
@@ -736,6 +743,8 @@ button { cursor: pointer; }
   background: var(--surface);
   color: var(--text);
   font-size: 12px;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .sim-checks { display: grid; gap: 4px; }
 .sim-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); cursor: pointer; }

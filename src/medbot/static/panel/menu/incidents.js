@@ -193,7 +193,7 @@ export function createIncidents() {
     filters.hidden = !all.length; // nothing to filter yet
     list.hidden = !wanted.length;
     empty.hidden = wanted.length > 0;
-    if (!all.length) empty.replaceChildren("No incidents yet. Drag a tag onto the map.");
+    if (!all.length) empty.replaceChildren("No incidents yet. Click a tag, then the map.");
     else if (!wanted.length) empty.replaceChildren("None with this type and status. ", showAll);
   }
 

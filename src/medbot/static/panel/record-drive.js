@@ -21,6 +21,16 @@ const STYLE = `
 .rec-btn.is-on .rec-dot { background: #fff; animation: rec-pulse 1s ease-in-out infinite; }
 @keyframes rec-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 .rec-note { font-size: 12px; color: var(--text-2); max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The small card (and Larger): Record is one of the head's quiet links, so the title, Record, Focus, Larger and
+   Hide share one line. No key, no "Saved …" note: the Focus view shows both, and the panel's line says where
+   the file went. Recording, it is the red dot and the time. */
+.call:not(.is-focus) .rec-ctl { flex: none; }
+.call:not(.is-focus) .rec-note, .call:not(.is-focus) .rec-btn kbd { display: none; }
+.call:not(.is-focus) .rec-btn { height: auto; gap: 5px; padding: 0; border: 0; background: none; font: 500 12px/1.2 var(--font); white-space: nowrap; }
+.call:not(.is-focus) .rec-btn:hover .rec-word { text-decoration: underline; }
+.call:not(.is-focus) .rec-btn.is-on { background: none; color: var(--bad-strong); font-weight: 600; font-variant-numeric: tabular-nums; }
+.call:not(.is-focus) .rec-btn.is-on .rec-dot { background: var(--bad-strong); }
+.call:not(.is-focus) .rec-btn.is-on .rec-word { display: none; }
 
 .fdrive {
   display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
@@ -103,7 +113,9 @@ export function createRecordDrive() {
   let pollId = 0;
 
   const recDot = h("span", { class: "rec-dot", "aria-hidden": "true" });
-  const recLabel = h("span", { text: "Record" });
+  const recWord = h("span", { class: "rec-word", text: "Record" });
+  const recTime = h("span", { class: "rec-time" });
+  const recLabel = h("span", { class: "rec-label" }, recWord, recTime);
   const recKey = h("kbd", { text: "S" });
   const recBtn = h("button", {
     class: "rec-btn", id: "rec-toggle", type: "button",
@@ -117,11 +129,15 @@ export function createRecordDrive() {
   function renderRec() {
     recBtn.classList.toggle("is-on", !!recState.recording);
     if (recState.recording) {
-      put(recLabel, `REC ${fmtTime(recState.seconds)}`);
+      put(recWord, "REC ");
+      put(recTime, fmtTime(recState.seconds));
+      recBtn.setAttribute("aria-label", "Stop recording, " + fmtTime(recState.seconds));
       put(recKey, "F");
       put(recNote, recState.file || "");
     } else {
-      put(recLabel, "Record");
+      put(recWord, "Record");
+      put(recTime, "");
+      recBtn.removeAttribute("aria-label");
       put(recKey, "S");
       put(recNote, recState.error ? recState.error : recState.last_file ? `Saved ${recState.last_file}` : "");
     }
@@ -162,7 +178,8 @@ export function createRecordDrive() {
   async function stopRec() {
     if (busy || !recState.recording) return;
     busy = true;
-    put(recLabel, "Saving…");
+    put(recWord, "");
+    put(recTime, "Saving…");
     try {
       const r = await fetch("/api/record/stop", { method: "POST" });
       const data = await r.json().catch(() => ({}));

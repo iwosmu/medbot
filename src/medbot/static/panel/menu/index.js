@@ -11,7 +11,7 @@
 //   lead            Lead to safety: the plan card, then the status card and its one big button   lead.js
 //   the controls    Stop (also Space) and the time scale; they stay in sight while the rest scrolls
 //   connections     what is connected now, as a small picture (GET /api/links)   links.js
-//   tags            the chips to drag onto the map, and the name box    tags.js
+//   tags            the chips: click one, then the map; and the name box   tags.js
 //   incidents       the list, the filters, the one open for editing    incidents.js
 //   places          AEDs, bleed kits, exits: add, the list, the nearest; high up, as they matter in a rescue    places.js
 //   fire drill      a SIMULATION of the building's fire systems: fire, smoke, detectors, sprinklers, alarm   ../drill/card.js
