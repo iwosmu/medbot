@@ -23,7 +23,7 @@ and never moves the robot, and driving by hand from the panel
 (`record-drive.js`): the drive bar of the Focus view
 (`/panel?view=interview`), and the same keys on the plain panel with
 nothing shown (W forward, S back, A and D turn, Q and E sideways, `-` and
-`=` slower and faster, Space stops). That one file may open `/ws/drive`:
+`=` slower and faster, Space stops, P is Stand / Sit: the toggle of the Focus bar's button). That one file may open `/ws/drive`:
 while the Focus view is up, or at a drive key or the bar's button. Loading
 the page never does, so a panel nobody drives from still leaves the teleop
 page alone. Once taken the socket is kept, as the teleop page keeps it:

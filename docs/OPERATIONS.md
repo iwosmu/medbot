@@ -995,7 +995,8 @@ walked back.
   keys do the same. No key both records and moves the robot: R records, S goes back, as on the
   Drive page. It uses the Drive page's socket (`/ws/drive`): one page drives at a time, and the
   same dead-man rule holds.
-- The same letters drive from the plain panel too, with nothing shown for them: hold W, S, A, D,
+- The same letters drive from the plain panel too, with nothing shown for them (P is Stand / Sit,
+  a toggle: look at the robot before you press it again): hold W, S, A, D,
   Q or E; let go and the robot stops; `-` and `=` make it slower and faster (30 % of the full
   stick at the start); Space stops. The arrow keys do not drive there, and no key drives while
   you type in a field or when the window is not in front. The panel takes the drive socket at

@@ -248,18 +248,20 @@ export function createRecordDrive() {
   async function standSit(btn) {
     if (postureBusy || held.size) return;
     postureBusy = true;
-    btn.disabled = true;
+    if (btn) btn.disabled = true;
     say("…");
     try {
       const r = await fetch("/api/stand-sit", { method: "POST" });
       const body = await r.json().catch(() => ({}));
-      if (body.sent) say("Stand / Sit sent. Look at the robot before you press it again.");
-      else say(`Stand / Sit NOT sent: ${body.detail || body.error || r.status}`, true);
+      if (body.sent) {
+        say("Stand / Sit sent. Look at the robot before you press it again.");
+        if (!inFocus()) emit("say", { text: "Stand / Sit sent. Look at the robot before you press it again.", kind: "info" }); // the P key, with no bar to say it
+      } else say(`Stand / Sit NOT sent: ${body.detail || body.error || r.status}`, true);
     } catch {
       say("Stand / Sit failed: the server did not answer.", true);
     } finally {
       postureBusy = false;
-      btn.disabled = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -373,6 +375,11 @@ export function createRecordDrive() {
       // a page that has driven by keys lets its own keys go and sends the drive page's stop as well.
       if (inFocus()) e.preventDefault();
       if (inFocus() || ws) stopDrive();
+      return;
+    }
+    // P: Stand / Sit, the same toggle as the Focus bar's button. Not while a move key is held (standSit checks).
+    if (e.code === "KeyP") {
+      if (!e.repeat) { e.preventDefault(); standSit(); }
       return;
     }
     if (e.code === "Minus" || e.code === "Equal") {
