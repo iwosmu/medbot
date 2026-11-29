@@ -143,11 +143,17 @@ def test_map_is_behind_the_host_and_origin_guard(map_file):
 def test_load_map_reads_what_map_server_reads(tmp_path, map_file):
     m = load_map(map_file)
     assert m["file"] == (tmp_path / "room.png").resolve() and (m["width"], m["height"]) == (40, 30)
-    # origin with no yaw, thresholds left out, the picture in another folder.
+    # origin with no yaw, thresholds left out, the picture in a folder below the YAML file.
+    (tmp_path / "pics").mkdir()
+    (tmp_path / "pics" / "room.png").write_bytes((tmp_path / "room.png").read_bytes())
+    (tmp_path / "m.yaml").write_text("image: pics/room.png\nresolution: 0.1\norigin: [1, 2]\n")
+    m = load_map(tmp_path / "m.yaml")
+    assert m["origin"] == [1.0, 2.0, 0.0] and m["occupied_thresh"] == 0.65 and m["free_thresh"] == 0.196 and m["negate"] == 0
+    # Above the YAML's folder: refused (tests/test_mapfile_containment.py has the rest).
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "m.yaml").write_text("image: ../room.png\nresolution: 0.1\norigin: [1, 2]\n")
-    m = load_map(tmp_path / "sub" / "m.yaml")
-    assert m["origin"] == [1.0, 2.0, 0.0] and m["occupied_thresh"] == 0.65 and m["free_thresh"] == 0.196 and m["negate"] == 0
+    with pytest.raises(ValueError, match="outside the map's folder"):
+        load_map(tmp_path / "sub" / "m.yaml")
 
 
 @pytest.mark.parametrize(
