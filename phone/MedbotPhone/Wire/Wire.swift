@@ -138,6 +138,9 @@ nonisolated struct PoseMessage: Sendable {
   /// Added after the first v1: the "ahead" report (AheadSectors), about 10
   /// a second; the newest one goes with every pose, its age grown. nil: left out.
   var ahead: AheadMessage? = nil
+  /// Added after the first v1: the phone's own interview without connection
+  /// (Voice/OfflineInterview, src/medbot/voice/offline.py). nil: left out.
+  var interview: InterviewMessage? = nil
 
   /// nil when a number is not finite: JSON cannot carry it, and a receiver
   /// must never get an invented pose in its place.
@@ -152,7 +155,23 @@ nonisolated struct PoseMessage: Sendable {
       + #""front":\#(frontText)"#
     let placeText: String = map == .relocalized ? place.map { #","place":"\#($0.uuidString)""# } ?? "" : ""
     let aheadText: String = ahead.map { #","ahead":"# + $0.json } ?? ""
-    return Data((text + placeText + aheadText + "}").utf8)
+    let interviewText: String = interview.map { #","interview":"# + $0.json } ?? ""
+    return Data((text + placeText + aheadText + interviewText + "}").utf8)
+  }
+}
+
+/// The pose's "interview": {"state":"none|running|ended","why":"done"|null,"since":<unix s>}.
+/// why only with "ended": the end's reason in the cable link's words (InterviewEnd.robotReason).
+nonisolated struct InterviewMessage: Sendable, Equatable {
+  var state: String
+  var why: String?
+  /// Unix seconds when the state last changed.
+  var since: Double
+
+  var json: String {
+    let whyText = state == "ended" ? why.map(jsonString) ?? "null" : "null"
+    let sinceText = since.isFinite ? String(format: "%.1f", since) : "null"
+    return #"{"state":\#(jsonString(state)),"why":\#(whyText),"since":\#(sinceText)}"#
   }
 }
 
@@ -182,6 +201,9 @@ nonisolated struct AckMessage: Sendable, Equatable {
   var heard: Int
   /// The laptop's unix time, seconds.
   var wall: Double
+  /// The call card's switch "Talk to the person when the link is lost"; nil:
+  /// the laptop leaves it to the phone (src/medbot/phonepose.py).
+  var talkWhenLost: Bool?
 
   /// nil for anything that is not a v1 ack. Unknown keys are ignored.
   init?(datagram: Data) {
@@ -200,6 +222,9 @@ nonisolated struct AckMessage: Sendable, Equatable {
     self.seq = Int(seq)
     self.heard = Int(heard)
     self.wall = wall
+    if let flag = object["talk_when_lost"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() {
+      talkWhenLost = flag.boolValue
+    }
   }
 }
 

@@ -168,6 +168,14 @@ laptop link is lost, the robot stood still, and it walks back in 2 s unless an
 interview runs. That is the moment for the app to start its interview when a
 person is there (the interview logic is the app's).
 
+The app does so (phone/README.md, "Interview without connection"): with its
+switch "Talk to the person when the link is lost" on, it starts the interview
+when this answer says `back` with leg 0 and the laptop's acks stopped for
+1.5 s, or when the acks stopped for 10 s (both ASSUMED). It sends `running`
+from the first line it says, in every frame, then `ended` with `done`,
+`no_answer` or `operator` (the medic came back, or Stop on the phone). It
+never sends `person_left` or `error`.
+
 ```
 4d42504c 01 02 4700 {"seq":42,"heard":10,"bad":0,"watchdog":"hears","state":"hold","leg":0} de4d46b5
 ```
@@ -293,8 +301,8 @@ The bridge: `tests/test_phone_bridge.py`.
   (`tests/test_phone_robot_link_app.py`: the real bridge against the app's
   Swift server over TCP). The bridge's usbmuxd client was tested against a
   stand-in usbmuxd written from usbmuxd's source, not against the real one. No
-  cable, no phone, no Jetson was used. The app sends `interview` "none" until
-  the interview without connection is built; `person` is always null.
+  cable, no phone, no Jetson was used. The app's `interview` comes from its
+  interview without connection (tested on the Mac only); `person` is always null.
 - Not done: authentication. Anyone who can send to port 43991 on the inner
   network can make the robot hold (at most `--interview-max-s`) or end a leg.
   Bind `--phone-link` to the inner address and use `--phone-from`.

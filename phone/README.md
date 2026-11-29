@@ -566,6 +566,19 @@ id. With `"map":"none"` the key is not sent.
 - A receiver reads it leniently: a value that is not a uuid is no id, not a
   bad pose (`receiver.py` and medbot agree on this).
 
+### One more key, still v1: `interview`
+
+The state of the phone's own interview (see "Interview without connection"),
+in every pose:
+
+```
+"interview": {"state": "none" | "running" | "ended", "why": "done" | "no_answer" | "operator" | null, "since": <unix seconds>}
+```
+
+`why` only with `"ended"`, in the cable link's words. `since`: when the state
+last changed. A receiver reads it leniently: a broken value is no state, not a
+bad pose (medbot's `phonepose.py`).
+
 ### The laptop's answer, still v1: `ack`
 
 Laptop to phone, UDP, sent to the address and port the pose datagrams came
@@ -576,7 +589,8 @@ from, once a second while poses arrive:
 ```
 
 Unknown keys are ignored. UDP alone cannot tell the phone whether anything
-arrives; this can.
+arrives; this can. Once the call card's switch was set, the ack also carries
+`"talk_when_lost": true|false` (see "Interview without connection").
 
 The laptop goes on sending the ack, with `"heard":0`, for 10 minutes after
 the last valid pose, to the last sender only, and never to an address that
@@ -689,8 +703,9 @@ once. The contract, the frames and the setup steps are in
   keeps the screen from locking. A locked phone sends nothing; the robot then
   hears silence.
 - **What it sends**, 10 times a second, also when nothing changed:
-  - `interview`: `none` until the app runs an interview (the interview without
-    connection sets `running`, then `ended` with its reason: `AppModel.interviewNow`).
+  - `interview`: `none` until the app runs an interview; `running` while the
+    interview without connection runs, then `ended` with its reason
+    (`AppModel.interviewNow`; see "Interview without connection").
   - `ahead`: metres to the nearest thing in the 0.6 m corridor straight ahead,
     from the 9 sectors of the newest "ahead" report. A sector the phone does not
     see (under 20 % of its pixels trusted) counts as a thing at 0.12 m: **not
@@ -708,6 +723,113 @@ once. The contract, the frames and the setup steps are in
   the bridge does; the real bridge connected to the Swift server over TCP reads
   10 frames a second and the app reads the bridge's answers. Not tried with the
   cable, usbmuxd or the Jetson.
+
+## Interview without connection (issue #6)
+
+When the phone loses its link to the laptop near a person, it talks to the
+person by itself: its own voice asks the fixed questions, it records the
+answers, and it sends them to the laptop when the link is back. No network
+is used in this mode, not even the phone's own: no cloud service hears it.
+
+**When it starts.** The switch **Talk to the person when the link is lost**
+(side panel, under the state rows) is on, the app streams, and acks came
+before in this session. Then one of:
+
+- no ack from the laptop for **10 s** (ASSUMED);
+- the robot's answer on the cable says `back` with leg 0 (its own link to
+  the laptop is lost and it walks back in 2 s unless an interview runs), and
+  no ack for **1.5 s** (ASSUMED). This start is fast enough for the robot to
+  stay with the person;
+- or someone presses **Talk to me** (the big yellow button): it starts now,
+  link or not.
+
+One interview for each loss: a new one starts only after acks came again.
+The call card on the laptop can turn the switch on or off: medbot sends it in
+the ack (`talk_when_lost`); a change there wins over the phone's own switch.
+
+**What it says.** First, every time, never cut short: "This is an automatic
+voice. The connection to the medic is lost. I will ask you some questions and
+pass your answers on." Then the five questions of issue #6, one at a time.
+At the end: "Thank you. I stop the questions now. What you said goes to the
+medic." When the link comes back: "The medic is back." The words are in
+`src/medbot/voice/questions.json`, the one list the laptop asks too
+(`voice/dialogue.py`); the app bundles that file (`project.yml`). A
+rescuer's manner: no promise, no diagnosis, no advice.
+
+**How** (`MedbotPhone/Voice/`):
+
+- `InterviewLogic.swift` decides: when to speak, listen, give way, stop.
+  Foundation only, tested on the Mac with a fake voice and a fake person.
+- `OfflineInterview.swift` does: `AVSpeechSynthesizer` speaks (en-US);
+  `SFSpeechRecognizer` writes down with `requiresOnDeviceRecognition`. With
+  no on-device speech model for the language, or no permission, it records
+  the sound only and says so in the file (`recognised_on_device: false`).
+- **The sound is always recorded**, AAC mono, 32 kbit/s, in an `.m4a`.
+  `AVAudioSession` `.playAndRecord` with `.voiceChat` (the echo canceller).
+- **It does not listen while it speaks**, and not for a **0.6 s tail** after
+  its own line: the phone does not hear itself.
+- **The person can speak over a question** (not over the opening): loud for
+  0.3 s while it speaks, and it stops its sentence and listens.
+- **It stops by itself**: three questions in a row with no answer, every
+  question asked, 10 minutes, or the link back. **Stop** on the screen stops it
+  at once; a phone call stops it too. What was said is kept in each case.
+- While it runs, a yellow band across the screen shows the line it says, in
+  large type, and "Listening. Speak now." while it listens.
+
+The numbers, all **ASSUMED** (none was measured with a person):
+
+| What | Value |
+|---|---|
+| tail after its own line | 0.6 s |
+| no sound and no words: no answer | 8 s |
+| quiet after speech: the answer is whole | 1.5 s (+1 s when no words came yet) |
+| longest answer | 30 s |
+| speak over it | 0.3 s louder than −24 dBFS |
+| someone speaks while it listens | louder than −38 dBFS |
+| questions with no answer in a row: stop | 3 |
+| the whole interview | 600 s |
+
+**Stored on the phone.** `Documents/Interviews/<id>.json` in the laptop's
+format (`medbot.interview/1`, the file `assess/` reads) with
+`"made_without_connection": true`, `"recognised_on_device"`, `"ended_why"`
+and, for each turn, where it starts in the sound (`audio_s`); beside it
+`<id>.m4a`. File protection keeps both from other apps and from the phone
+while it is locked after a restart. **Saved interviews on this phone** (under
+Saved scans) lists them, with **Send again** and **Delete**.
+
+**Sent to the laptop by itself.** When acks come again, the app sends each
+interview the laptop does not have yet: on the scan port, behind the scan's
+checks (a live pose sender of the session medbot follows), by the same ways as
+a scan (the cable, the wifi, Tailscale). medbot files them in the mission
+folder (`interviews/iv_<time>.json` and `.m4a`, this user only), shows them
+in the call card ("Interview made without connection: 5 answers", with the
+text), and writes `voice.offline_interview` to the mission log with counts,
+never words. Sent again, the same interview is filed once. The wire is in
+`src/medbot/voice/offline.py`.
+
+**The robot** (decided 2026-11-28). The robot **stays** until the interview
+ends, **then** walks back to where the link worked. The app does its part on
+the cable (`docs/phone-robot-link.md`): `interview` is `running` in every
+frame while it runs, then `ended` with its reason: `done` (every question
+asked, or 10 minutes over), `no_answer`, `operator` (the medic came back, or
+Stop). The same state goes to the laptop in each pose (`interview`). The
+watchdog decides the rest; nothing here moves the robot.
+
+**Tested on the Mac** (`tests/test_phone_interview.py`): the logic with a
+fake voice and person (every answer, silence, speaking over a question, a short
+sound, its own echo, sound only, the link back, the time limit, Stop, a long
+answer); the file read by medbot's check and by `assess/`; the app's upload
+code against a real medbot listener, sent twice. **Not tried on the phone with
+a person yet**: the voice, the recogniser, the levels and the echo are not
+measured. Staged role-play only: a real person's voice is health data.
+
+**Limits.**
+
+- English only (the questions are English). Polish needs its own lines.
+- Foreground only. A locked phone or another app in front stops it.
+- The recogniser can mishear; the sound file is the record.
+- A person who answers before the question ends is heard only after 0.3 s
+  of loud sound, and only from the moment it stops its sentence.
 
 ## Mount the phone on the robot
 
@@ -892,12 +1014,17 @@ robot.
 | `MedbotPhone/Video/VideoStreamer.swift` | Pictures in, RTSP out. Knows nothing of ARKit. |
 | `MedbotPhone/Net/LaptopFinder.swift` | Looks for medbot's own announcement (`medbot --announce`) on each interface; reads its TXT; resolves it afresh for a send. |
 | `MedbotPhone/Net/WifiAddress.swift` | The phone's interfaces: the wifi address, the cable's interface, a Tailscale address; the hotspot's client addresses. |
+| `MedbotPhone/Voice/InterviewLogic.swift` | The interview without connection's logic: when to speak, listen, give way, stop. Foundation only. |
+| `MedbotPhone/Voice/InterviewFile.swift` | The interview on the phone's disk, in the laptop's format. Foundation only. |
+| `MedbotPhone/Voice/OfflineInterview.swift` | The voice, the microphone, the on-device recogniser and the recording around the logic. |
+| `MedbotPhone/Net/InterviewUpload.swift` | Sends a saved interview to medbot on the scan port. |
 | `MedbotPhone/App/StateLog.swift` | The state lines in a file the laptop can fetch. |
 | `MedbotPhone/App/` | The app, its state, the one screen. |
 | `Tests/WireSample/` | Prints sample datagrams for the encoder-against-parser test. |
 | `Tests/ScanSample/` | Saved scans, the coverage and a real upload, run on the Mac (`tests/test_phone_scandisk.py`). |
 | `Tests/GuideSample/` | The scan guide on floors drawn in characters, run on the Mac (`tests/test_phone_guide.py`). |
 | `Tests/LinkSample/` | The robot link's wire and server, run on the Mac against the bridge (`tests/test_phone_robot_link_app.py`). |
+| `Tests/InterviewSample/` | The interview's logic with a fake voice and person, its file and a real upload, run on the Mac (`tests/test_phone_interview.py`). |
 | `Tests/VideoSample/` | Runs the video path on the Mac against a MediaMTX. |
 | `mediamtx-phone.yml` | A MediaMTX config that takes the phone's picture. |
 | `mac-bridge/` | The laptop's end of the Bonjour link: a Swift command-line tool. |

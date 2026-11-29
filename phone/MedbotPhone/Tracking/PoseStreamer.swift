@@ -100,13 +100,21 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
   let video = VideoStreamer()
   private let device: String
   private let app: String
+  /// The interview without connection's state, for the pose's "interview".
+  private let interview: InterviewNow
   /// The app is locked to this orientation (see project.yml).
   static let mount = Mount.landscapeRight
 
-  init(device: String, app: String) {
+  init(device: String, app: String, interview: InterviewNow) {
     self.device = device
     self.app = app
+    self.interview = interview
     scan = ScanCollector(app: app, device: device)
+  }
+
+  private func interviewMessage(wall: Double) -> InterviewMessage {
+    let said = interview.read(now: ProcessInfo.processInfo.systemUptime)
+    return InterviewMessage(state: said.interview.rawValue, why: said.reason, since: wall - said.since)
   }
 
   var snapshot: StreamSnapshot {
@@ -343,7 +351,7 @@ nonisolated final class PoseStreamer: NSObject, ARSessionDelegate, Sendable {
       let message = PoseMessage(
         seq: state.seq, session: state.session, ts: ts, wall: wall, p: position,
         q: simd_normalize(simd_quatf(transform).vector), track: due.track, map: due.map, front: front,
-        place: due.map == .relocalized ? state.placeID : nil, ahead: ahead)
+        place: due.map == .relocalized ? state.placeID : nil, ahead: ahead, interview: interviewMessage(wall: wall))
       guard let data = message.encoded() else {
         state.snapshot.notFinite += 1
         return nil
