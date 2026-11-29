@@ -35,6 +35,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -44,7 +45,9 @@ log = logging.getLogger("medbot.voice")
 
 OPENING = "Hello. I am Cerber, a rescue robot, and I am here with you. This is an automatic voice. What you say goes to the medic."
 # Issue #6, plan item 3: a fixed list first. The rescuers' own list (#4) takes its place when there is one.
-QUESTIONS = ("Can you hear me?", "What is your name?", "Where does it hurt?", "Can you move?", "Is anyone else with you?")
+# One source: the phone app bundles the same file and asks the same questions when its link is lost.
+QUESTIONS_FILE = Path(__file__).with_name("questions.json")
+QUESTIONS: tuple[str, ...] = tuple(json.loads(QUESTIONS_FILE.read_text(encoding="utf-8"))["questions"])
 NUDGE = "I am still here. Can you hear me? Say something if you can."
 CLOSING = "Okay. The medic has what you told me. I am here. Keep talking to me if you need to."
 AFTER = "Got it. The medic gets that too. I am here."

@@ -1,0 +1,16 @@
+{
+  "about": "The interview's fixed questions (issue #6), in order. One list for the laptop (src/medbot/voice/dialogue.py) and for the phone app, which bundles this file (phone/project.yml). Change the questions here and nowhere else.",
+  "questions": [
+    "Can you hear me?",
+    "What is your name?",
+    "Where does it hurt?",
+    "Can you move?",
+    "Is anyone else with you?"
+  ],
+  "without_connection": {
+    "about": "What the phone says by itself when its link to the laptop is lost (phone/README.md, \"Interview without connection\"). A rescuer's manner: short and factual. No promise, no diagnosis, no advice.",
+    "opening": "This is an automatic voice. The connection to the medic is lost. I will ask you some questions and pass your answers on.",
+    "closing": "Thank you. I stop the questions now. What you said goes to the medic.",
+    "back": "The medic is back."
+  }
+}

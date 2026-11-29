@@ -825,6 +825,36 @@ tests alone hold. Not built: Cerber's side when there is no connection
 (that needs speech to text and a model on the robot); the person speaking
 over Cerber.
 
+### The interview without connection
+
+When the phone on the robot loses its link to this laptop, it can talk to the
+person by itself: its own voice asks the questions of
+`src/medbot/voice/questions.json` (the same list Cerber uses above), the
+phone's own speech recogniser writes the answers down, and the sound is
+recorded. No network is used. The phone sends the interview here when the
+link is back (phone/README.md, "Interview without connection").
+
+- **The switch** "Talk to the person when the link is lost" is in the call
+  card, under the voice link (`POST /voice/offline`). medbot sends it to the
+  phone in the ack; the phone acts on it the next time it hears the laptop.
+  Without `--phone-pose` the card does not show it.
+- **What arrives** is filed in the mission folder by `voice/offline.py`:
+  `interviews/iv_<time>.json` (the format `assess/` reads, with
+  `made_without_connection`) and its sound `.m4a`, readable by this user
+  only. It comes on the scan port (`--phone-scan`) behind the scan's checks:
+  only from a live pose sender of the session medbot follows. The same
+  interview sent twice is filed once.
+- **The card** shows "Interview made without connection: N answers" with each
+  question and answer, and what the phone does now (its pose's `interview`).
+- **The mission log gets no words**: `voice.offline_armed` and
+  `voice.offline_interview` (answers, questions, turns, characters, seconds,
+  how it ended, the sound's size).
+- **The robot stays** with the person while the phone's interview runs, then
+  walks back (decided 2026-11-28; the cable link, docs/phone-robot-link.md).
+- Tested on the laptop only (`tests/test_phone_interview.py`), with the
+  app's own code for the logic, the file and the upload. Not run on the phone
+  with a person. Staged role-play only.
+
 ## Not known yet
 
 From robot-bridge's first run, still open:

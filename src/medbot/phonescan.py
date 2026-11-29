@@ -60,6 +60,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
 from .phonepose import EVERY_INTERFACE, PhonePose, read_place_frame
+from .voice import offline
 
 log = logging.getLogger("medbot.phonescan")
 
@@ -257,6 +258,7 @@ class PhoneScan:
         # file). mount() puts the panel here, so the panel takes the new space with no restart (PanelContext.use_map).
         self.on_map: list[Callable[[Path, dict], None]] = []
         self.on_model: list[Callable[[Path], None]] = []
+        self.inbox: offline.Inbox | None = None  # interviews made without connection (voice/offline.py); mount() sets it
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._client, sock=self.sock, limit=MAX_HEADER)
@@ -321,18 +323,22 @@ class PhoneScan:
         sending = self.sender_session(ip)
         if sending is None:
             raise Refused("this address sends no pose: start streaming in the app first")
+        try:
+            line = await asyncio.wait_for(reader.readuntil(b"\n"), self.header_s)
+        except (asyncio.LimitOverrunError, asyncio.IncompleteReadError, ValueError):
+            raise Refused(f"the first line must be a JSON header under {MAX_HEADER} bytes") from None
+        except asyncio.TimeoutError:
+            raise Refused(f"no header within {self.header_s:.0f} s") from None
+        msg = _json_line(line)
+        if msg.get("t") == "interview":  # an interview the phone made without connection (voice/offline.py): small, beside a scan
+            await self._interview(msg, sending, reader, writer)
+            return None
         if self.busy:
             raise Refused("busy: another scan is being received or made; try again in a minute")
         self.busy = True
         part: Path | None = None
         try:
-            try:
-                line = await asyncio.wait_for(reader.readuntil(b"\n"), self.header_s)
-            except (asyncio.LimitOverrunError, asyncio.IncompleteReadError, ValueError):
-                raise Refused(f"the first line must be a JSON header under {MAX_HEADER} bytes") from None
-            except asyncio.TimeoutError:
-                raise Refused(f"no header within {self.header_s:.0f} s") from None
-            size, session = self._header(line)
+            size, session = self._header(msg)
             if session != sending or session != self.phone.tracker.session:
                 raise Refused("the scan's session is not the session this phone sends poses in now")
             if size > self.max_bytes:
@@ -385,12 +391,52 @@ class PhoneScan:
                 self.last = {"t": "refused", "why": str(e), "at": round(time.time(), 3)}
             raise
 
-    def _header(self, line: bytes) -> tuple[int, str]:
+    async def _interview(self, msg: dict, sending: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """One interview from the phone, behind the same checks as a scan: filed in the mission folder, or Refused."""
+        inbox = self.inbox
+        if inbox is None:
+            raise Refused("this medbot files no interviews")
+        session, phone_id, size, audio = msg.get("session"), msg.get("id"), msg.get("json"), msg.get("audio")
+        if not isinstance(session, str) or _uuid(session) is None:
+            raise Refused('"session" must be a uuid')
+        if _uuid(session) != sending or sending != self.phone.tracker.session:
+            raise Refused("the interview's session is not the session this phone sends poses in now")
+        if not isinstance(phone_id, str) or not offline.PHONE_ID.fullmatch(phone_id):
+            raise Refused('"id" must be letters, digits, _ or -')
+        if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= offline.MAX_JSON:
+            raise Refused(f'"json" must be a whole number from 1 to {offline.MAX_JSON}')
+        if isinstance(audio, bool) or not isinstance(audio, int) or not 0 <= audio <= offline.MAX_AUDIO:
+            raise Refused(f'"audio" must be a whole number from 0 to {offline.MAX_AUDIO}')
+        known = inbox.filed(phone_id)
+        if known is not None:  # sent again: filed once
+            await _say(writer, {"t": "filed"} | known | {"again": True})
+            return
+        await _say(writer, {"t": "go"})
+        started = self.clock()
+        data = bytearray()
+        while len(data) < size + audio:
+            left = self.upload_s - (self.clock() - started)
+            if left <= 0:
+                raise Refused(f"the upload took more than {self.upload_s:.0f} s")
+            try:
+                chunk = await asyncio.wait_for(reader.read(min(CHUNK, size + audio - len(data))), min(self.read_s, left))
+            except asyncio.TimeoutError:
+                raise Refused(f"no data for {self.read_s:.0f} s") from None
+            if not chunk:
+                raise Refused(f"the upload ended after {len(data):,} of {size + audio:,} bytes")
+            data += chunk
         try:
-            msg = json.loads(line)
-        except (ValueError, RecursionError):
-            raise Refused("the header is not JSON") from None
-        if not isinstance(msg, dict) or msg.get("v") != VERSION or msg.get("t") != "scan":
+            filed = await asyncio.to_thread(inbox.file, bytes(data[:size]), bytes(data[size:]))
+        except offline.Bad as e:
+            raise Refused(f"not an interview medbot can file: {e}") from None
+        except OSError as e:
+            raise Refused(f"the laptop could not save it: {type(e).__name__}") from None
+        await _say(writer, {"t": "filed"} | filed)
+
+    def _header(self, msg: dict | bytes) -> tuple[int, str]:
+        if isinstance(msg, bytes):
+            msg = _json_line(msg)
+        if msg.get("v") != VERSION or msg.get("t") != "scan":
             raise Refused(f'the header must be {{"v":{VERSION},"t":"scan",...}}')
         size, session = msg.get("bytes"), msg.get("session")
         if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
@@ -527,6 +573,16 @@ class PhoneScan:
         return result
 
 
+def _json_line(line: bytes) -> dict:
+    try:
+        msg = json.loads(line)
+    except (ValueError, RecursionError):
+        raise Refused("the header is not JSON") from None
+    if not isinstance(msg, dict):
+        raise Refused(f'the header must be {{"v":{VERSION},"t":"scan",...}}')
+    return msg
+
+
 async def _say(writer: asyncio.StreamWriter, msg: dict) -> None:
     writer.write(json.dumps({"v": VERSION} | msg, separators=(",", ":")).encode() + b"\n")
     await asyncio.wait_for(writer.drain(), 10)
@@ -547,6 +603,7 @@ def mount(app: FastAPI, ctx, scan: PhoneScan | None) -> None:
     if links is not None:
         links.scan = scan  # /api/links: the scan listener
     if scan is not None:
+        scan.inbox = getattr(app.state, "offline_interviews", None)  # voice.mount made it: the phone's interviews come by this port
         ctx.startup.append(scan.start)
         ctx.shutdown.append(scan.close)
 

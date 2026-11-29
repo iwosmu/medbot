@@ -106,6 +106,22 @@ class Ahead:
         return math.radians(self.left_deg - self.right_deg) / len(self.d) / 2
 
 
+INTERVIEW_STATES = frozenset({"none", "running", "ended", "unknown"})
+
+
+def _interview(raw) -> dict | None:
+    """The optional "interview" object: the phone's own interview without connection (voice/offline.py).
+    {"state": none|running|ended|unknown, "why": a short word or None, "since": unix s or None}. Lenient: a
+    broken one is None, never a reason to drop the pose."""
+    if not isinstance(raw, dict) or raw.get("state") not in INTERVIEW_STATES:
+        return None
+    why = raw.get("why")
+    why = why if isinstance(why, str) and len(why) <= 32 and why.replace("_", "").isalpha() else None
+    since = raw.get("since")
+    ok = not isinstance(since, bool) and isinstance(since, (int, float)) and math.isfinite(since) and since >= 0
+    return {"state": raw["state"], "why": why if raw["state"] == "ended" else None, "since": float(since) if ok else None}
+
+
 def _ahead(raw) -> Ahead | None:
     """The optional "ahead" object. None when it is missing, of another version or broken:
     a broken one is "no reading", never a reason to drop the pose."""
@@ -151,6 +167,7 @@ class Pose:
     place: str | None = None  # the saved place's id, if the app sends one (not in the app yet); a bad value counts as none
     said_session: str = field(default="", compare=False)  # "session" as the datagram spelled it
     ahead: Ahead | None = None  # the sectors ahead (AheadSectors in the app); None: not sent, another version, or broken
+    interview: dict | None = None  # the phone's own interview (voice/offline.py): {"state", "why", "since"}; None: not sent or broken
 
 
 @dataclass(frozen=True)
@@ -262,7 +279,7 @@ def parse(datagram: bytes) -> Pose | Hello:
                 pass
         return Pose(
             seq, _session(obj), _number(obj, "ts"), _number(obj, "wall"), _vector(obj, "p", 3), q, track, map_state, front, place, obj["session"],
-            _ahead(obj.get("ahead")),
+            _ahead(obj.get("ahead")), _interview(obj.get("interview")),
         )
     if kind == "hello":
         rate = _number(obj, "rate")
@@ -548,6 +565,7 @@ class Tracker:
             "stale_after": STALE_S,
             "track": pose.track if pose else None,
             "front": pose.front if pose else None,
+            "interview": pose.interview if pose else None,  # the phone's own interview without connection, if it sends one
             # The nearest thing in the "ahead" sectors (nav/guard.py checks them all), when the report is good.
             "ahead_m": min((d for d in pose.ahead.d if d is not None), default=None) if pose and pose.ahead and pose.ahead.ok else None,
             "session": self.session,
@@ -621,6 +639,7 @@ class PhonePose:
 
     The ack, laptop to phone, additive to "medbot phone pose v1":
         {"v":1,"t":"ack","session":"<as the phone sent it>","seq":<newest seq>,"heard":<poses in the last second>,"wall":<laptop unix s>}
+    and "talk_when_lost": true|false once the call card's switch was set (voice/offline.py).
     It goes from the listener's own socket to the address and port the poses came from. Only a
     sender of a valid pose gets one: an address that sent only rubbish gets nothing, so this
     is no reflector. At most one a second to each sender, at most ACK_PEERS senders, and for
@@ -633,6 +652,8 @@ class PhonePose:
         self.tracker = Tracker()
         self.peers: dict[tuple[str, int], Peer] = {}
         self.acks_sent = self.ack_errors = 0
+        # The call card's switch "Talk to the person when the link is lost": None leaves the app's own setting.
+        self.talk_when_lost: bool | None = None
         self._transport: asyncio.DatagramTransport | None = None
         self._ticker: asyncio.Task | None = None
 
@@ -688,6 +709,8 @@ class PhonePose:
             while peer.heard and peer.heard[0] <= now - 1.0:
                 peer.heard.popleft()
             ack = {"v": VERSION, "t": "ack", "session": peer.session, "seq": peer.seq, "heard": len(peer.heard), "wall": round(self.wall(), 3)}
+            if self.talk_when_lost is not None:
+                ack["talk_when_lost"] = self.talk_when_lost  # additive: an old app ignores it
             data = json.dumps(ack, separators=(",", ":")).encode()
             peer.last_ack = now
             try:

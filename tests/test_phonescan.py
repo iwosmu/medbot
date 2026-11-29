@@ -459,6 +459,7 @@ for text in CommandLine.arguments.dropFirst() {
   case .failed(let why): print("failed", why)
   case .received(let bytes, let points): print("received", bytes, points)
   case .done(let map): print("done", map.name, map.version, ScanWire.size(map), map.note ?? "-")
+  case .filed(let id, let answers, let again): print("filed", id, answers, again)
   case nil: print("nil")
   }
 }
@@ -484,6 +485,7 @@ def test_the_apps_scan_wire_and_medbots_agree(tmp_path):
         said({"t": "done", "map": {"name": "scan-1", "version": 3, "width_m": 14.53, "height_m": 12.2, "cloud": True, "file": "/x"}, "note": None}),
         said({"t": "done", "map": {"name": "scan-2", "version": 4, "width_m": 5, "height_m": 4}, "note": "not scanned in a saved place"}),
         said({"t": "failed", "why": "500 points is too few for a map"}),
+        said({"t": "filed", "id": "iv_20261128T224512Z", "answers": 5, "again": True}),
         json.dumps({"v": 2, "t": "go"}),
         "not json",
     ]
@@ -497,6 +499,7 @@ def test_the_apps_scan_wire_and_medbots_agree(tmp_path):
         "done scan-1 3 14.5 × 12.2 m -",
         "done scan-2 4 5.0 × 4.0 m not scanned in a saved place",
         "failed 500 points is too few for a map",
+        "filed iv_20261128T224512Z 5 true",
         "nil",
         "nil",
     ]

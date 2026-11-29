@@ -41,6 +41,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from ..video import PATH as CAMERA, SESSION_ID
+from . import offline
 from .interview import Transcripts
 from .robot import PATH as ROBOT, Robot
 
@@ -70,9 +71,12 @@ def mount(
     *,
     data_dir: Path,
     emit: Callable[[str, dict], None] = _nowhere,
+    phone=None,
 ) -> None:
     """Add the voice pages and routes. 'guard' raises 403 for a request that is not from medbot's own page.
-    'data_dir': the mission folder; interviews go into its "interviews". 'emit' appends to the mission log."""
+    'data_dir': the mission folder; interviews go into its "interviews". 'emit' appends to the mission log.
+    'phone': medbot's phone listener (phonepose.PhonePose), for the interview without connection: its ack carries
+    the card's switch, its pose the phone's interview state. phonescan.mount gives the phone's files to the inbox."""
     http = httpx.AsyncClient(timeout=httpx.Timeout(15.0))
     shutdown.append(http.aclose)
     transcripts = Transcripts(Path(data_dir) / "interviews", emit)
@@ -81,6 +85,7 @@ def mount(
     shutdown.append(transcripts.stop)  # the interview in hand is saved when medbot stops
     app.state.transcripts = transcripts
     app.state.robot = robot
+    inbox = app.state.offline_interviews = offline.Inbox(Path(data_dir) / "interviews", emit)
 
     def said() -> dict:
         return transcripts.snapshot() | {"robot": robot.snapshot()}
@@ -128,6 +133,31 @@ def mount(
         if "location" in r.headers:
             headers["Location"] = f"/voice/{end}/{way}/" + r.headers["location"].rstrip("/").rsplit("/", 1)[-1]
         return Response(r.content, status_code=r.status_code, headers=headers)
+
+    # The interview without connection (offline.py). Before "/voice/{end}/{way}": a path of its own.
+    @app.get("/voice/offline")
+    async def offline_state(request: Request) -> dict:
+        """The switch, the phone's interview state, and the interviews it sent in this run (with their words)."""
+        guard(request)
+        pose = phone.tracker.pose if phone is not None else None
+        return {"phone": phone is not None, "armed": phone.talk_when_lost if phone is not None else None,
+                "state": pose.interview if pose is not None else None} | inbox.snapshot()  # fmt: skip
+
+    @app.post("/voice/offline")
+    async def offline_arm(request: Request) -> dict:
+        """{"armed": true|false}: the app talks to the person by itself when its link is lost. Sent in the ack."""
+        guard(request)
+        if phone is None:
+            raise HTTPException(404, "not listening for the phone: start medbot with --phone-pose")
+        try:
+            armed = json.loads(await request.body())["armed"]
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(422, 'the body must be {"armed": true} or {"armed": false}') from None
+        if not isinstance(armed, bool):
+            raise HTTPException(422, '"armed" must be true or false')
+        phone.talk_when_lost = armed
+        emit("voice.offline_armed", {"armed": armed})
+        return await offline_state(request)
 
     @app.get("/voice")
     async def operator_page() -> RedirectResponse:
