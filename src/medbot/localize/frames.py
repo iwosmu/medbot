@@ -104,8 +104,10 @@ class Mount:
     def save(self, path: str | Path) -> None:
         import yaml
 
+        from ..files import out_path
+
         head = "# The camera's place on the robot (medbot.localize). Metres and degrees.\n"
-        Path(path).write_text(head + yaml.safe_dump({k: (round(v, 4) if isinstance(v, float) else v) for k, v in asdict(self).items()}, sort_keys=False))
+        out_path(path, (".yaml", ".yml")).write_text(head + yaml.safe_dump({k: (round(v, 4) if isinstance(v, float) else v) for k, v in asdict(self).items()}, sort_keys=False))
 
     @classmethod
     def load(cls, path: str | Path) -> "Mount":
