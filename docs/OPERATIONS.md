@@ -82,6 +82,18 @@ run `uv self update`. It was tried with uv 0.11.30. With that setting uv takes a
 version only after it has been public for 7 days. `get-mediamtx.sh` checks the download
 against a pinned SHA-256 and refuses a file that does not match.
 
+For a demo, once on the operator's laptop (it needs the internet and `gh` signed in):
+
+```bash
+scripts/get-person-model.sh yolox_s yolo26x_spotter   # the person detectors; yolo26x_spotter is ours, 213 MB, from this repository's release
+uv run python -m medbot.detect.evaluate               # loads the trained one once: about 13 s the first time on a Mac, under 1 s after
+```
+
+With `--allow-walk` medbot then says `medbot: person detector: yolo26x_spotter` at its
+start. `yolox_s` there means the file is missing or the laptop has no fast way to run
+the model (Apple's CoreML, or an NVIDIA GPU). Do the first load before the demo: it
+prepares the model for the Mac's GPU and keeps the result in `.tools/models/coreml-cache/`.
+
 MediaMTX's API (`127.0.0.1:9997`) needs a password, also on this laptop. medbot
 makes a new one each run and gives it to the MediaMTX it starts. To call the API
 by hand, start medbot with `MEDBOT_MEDIAMTX_PASS=<a password>` and use the user
