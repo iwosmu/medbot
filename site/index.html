@@ -7,7 +7,7 @@
   <meta name="description" content="Florian is a system for a rescue operator who sends Cerber, a four-legged robot, into a place that is not safe to enter.">
   <meta name="theme-color" content="#1D1D1F">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%231E9E52'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="florian.css?v=14">
+  <link rel="stylesheet" href="florian.css?v=16">
 </head>
 <body>
 
@@ -23,6 +23,7 @@
 <header class="bar">
   <a class="bar__name" href="#top">Florian</a>
   <nav class="bar__nav" aria-label="Sections">
+    <a href="#app">Application</a>
     <a href="#partners">Partners</a>
   </nav>
   <a class="button button--fill" id="bar-action" href="https://github.com/iwosmu/medbot">Read the code</a>
@@ -84,6 +85,36 @@
   </section>
 
 
+  <section class="gallery dark" id="app" aria-labelledby="gallery-title">
+    <div class="wrap">
+      <p class="gallery__kicker">THE APPLICATION</p>
+      <h2 class="gallery__title" id="gallery-title">Screens from the application.</h2>
+      <ul class="gallery__grid" aria-label="Screens from the application">
+        <li class="gallery__item gallery__item--wide">
+          <button class="gallery__open" type="button" data-large="media/app/panel-3d-large.jpg?v=1" data-n="A" data-name="The operator panel" aria-label="Open the screen larger: The operator panel in 3D: the floor, Cerber, the mission buttons, the tags and the places"><img class="gallery__shot" src="media/app/panel-3d.jpg?v=1" alt="The operator panel in 3D: the floor, Cerber, the mission buttons, the tags and the places" width="960" height="600" loading="lazy"></button>
+          <p class="gallery__cap"><span class="gallery__n">A</span><span class="gallery__name">The operator panel</span><span class="gallery__say">The floor in 3D, Cerber on it, its missions, the tags and the places.</span></p>
+        </li>
+        <li class="gallery__item gallery__item--tall">
+          <button class="gallery__open" type="button" data-large="media/app/panel-phone-large.jpg?v=1" data-n="B" data-name="On a phone" aria-label="Open the screen larger: The operator panel on a phone: Cerber's camera, Stop and the mission buttons"><img class="gallery__shot" src="media/app/panel-phone.jpg?v=1" alt="The operator panel on a phone: Cerber's camera, Stop and the mission buttons" width="390" height="844" loading="lazy"></button>
+          <p class="gallery__cap"><span class="gallery__n">B</span><span class="gallery__name">On a phone</span><span class="gallery__say">The same panel, at 390 px.</span></p>
+        </li>
+        <li class="gallery__item">
+          <button class="gallery__open" type="button" data-large="media/app/panel-top-large.jpg?v=1" data-n="C" data-name="Top view" aria-label="Open the screen larger: The operator panel from above: the rooms, exits and elevators of the floor"><img class="gallery__shot" src="media/app/panel-top.jpg?v=1" alt="The operator panel from above: the rooms, exits and elevators of the floor" width="960" height="600" loading="lazy"></button>
+          <p class="gallery__cap"><span class="gallery__n">C</span><span class="gallery__name">Top view</span><span class="gallery__say">The floor from above: rooms, exits and elevators.</span></p>
+        </li>
+        <li class="gallery__item">
+          <button class="gallery__open" type="button" data-large="media/app/panel-points-large.jpg?v=1" data-n="D" data-name="The scan" aria-label="Open the screen larger: The operator panel showing the scan as a point cloud"><img class="gallery__shot" src="media/app/panel-points.jpg?v=1" alt="The operator panel showing the scan as a point cloud" width="960" height="600" loading="lazy"></button>
+          <p class="gallery__cap"><span class="gallery__n">D</span><span class="gallery__name">The scan</span><span class="gallery__say">The floor as a scan, point by point.</span></p>
+        </li>
+        <li class="gallery__item">
+          <button class="gallery__open" type="button" data-large="media/app/panel-camera-large.jpg?v=1" data-n="E" data-name="Cerber's view" aria-label="Open the screen larger: Cerber's camera opened larger: the simulated view and the Talk with the person button"><img class="gallery__shot" src="media/app/panel-camera.jpg?v=1" alt="Cerber's camera opened larger: the simulated view and the Talk with the person button" width="960" height="600" loading="lazy"></button>
+          <p class="gallery__cap"><span class="gallery__n">E</span><span class="gallery__name">Cerber's view</span><span class="gallery__say">What the simulated Cerber sees, and Talk with the person.</span></p>
+        </li>
+      </ul>
+      <p class="gallery__note"><span class="mark">simulated</span> The application on main, 29 November 2026, on the made-up demo floor (examples/demo-floor) with the simulated Cerber.</p>
+    </div>
+  </section>
+
   <section class="part" id="partners" aria-labelledby="partners-title">
     <div class="wrap">
       <div class="head">
@@ -129,6 +160,6 @@
 </noscript>
 
 <script src="state.js?v=8"></script>
-<script src="florian.js?v=14"></script>
+<script src="florian.js?v=15"></script>
 </body>
 </html>

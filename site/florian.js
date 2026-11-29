@@ -575,19 +575,26 @@
   // --- the points' screens: a click opens one large, grown from where it sits ---------------
 
   function screens() {
-    var buttons = Array.prototype.slice.call(document.querySelectorAll(".points__open"));
+    // Every screen that opens large: the four points' and the application's. The arrows step
+    // through the screens of the set the open one belongs to (its list), not across sets.
+    var all = Array.prototype.slice.call(document.querySelectorAll(".points__open, .gallery__open"));
     var viewer = byId("viewer");
-    if (!buttons.length || !viewer) return;
+    if (!all.length || !viewer) return;
     var img = byId("viewer-img"), num = byId("viewer-n"), name = byId("viewer-name");
-    var at = -1, opener = null, busy = false;
+    var buttons = all, at = -1, opener = null, busy = false;
     var EASE = "cubic-bezier(.2, .8, .2, 1)", MS = 460;
 
+    function setOf(button) {
+      var list = button.closest("ol, ul");
+      return all.filter(function (b) { return b.closest("ol, ul") === list; });
+    }
+    // The caption: the button's own data-n and data-name, or else its point's number and name.
     function shown(i) {
       var b = buttons[i], li = b.closest("li");
       img.src = b.getAttribute("data-large");
       img.alt = b.querySelector("img").alt;
-      num.textContent = li.querySelector(".points__n").textContent;
-      name.textContent = li.querySelector(".points__name").textContent;
+      num.textContent = b.getAttribute("data-n") || li.querySelector(".points__n").textContent;
+      name.textContent = b.getAttribute("data-name") || li.querySelector(".points__name").textContent;
       at = i;
     }
     // The large picture's box, grown from (or shrunk to) the small one's: one transform, no layout.
@@ -604,10 +611,11 @@
       run.onfinish = function () { if (done) done(); };
     }
 
-    function open(i) {
+    function open(button) {
       if (busy) return;
-      opener = buttons[i];
-      shown(i);
+      opener = button;
+      buttons = setOf(button);
+      shown(buttons.indexOf(button));
       viewer.hidden = false;
       document.documentElement.classList.add("has-viewer");
       var grow = function () {
@@ -641,8 +649,8 @@
       if (reduce.matches || !img.animate) shown(next);
     }
 
-    buttons.forEach(function (b, i) {
-      b.addEventListener("click", function () { open(i); });
+    all.forEach(function (b) {
+      b.addEventListener("click", function () { open(b); });
       // Ready before the click: the large picture is asked for when the pointer comes near.
       b.addEventListener("pointerenter", function () { var p = new Image(); p.src = b.getAttribute("data-large"); }, { once: true });
     });
