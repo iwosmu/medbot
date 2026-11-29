@@ -45,6 +45,13 @@ const STYLE = `
   height: 34px; padding: 0 14px; border: 0; border-radius: var(--radius-s);
   background: var(--text); color: #fff; font: 700 12px/1 var(--font); cursor: pointer;
 }
+.fdrive__say { flex-basis: 100%; font-size: 12px; color: var(--text-2); }
+.fdrive__say.is-bad { color: var(--bad-strong); font-weight: 600; }
+.fdrive__posture {
+  height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-s);
+  background: var(--surface-2); color: var(--text); font: 600 12px/1 var(--font); cursor: pointer;
+}
+.fdrive__posture:disabled { opacity: .5; cursor: default; }
 .fdrive__right { display: inline-flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text-2); }
 .fdrive__speed { display: inline-flex; align-items: center; gap: 6px; }
 .fdrive__speed input { width: 84px; accent-color: var(--accent-strong); }
@@ -177,14 +184,58 @@ export function createRecordDrive() {
   const buttons = new Map();
   let speedScale = 0.3;
 
+  const inFocus = () => document.body.classList.contains("is-interview-focus");
+  const driveSay = h("div", { class: "fdrive__say", id: "fdrive-say", role: "status" });
+  function say(text, bad) {
+    put(driveSay, text);
+    driveSay.classList.toggle("is-bad", !!bad);
+  }
+
   function ensureWs() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const sock = new WebSocket(`${proto}://${location.host}/ws/drive`);
     ws = sock;
-    sock.onclose = () => { if (ws === sock) ws = null; };
+    sock.onmessage = (e) => {
+      let m = null;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === "hello") say("This page drives the robot.");
+      else if (m.t === "link") say(`Command not sent: ${m.error || "no route to the robot"}`, true);
+      else if (m.t === "rejected") say(`The server refused a message: ${m.reason}`, true);
+    };
+    sock.onclose = (e) => {
+      if (ws !== sock) return;
+      ws = null;
+      if (held.size) { held.clear(); markButtons(); }
+      // One page drives at a time (the server closes a second socket with 4409). The Drive page takes the socket
+      // when it opens, so with that tab open this bar cannot drive: say so, a silent bar looks broken.
+      say(e.code === 4409 ? "Another tab drives the robot. Close the Drive page tab; this page takes over by itself."
+        : e.code === 4403 ? "Robot access ended." : "Not connected to the robot's drive socket.", true);
+    };
     sock.onerror = () => {};
     if (!tick) tick = setInterval(driveTick, 50);
+  }
+  // The socket is taken when the Focus view is up, not at the first key: the bar then says at once who drives.
+  setInterval(() => { if (inFocus() && !document.hidden) ensureWs(); }, 2000);
+  if (inFocus()) ensureWs();
+
+  let postureBusy = false;
+  async function standSit(btn) {
+    if (postureBusy || held.size) return;
+    postureBusy = true;
+    btn.disabled = true;
+    say("…");
+    try {
+      const r = await fetch("/api/stand-sit", { method: "POST" });
+      const body = await r.json().catch(() => ({}));
+      if (body.sent) say("Stand / Sit sent. Look at the robot before you press it again.");
+      else say(`Stand / Sit NOT sent: ${body.detail || body.error || r.status}`, true);
+    } catch {
+      say("Stand / Sit failed: the server did not answer.", true);
+    } finally {
+      postureBusy = false;
+      btn.disabled = false;
+    }
   }
 
   function sendDrive(msg) {
@@ -258,6 +309,7 @@ export function createRecordDrive() {
       makePadBtn("turn-left", "Turn L", "A"),
       makePadBtn("turn-right", "Turn R", "D"),
       stopBtn,
+      h("button", { class: "fdrive__posture", type: "button", text: "Stand / Sit", title: "Stand up or sit down: the same command as the Drive page's button", onclick: (e) => { e.currentTarget.blur(); standSit(e.currentTarget); } }),
     ),
     h("div", { class: "fdrive__right" },
       h("label", { class: "fdrive__speed" }, "Speed", speedIn, speedOut),
@@ -267,6 +319,7 @@ export function createRecordDrive() {
         h("span", {}, h("kbd", { text: "F" }), " Stop rec"),
       ),
     ),
+    driveSay,
   );
   card.append(driveBar);
 
@@ -282,7 +335,7 @@ export function createRecordDrive() {
       stopRec();
       return;
     }
-    if (!document.body.classList.contains("is-interview-focus")) return;
+    if (!inFocus()) return;
     if (e.code === "Space") {
       e.preventDefault();
       stopDrive();
