@@ -71,9 +71,9 @@ export function createScene(container, { viewOnly = false } = {}) {
   const canvas = el("canvas", "scene-canvas");
   const labelLayer = el("div", "scene-labels");
   const note = el("p", "scene-note");
-  // One plain sentence under the clean model when it is a fallback: a low scan, or no walls (the file's "note").
+  // One plain sentence about the clean model when it is a fallback: a low scan, or no walls (the file's "note").
+  // Kept for screen readers and the probe; sighted, it is the hint on the Model / Points buttons.
   const caption = el("p", "scene-caption", { hidden: true });
-  caption.setAttribute("role", "status");
   const corner = el("div", "scene-corner");
   const looks = el("div", "scene-views", { hidden: true });
   looks.setAttribute("role", "group");
@@ -606,8 +606,8 @@ export function createScene(container, { viewOnly = false } = {}) {
     floor.setGlass(solid || clean || measuredFloor);
     markLook(look);
     const said = clean ? modelNote : "";
-    if (caption.textContent !== said) caption.textContent = said;
-    caption.hidden = !said;
+    // Said as the hint of the look's buttons, not as a paragraph over the map: it is a fact about the file, not about now.
+    if (caption.textContent !== said) { caption.textContent = said; looks.title = said; }
     cloud.show({ on: look === "points", thin: rig.moving || slow, ceiling: state.layers.ceiling, colour: state.layers.color, floorCut: floor.ready && !measuredFloor });
     // The blocks stand in for the cloud: when there is none, or its layer is off. Not while it loads: they would flash.
     floor.showBlocks(!(state.layers.cloud && (look || cloudLoading || modelLoading)));
@@ -902,7 +902,7 @@ export function createScene(container, { viewOnly = false } = {}) {
       draw,                                     // one picture, now
       setLook: (name) => { lookWanted = name; wantMesh(); draw(); },      // "clean", "solid" or "points", as the buttons
       looks: () => ({ ...has(), now: lookNow() }),
-      caption: () => (caption.hidden ? "" : caption.textContent),  // the sentence under a fallback model, or ""
+      caption: () => caption.textContent,  // the sentence under a fallback model, or ""
       fx: () => fx.map((f) => (f.probe ? f.probe() : null)),
       stats: () => ({ frames: counts.frames, drawMs: counts.drawMs, fxMs: counts.fxMs, points: cloud.drawn, triangles: mesh.drawn, clean: model.drawn, calls: renderer.info.render.calls, thin: rig.moving || slow }),
     },

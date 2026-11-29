@@ -941,7 +941,8 @@ picture):
   `asked` the one asked for (`--wall-top`, 2.0 by default), `reach` how
   high the scan reaches, `why` why they differ (null when they do not).
 - `note`: only in a fallback model (a low scan, or no walls). One plain
-  sentence, which the panel shows.
+  sentence. The panel gives it as the hint on its Model and Points
+  buttons, not as text over the map.
 
 medbot serves it behind the same guard as the map: `GET /api/map/model`
 gives `{"model": <the JSON>}`, or `{"model": null}` when there is none. A

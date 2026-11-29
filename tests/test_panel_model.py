@@ -100,9 +100,10 @@ def test_a_fallback_model_and_a_floor_alone_are_served_with_their_note(map_file)
 
 
 def test_the_panel_shows_the_models_note_in_one_line():
-    """The scene puts the file's "note" in its caption, and only while the clean model is the look shown."""
+    """The scene keeps the file's "note" (hidden caption, and the hint on the look's buttons), and only while the clean
+    model is the look shown."""
     scene = (ROOT / "src" / "medbot" / "static" / "panel" / "scene" / "index.js").read_text()
-    assert 'typeof facts.note === "string"' in scene and "const said = clean ? modelNote" in scene
+    assert 'typeof facts.note === "string"' in scene and "const said = clean ? modelNote" in scene and "looks.title = said" in scene
     assert ".scene-caption" in (ROOT / "src" / "medbot" / "static" / "panel" / "scene" / "style.js").read_text()
 
 
