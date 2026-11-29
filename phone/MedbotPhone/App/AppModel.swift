@@ -1385,7 +1385,7 @@ final class AppModel {
 extension AppModel {
   /// Not found in 30 s: what to do, with the way out.
   static let placeNotFoundWords =
-    "The saved place is not found after 30 s. Carry the phone to where the place was saved and point it slowly at what it saw then. Still nothing: tap New place here… (the laptop then needs a new scan)."
+    "The saved place is not found after 30 s. Take the phone in your hand, hold it at chest height and look slowly around the place you scanned. Mount it on the robot after the place is found. Still nothing: tap New place here… (it ends the search, and the laptop then needs a new scan)."
 
   /// The robot link's server and a twice-a-second look at it for the screen. Starts once; again after the background.
   func startRobotLink() {

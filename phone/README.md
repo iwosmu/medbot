@@ -131,6 +131,14 @@ would be needed. With it, the pose is in one frame on every run.
    `"map":"none"`: such a pose is in no agreed frame, do not use it. Once
    ARKit has found the place the app sends `"map":"relocalized"`, and the
    pose is in the saved frame.
+   **Find the place with the phone in your hand, then mount it.** Hold the
+   phone at chest height and look slowly around the place you scanned. Mount
+   it on the robot after the place is found. From the robot's low view (about
+   40 cm) a place saved from a hand often matches nothing: on the robot the
+   search ran 90 s with `limited:relocalizing` and found nothing. After 30 s
+   with no find the app says this on the screen. **New place here…** ends
+   the search for the saved place; its confirmation says so while the search
+   runs.
 
 Rules for a receiver: use a pose on the map only when `map` is
 `"relocalized"` and `track` is `"normal"`. `session` still changes at
@@ -846,8 +854,9 @@ robot.
 - **A new origin at every Start and reset**, unless a saved place is loaded.
 - **Finding a saved place again can fail** when the place looks different
   (light, moved furniture, smoke) or the phone looks from another height or
-  angle than when it was saved. The robot carries the phone low: save the
-  place from that height. Then press Reset origin here to go on without it.
+  angle than when it was saved. Find the place with the phone in your hand
+  at chest height, then mount it on the robot. Still nothing: press New place
+  here… to go on without it (it ends the search).
 - **One saved place**, on this phone only. It is not sent anywhere.
 - **The scan is not corrected afterwards.** Each point is placed with the
   pose of its moment. When ARKit's pose drifts on a long walk, walls come out
