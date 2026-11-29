@@ -161,7 +161,7 @@ def sms_account(env_path: Path):
     return auth, password
 
 
-def preview_app(state_dir, password, port, *, sms_auth=None, services=False):
+def preview_app(state_dir, password, port, *, sms_auth=None, services=False, station_map=None):
     # The launcher owns this process. Opt-in partner access does not load station settings.
     settings = {}
     if services:
@@ -188,11 +188,13 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False):
         TerminalInbox(),
         cookie_name="medbot_preview_session",
     )
-    # Place edits in the station panel are written beside its map. Give each
-    # rehearsal a writable copy and keep the selected fleet sites on their own scans.
-    panel_dir = state_dir / "station-floor"
-    if not panel_dir.is_dir():
-        shutil.copytree(DEMO_FLOOR, panel_dir)
+    # Place edits are written beside the selected map. Keep the bundled example
+    # pristine and leave a user-selected map's normal station behavior intact.
+    if station_map is None:
+        panel_dir = state_dir / "station-floor"
+        if not panel_dir.is_dir():
+            shutil.copytree(DEMO_FLOOR, panel_dir)
+        station_map = panel_dir / "demo-floor.yaml"
     app = create_app(
         SimulatedLink(),
         "",
@@ -201,7 +203,7 @@ def preview_app(state_dir, password, port, *, sms_auth=None, services=False):
         auth=auth,
         data_dir=state_dir / "missions",
         maps_dir=LOCAL_ENV.parent / "maps",
-        simulation_floor=panel_dir / "demo-floor.yaml",
+        simulation_floor=station_map,
         recorder=recorder,
     )
 
@@ -257,7 +259,11 @@ def main():
         action="store_true",
         help="Use configured partner services with simulated robots and save the preview event history.",
     )
+    parser.add_argument("--map", type=Path, help="Load this station map YAML into the simulated hub and planner.")
     args = parser.parse_args()
+    station_map = args.map.expanduser().resolve() if args.map else None
+    if station_map is not None and not station_map.is_file():
+        parser.error("The station map must be an existing map YAML file.")
 
     from prepare_fleet_scan import DEFAULT_OUTPUT, find_release_capture, prepare_scan
 
@@ -343,7 +349,7 @@ def main():
 
     with listener, tempfile.TemporaryDirectory(prefix="medbot-preview-") as directory:
         app = preview_app(
-            Path(directory), password, port, sms_auth=sms_auth, services=args.services
+            Path(directory), password, port, sms_auth=sms_auth, services=args.services, station_map=station_map
         )
         config = uvicorn.Config(
             app,

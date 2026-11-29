@@ -198,17 +198,9 @@ class EventSaturday(datetime):
 async def test_example_campus_refresh_reads_live_event_and_public_visitor_fields(
     monkeypatch,
 ):
-    from medbot.fleet_sites import SITES
-
     monkeypatch.setattr(partners, "datetime", EventSaturday)
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
     monkeypatch.delenv("TAVILY_ALLOWED_DOMAINS", raising=False)
-    site = SITES["cerber"]
-    assert (
-        site.location == EXAMPLE_CAMPUS
-        and site.public()["public_address"] == CAMPUS_ADDRESS
-    )
-    assert "campus pin" in site.public()["location_source"]
 
     async def exchange(_, url, headers, body):
         assert headers["Authorization"] == "Bearer test-key"
@@ -253,7 +245,7 @@ async def test_example_campus_refresh_reads_live_event_and_public_visitor_fields
 
     monkeypatch.setattr(partners, "_post_json", exchange)
     result = await partners.search_venue(
-        site.location, public_pin=(site.latitude, site.longitude)
+        EXAMPLE_CAMPUS, public_pin=(52.541, 13.213)
     )
     assert result["unavailable_categories"] == ["notices"]
     assert result["schedule"]["status"] == "matched"

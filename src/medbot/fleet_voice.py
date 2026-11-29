@@ -1,5 +1,6 @@
 """Bounded voice command proposals and workspace speech for the medic rehearsal."""
 
+import hashlib
 import json
 from typing import Literal
 
@@ -79,6 +80,21 @@ async def classify(turn: VoiceTurn, choices: dict[str, str]) -> str:
 
 
 def mount_voice(app: FastAPI, fleet):
+    @app.get("/api/fleet/{robot_id}/voice/access")
+    async def planner_access(robot_id: str, request: Request):
+        fleet.require_robot(request, robot_id)
+        if not isinstance(fleet.drivers[robot_id].link, SimulatedLink):
+            raise HTTPException(403, "Spoken movement is available only in simulation.")
+        if fleet.drill_reports.finished(robot_id):
+            raise HTTPException(409, "This exercise has finished.")
+        grant = fleet.auth.robot_grant(request, robot_id)
+        if not grant:
+            raise HTTPException(403, "Robot verification ended.")
+        # This identifier lets the UI discard an old proposal when the medic re-verifies.
+        # It gives no access: all commands also pass the twin socket's own authorization.
+        context = hashlib.sha256(f"{fleet.missions[robot_id]}:{grant}".encode()).hexdigest()
+        return {"context": context}
+
     @app.post("/api/fleet/{robot_id}/voice/intent")
     async def interpret(robot_id: str, request: Request):
         fleet.require_app(request)
@@ -104,14 +120,17 @@ def mount_voice(app: FastAPI, fleet):
                 }
             )
         grant = fleet.auth.robot_grant(request, robot_id)
-        if grant and isinstance(fleet.drivers[robot_id].link, SimulatedLink):
+        if grant and isinstance(fleet.drivers[robot_id].link, SimulatedLink) and not fleet.drill_reports.finished(robot_id):
             choices.update(SIMULATION)
         if not choices:
             raise HTTPException(403, "Verify a simulated robot for volunteer commands")
         intent = await classify(turn, choices)
         fleet.require_app(request)
-        if intent in SIMULATION and fleet.auth.robot_grant(request, robot_id) != grant:
-            raise HTTPException(403, "Robot verification ended")
+        if intent in SIMULATION:
+            if fleet.auth.robot_grant(request, robot_id) != grant:
+                raise HTTPException(403, "Robot verification ended")
+            if fleet.drill_reports.finished(robot_id):
+                raise HTTPException(409, "This exercise has finished.")
         return {"intent": intent}
 
     @app.post("/api/fleet/{robot_id}/voice/workspace-transcribe")

@@ -16,9 +16,7 @@ from starlette.config import Config
 
 from medbot import fleet_partners as partners
 from medbot.fleet_calendar import EXAMPLE_CAMPUS, EVENT_DAYS
-from medbot.fleet_sites import SITES
-
-SITE = SITES["cerber"]
+from medbot.fleet_sites import PUBLIC_PLACES
 PHRASE = "Open the venue calendar."
 SETTINGS = (
     "TAVILY_API_KEY",
@@ -179,7 +177,7 @@ async def check_review(latest):
     return bool(valid)
 
 
-async def check_gemini(sources):
+async def check_gemini(sources, venue="Training scene"):
     illustration = (
         Path(__file__).resolve().parents[1] / "tests/fixtures/cerber-gate-a-drill.jpg"
     )
@@ -191,7 +189,7 @@ async def check_gemini(sources):
     ]
     try:
         handoff = await partners.logistics_brief(
-            SITE.location, observations, sources, image_jpeg=illustration.read_bytes()
+            venue, observations, sources, image_jpeg=illustration.read_bytes()
         )
     except partners.PartnerError as error:
         print(f"Gemini FAILED ({error.status_code}) — {error.detail}", flush=True)
@@ -333,19 +331,19 @@ async def main():
     print("Public provider verification at", datetime.now(UTC).isoformat(), flush=True)
     archive_ok = await check_clickhouse(env)
     research_ok = True
-    campus_lookup = None
-    for site in SITES.values():
-        print(f"\n{site.name} · {site.location}", flush=True)
-        lookup, ok = await check_tavily(site.latitude, site.longitude)
-        if site.robot_id == SITE.robot_id:
-            campus_lookup = lookup
+    sample_lookup = None
+    for place in PUBLIC_PLACES:
+        print(f"\n{place.venue}", flush=True)
+        lookup, ok = await check_tavily(place.latitude, place.longitude)
+        if not sample_lookup and lookup and lookup["sources"]:
+            sample_lookup = lookup
         research_ok = (
-            bool(ok and lookup and lookup["venue"] == site.location) and research_ok
+            bool(ok and lookup and lookup["venue"] == place.venue) and research_ok
         )
     # Sequential Gemini calls share the production Neon/Hydrogen fallback state.
-    sources = campus_lookup["sources"] if campus_lookup else []
-    handoff_ok = await check_gemini(sources)
-    review_ok = await check_review(campus_lookup)
+    sample = sample_lookup or {"sources": [], "venue": "Training scene"}
+    handoff_ok = await check_gemini(sample["sources"], sample["venue"])
+    review_ok = await check_review(sample_lookup)
     speech_ok = await check_gradium()
     overall = archive_ok and research_ok and handoff_ok and review_ok and speech_ok
     print("Overall", "OK" if overall else "INCOMPLETE", flush=True)

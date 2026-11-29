@@ -166,6 +166,8 @@ def create_app(
             path = request.url.path
             if path.startswith(FLEET_VERIFIED) or (request.method not in ("GET", "HEAD") and path.startswith(MOVES_THE_ROBOT)):
                 fleet.require_robot(request, PRIMARY)
+                if path.startswith("/api/twin/") and request.method == "POST" and path.rstrip("/") != "/api/twin/stop" and fleet.drill_reports.finished(PRIMARY):
+                    raise HTTPException(409, "This exercise has finished.")
             else:
                 fleet.require_app(request)
 
@@ -178,7 +180,8 @@ def create_app(
     ctx = PanelContext(guard=guard, trusted=trusted, floor_map=floor_map, map_file=map_file, data_dir=data_dir or scratch_data_dir(), lead_rules=lead_rules)
     if fleet is not None:
         ctx.session_allowed = fleet.auth.authenticated
-        ctx.control_allowed = lambda connection: fleet.auth.robot_allowed(connection, PRIMARY)
+        ctx.control_grant = lambda connection: fleet.auth.robot_grant(connection, PRIMARY)
+        ctx.exercise_finished = lambda: fleet.drill_reports.finished(PRIMARY)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -297,6 +300,8 @@ def create_app(
         guard(request)
         result = await links.snapshot()
         guard(request)  # --fleet: a verification that ended while the links were read refuses the answer
+        if fleet is not None:
+            result["planner_voice" if simulation else "drive_console"] = True
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     # --- the floor map ----------------------------------------------------------
@@ -526,5 +531,7 @@ def create_app(
     mount_hub(app, ctx, phone=phone, port=port)  # /api/v1, /mcp/, /hub: read and append only, never the robot (docs/ARCHITECTURE.md)
     if fleet is not None:
         fleet.bind_native(phone=phone, odom=robot, store=app.state.incidents)
+        if simulation:
+            fleet.native.observe_simulation(app.state.twin_hub, ctx)
         ctx.on_map.append(lambda: fleet.native.use_store(app.state.incidents))  # a scan's new map: the new mission log
     return app

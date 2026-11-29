@@ -177,8 +177,12 @@ function real() {
   }
 
   function tell(msg, quiet = false) {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
-    else if (!quiet) say("The twin is offline.", "warn");
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+      return true;
+    }
+    if (!quiet) say("The twin is offline.", "warn");
+    return false;
   }
 
   async function change(what, method, path, body) {
@@ -668,8 +672,8 @@ const backend = MOCK ? mock() : real();
 export async function start() { return backend.start(); }
 
 // The twin. Answers come as events: `path`, `twin`, `rejected`, `stopped`.
-export function goto(x, y) { backend.goto(x, y); }
-export function stop() { backend.stop(); }
+export function goto(x, y) { return backend.goto(x, y); }
+export function stop() { return backend.stop(); }
 // The simulated search (docs/search.md), one mission with two starts. {} or {area: "room"}: Search this room.
 // {area: "building", strategy: "gain" | "nearest", budget_s}: Explore the building. Its progress comes in state.twin.search.
 export function search(opts) { backend.search(opts); }

@@ -194,6 +194,9 @@ is seen with a person at the pad.
 - **The medic fleet (`--fleet`, PR #38), off by default.** With `--fleet` a medic signs in with a
   password and a Vonage SMS code, and verifies each robot with a second code before driving it;
   a fleet workspace at `/` adds two simulated robots, Gemini, Gradium, Tavily and an event spool.
+  On a Mac, [Open MedBot Rescue Drill.command](Open%20MedBot%20Rescue%20Drill.command) starts the
+  simulator with Terminal verification codes. The medic hub shows the planning scene. Select
+  **Robot access → Send robot access code → Open planning panel** to control the selected simulator.
   Without `--fleet` nothing of this is on, and the drive page is at `/` as before. All of it
   is tested with stand-ins only: no SMS was sent. **No `--fleet` with the real robot yet:** a
   review found three stop paths that `--fleet` can refuse or drop (issue #3; the fix is in work).

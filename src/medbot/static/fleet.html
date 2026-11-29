@@ -8,6 +8,7 @@
     <title>Fleet workspace · MedBot</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/static/panel/tokens.css" />
+    <link rel="stylesheet" href="/static/places.css" />
     <link rel="stylesheet" href="/static/fleet.css" />
     <script type="importmap">
       {"imports":{"three":"/static/vendor/three/three.module.js","three/addons/":"/static/vendor/three/addons/"}}
@@ -20,8 +21,7 @@
       <div class="brand"><i aria-hidden="true"></i>MedBot</div>
       <span class="product">Fleet console</span>
       <div class="top-actions">
-        <a id="planning-link" href="/panel" target="_blank" rel="noopener">Station planning panel ↗</a
-        ><button id="logout" type="button">Sign out</button>
+        <button id="logout" type="button">Sign out</button>
       </div>
     </header>
     <main>
@@ -34,9 +34,9 @@
       </div>
       <p class="notice" id="global-status" role="status"></p>
       <div class="fleet-layout">
-        <aside aria-label="Fleet locations">
+        <aside aria-label="Fleet robots">
           <div class="aside-title">
-            <h2>Locations</h2>
+            <h2>Robots</h2>
             <span id="site-count" class="count"></span>
           </div>
           <div id="sites"></div>
@@ -44,7 +44,7 @@
         <section class="scene-card" aria-labelledby="site-title">
           <div class="scene-header">
             <div>
-              <p class="overline" id="scene-type">Site preview</p>
+              <p class="overline" id="scene-type">Planning scene preview</p>
               <h2 id="site-title">Loading fleet…</h2>
             </div>
             <span id="scene-name"></span>
@@ -64,8 +64,7 @@
           </div>
           <div class="scene-footer">
             <div>
-              <strong id="coordinates"></strong
-              ><small id="scan-caption" role="status"></small><small id="sim-position"></small>
+              <small id="scan-caption" role="status"></small><small id="sim-position"></small>
               <small id="map-feedback" role="status"></small>
             </div>
             <div class="zoom" aria-label="Scene zoom">
@@ -85,7 +84,7 @@
             aria-controls="control"
             id="tab-control"
           >
-            Control
+            Robot access
           </button>
           <button
             type="button"
@@ -132,7 +131,7 @@
           <div class="split">
             <div>
               <p class="overline" id="robot-kind">Robot access</p>
-              <h2 id="robot-name">Robot control</h2>
+              <h2 id="robot-name">Selected robot</h2>
               <p id="control-intro">Select a fleet location.</p>
             </div>
             <div class="control-tools">
@@ -153,14 +152,7 @@
                   /><button class="action">Verify robot</button>
                 </div>
               </form>
-              <div id="granted" hidden>
-                <button type="button" class="action" id="map-stop" hidden>Stop simulated walk</button>
-                <a class="action" href="/panel?site=cerber&amp;view=station" id="call-link" hidden>Camera and patient call ↗</a>
-                <a class="action" href="/console" id="console-link">Open drive console ↗</a
-                ><button type="button" class="action" id="sim-connect" hidden>
-                  Connect simulator controls
-                </button>
-              </div>
+              <a class="action" id="planning-link" target="_blank" rel="noopener" hidden>Open planning panel ↗</a>
               <button type="button" id="disconnect" class="plain" hidden>
                 Release robot access
               </button>
@@ -176,19 +168,6 @@
             <h3>Station tracking estimates</h3>
             <div id="native-sources"></div>
           </section>
-          <div id="sim-panel" hidden>
-            <h3>Simulated movement</h3>
-            <p>Hold a direction to move. Release it to stop.</p>
-            <div class="pad" id="pad" aria-label="Practice movement pad">
-              <button type="button" data-drive="1,0,0">Forward ↑</button
-              ><button type="button" data-drive="0,1,0">Left ←</button
-              ><button type="button" id="sim-stop">Stop</button>
-              <button type="button" data-drive="0,-1,0">Right →</button
-              ><button type="button" data-drive="-1,0,0">Back ↓</button>
-              <button type="button" data-drive="0,0,1">Turn left</button
-              ><button type="button" data-drive="0,0,-1">Turn right</button>
-            </div>
-          </div>
         </section>
         <section id="venue" class="panel" role="tabpanel" aria-labelledby="tab-venue" hidden>
           <div class="section-head">
@@ -300,18 +279,10 @@
         <section id="voice" class="panel" role="tabpanel" aria-labelledby="tab-voice" hidden>
           <p class="overline">Gradium · Gemini</p>
           <h2>Talk to the workspace</h2>
-          <p>
-            Speak or type one workspace command. Confirm any proposed movement in the simulator.
-          </p>
+          <p>Try “show mission activity”, “switch to Cerber two” or “open the planning panel”.</p>
           <button id="voice-access" type="button" class="plain">Verify robot access</button>
           <fieldset id="voice-inputs" class="form-stack" disabled>
             <legend class="sr-only">Voice commands</legend>
-            <label for="role">Operator role</label
-            ><select id="role">
-              <option>Medic</option>
-              <option>Volunteer</option>
-            </select>
-            <p id="role-help"></p>
             <label class="check"
               ><input type="checkbox" id="voice-consent" /><span
                 >Share my command audio with Gradium and command text with Gemini for interpretation.</span
@@ -323,7 +294,7 @@
               id="readback"
               rows="2"
               maxlength="350"
-              placeholder="Move the robot to the right"
+              placeholder="Open the handoff brief"
             ></textarea>
             <div class="voice-actions">
               <button type="button" id="speak" disabled>Read command aloud</button

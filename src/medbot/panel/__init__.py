@@ -88,7 +88,8 @@ class PanelContext:
             except Exception:  # noqa: BLE001  one part that cannot take the new map must not keep the others from it
                 log.exception("the panel could not take the new %s (%s)", what, getattr(hook, "__qualname__", hook))
     session_allowed: Callable[[WebSocket], bool] | None = None
-    control_allowed: Callable[[WebSocket], bool] | None = None
+    control_grant: Callable[[Request | WebSocket], str | None] | None = None
+    exercise_finished: Callable[[], bool] = lambda: False
 
 
 def scratch_data_dir() -> Path:
@@ -173,9 +174,15 @@ def mount_panel(app: FastAPI, ctx: PanelContext) -> None:
     ctx.on_map.append(new_map)
 
     @app.get("/panel")
-    async def panel_page(request: Request) -> FileResponse:
+    async def panel_page(request: Request, site: str = "cerber") -> FileResponse:
         ctx.guard(request)
-        return FileResponse(STATIC / "panel" / "index.html", headers={"Cache-Control": "no-store"})
+        fleet = getattr(app.state, "fleet", None)
+        if fleet is not None:
+            fleet.require_robot(request, site)
+        elif site != "cerber":
+            raise HTTPException(404, "Site planning requires a fleet workspace")
+        page = "index.html" if site == "cerber" else "site.html"
+        return FileResponse(STATIC / "panel" / page, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/map/cloud")
     async def cloud_facts(request: Request) -> JSONResponse:

@@ -108,7 +108,7 @@ class StationPose:
         default = {
             "latitude": site.latitude,
             "longitude": site.longitude,
-            "origin": "assigned_pin",
+            "origin": "assigned_pin" if site.place else "unknown",
             "observed_at": None,
             "age_s": None,
             "fix_stale": False,

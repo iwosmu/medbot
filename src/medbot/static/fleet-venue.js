@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id);
 const coord = value => Number.isFinite(value) ? value.toFixed(5) : "—";
+const hasCoordinates = context => Number.isFinite(context?.latitude) && Number.isFinite(context?.longitude);
 const origins = {station_gps: "Station GPS fix", assigned_pin: "Assigned venue pin", manual_pin: "Manually entered coordinates"};
 
 function parseDegree(text, limit) {
@@ -10,7 +11,7 @@ function parseDegree(text, limit) {
 }
 
 export function describeLocation(context) {
-  if (!context) return "Coordinate source unavailable.";
+  if (!hasCoordinates(context)) return "Station GPS is unavailable. Choose Enter public coordinates to research a location.";
   const {origin, latitude, longitude, observed_at, age_s, accuracy_m} = context;
   const parts = [origins[origin] || "Unknown coordinate source", coord(latitude) + ", " + coord(longitude)];
   if (origin === "station_gps") {
@@ -53,7 +54,7 @@ export function mountVenueLocation(onSearch) {
     $("venue-location").textContent = input
       ? coords ? describeLocation({origin:"manual_pin", ...coords}) : "Enter latitude from −90 to 90 and longitude from −180 to 180 in decimal degrees."
       : describeLocation(station);
-    const valid = !!site && (!input || !!coords);
+    const valid = !!site && (input ? !!coords : hasCoordinates(station));
     $("venue-consent").disabled = !valid || busy;
     $("lookup").disabled = !valid || busy || !$("venue-consent").checked;
     for (const id of ["venue-mode", "venue-lat", "venue-lon", "venue-reset"]) $(id).disabled = busy;
@@ -66,7 +67,7 @@ export function mountVenueLocation(onSearch) {
     paint();
   }
   function setContext(context) {
-    if (!context || !Number.isFinite(context.latitude) || !Number.isFinite(context.longitude)) return;
+    if (!context) return;
     if (!manual() && (context.origin !== station?.origin || coord(context.latitude) !== coord(station?.latitude)
       || coord(context.longitude) !== coord(station?.longitude))) $("venue-consent").checked = false;
     station = context;
@@ -81,7 +82,7 @@ export function mountVenueLocation(onSearch) {
     change();
   };
   $("lookup").onclick = async () => {
-    const payload = manual() ? entered() : {};
+    const payload = manual() ? entered() : hasCoordinates(station) ? {} : null;
     if (!site || busy || !payload || !$("venue-consent").checked) return;
     const requestedGeneration = generation;
     busy = true;

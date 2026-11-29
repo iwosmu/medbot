@@ -4,7 +4,6 @@ import math
 import time
 from dataclasses import dataclass
 
-from .fleet_calendar import CAMPUS_ADDRESS, EXAMPLE_CAMPUS, CAMPUS_FACTS
 from .lite3 import FullStick
 
 
@@ -19,17 +18,7 @@ class PublicPlace:
     point_description: str
 
 
-# A made-up example campus. Its pin is rounded to a public landmark (the Zitadelle Spandau): it is no real venue.
 # The two Berlin.de venue pages publish ADR_LOCATION in their "Show on map" link.
-CAMPUS = PublicPlace(
-    EXAMPLE_CAMPUS,
-    52.541,
-    13.213,
-    CAMPUS_ADDRESS,
-    CAMPUS_FACTS,
-    "https://campus.example/directions",
-    "shared campus address pin",
-)
 FUTURIUM = PublicPlace(
     "Futurium",
     52.5241,
@@ -48,28 +37,28 @@ TEMPELHOFER_FELD = PublicPlace(
     "https://www.berlin.de/en/tickets/search/venues/tempelhofer-feld-haupteingang-76cda0ee-04a0-41cc-a626-68bca813c7b6/",
     "Columbiadamm public entrance pin",
 )
-PUBLIC_PLACES = (CAMPUS, FUTURIUM, TEMPELHOFER_FELD)
+PUBLIC_PLACES = (FUTURIUM, TEMPELHOFER_FELD)
 
 
 @dataclass(frozen=True)
 class Site:
     robot_id: str
     name: str
-    place: PublicPlace
+    place: PublicPlace | None
     scene: str
     simulated: bool
 
     @property
     def location(self):
-        return self.place.venue
+        return self.place.venue if self.place else "Station planning scene"
 
     @property
     def latitude(self):
-        return self.place.latitude
+        return self.place.latitude if self.place else None
 
     @property
     def longitude(self):
-        return self.place.longitude
+        return self.place.longitude if self.place else None
 
     def public(self):
         return {
@@ -80,20 +69,18 @@ class Site:
             "longitude": self.longitude,
             "simulated": self.simulated,
             "scene": self.scene,
-            "location_source": "Registered campus pin"
-            if self.place is CAMPUS
-            else "Registered public venue pin",
-            "city": "Berlin",
-            "public_address": self.place.address,
-            "visitor_url": self.place.visitor_url,
-            "coordinate_source": self.place.coordinate_source,
+            "location_source": "Registered public venue pin" if self.place else None,
+            "city": "Berlin" if self.place else None,
+            "public_address": self.place.address if self.place else None,
+            "visitor_url": self.place.visitor_url if self.place else None,
+            "coordinate_source": self.place.coordinate_source if self.place else None,
         }
 
 
 SITES = {
     site.robot_id: site
     for site in (
-        Site("cerber", "Cerber 01", CAMPUS, "overview", False),
+        Site("cerber", "Cerber 01", None, "overview", False),
         Site("cerber-02", "Cerber 02", FUTURIUM, "east-corridor", True),
         Site("cerber-03", "Cerber 03", TEMPELHOFER_FELD, "south-corridor", True),
     )

@@ -195,5 +195,6 @@ async def test_station_gps_is_authenticated_mission_scoped_and_expires(station_e
     assert station.gps_context(primary, for_lookup=True)["latitude"] == fix["latitude"]
     assert station.gps_context(SITES["cerber-02"])["origin"] == "assigned_pin"
     station._gps["time"] -= timedelta(seconds=GPS_FRESH_SECONDS + 1)
-    assert station.gps_context(primary)["origin"] == "assigned_pin"
+    assert station.gps_context(primary)["origin"] == "unknown"
+    assert station.gps_context(primary)["latitude"] is None
     assert station.gps_context(primary)["fix_stale"]

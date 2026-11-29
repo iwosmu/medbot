@@ -6,6 +6,11 @@ function update(name, value) {
   emit(name, value);
 }
 
+export function stepGoal(pose, forward, left) {
+  const cos = Math.cos(pose.yaw), sin = Math.sin(pose.yaw);
+  return { x: pose.x + cos * forward - sin * left, y: pose.y + sin * forward + cos * left };
+}
+
 export function connectSiteWalk(robotId, notify) {
   const id = encodeURIComponent(robotId);
   const address = new URL("/ws/fleet/" + id + "/twin", location.href);
@@ -82,8 +87,8 @@ export function connectSiteWalk(robotId, notify) {
     get connection() { return ready && socket.readyState === WebSocket.OPEN ? socket : null; },
     step(forward, left) {
       if (!pose || !send({ t: "stop" })) return false;
-      const cos = Math.cos(pose.yaw), sin = Math.sin(pose.yaw);
-      return goto(pose.x + cos * forward - sin * left, pose.y + sin * forward + cos * left);
+      const target = stepGoal(pose, forward, left);
+      return goto(target.x, target.y);
     },
     stop: () => send({ t: "stop" }),
     setScale: (value) => send({ t: "scale", value }),

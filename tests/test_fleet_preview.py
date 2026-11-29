@@ -5,6 +5,7 @@ import os
 import re
 import runpy
 import secrets
+import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -63,7 +64,11 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             assert client.cookies.get(
                 "medbot_preview_session"
             ) and not client.cookies.get(COOKIE)
-            assert len(client.get("/api/fleet").json()["sites"]) == 3
+            sites = client.get("/api/fleet").json()["sites"]
+            assert len(sites) == 3
+            primary = next(site for site in sites if site["robot_id"] == "cerber")
+            assert primary["planning_map_name"] == client.get("/api/map").json()["map"]["name"] == "demo-floor"
+            assert primary["latitude"] is None and primary["visitor_url"] is None
             assert client.get("/console").status_code == 403
             for robot in ["cerber-02", "cerber"]:
                 target = f"/api/auth/robots/{robot}"
@@ -91,7 +96,8 @@ def test_preview_gates_two_robots_with_terminal_codes_and_isolates_live_state(
             assert nearest["by"] == "path" and len(nearest["path"]) > 1
             assert nearest["place"]["name"] == "Exit, centre"
             assert (tmp_path / "station-floor" / "demo-floor.yaml").is_file()
-            assert client.post("/api/fleet/cerber/research").status_code == 503
+            assert client.post("/api/fleet/cerber/research").status_code == 422
+            assert client.post("/api/fleet/cerber-02/research").status_code == 503
             now[0] = SESSION_SECONDS
             assert client.get("/api/auth/status").json()["robot_ids"] == []
             assert client.get("/api/fleet").status_code == 401
@@ -116,6 +122,20 @@ def test_busy_preview_port_gets_a_fresh_loopback_listener(monkeypatch):
     monkeypatch.setattr(socket, "create_server", reserve)
     assert preview["open_listener"]() is reserved
     assert attempts == [("127.0.0.1", preview["PREFERRED_PORT"]), ("127.0.0.1", 0)]
+
+
+def test_selected_station_map_is_shared_with_hub_and_has_no_assumed_venue(tmp_path):
+    preview = runpy.run_path(str(PREVIEW))
+    scan = tmp_path / "Campus west.yaml"
+    shutil.copyfile(preview["DEMO_FLOOR"] / "demo-floor.yaml", scan)
+    shutil.copyfile(preview["DEMO_FLOOR"] / "demo-floor.png", tmp_path / "demo-floor.png")
+    with patch.dict(os.environ):
+        app = preview["preview_app"](tmp_path, "sample", 18057, station_map=scan)
+        with TestClient(app, base_url="http://127.0.0.1:18057"):
+            assert app.state.panel.map_file == scan
+            assert app.state.panel.floor_map["name"] == "Campus west"
+            assert not (tmp_path / "station-floor").exists()
+            assert all(isinstance(driver.link, SimulatedLink) for driver in app.state.fleet.drivers.values())
 
 
 def test_service_preview_replays_earlier_simulated_mission_with_terminal_auth(

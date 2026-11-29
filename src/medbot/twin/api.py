@@ -179,8 +179,11 @@ class Hub:
             self.tabs.remove(tab)
             self.twin.socket_closed(self.clock())
 
+    def command(self, connection, action, *args, **kwargs):
+        return action(*args, **kwargs)
+
     def goto(self, connection, x, y, ident) -> dict:
-        return self.twin.goto(x, y, ident)
+        return self.command(connection, self.twin.goto, x, y, ident)
 
     def hear(self, tab: Tab, raw: str | None, control: bool = True, refusal: str = "verify_robot") -> None:
         """One frame from a tab."""
@@ -204,7 +207,7 @@ class Hub:
             elif kind == "stop":
                 self.twin.stop()
             elif kind == "search" and self.search_enabled:  # Search this room, or Explore the building (search.py); a no goes to the tab that asked
-                answer = self.twin.search_start(msg.get("area", "room"), msg.get("strategy", "gain"), msg.get("budget_s", 600.0))
+                answer = self.command(tab.ws, self.twin.search_start, msg.get("area", "room"), msg.get("strategy", "gain"), msg.get("budget_s", 600.0))
                 if answer["t"] == "rejected":
                     self._send(tab, answer)
             elif kind == "teleport":
@@ -263,6 +266,74 @@ class Hub:
             await asyncio.gather(pump, return_exceptions=True)
 
 
+class GrantedHub(Hub):
+    """Bind an ongoing simulated action to the grant that started it, over REST or a socket."""
+
+    def __init__(self, twin, grant_for, finished, *, search_enabled=True):
+        super().__init__(twin, search_enabled=search_enabled)
+        self.grant_for = grant_for
+        self.finished = finished
+        self.owner = None
+
+    def active(self):
+        twin = self.twin
+        return bool(
+            twin.path or twin.spinning or twin.recovery.enabled
+            or (twin.search and twin.search.active) or (twin.lead and twin.lead.active)
+        )
+
+    def command(self, connection, action, *args, **kwargs):
+        result = super().command(connection, action, *args, **kwargs)
+        if result.get("t") != "rejected":
+            self.owner = (connection, self.grant_for(connection)) if self.active() else None
+        return result
+
+    def goto(self, connection, x, y, ident):
+        if self.finished():
+            self.check_owner()
+            return {"t": "rejected", "id": ident, "reason": "exercise_finished", "nearest": None}
+        return super().goto(connection, x, y, ident)
+
+    def hear(self, tab, raw, control=True):
+        if self.finished():
+            self.check_owner()
+            super().hear(tab, raw, False, "exercise_finished")
+        else:
+            super().hear(tab, raw, control)
+
+    def stop_owned(self, reason):
+        self.owner = None
+        if self.active():
+            # The rehearsal watchdog can keep moving the twin after a simulated link cut.
+            if self.twin.recovery.enabled:
+                self.twin.recovery.configure(walk_back=False, cut=False)
+            self.twin.stop(reason)
+            self.flush(state=True)
+
+    def check_owner(self):
+        if self.finished():
+            self.stop_owned("exercise_finished")
+        elif self.owner is not None:
+            connection, grant = self.owner
+            if not self.active():
+                self.owner = None
+            elif grant is None or self.grant_for(connection) != grant:
+                self.stop_owned("verification_expired")
+
+    def leave(self, tab):
+        super().leave(tab)
+        if self.owner and self.owner[0] is tab.ws:
+            self.stop_owned("disconnected")
+
+    def tick(self):
+        self.check_owner()
+        super().tick()
+
+    async def close(self):
+        await super().close()
+        self.stop_owned("shutdown")
+
+
 def mount(app: FastAPI, ctx: PanelContext) -> None:
     """Add the twin to the app. Tests find the hub at app.state.twin_hub."""
     # The space beside the map (medbot.space): the twin walks in its closed map (the true world: no open corridor
@@ -297,7 +368,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         )
 
     space, twin = load_world()
-    hub = Hub(twin)
+    hub = GrantedHub(twin, ctx.control_grant, ctx.exercise_finished) if ctx.control_grant else Hub(twin)
     hub.map = {"map": ctx.map_version, "model": ctx.model_rev}
     app.state.twin_hub = hub
     ctx.startup.append(hub.start)
@@ -342,7 +413,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         data = await numbers(request)
         ctx.guard(request)  # verification may have changed while the body was arriving
         try:
-            answer = hub.twin.goto(data.get("x"), data.get("y"), path_id(data.get("id")))
+            answer = hub.goto(request, data.get("x"), data.get("y"), path_id(data.get("id")))
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
@@ -375,7 +446,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         data = await optional_json(request)
         ctx.guard(request)  # verification may have changed while the body was arriving
         try:
-            answer = hub.twin.search_start(data.get("area", "room"), data.get("strategy", "gain"), data.get("budget_s", 600.0))
+            answer = hub.command(request, hub.twin.search_start, data.get("area", "room"), data.get("strategy", "gain"), data.get("budget_s", 600.0))
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
@@ -391,8 +462,9 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         """
         ctx.guard(request)
         data = await numbers(request)
+        ctx.guard(request)
         try:
-            answer = hub.twin.lead_do(data.get("do"), data)
+            answer = hub.command(request, hub.twin.lead_do, data.get("do"), data)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         hub.flush(state=True)
@@ -456,7 +528,8 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_recovery_config(request: Request) -> dict:
         ctx.guard(request)
         data = await optional_json(request)
-        snap = hub.twin.recovery.configure(walk_back=data.get("walk_back"), cut=data.get("cut"))
+        ctx.guard(request)
+        snap = hub.command(request, hub.twin.recovery.configure, walk_back=data.get("walk_back"), cut=data.get("cut"))
         hub.flush(state=True)
         return snap
 
@@ -464,7 +537,7 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_recovery_resume(request: Request) -> dict:
         ctx.guard(request)
         try:
-            snap = hub.twin.recovery.resume()
+            snap = hub.command(request, hub.twin.recovery.resume)
         except ValueError as e:
             raise HTTPException(409, str(e)) from None
         hub.flush(state=True)
@@ -474,8 +547,9 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
     async def twin_recovery_probe(request: Request) -> dict:
         ctx.guard(request)
         data = await numbers(request)
+        ctx.guard(request)
         try:
-            snap = hub.twin.recovery.probe(data.get("vx", 0.0), data.get("vy", 0.0), data.get("seconds", 3.0))
+            snap = hub.command(request, hub.twin.recovery.probe, data.get("vx", 0.0), data.get("vy", 0.0), data.get("seconds", 3.0))
         except NotNow as e:  # the robot did not ask, or the answer cannot reach it
             raise HTTPException(409, str(e)) from None
         except ValueError as e:
@@ -489,4 +563,4 @@ def mount(app: FastAPI, ctx: PanelContext) -> None:
         if not ctx.trusted(ws.headers) or (ctx.session_allowed and not ctx.session_allowed(ws)):
             await ws.close(code=4403)
             return
-        await hub.serve(ws, ctx.session_allowed, ctx.control_allowed)
+        await hub.serve(ws, ctx.session_allowed, ctx.control_grant)
