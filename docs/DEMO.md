@@ -2,26 +2,35 @@
 
 This guide starts the simulated demo from the video on your own computer. It needs no robot, no account and no API key. Everything stays on 127.0.0.1.
 
-You need macOS or Linux, `git`, `curl`, `unzip` and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs Python and the packages. These steps were run on a fresh clone on macOS on 2026-11-30.
+You need macOS or Linux, `unzip` and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv installs Python and the packages. Both ways below were run from zero on macOS on 2026-11-30.
 
 ## Start it
 
+The short way is the file `florian-demo-standalone.zip` (32 MB) from the release. It holds the code and the hall map, and it needs no GitHub account. Unzip it, then run:
+
 ```sh
-git clone https://github.com/iwosmu/medbot.git
+cd florian-demo
+sh run-demo.sh
+```
+
+Open <http://127.0.0.1:8031/panel?theme=ops>. Press Ctrl-C in the terminal to stop it. If port 8031 is taken, run `PORT=8040 sh run-demo.sh` and open the page on that port.
+
+To work from the repository, you need access to it, because it is private, and the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`:
+
+```sh
+gh repo clone iwosmu/medbot
 cd medbot
 uv sync
-curl -L -O https://github.com/iwosmu/medbot/releases/download/demo-2026-11-29/florian-demo-kit.zip
+gh release download demo-2026-11-29 -p florian-demo-kit.zip
 unzip florian-demo-kit.zip
 uv run medbot --direct-insecure --host 127.0.0.1 --no-video --no-auto-mode --port 8031 --map maps/hall-demo.yaml --data-dir demo-data
 ```
-
-Open <http://127.0.0.1:8031/panel?theme=ops>. Press Ctrl-C in the terminal to stop it.
 
 The kit is a 10 MB zip with the hall map from the video. Unzip it in the repository folder, so that its files land in `maps/`. The map is a demo copy of our scan of the event hall. Its emergency equipment is made up, and it is not for a real mission.
 
 The folder `demo-data` keeps the incidents and the mission log. Delete it to start clean.
 
-To run without the download, use the made-up floor in the repository. Replace `maps/hall-demo.yaml` with `examples/demo-floor/demo-floor.yaml`.
+To run without the hall map, use the made-up floor in the repository. Replace `maps/hall-demo.yaml` with `examples/demo-floor/demo-floor.yaml`.
 
 ## What to try
 
@@ -56,11 +65,12 @@ At the event one laptop ran all of this. Nobody has set it up with a robot on a 
 
 ## The event data
 
-The release [demo-2026-11-29](https://github.com/iwosmu/medbot/releases/tag/demo-2026-11-29) holds the data that is not in git.
+The release [demo-2026-11-29](https://github.com/iwosmu/medbot/releases/tag/demo-2026-11-29) holds the data that is not in git. Only people with access to the repository can open it.
 
 | File | Size | What it holds |
 |---|---|---|
-| `florian-demo-kit.zip` | 10 MB | The hall map that the demo runs on. |
+| `florian-demo-standalone.zip` | 32 MB | The code and the hall map in one folder, with `run-demo.sh`. Send this file to a person who has no access to the repository. |
+| `florian-demo-kit.zip` | 10 MB | The hall map only, for a clone of the repository. |
 | `florian-demo.mp4` | 77 MB | The demo video, 1 min 58 s. |
 | `demo-footage-2026-11-29.tar` | 807 MB | Six screen recordings of the panel's missions, their raw takes and screenshots. |
 | `maps-all-2026-11-29.tar.xz` | 51 MB | Every map made at the event. Unpack it in the repository folder. |
