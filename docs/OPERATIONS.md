@@ -118,7 +118,8 @@ uv run medbot --direct-insecure --host 127.0.0.1 --no-video --port 8130 --map ex
 Open http://127.0.0.1:8130/panel. Click the floor to walk the simulated
 Cerber, drop tags, press **Search this room**, **Lead to safety** or the
 fire drill, switch the floor. `/panel?theme=ops` is the dark look. What
-each card does: [panel.md](panel.md).
+each card does: [panel.md](panel.md). The hall from the demo video and the
+event's data: [DEMO.md](DEMO.md).
 
 **The drive page with a stand-in robot:**
 

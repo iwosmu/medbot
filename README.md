@@ -58,7 +58,7 @@ uv sync
 uv run medbot --direct-insecure --host 127.0.0.1 --no-video --port 8130 --map examples/demo-floor/demo-floor.yaml
 ```
 
-Open <http://127.0.0.1:8130/panel?theme=ops>. For the medic workspace, double-click `Open MedBot Preview.command` on a Mac. With the real Cerber, follow the [operator guide](docs/OPERATIONS.md#run-with-cerber).
+Open <http://127.0.0.1:8130/panel?theme=ops>. To run the hall from the demo video, follow the [demo guide](docs/DEMO.md). For the medic workspace, double-click `Open MedBot Preview.command` on a Mac. With the real Cerber, follow the [operator guide](docs/OPERATIONS.md#run-with-cerber).
 
 ## Team
 
